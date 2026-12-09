@@ -22,11 +22,13 @@ Paddock to pick them up.
   attaches it. Thinking and tool calls are collapsed; click one to open it (an edit shows as a
   diff). Both stream while claude writes them. A subagent's steps and report sit inside its Agent
   call.
-- **Permissions**: Allow, Deny, and Always allow when the request carries permission suggestions
-  (the card says what the rule is and where it is kept: this session or a settings file). A
-  request claude withdraws disappears. A message typed while a request is open denies it, with
-  the message as what Claude should do instead (Claude Code's "No, and tell Claude what to do
-  differently").
+- **Permissions**: the choices and words of Claude Code's own prompt. Yes; "Yes, and don't ask
+  again for …" when the request carries permission suggestions, labelled from them and applying
+  all of them (the card also says where each is kept: this session or a settings file); No, which
+  sends Claude Code's rejection and stops the turn. A request claude withdraws disappears. With a
+  message typed in the composer, Yes becomes "Yes, and tell Claude what to do next" and sends the
+  message right after the approval; Enter instead denies with the message as what Claude should
+  do instead ("No, and tell Claude what to do differently").
 - **Questions** (AskUserQuestion): option buttons per question (several for a multi-select one)
   and a free-text answer; Send answers or Skip. A message typed while a question is open is the
   free-text answer to the first unanswered question; the answers go once each question has one.

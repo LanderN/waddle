@@ -17,6 +17,10 @@ use crate::app::Paddock;
 use crate::chat::{Answer, Item, PartialKind, Tool, Transcript, image_message, tool_summary};
 use crate::theme;
 
+/// Claude Code's own words to Claude when the owner says No to a tool call.
+const REJECTED: &str = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file).";
+const REJECTED_NOTE: &str = "Note: The user's next message may contain a correction or preference. Pay close attention — if they explain what went wrong or how they'd prefer you to work, consider saving that to memory for future sessions.";
+
 pub struct ChatView {
     pub session: String,
     app: WeakEntity<Paddock>,
@@ -44,8 +48,11 @@ impl ChatView {
             .placeholder("Message  (Enter sends, Shift+Enter for a new line, Esc interrupts)")
             .submit_on_enter(true));
         let subscription = cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { shift: false, .. } = ev {
-                this.submit(window, cx);
+            match ev {
+                InputEvent::PressEnter { shift: false, .. } => this.submit(window, cx),
+                // An open permission card's Allow button says whether it carries the typed text.
+                InputEvent::Change if this.pending().is_some() => cx.notify(),
+                _ => {}
             }
         });
         // The bridge appends to the transcript; read what is new a few times a second.
@@ -105,13 +112,24 @@ impl ChatView {
     /// Answers a permission request. `always` also applies its permission suggestions, the
     /// rules Claude Code would save for "don't ask again" (each says where: this session, the
     /// project's local settings, …).
-    fn answer(&mut self, request_id: &str, input: &Value, allow: bool, always: Option<&Value>, cx: &mut Context<Self>) {
+    /// Answers a permission request as Claude Code's own prompt does. Deny is its plain "No":
+    /// the turn stops and Claude waits for the owner. Allow with text in the composer is its
+    /// "Yes, and tell Claude what to do next": the text follows as a message, which claude takes
+    /// in the same turn.
+    fn answer(&mut self, request_id: &str, input: &Value, allow: bool, always: Option<&Value>, window: &mut Window, cx: &mut Context<Self>) {
         let response = match (allow, always) {
             (true, Some(rules)) => serde_json::json!({"behavior": "allow", "updatedInput": input, "updatedPermissions": rules}),
             (true, None) => serde_json::json!({"behavior": "allow", "updatedInput": input}),
-            (false, _) => serde_json::json!({"behavior": "deny", "message": "The owner denied this. Ask in chat if you need it."}),
+            (false, _) => serde_json::json!({"behavior": "deny", "interrupt": true,
+                "message": format!("{REJECTED} STOP what you are doing and wait for the user to tell you how to proceed.\n\n{REJECTED_NOTE}")}),
         };
         self.respond(request_id, response, cx);
+        let note = self.input.read(cx).value().trim().to_string();
+        if allow && !note.is_empty() {
+            self.input.update(cx, |s, cx| s.set_value("", window, cx));
+            let id = self.session.clone();
+            self.app.update(cx, |app, cx| app.send(&id, note, true, cx)).ok();
+        }
     }
 
     /// Typed text for a pending request. A permission is denied with the text as what to do
@@ -122,7 +140,7 @@ impl ChatView {
         match &self.transcript.items[ix] {
             Item::Permission { request_id, .. } => {
                 let rid = request_id.clone();
-                let message = format!("The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). To tell you how to proceed, the user said:\n{text}\n\nNote: The user's next message may contain a correction or preference. Pay close attention — if they explain what went wrong or how they'd prefer you to work, consider saving that to memory for future sessions.");
+                let message = format!("{REJECTED} To tell you how to proceed, the user said:\n{text}\n\n{REJECTED_NOTE}");
                 self.respond(&rid, serde_json::json!({"behavior": "deny", "message": message}), cx);
             }
             Item::Question { request_id, input, .. } => {
@@ -268,18 +286,20 @@ impl ChatView {
             Item::Permission { request_id, tool, input, suggestions, answer } => {
                 let rules = suggestions.as_array().filter(|s| !s.is_empty()).map(|_| suggestions.clone());
                 let pending = *answer == Answer::Pending;
+                let noted = !self.input.read(cx).value().trim().is_empty();
                 let buttons = |e: &WeakEntity<Self>| {
                     let mk = |allow: bool, always: bool| {
                         let (e, rid, inp, rules) = (e.clone(), request_id.clone(), input.clone(), rules.clone());
-                        move |_: &mut Window, cx: &mut App| {
+                        move |window: &mut Window, cx: &mut App| {
                             let always = if always { rules.as_ref() } else { None };
-                            e.update(cx, |this, cx| this.answer(&rid, &inp, allow, always, cx)).ok();
+                            e.update(cx, |this, cx| this.answer(&rid, &inp, allow, always, window, cx)).ok();
                         }
                     };
-                    div().flex().gap_2().items_center()
-                        .child(pill(("allow", ix), "Allow", theme::accent(), mk(true, false)))
-                        .when(rules.is_some(), |d| d.child(pill(("always", ix), "Always allow", theme::surface(), mk(true, true))))
-                        .child(pill(("deny", ix), "Deny", theme::surface(), mk(false, false)))
+                    div().flex().flex_wrap().gap_2().items_center()
+                        .child(button(("allow", ix), if noted { "Yes, and tell Claude what to do next".into() } else { "Yes".into() },
+                            theme::accent(), mk(true, false)))
+                        .when_some(rules.as_ref(), |d, r| d.child(button(("always", ix), always_label(r), theme::surface(), mk(true, true))))
+                        .child(button(("deny", ix), "No".into(), theme::surface(), mk(false, false)))
                 };
                 div().px_4().py_2().child(div().p_3().rounded_md().border_1()
                     .border_color(if pending { theme::amber() } else { theme::border() })
@@ -295,7 +315,7 @@ impl ChatView {
                         _ => div().text_sm().text_color(theme::dim()).child("Denied"),
                     })
                     .when_some(rules.as_ref().filter(|_| pending), |d, r| d.child(div().text_xs().text_color(theme::dim())
-                        .child(format!("Always allow: {}", describe_rules(r))))))
+                        .child(format!("Don't ask again: {}", describe_rules(r))))))
                     .into_any_element()
             }
             Item::Question { request_id, input, answer, answers } => {
@@ -356,8 +376,8 @@ impl ChatView {
                     .child(pill(("send-answers", ix), "Send answers", theme::accent(), move |_, cx| {
                         e1.update(cx, |this, cx| this.answer_questions(ix, &rid, &inp, cx)).ok();
                     }))
-                    .child(pill(("skip", ix), "Skip", theme::surface(), move |_, cx| {
-                        e2.update(cx, |this, cx| this.answer(&rid2, &inp2, false, None, cx)).ok();
+                    .child(pill(("skip", ix), "Skip", theme::surface(), move |w, cx| {
+                        e2.update(cx, |this, cx| this.answer(&rid2, &inp2, false, None, w, cx)).ok();
                     })));
                 div().px_4().py_2().child(card).into_any_element()
             }
@@ -387,7 +407,7 @@ impl Render for ChatView {
             .child(div().p_3().border_t_1().border_color(theme::border()).flex().flex_col().gap_2()
                 .when_some(self.pending().map(|ix| match &self.transcript.items[ix] {
                     Item::Question { .. } => "Enter sends what you type as your answer",
-                    _ => "Enter denies the request and tells Claude what to do instead",
+                    _ => "Enter says No and tells Claude what to do instead; Yes sends it as what to do next",
                 }), |d, hint| d.child(div().text_xs().text_color(theme::amber()).child(hint)))
                 .when(!self.attachments.is_empty(), |d| d.child(div().flex().gap_2().items_center()
                     .children(self.attachments.iter().map(|(mime, bytes)| {
@@ -476,6 +496,36 @@ fn tool_body(tool: &Tool, ix: usize) -> impl IntoElement {
     body
 }
 
+/// The "don't ask again" choice in Claude Code's words, built from a request's permission
+/// suggestions (all of which it applies): "Yes, and don't ask again for: npm --version".
+fn always_label(rules: &Value) -> SharedString {
+    let parts: Vec<String> = rules.as_array().into_iter().flatten().flat_map(|r| -> Vec<String> {
+        match r["type"].as_str() {
+            Some("addRules") => r["rules"].as_array().into_iter().flatten().map(|x| {
+                let tool = str_of(&x["toolName"]);
+                match (tool.as_str(), x["ruleContent"].as_str()) {
+                    ("WebFetch", Some(c)) => format!("don't ask again for {}", c.trim_start_matches("domain:")),
+                    ("Read" | "Edit" | "Write", Some(c)) => {
+                        let path = c.trim_start_matches('/').trim_end_matches("/**");
+                        let path = format!("/{}", path.trim_start_matches('/'));
+                        let verb = if tool == "Read" { "reading from" } else { "editing in" };
+                        format!("allow {verb} {}", crate::store::tilde(std::path::Path::new(&path)))
+                    }
+                    ("Bash", Some(c)) => format!("don't ask again for: {c}"),
+                    (_, Some(c)) => format!("don't ask again for: {tool}({c})"),
+                    (_, None) => format!("don't ask again for {tool}"),
+                }
+            }).collect(),
+            Some("addDirectories") => r["directories"].as_array().into_iter().flatten().filter_map(|d| d.as_str())
+                .map(|d| format!("always allow access to {}", crate::store::tilde(std::path::Path::new(d)))).collect(),
+            Some("setMode") if r["mode"] == "acceptEdits" => vec!["switch to accept edits".into()],
+            Some("setMode") => vec![format!("switch to {} mode", str_of(&r["mode"]))],
+            _ => vec![],
+        }
+    }).collect();
+    format!("Yes, and {}", parts.join(", and ")).into()
+}
+
 /// Permission suggestions in words: the rules or folders, and where each is kept.
 fn describe_rules(rules: &Value) -> String {
     rules.as_array().into_iter().flatten().map(|r| {
@@ -523,6 +573,16 @@ fn image_el(image: Arc<Image>) -> impl IntoElement {
     img(image).max_w(px(480.)).max_h(px(360.)).object_fit(ObjectFit::Contain)
 }
 
+/// A text button whose label may wrap.
+fn button(id: impl Into<ElementId>, label: SharedString, bg: Hsla, on_click: impl Fn(&mut Window, &mut App) + 'static) -> Stateful<Div> {
+    let fg = if bg == theme::accent() { theme::background() } else { theme::ink() };
+    div().id(id).min_h(px(26.)).px_3().py_1().flex().items_center().rounded_sm()
+        .bg(bg).text_color(fg).text_sm().font_weight(FontWeight::MEDIUM).cursor_pointer()
+        .hover(|s| s.opacity(0.85))
+        .on_click(move |_, window, cx| on_click(window, cx))
+        .child(label)
+}
+
 /// A small text button.
 pub fn pill(id: impl Into<ElementId>, label: &'static str, bg: Hsla, on_click: impl Fn(&mut Window, &mut App) + 'static) -> Stateful<Div> {
     let fg = if bg == theme::accent() { theme::background() } else { theme::ink() };
@@ -531,4 +591,22 @@ pub fn pill(id: impl Into<ElementId>, label: &'static str, bg: Hsla, on_click: i
         .hover(|s| s.opacity(0.85))
         .on_click(move |_, window, cx| on_click(window, cx))
         .child(label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::always_label;
+
+    #[test]
+    fn always_label_uses_claude_code_wording() {
+        let rules = serde_json::json!([
+            {"type": "addRules", "behavior": "allow", "destination": "localSettings",
+             "rules": [{"toolName": "Bash", "ruleContent": "npm *"}, {"toolName": "WebFetch", "ruleContent": "domain:example.com"}]},
+            {"type": "addDirectories", "directories": ["/srv/data"], "destination": "session"},
+            {"type": "setMode", "mode": "acceptEdits", "destination": "session"},
+        ]);
+        assert_eq!(always_label(&rules).as_ref(),
+            "Yes, and don't ask again for: npm *, and don't ask again for example.com, \
+             and always allow access to /srv/data, and switch to accept edits");
+    }
 }
