@@ -3,7 +3,7 @@
 //! It runs claude in stream-json mode on pipes and connects it to the terminal:
 //! - input: what hc pastes into the terminal (`hc send`, from Paddock or another agent) becomes a
 //!   user message; a pasted line that is already a stream-json object (a control_response, an
-//!   image message) goes to claude as it is. Esc or ctrl+c (`hc interrupt`) interrupts the turn.
+//!   image message, a permission or question answer) goes to claude as it is. Esc or ctrl+c (`hc interrupt`) interrupts the turn.
 //! - output: every line claude prints is appended to the session's transcript (see
 //!   `store::transcript_path`), which Paddock renders; the terminal shows a readable summary so
 //!   `hc read` works for people and other agents.
@@ -73,12 +73,7 @@ pub fn run(args: Args) -> ! {
         match event {
             Event::Submit(text) => {
                 let line = to_input_line(&text);
-                if line.contains("\"control_response\"") {
-                    // claude does not echo these; the transcript needs them to show a request answered.
-                    writeln!(log, "{line}").ok();
-                    status("working");
-                }
-                if line.contains("\"type\":\"user\"") {
+                if line.contains("\"control_response\"") || line.contains("\"type\":\"user\"") {
                     status("working");
                 }
                 claude.send(&line);
@@ -96,8 +91,11 @@ pub fn run(args: Args) -> ! {
                 show(&v);
                 match v["type"].as_str() {
                     Some("control_request") if v["request"]["subtype"] == "can_use_tool" => {
-                        status("blocked:kind=permission");
+                        status(if v["request"]["tool_name"] == "AskUserQuestion" { "blocked:kind=question" }
+                            else { "blocked:kind=permission" });
                     }
+                    // claude withdrew the request it was waiting on, e.g. after an interrupt.
+                    Some("control_cancel_request") => status("working"),
                     Some("assistant") => {
                         if let Some(u) = v["message"].get("usage") {
                             context_used = ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"]
@@ -150,9 +148,12 @@ impl Claude {
         let mut cmd = Command::new("claude");
         cmd.args(["--output-format", "stream-json", "--verbose", "--input-format", "stream-json",
             "--permission-prompt-tool=stdio", "--setting-sources=user,project,local",
+            // Replays user messages and control responses, so the transcript has the owner's side.
             "--include-partial-messages", "--replay-user-messages",
-            // Questions are plain chat messages in Paddock.
-            "--disallowedTools", "AskUserQuestion"]);
+            // A subagent's text and thinking, tagged with its Agent call's id.
+            "--forward-subagent-text",
+            // Without this the streamed thinking is empty.
+            "--settings", r#"{"showThinkingSummaries":true}"#]);
         if let Some(id) = resume {
             cmd.args(["--resume", id]);
         }
@@ -211,15 +212,28 @@ fn to_input_line(text: &str) -> String {
         .to_string()
 }
 
-/// The transcript line for one of claude's lines: partial messages keep only their text deltas
-/// (Paddock shows them until the whole message arrives), and noise is dropped.
+/// The transcript line for one of claude's lines: partial messages become small `delta` lines
+/// (Paddock shows them until the whole block arrives), and noise is dropped.
 fn keep_line(v: &Value, line: &str) -> Option<String> {
     match v["type"].as_str()? {
+        // Partial messages keep what Paddock streams: text, thinking, and a tool call's input as
+        // it is written. A subagent's partials are not forwarded by claude.
         "stream_event" => {
-            let delta = &v["event"]["delta"];
-            (delta["type"] == "text_delta").then(|| json!({"type": "delta", "text": delta["text"]}).to_string())
+            let e = &v["event"];
+            let delta = &e["delta"];
+            let kept = match (e["type"].as_str()?, delta["type"].as_str()) {
+                ("content_block_delta", Some("text_delta")) => json!({"type": "delta", "text": delta["text"]}),
+                ("content_block_delta", Some("thinking_delta")) => json!({"type": "delta", "thinking": delta["thinking"]}),
+                ("content_block_delta", Some("input_json_delta")) => json!({"type": "delta", "json": delta["partial_json"]}),
+                ("content_block_start", _) if e["content_block"]["type"] == "tool_use" =>
+                    json!({"type": "delta", "tool": e["content_block"]["name"]}),
+                _ => return None,
+            };
+            Some(kept.to_string())
         }
-        "system" => matches!(v["subtype"].as_str(), Some("init" | "compact_boundary")).then(|| line.to_string()),
+        // task_started ties a subagent's id to its Agent call, for its hand-back report.
+        "system" => matches!(v["subtype"].as_str(), Some("init" | "compact_boundary" | "task_started"))
+            .then(|| line.to_string()),
         "rate_limit_event" => None,
         _ => Some(line.to_string()),
     }

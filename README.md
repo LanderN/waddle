@@ -16,11 +16,17 @@ Paddock to pick them up.
 - **New chat**: pick a project (a git repo directly under `~/dev`), optionally name a branch to
   work in a new worktree at `~/.worktrees/<repo>/<branch-slug>` (branched off the remote's
   default branch, or `HEAD` without a remote), and write the first message.
-- **Inbox**: sessions grouped as *Waiting on me* (a permission request, or a finished turn not yet
-  opened), *Running* and *Done*. Bots are pinned above it.
+- **Inbox**: sessions grouped as *Waiting on me* (a permission request, an open question, or a
+  finished turn not yet opened), *Running* and *Done*. Bots are pinned above it.
 - **Chat**: Enter sends, Shift+Enter is a new line, Esc or Stop interrupts. Pasting an image
-  attaches it. Tool calls are collapsed; click one to see its input (edits as a diff) and output.
-  Permission requests show Allow and Deny.
+  attaches it. Thinking and tool calls are collapsed; click one to open it (an edit shows as a
+  diff). Both stream while claude writes them. A subagent's steps and report sit inside its Agent
+  call.
+- **Permissions**: Allow, Deny, and Always allow when the request carries permission suggestions
+  (the card says what the rule is and where it is kept: this session or a settings file). A
+  request claude withdraws disappears.
+- **Questions** (AskUserQuestion): option buttons per question (several for a multi-select one)
+  and a free-text answer; Send answers or Skip.
 - **Details** (right): project, folder, branch, terminal, context use; Open terminal (`hc attach`
   in ghostty), End (kills the terminal), Resume, Archive. A bot also shows its `MEMORY.md`.
 - **Status bar**: what needs you, heavy builds (slots, RAM, queued), the MetroGnome timer, Claude
@@ -38,12 +44,12 @@ One binary, two roles:
 
 | Module | What it does |
 |---|---|
-| `bridge.rs` | Runs claude in stream-json mode on pipes. Text hc pastes into the terminal becomes a user message; a pasted stream-json object (permission answer, message with images) goes to claude as is; Esc/ctrl+c interrupts. Appends claude's output to the session transcript, prints a readable summary for `hc read`, and reports status to hc with OSC 7501 (`working`, `blocked:kind=permission`, `done`, `idle`). For a bot, restarts claude when the context passes 70%. |
+| `bridge.rs` | Runs claude in stream-json mode on pipes. Text hc pastes into the terminal becomes a user message; a pasted stream-json object (permission or question answer, message with images) goes to claude as is; Esc/ctrl+c interrupts. Appends claude's output to the session transcript (partial messages as small `delta` lines: text, thinking, tool input), prints a readable summary for `hc read`, and reports status to hc with OSC 7501 (`working`, `blocked:kind=permission`, `blocked:kind=question`, `done`, `idle`). Runs claude with `showThinkingSummaries` (otherwise thinking arrives empty) and `--forward-subagent-text`. For a bot, restarts claude when the context passes 70%. |
 | `hc.rs` | hc through its CLI: `hc run` starts a bridge (labels `app=paddock`, `session=<id>`, name `pd-<id8>` or `bot-<name>`), `hc send`, `hc interrupt`, `hc kill`, `hc ls`, and `hc events` to know when to refresh. Sessions are matched to terminals by name. |
-| `store.rs` | `~/.local/state/paddock/`: `sessions.json` (every session), `sessions/<id>.jsonl` (transcripts), `sessions/<id>.first` (a first message the bridge reads once). |
-| `chat.rs` | Reads a transcript into chat items: messages, tool calls with results and images, permission requests, restarts, errors. |
+| `store.rs` | `$XDG_STATE_HOME/paddock/` (default `~/.local/state/paddock/`): `sessions.json` (every session), `sessions/<id>.jsonl` (transcripts), `sessions/<id>.first` (a first message the bridge reads once). |
+| `chat.rs` | Reads a transcript into chat items: messages, thinking, tool calls with results, images and a subagent's messages (by `parent_tool_use_id`), permission requests and questions with their answers or withdrawal, restarts, errors. |
 | `app.rs` | The window: Herdr's "pro" layout (sidebar card, tabs, chat pane, details column, status bar), the inbox and new-chat form, and sending (through hc when the terminal is live, else by resuming the session with the message). |
-| `chat_view.rs` | One chat: messages (markdown), tool calls, diffs, images, permission cards, composer. |
+| `chat_view.rs` | One chat: messages (markdown), thinking, tool calls, diffs, images, permission and question cards, composer. |
 | `status_bar.rs`, `probes.rs` | The status bar and its polls: usage API (token passed to curl on stdin), `tracker.ts status`, heavy-build scopes. |
 | `projects.rs` | Repos under `~/dev` and worktree creation. |
 | `bots.rs` | Bot folders and the template in `templates/bot/`. |

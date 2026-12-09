@@ -1,4 +1,4 @@
-//! Paddock's own state on disk, under `~/.local/state/paddock/`:
+//! Paddock's own state on disk, under `$XDG_STATE_HOME/paddock/` (`~/.local/state/paddock/`):
 //! - `sessions.json`: every chat Paddock started (`Session`).
 //! - `sessions/<id>.jsonl`: a session's transcript, written by its bridge.
 //! - `sessions/<id>.first`: the first message, read once by a starting bridge.
@@ -38,7 +38,8 @@ pub fn home() -> PathBuf {
 }
 
 fn state_dir() -> PathBuf {
-    let dir = home().join(".local/state/paddock/sessions");
+    let base = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".local/state"));
+    let dir = base.join("paddock/sessions");
     std::fs::create_dir_all(&dir).ok();
     dir.parent().unwrap().to_path_buf()
 }

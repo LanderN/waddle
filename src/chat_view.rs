@@ -1,11 +1,12 @@
-//! One session's chat: the transcript as messages, collapsed tool calls with their diffs and
-//! images, permission requests, and the composer.
+//! One session's chat: the transcript as messages, collapsed thinking and tool calls (a
+//! subagent's work inside its Agent call), diffs and images, permission requests and questions,
+//! and the composer.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
 use gpui_kit::component::text::TextView;
 use gpui_kit::prelude::*;
@@ -13,7 +14,7 @@ use gpui_kit::*;
 use serde_json::Value;
 
 use crate::app::Paddock;
-use crate::chat::{Item, Tool, Transcript, image_message, tool_summary};
+use crate::chat::{Answer, Item, PartialKind, Tool, Transcript, image_message, tool_summary};
 use crate::theme;
 
 pub struct ChatView {
@@ -22,8 +23,12 @@ pub struct ChatView {
     transcript: Transcript,
     scroller: Entity<MessageScrollerState>,
     input: Entity<TextareaState>,
-    /// Tool calls the owner opened, by item index.
+    /// Tool calls and thinking blocks the owner opened, by item index.
     open: HashSet<usize>,
+    /// An open question's picked options, by item and question index.
+    picked: HashMap<(usize, usize), Vec<String>>,
+    /// An open question's free-text answer, by item and question index.
+    other: HashMap<(usize, usize), Entity<InputState>>,
     /// Images pasted into the composer: mime type and bytes.
     attachments: Vec<(String, Vec<u8>)>,
     _poll: Task<()>,
@@ -53,7 +58,8 @@ impl ChatView {
                     this.scroller.update(cx, |s, cx| {
                         if after > before { s.append(after - before, cx); }
                         // The last row holds the streaming text and the working marker.
-                        s.remeasure_items(before.saturating_sub(1)..after + 1, cx);
+                        let from = this.transcript.touched.unwrap_or(before).min(before.saturating_sub(1));
+                        s.remeasure_items(from..after + 1, cx);
                     });
                     cx.notify();
                 }
@@ -61,7 +67,8 @@ impl ChatView {
             if alive.is_err() { break }
         });
         input.update(cx, |s, cx| s.focus(window, cx));
-        ChatView { session, app, transcript, scroller, input, open: HashSet::new(), attachments: vec![],
+        ChatView { session, app, transcript, scroller, input, open: HashSet::new(), picked: HashMap::new(),
+            other: HashMap::new(), attachments: vec![],
             _poll: poll, _subscription: subscription }
     }
 
@@ -84,12 +91,41 @@ impl ChatView {
         self.app.update(cx, |app, cx| app.interrupt(&id, cx)).ok();
     }
 
-    fn answer(&mut self, request_id: &str, input: &Value, allow: bool, cx: &mut Context<Self>) {
-        let response = if allow {
-            serde_json::json!({"behavior": "allow", "updatedInput": input})
-        } else {
-            serde_json::json!({"behavior": "deny", "message": "The owner denied this. Ask in chat if you need it."})
+    /// Answers a permission request. `always` also applies its permission suggestions, the
+    /// rules Claude Code would save for "don't ask again" (each says where: this session, the
+    /// project's local settings, …).
+    fn answer(&mut self, request_id: &str, input: &Value, allow: bool, always: Option<&Value>, cx: &mut Context<Self>) {
+        let response = match (allow, always) {
+            (true, Some(rules)) => serde_json::json!({"behavior": "allow", "updatedInput": input, "updatedPermissions": rules}),
+            (true, None) => serde_json::json!({"behavior": "allow", "updatedInput": input}),
+            (false, _) => serde_json::json!({"behavior": "deny", "message": "The owner denied this. Ask in chat if you need it."}),
         };
+        self.respond(request_id, response, cx);
+    }
+
+    /// Sends AskUserQuestion's answers: each question's text maps to the picked label, the picked
+    /// labels for a multi-select question, or the typed answer.
+    fn answer_questions(&mut self, ix: usize, request_id: &str, input: &Value, cx: &mut Context<Self>) {
+        let mut answers = serde_json::Map::new();
+        for (qi, q) in input["questions"].as_array().into_iter().flatten().enumerate() {
+            let mut picked = self.picked.get(&(ix, qi)).cloned().unwrap_or_default();
+            let typed = self.other.get(&(ix, qi)).map(|i| i.read(cx).value().trim().to_string()).unwrap_or_default();
+            if !typed.is_empty() {
+                if q["multiSelect"] == true { picked.push(typed) } else { picked = vec![typed] }
+            }
+            let Some(key) = q["question"].as_str() else { continue };
+            match picked.len() {
+                0 => {}
+                1 if q["multiSelect"] != true => { answers.insert(key.into(), picked[0].clone().into()); }
+                _ => { answers.insert(key.into(), picked.into()); }
+            }
+        }
+        let response = serde_json::json!({"behavior": "allow",
+            "updatedInput": {"questions": input["questions"], "answers": answers}});
+        self.respond(request_id, response, cx);
+    }
+
+    fn respond(&mut self, request_id: &str, response: Value, cx: &mut Context<Self>) {
         let line = serde_json::json!({"type": "control_response",
             "response": {"subtype": "success", "request_id": request_id, "response": response}}).to_string();
         let id = self.session.clone();
@@ -114,16 +150,35 @@ impl ChatView {
         took
     }
 
-    fn row(&mut self, ix: usize, working: bool, cx: &mut Context<Self>) -> AnyElement {
-        let Some(item) = self.transcript.items.get(ix) else {
-            // The last row: the reply still streaming, or a marker while claude works.
-            let partial = self.transcript.partial.clone();
-            let streaming = !partial.is_empty();
-            return div().px_4().pb_3()
-                .when(streaming, |d| d.child(TextView::markdown(("partial", ix), partial).selectable(true)))
-                .when(!streaming && working, |d| d.child(div().text_color(theme::accent()).text_sm().child("working…")))
+    fn toggle(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if !self.open.remove(&ix) { self.open.insert(ix); }
+        self.scroller.update(cx, |s, cx| { s.remeasure_items(ix..ix + 1, cx); });
+        cx.notify();
+    }
+
+    /// The last row: the block claude is writing, or a marker while it works.
+    fn partial_row(&self, ix: usize, working: bool) -> AnyElement {
+        let p = &self.transcript.partial;
+        let row = div().px_4().pb_3();
+        if p.text.is_empty() && !matches!(p.kind, PartialKind::Tool(_)) {
+            return row.when(working, |d| d.child(div().text_color(theme::accent()).text_sm().child("working…")))
                 .into_any_element();
-        };
+        }
+        match &p.kind {
+            PartialKind::Text => row.child(TextView::markdown(("partial", ix), p.text.clone()).selectable(true)),
+            PartialKind::Thinking => row.child(div().text_sm().text_color(theme::dim()).flex().flex_col().gap_1()
+                .child(div().text_color(theme::muted()).child("Thinking…"))
+                .child(div().italic().child(tail(&p.text, 400)))),
+            PartialKind::Tool(name) => row.child(div().flex().gap_2().items_center().text_sm()
+                .child(div().text_color(theme::accent()).child("▸"))
+                .child(div().flex_none().text_color(theme::muted()).font_weight(FontWeight::MEDIUM).child(name.clone()))
+                .child(div().min_w_0().truncate().font_family("Noto Sans Mono").text_xs().text_color(theme::dim())
+                    .child(tail(&p.text, 160)))),
+        }.into_any_element()
+    }
+
+    fn row(&mut self, ix: usize, working: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(item) = self.transcript.items.get(ix) else { return self.partial_row(ix, working) };
         let entity = cx.entity().downgrade();
         match item {
             Item::User { text, images } => div().px_4().py_2().flex().justify_end().child(
@@ -134,50 +189,134 @@ impl ChatView {
             Item::Assistant { text } => div().px_4().py_2()
                 .child(TextView::markdown(("assistant", ix), text.clone()).selectable(true))
                 .into_any_element(),
+            Item::Thinking { text } => {
+                let open = self.open.contains(&ix);
+                div().px_4().py(px(2.)).flex().flex_col()
+                    .child(div().id(("thinking", ix)).flex().gap_2().items_center().text_sm().cursor_pointer()
+                        .rounded_sm().px_1().hover(|s| s.bg(theme::surface()))
+                        .on_click(move |_, _, cx| { entity.update(cx, |this, cx| this.toggle(ix, cx)).ok(); })
+                        .child(div().text_color(theme::dim()).child(if open { "▾" } else { "▸" }))
+                        .child(div().flex_none().text_color(theme::muted()).child("Thinking"))
+                        .when(!open, |d| d.child(div().min_w_0().truncate().italic().text_color(theme::dim())
+                            .child(text.lines().next().unwrap_or("").to_string()))))
+                    .when(open, |d| d.child(div().ml_5().my_1().text_sm().italic().text_color(theme::dim())
+                        .child(text.clone())))
+                    .into_any_element()
+            }
             Item::Tool(tool) => {
                 let open = self.open.contains(&ix);
-                let mark = match (&tool.result, tool.is_error) {
-                    (None, _) => theme::accent(),
-                    (Some(_), true) => theme::red(),
-                    (Some(_), false) => theme::dim(),
-                };
+                let steps = tool.children.iter().filter(|c| matches!(c, Item::Tool(_))).count();
                 div().px_4().py(px(2.)).flex().flex_col()
                     .child(div().id(("tool", ix)).flex().gap_2().items_center().text_sm().cursor_pointer()
                         .rounded_sm().px_1().hover(|s| s.bg(theme::surface()))
-                        .on_click(move |_, _, cx| { entity.update(cx, |this, cx| {
-                            if !this.open.remove(&ix) { this.open.insert(ix); }
-                            this.scroller.update(cx, |s, cx| { s.remeasure_items(ix..ix + 1, cx); });
-                            cx.notify();
-                        }).ok(); })
-                        .child(div().text_color(mark).child(if open { "▾" } else { "▸" }))
+                        .on_click(move |_, _, cx| { entity.update(cx, |this, cx| this.toggle(ix, cx)).ok(); })
+                        .child(div().text_color(mark(tool)).child(if open { "▾" } else { "▸" }))
                         .child(div().flex_none().text_color(theme::muted()).font_weight(FontWeight::MEDIUM).child(tool.name.clone()))
-                        .child(div().min_w_0().truncate().text_color(theme::dim()).child(tool_summary(&tool.name, &tool.input))))
-                    .when(open, |d| d.child(tool_body(tool)))
+                        .child(div().min_w_0().truncate().text_color(theme::dim()).child(tool_summary(&tool.name, &tool.input)))
+                        .when(steps > 0, |d| d.child(div().flex_none().text_xs().text_color(theme::dim())
+                            .child(format!("· {steps} tool call{}", if steps == 1 { "" } else { "s" })))))
+                    .when(open, |d| d.child(tool_body(tool, ix)))
                     .children(tool.images.iter().map(|i| div().pl_5().pt_1().child(image_el(i.clone()))))
                     .into_any_element()
             }
-            Item::Permission { request_id, tool, input, answer } => {
-                let (rid, inp) = (request_id.clone(), input.clone());
-                let (rid2, inp2) = (request_id.clone(), input.clone());
-                let (allow_e, deny_e) = (entity.clone(), entity);
+            // A request claude withdrew needs nothing from the owner any more.
+            Item::Permission { answer: Answer::Withdrawn, .. } | Item::Question { answer: Answer::Withdrawn, .. } =>
+                div().into_any_element(),
+            Item::Permission { request_id, tool, input, suggestions, answer } => {
+                let rules = suggestions.as_array().filter(|s| !s.is_empty()).map(|_| suggestions.clone());
+                let pending = *answer == Answer::Pending;
+                let buttons = |e: &WeakEntity<Self>| {
+                    let mk = |allow: bool, always: bool| {
+                        let (e, rid, inp, rules) = (e.clone(), request_id.clone(), input.clone(), rules.clone());
+                        move |_: &mut Window, cx: &mut App| {
+                            let always = if always { rules.as_ref() } else { None };
+                            e.update(cx, |this, cx| this.answer(&rid, &inp, allow, always, cx)).ok();
+                        }
+                    };
+                    div().flex().gap_2().items_center()
+                        .child(pill(("allow", ix), "Allow", theme::accent(), mk(true, false)))
+                        .when(rules.is_some(), |d| d.child(pill(("always", ix), "Always allow", theme::surface(), mk(true, true))))
+                        .child(pill(("deny", ix), "Deny", theme::surface(), mk(false, false)))
+                };
                 div().px_4().py_2().child(div().p_3().rounded_md().border_1()
-                    .border_color(if answer.is_none() { theme::amber() } else { theme::border() })
+                    .border_color(if pending { theme::amber() } else { theme::border() })
                     .flex().flex_col().gap_2()
                     .child(div().text_sm().text_color(theme::amber()).child(format!("{tool} wants permission")))
                     .child(div().text_xs().text_color(theme::dim()).child(tool_summary(tool, input)))
                     .child(div().p_2().rounded_sm().bg(theme::canvas()).max_h(px(320.)).overflow_hidden()
                         .child(tool_input(tool, input)))
                     .child(match answer {
-                        None => div().flex().gap_2()
-                            .child(pill(("allow", ix), "Allow", theme::accent(), move |_, cx| {
-                                allow_e.update(cx, |this, cx| this.answer(&rid, &inp, true, cx)).ok();
-                            }))
-                            .child(pill(("deny", ix), "Deny", theme::surface(), move |_, cx| {
-                                deny_e.update(cx, |this, cx| this.answer(&rid2, &inp2, false, cx)).ok();
-                            })),
-                        Some(true) => div().text_sm().text_color(theme::green()).child("Allowed"),
-                        Some(false) => div().text_sm().text_color(theme::dim()).child("Denied"),
-                    })).into_any_element()
+                        Answer::Pending => buttons(&entity),
+                        Answer::Allowed => div().text_sm().text_color(theme::green()).child("Allowed"),
+                        Answer::AlwaysAllowed => div().text_sm().text_color(theme::green()).child("Always allowed"),
+                        _ => div().text_sm().text_color(theme::dim()).child("Denied"),
+                    })
+                    .when_some(rules.as_ref().filter(|_| pending), |d, r| d.child(div().text_xs().text_color(theme::dim())
+                        .child(format!("Always allow: {}", describe_rules(r))))))
+                    .into_any_element()
+            }
+            Item::Question { request_id, input, answer, answers } => {
+                if *answer != Answer::Pending {
+                    let lines: Vec<String> = answers.as_object().into_iter().flatten().map(|(q, a)| {
+                        let a = match a { Value::Array(v) => v.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", "),
+                            v => v.as_str().unwrap_or("").to_string() };
+                        format!("{q}  →  {a}")
+                    }).collect();
+                    return div().px_4().py_2().child(div().p_3().rounded_md().border_1().border_color(theme::border())
+                        .flex().flex_col().gap_1().text_sm()
+                        .child(div().text_color(theme::dim()).child(if *answer == Answer::Denied { "Question skipped" } else { "Answered" }))
+                        .children(lines.into_iter().map(|l| div().text_color(theme::muted()).child(l))))
+                        .into_any_element();
+                }
+                let (rid, inp) = (request_id.clone(), input.clone());
+                let mut card = div().p_3().rounded_md().border_1().border_color(theme::amber()).flex().flex_col().gap_3();
+                for (qi, q) in input["questions"].as_array().into_iter().flatten().enumerate() {
+                    let multi = q["multiSelect"] == true;
+                    let picked = self.picked.get(&(ix, qi)).cloned().unwrap_or_default();
+                    let other = self.other.entry((ix, qi)).or_insert_with(|| {
+                        cx.new(|cx| InputState::new(window, cx).placeholder("Other answer"))
+                    }).clone();
+                    let mut options = div().flex().flex_wrap().gap_2();
+                    for (oi, o) in q["options"].as_array().into_iter().flatten().enumerate() {
+                        let label = str_of(&o["label"]);
+                        let on = picked.contains(&label);
+                        let e = entity.clone();
+                        let l = label.clone();
+                        options = options.child(div().id(("option", ix * 1000 + qi * 100 + oi)).px_3().py_1().rounded_sm()
+                            .flex().flex_col().cursor_pointer().border_1()
+                            .border_color(if on { theme::accent() } else { theme::border() })
+                            .bg(if on { theme::selected() } else { theme::canvas() })
+                            .hover(|s| s.bg(theme::hover()))
+                            .on_click(move |_, _, cx| { e.update(cx, |this, cx| {
+                                let p = this.picked.entry((ix, qi)).or_default();
+                                if let Some(at) = p.iter().position(|x| *x == l) { p.remove(at); }
+                                else if multi { p.push(l.clone()); }
+                                else { *p = vec![l.clone()]; }
+                                cx.notify();
+                            }).ok(); })
+                            .child(div().text_sm().text_color(theme::ink()).child(label.clone()))
+                            .when(o["description"].as_str().is_some_and(|d| d != label), |d| d.child(
+                                div().text_xs().text_color(theme::dim()).child(str_of(&o["description"])))));
+                    }
+                    card = card.child(div().flex().flex_col().gap_2()
+                        .child(div().flex().gap_2().items_center()
+                            .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme::amber())
+                                .child(str_of(&q["header"]).to_uppercase()))
+                            .when(multi, |d| d.child(div().text_xs().text_color(theme::dim()).child("pick any"))))
+                        .child(div().text_sm().text_color(theme::ink()).child(str_of(&q["question"])))
+                        .child(options)
+                        .child(div().max_w(px(420.)).child(Input::new(&other))));
+                }
+                let (e1, e2) = (entity.clone(), entity);
+                let (rid2, inp2) = (rid.clone(), inp.clone());
+                card = card.child(div().flex().gap_2()
+                    .child(pill(("send-answers", ix), "Send answers", theme::accent(), move |_, cx| {
+                        e1.update(cx, |this, cx| this.answer_questions(ix, &rid, &inp, cx)).ok();
+                    }))
+                    .child(pill(("skip", ix), "Skip", theme::surface(), move |_, cx| {
+                        e2.update(cx, |this, cx| this.answer(&rid2, &inp2, false, None, cx)).ok();
+                    })));
+                div().px_4().py_2().child(card).into_any_element()
             }
             Item::Restarted => div().px_4().py_3().text_sm().text_color(theme::dim()).flex().justify_center()
                 .child("── context restarted with MEMORY.md ──").into_any_element(),
@@ -199,7 +338,7 @@ impl Render for ChatView {
             }))
             .child(div().flex_1().min_h_0().child(
                 MessageScroller::new("messages", self.scroller.clone(), move |ix, _window, cx| {
-                    entity.update(cx, |this, cx| this.row(ix, working, cx))
+                    entity.update(cx, |this, cx| this.row(ix, working, _window, cx))
                         .unwrap_or_else(|_| div().into_any_element())
                 }).size_full()))
             .child(div().p_3().border_t_1().border_color(theme::border()).flex().flex_col().gap_2()
@@ -240,6 +379,7 @@ fn tool_input(name: &str, input: &Value) -> Div {
     if edits.is_empty() {
         let text = match name {
             "Bash" => str_of(&input["command"]),
+            "Agent" | "Task" => str_of(&input["prompt"]),
             _ => serde_json::to_string_pretty(input).unwrap_or_default(),
         };
         return body.child(mono(clip(&text, 40), theme::muted()));
@@ -251,17 +391,73 @@ fn tool_input(name: &str, input: &Value) -> Div {
     body
 }
 
-/// An expanded tool call: its input and output.
-fn tool_body(tool: &Tool) -> impl IntoElement {
+/// A tool call's state: running, failed or done.
+fn mark(tool: &Tool) -> Hsla {
+    match (&tool.result, tool.is_error) {
+        (None, _) => theme::accent(),
+        (Some(_), true) => theme::red(),
+        (Some(_), false) => theme::dim(),
+    }
+}
+
+/// An expanded tool call: its input, a subagent's work, and its output.
+fn tool_body(tool: &Tool, ix: usize) -> impl IntoElement {
     let mut body = div().ml_5().my_1().p_2().rounded_sm().bg(theme::canvas()).flex().flex_col().gap_1()
-        .max_h(px(480.)).overflow_hidden()
-        .child(tool_input(&tool.name, &tool.input));
+        .child(div().max_h(px(240.)).overflow_hidden().child(tool_input(&tool.name, &tool.input)));
+    if !tool.children.is_empty() {
+        let mut steps = div().my_1().pl_3().border_l_1().border_color(theme::border()).flex().flex_col().gap_1();
+        for (ci, child) in tool.children.iter().enumerate() {
+            steps = steps.child(match child {
+                Item::Tool(t) => div().flex().gap_2().items_center().text_sm()
+                    .child(div().size(px(6.)).rounded_full().bg(mark(t)))
+                    .child(div().flex_none().text_color(theme::muted()).child(t.name.clone()))
+                    .child(div().min_w_0().truncate().text_color(theme::dim()).child(tool_summary(&t.name, &t.input))),
+                Item::Thinking { text } => div().text_sm().italic().text_color(theme::dim()).child(text.clone()),
+                Item::Assistant { text } => div().text_sm()
+                    .child(TextView::markdown(("sub", ix * 1000 + ci), text.clone()).selectable(true)),
+                _ => div(),
+            });
+        }
+        body = body.child(steps);
+    }
+    // A subagent's report is already its last step.
     if let Some(out) = &tool.result
-        && !out.is_empty() {
+        && !out.is_empty() && tool.children.is_empty() {
             body = body.child(div().h(px(1.)).bg(theme::border()))
                 .child(mono(clip(out, 40), if tool.is_error { theme::red() } else { theme::dim() }));
         }
     body
+}
+
+/// Permission suggestions in words: the rules or folders, and where each is kept.
+fn describe_rules(rules: &Value) -> String {
+    rules.as_array().into_iter().flatten().map(|r| {
+        let what = match r["type"].as_str() {
+            Some("addRules") => r["rules"].as_array().into_iter().flatten().map(|x| match x["ruleContent"].as_str() {
+                Some(c) => format!("{}({c})", str_of(&x["toolName"])),
+                None => str_of(&x["toolName"]),
+            }).collect::<Vec<_>>().join(", "),
+            Some("addDirectories") => format!("access to {}", r["directories"].as_array().into_iter().flatten()
+                .filter_map(|d| d.as_str()).map(|d| crate::store::tilde(std::path::Path::new(d))).collect::<Vec<_>>().join(", ")),
+            Some("setMode") => format!("{} mode", str_of(&r["mode"])),
+            Some(other) => other.to_string(),
+            None => String::new(),
+        };
+        let where_ = match r["destination"].as_str() {
+            Some("localSettings") => "saved in .claude/settings.local.json",
+            Some("projectSettings") => "saved in .claude/settings.json",
+            Some("userSettings") => "saved in ~/.claude/settings.json",
+            _ => "this session",
+        };
+        format!("{what} ({where_})")
+    }).collect::<Vec<_>>().join("; ")
+}
+
+/// The last `chars` characters of a text, on one line.
+fn tail(text: &str, chars: usize) -> String {
+    let flat = text.replace('\n', " ");
+    let n = flat.chars().count();
+    if n <= chars { flat } else { format!("…{}", flat.chars().skip(n - chars).collect::<String>()) }
 }
 
 fn str_of(v: &Value) -> String {

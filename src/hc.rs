@@ -79,6 +79,9 @@ pub fn start(session: &Session, resume: bool) -> Result<String, String> {
     let mut args = vec!["run", "--bg", "--json", "--no-parent", "--no-notify", "--outlive-parent",
         "--name", &name, "--cwd", &cwd, "--label", APP_LABEL, "--label", &label, "--"];
     let exe = exe.to_string_lossy();
+    // hc starts programs with its own environment; the bridge must write where Paddock reads.
+    let state = std::env::var("XDG_STATE_HOME").ok().map(|d| format!("XDG_STATE_HOME={d}"));
+    if let Some(state) = &state { args.extend(["env", state.as_str()]) }
     args.extend([exe.as_ref(), "bridge", "--session", &session.id]);
     if resume { args.push("--resume") }
     if session.bot.is_some() { args.push("--bot") }
