@@ -79,6 +79,10 @@ impl ChatView {
             _poll: poll, _subscription: subscription }
     }
 
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        self.input.update(cx, |s, cx| s.focus(window, cx));
+    }
+
     pub fn context(&self) -> Option<(u64, u64)> {
         self.transcript.context
     }

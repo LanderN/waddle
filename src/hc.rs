@@ -1,6 +1,7 @@
 //! herdr-core through its CLI (`hc ... --json`). Every Paddock session is an hc terminal labelled
 //! `app=paddock` and `session=<id>`, named by `terminal_name`, running `paddock bridge` (see
-//! `bridge`). Paddock finds a session's terminal by that name (`hc ls` leaves labels out).
+//! `bridge`). Paddock finds a session's terminal by that name (`hc ls` leaves labels out). Shells
+//! Paddock starts for terminal panes carry `app=paddock` too.
 
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
@@ -24,6 +25,11 @@ pub struct Terminal {
     /// Turns the program has started; the last one ended when the status is done.
     #[serde(default)]
     pub turn: u64,
+    /// The program kind hc sees: bash, claude, …
+    #[serde(default)]
+    pub agent: String,
+    #[serde(default)]
+    pub cwd: std::path::PathBuf,
 }
 
 impl Terminal {
@@ -52,12 +58,21 @@ fn hc(args: &[&str]) -> Result<String, String> {
     }
 }
 
-/// Paddock's terminals, live and finished.
+/// Every terminal, live and finished.
 pub fn list() -> Result<Vec<Terminal>, String> {
     #[derive(Deserialize)]
     struct Ls { terminals: Vec<Terminal> }
-    serde_json::from_str::<Ls>(&hc(&["ls", "--all", "--json", "--label", APP_LABEL])?)
+    serde_json::from_str::<Ls>(&hc(&["ls", "--all", "--json"])?)
         .map(|ls| ls.terminals).map_err(|e| e.to_string())
+}
+
+/// Starts this machine's shell in `cwd` for a terminal pane; it is removed once it exits.
+pub fn shell(cwd: &std::path::Path) -> Result<String, String> {
+    let cwd = cwd.to_string_lossy();
+    let out = hc(&["run", "--bg", "--json", "--no-parent", "--no-notify", "--outlive-parent", "--rm",
+        "--cwd", &cwd, "--label", APP_LABEL])?;
+    let v: serde_json::Value = serde_json::from_str(&out).map_err(|e| e.to_string())?;
+    v["address"].as_str().map(String::from).ok_or_else(|| format!("hc run: {out}"))
 }
 
 /// The name a session's terminal goes by, so other agents can `hc send` it.
@@ -106,10 +121,10 @@ pub fn kill(address: &str) -> Result<(), String> {
     hc(&["kill", "--json", address]).map(|_| ())
 }
 
-/// Calls `changed` whenever one of Paddock's terminals changes, until `changed` returns false.
+/// Calls `changed` whenever a terminal changes, until `changed` returns false.
 pub fn watch(mut changed: impl FnMut() -> bool + Send + 'static) {
     std::thread::spawn(move || loop {
-        let child = Command::new("hc").args(["events", "--json", "--label", APP_LABEL])
+        let child = Command::new("hc").args(["events", "--json"])
             .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
         if let Ok(mut child) = child {
             for line in BufReader::new(child.stdout.take().unwrap()).lines() {
