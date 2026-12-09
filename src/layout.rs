@@ -1,0 +1,301 @@
+//! The main area as Herdr lays it out: tabs, each a tree of panes split right or down. Saved in
+//! `layout.json` in Paddock's state folder (see `store`) and restored at start.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Content {
+    /// Nothing yet: a new tab, or a shell still starting.
+    Empty,
+    /// A Paddock session's chat.
+    Chat(String),
+    /// An hc terminal by address. `owned`: this pane started it, and closing the pane ends it.
+    Terminal { address: String, owned: bool },
+    /// The new-chat form; saved as `Empty`.
+    NewChat,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Dir {
+    /// Side by side.
+    Right,
+    /// One above the other.
+    Down,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Node {
+    Pane { id: u64, content: Content },
+    /// `ratio` is the first child's share.
+    Split { dir: Dir, ratio: f32, first: Box<Node>, second: Box<Node> },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Tab {
+    pub root: Node,
+    pub focus: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Layout {
+    pub tabs: Vec<Tab>,
+    pub active: usize,
+    next_id: u64,
+}
+
+/// A pane's place in its tab, as fractions of the tab's area.
+#[derive(Clone, Copy, Debug)]
+pub struct Rect { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+
+impl Default for Layout {
+    fn default() -> Self {
+        Layout { tabs: vec![Tab { root: Node::Pane { id: 1, content: Content::Empty }, focus: 1 }], active: 0, next_id: 2 }
+    }
+}
+
+impl Node {
+    pub fn panes(&self, out: &mut Vec<(u64, Content)>) {
+        match self {
+            Node::Pane { id, content } => out.push((*id, content.clone())),
+            Node::Split { first, second, .. } => { first.panes(out); second.panes(out) }
+        }
+    }
+
+    fn rects(&self, r: Rect, out: &mut Vec<(u64, Rect)>) {
+        match self {
+            Node::Pane { id, .. } => out.push((*id, r)),
+            Node::Split { dir: Dir::Right, ratio, first, second } => {
+                first.rects(Rect { w: r.w * ratio, ..r }, out);
+                second.rects(Rect { x: r.x + r.w * ratio, w: r.w * (1. - ratio), ..r }, out);
+            }
+            Node::Split { dir: Dir::Down, ratio, first, second } => {
+                first.rects(Rect { h: r.h * ratio, ..r }, out);
+                second.rects(Rect { y: r.y + r.h * ratio, h: r.h * (1. - ratio), ..r }, out);
+            }
+        }
+    }
+
+    fn contains(&self, pane: u64) -> bool {
+        match self {
+            Node::Pane { id, .. } => *id == pane,
+            Node::Split { first, second, .. } => first.contains(pane) || second.contains(pane),
+        }
+    }
+
+    fn content_mut(&mut self, pane: u64) -> Option<&mut Content> {
+        match self {
+            Node::Pane { id, content } => (*id == pane).then_some(content),
+            Node::Split { first, second, .. } => first.content_mut(pane).or_else(|| second.content_mut(pane)),
+        }
+    }
+
+    /// Replaces the pane with a split holding it first and `new` second.
+    fn split(&mut self, pane: u64, dir: Dir, new: Node) -> bool {
+        match self {
+            Node::Pane { id, .. } if *id == pane => {
+                let old = std::mem::replace(self, Node::Pane { id: 0, content: Content::Empty });
+                *self = Node::Split { dir, ratio: 0.5, first: Box::new(old), second: Box::new(new) };
+                true
+            }
+            Node::Pane { .. } => false,
+            Node::Split { first, second, .. } => first.split(pane, dir, new.clone()) || second.split(pane, dir, new),
+        }
+    }
+
+    /// Removes the pane; its sibling takes the split's place. False when it is this whole node.
+    fn remove(&mut self, pane: u64) -> bool {
+        let Node::Split { first, second, .. } = self else { return false };
+        let keep = if matches!(**first, Node::Pane { id, .. } if id == pane) { Some(second.as_ref().clone()) }
+            else if matches!(**second, Node::Pane { id, .. } if id == pane) { Some(first.as_ref().clone()) }
+            else { None };
+        match keep {
+            Some(node) => { *self = node; true }
+            None => first.remove(pane) || second.remove(pane),
+        }
+    }
+
+    /// Moves the border of the closest split along `dir` around the pane by `delta`.
+    fn resize(&mut self, pane: u64, dir: Dir, delta: f32) -> bool {
+        let Node::Split { dir: d, ratio, first, second } = self else { return false };
+        if first.resize(pane, dir, delta) || second.resize(pane, dir, delta) { return true }
+        if *d == dir && (first.contains(pane) || second.contains(pane)) {
+            *ratio = (*ratio + delta).clamp(0.1, 0.9);
+            return true;
+        }
+        false
+    }
+}
+
+impl Layout {
+    pub fn tab(&self) -> &Tab {
+        &self.tabs[self.active]
+    }
+
+    fn tab_mut(&mut self) -> &mut Tab {
+        &mut self.tabs[self.active]
+    }
+
+    pub fn focused(&self) -> (u64, Content) {
+        let tab = self.tab();
+        let mut panes = Vec::new();
+        tab.root.panes(&mut panes);
+        panes.into_iter().find(|(id, _)| *id == tab.focus).unwrap_or((0, Content::Empty))
+    }
+
+    /// Every pane in every tab, with its tab index.
+    pub fn all(&self) -> Vec<(usize, u64, Content)> {
+        let mut out = Vec::new();
+        for (i, t) in self.tabs.iter().enumerate() {
+            let mut panes = Vec::new();
+            t.root.panes(&mut panes);
+            out.extend(panes.into_iter().map(|(id, c)| (i, id, c)));
+        }
+        out
+    }
+
+    pub fn set(&mut self, pane: u64, content: Content) {
+        for t in &mut self.tabs {
+            if let Some(c) = t.root.content_mut(pane) { *c = content; return }
+        }
+    }
+
+    /// Focuses a pane in whichever tab holds it.
+    pub fn focus(&mut self, pane: u64) {
+        if let Some(i) = self.tabs.iter().position(|t| t.root.contains(pane)) {
+            self.active = i;
+            self.tabs[i].focus = pane;
+        }
+    }
+
+    /// Splits the focused pane; the new pane takes the focus. Returns its id.
+    pub fn split(&mut self, dir: Dir, content: Content) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        let tab = self.tab_mut();
+        let focus = tab.focus;
+        tab.root.split(focus, dir, Node::Pane { id, content });
+        tab.focus = id;
+        id
+    }
+
+    pub fn new_tab(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.tabs.push(Tab { root: Node::Pane { id, content: Content::Empty }, focus: id });
+        self.active = self.tabs.len() - 1;
+        id
+    }
+
+    /// Closes the focused pane, or its tab when it is the tab's last; the last tab stays, emptied.
+    pub fn close(&mut self) {
+        let tab = self.tab_mut();
+        let focus = tab.focus;
+        if tab.root.remove(focus) {
+            let mut panes = Vec::new();
+            tab.root.panes(&mut panes);
+            tab.focus = panes.first().map(|p| p.0).unwrap_or(0);
+        } else {
+            self.close_tab();
+        }
+    }
+
+    pub fn close_tab(&mut self) {
+        if self.tabs.len() == 1 {
+            let tab = self.tab_mut();
+            tab.root = Node::Pane { id: tab.focus, content: Content::Empty };
+            return;
+        }
+        self.tabs.remove(self.active);
+        self.active = self.active.min(self.tabs.len() - 1);
+    }
+
+    pub fn goto_tab(&mut self, i: usize) {
+        if i < self.tabs.len() { self.active = i }
+    }
+
+    pub fn step_tab(&mut self, by: isize) {
+        let n = self.tabs.len() as isize;
+        self.active = (self.active as isize + by).rem_euclid(n) as usize;
+    }
+
+    /// Focuses the nearest pane to the left (-1, 0), right (1, 0), up (0, -1) or down (0, 1).
+    pub fn focus_toward(&mut self, dx: f32, dy: f32) {
+        let mut rects = Vec::new();
+        let tab = self.tab_mut();
+        tab.root.rects(Rect { x: 0., y: 0., w: 1., h: 1. }, &mut rects);
+        let Some(&(_, from)) = rects.iter().find(|(id, _)| *id == tab.focus) else { return };
+        let (cx, cy) = (from.x + from.w / 2., from.y + from.h / 2.);
+        let best = rects.iter().filter(|(id, r)| {
+            *id != tab.focus && match (dx as i32, dy as i32) {
+                (-1, _) => r.x + r.w <= from.x + 1e-4,
+                (1, _) => r.x >= from.x + from.w - 1e-4,
+                (_, -1) => r.y + r.h <= from.y + 1e-4,
+                _ => r.y >= from.y + from.h - 1e-4,
+            }
+        }).min_by(|(_, a), (_, b)| {
+            let d = |r: &Rect| ((r.x + r.w / 2. - cx).powi(2) + (r.y + r.h / 2. - cy).powi(2)).sqrt();
+            d(a).total_cmp(&d(b))
+        });
+        if let Some((id, _)) = best { tab.focus = *id }
+    }
+
+    /// Grows (positive) or shrinks the focused pane's share along `dir`.
+    pub fn resize(&mut self, dir: Dir, delta: f32) {
+        let tab = self.tab_mut();
+        let focus = tab.focus;
+        tab.root.resize(focus, dir, delta);
+    }
+}
+
+fn path() -> std::path::PathBuf {
+    crate::store::state_dir().join("layout.json")
+}
+
+pub fn load() -> Layout {
+    std::fs::read_to_string(path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
+pub fn save(layout: &Layout) {
+    let mut layout = layout.clone();
+    for (_, pane, content) in layout.all() {
+        if content == Content::NewChat { layout.set(pane, Content::Empty) }
+    }
+    let path = path();
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, serde_json::to_string_pretty(&layout).unwrap()).is_ok() {
+        std::fs::rename(tmp, path).ok();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn splits_focus_resize_and_close_like_herdr() {
+        let mut l = Layout::default();
+        l.set(1, Content::Chat("a".into()));
+        let right = l.split(Dir::Right, Content::Empty);
+        let below = l.split(Dir::Down, Content::Empty);
+        assert_eq!(l.tab().focus, below);
+        l.focus_toward(-1., 0.);
+        assert_eq!(l.tab().focus, 1);
+        l.focus_toward(1., 0.);
+        assert!(l.tab().focus == right || l.tab().focus == below);
+        l.focus(below);
+        l.focus_toward(0., -1.);
+        assert_eq!(l.tab().focus, right);
+        l.resize(Dir::Right, -0.1);
+        let Node::Split { ratio, .. } = &l.tab().root else { panic!() };
+        assert!((ratio - 0.4).abs() < 1e-6);
+        l.close();
+        let mut panes = Vec::new();
+        l.tab().root.panes(&mut panes);
+        assert_eq!(panes.iter().map(|p| p.0).collect::<Vec<_>>(), vec![1, below]);
+        let saved: Layout = serde_json::from_str(&serde_json::to_string(&l).unwrap()).unwrap();
+        assert_eq!(saved.all().len(), 2);
+        l.close();
+        l.close();
+        assert_eq!(l.all(), vec![(0, l.tab().focus, Content::Empty)]);
+    }
+}

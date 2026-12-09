@@ -1,15 +1,18 @@
 //! Paddock: a native app for running coding agents on herdr-core (hc). See README.md.
 
 mod app;
+mod attach;
 mod bots;
 mod bridge;
 mod chat;
 mod chat_view;
 mod hc;
+mod layout;
 mod probes;
 mod projects;
 mod status_bar;
 mod store;
+mod terminal_view;
 mod theme;
 
 use gpui_kit::*;
