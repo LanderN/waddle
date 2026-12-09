@@ -1,0 +1,353 @@
+//! `paddock bridge`: the program inside each session's hc terminal.
+//!
+//! It runs claude in stream-json mode on pipes and connects it to the terminal:
+//! - input: what hc pastes into the terminal (`hc send`, from Paddock or another agent) becomes a
+//!   user message; a pasted line that is already a stream-json object (a control_response, an
+//!   image message) goes to claude as it is. Esc or ctrl+c (`hc interrupt`) interrupts the turn.
+//! - output: every line claude prints is appended to the session's transcript (see
+//!   `store::transcript_path`), which Paddock renders; the terminal shows a readable summary so
+//!   `hc read` works for people and other agents.
+//! - status: OSC 7501 reports (working, blocked, done, idle) so hc, `hc wait` and Paddock's inbox
+//!   know where the session is.
+//!
+//! A bot's bridge also restarts claude once its context passes `BOT_CONTEXT_LIMIT`, after asking it
+//! to save what matters to MEMORY.md.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc;
+
+use serde_json::{Value, json};
+
+use crate::store;
+
+/// The share of the context window after which a bot saves its memory and starts over.
+const BOT_CONTEXT_LIMIT: f64 = 0.7;
+/// Starts with "[paddock] " so the chat shows it as Paddock's note, not the owner's message.
+const SAVE_MEMORY: &str = "[paddock] Your context is nearly full and you will be restarted with a fresh one after this turn. Update MEMORY.md now with everything you need to keep: open work, decisions, what the owner told you. Reply only \"saved\".";
+
+pub struct Args {
+    pub session: String,
+    pub resume: bool,
+    pub bot: bool,
+}
+
+enum Event {
+    /// A line claude printed; the number tells a restarted claude from the one before it.
+    Out(u32, String),
+    /// claude's stdout closed.
+    Exited(u32),
+    /// Text submitted in the terminal.
+    Submit(String),
+    Interrupt,
+}
+
+pub fn run(args: Args) -> ! {
+    let transcript = store::transcript_path(&args.session);
+    let mut log = std::fs::OpenOptions::new().create(true).append(true).open(&transcript)
+        .unwrap_or_else(|e| fail(&format!("cannot open {}: {e}", transcript.display())));
+    let first = store::first_message_path(&args.session);
+
+    let (tx, rx) = mpsc::channel();
+    let _raw = RawMode::enable();
+    // Bracketed paste, so a multi-line paste arrives as one message.
+    print!("\x1b[?2004h");
+    spawn_input(tx.clone());
+
+    let resume_id = if args.resume { last_claude_session(&transcript) } else { None };
+    let fresh_id = (!args.resume || resume_id.is_none()).then(|| args.session.clone());
+    let mut generation = 0;
+    let mut claude = Claude::start(resume_id.as_deref(), fresh_id.as_deref(), generation, tx.clone());
+    status("idle");
+
+    if let Ok(text) = std::fs::read_to_string(&first) {
+        let _ = std::fs::remove_file(&first);
+        tx.send(Event::Submit(text)).ok();
+    }
+
+    // A bot that asked claude to save its memory restarts once that turn ends.
+    let mut saving_memory = false;
+    let mut context_used = 0u64;
+    for event in rx {
+        match event {
+            Event::Submit(text) => {
+                let line = to_input_line(&text);
+                if line.contains("\"control_response\"") {
+                    // claude does not echo these; the transcript needs them to show a request answered.
+                    writeln!(log, "{line}").ok();
+                    status("working");
+                }
+                if line.contains("\"type\":\"user\"") {
+                    status("working");
+                }
+                claude.send(&line);
+            }
+            Event::Interrupt => {
+                claude.send(&json!({"type": "control_request", "request_id": new_uuid(),
+                    "request": {"subtype": "interrupt"}}).to_string());
+            }
+            Event::Out(g, _) | Event::Exited(g) if g != generation => {}
+            Event::Out(_, line) => {
+                let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+                if let Some(kept) = keep_line(&v, &line) {
+                    writeln!(log, "{kept}").ok();
+                }
+                show(&v);
+                match v["type"].as_str() {
+                    Some("control_request") if v["request"]["subtype"] == "can_use_tool" => {
+                        status("blocked:kind=permission");
+                    }
+                    Some("assistant") => {
+                        if let Some(u) = v["message"].get("usage") {
+                            context_used = ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"]
+                                .iter().map(|k| u[k].as_u64().unwrap_or(0)).sum();
+                        }
+                    }
+                    Some("result") => {
+                        if saving_memory {
+                            saving_memory = false;
+                            claude.stop();
+                            let id = new_uuid();
+                            writeln!(log, "{}", json!({"type": "paddock", "event": "restarted", "session_id": id})).ok();
+                            println!("\r\n── context restarted with MEMORY.md ──\r");
+                            generation += 1;
+                            claude = Claude::start(None, Some(&id), generation, tx.clone());
+                            status("done");
+                            continue;
+                        }
+                        status("done");
+                        let window = v["modelUsage"].as_object()
+                            .and_then(|m| m.values().filter_map(|u| u["contextWindow"].as_u64()).max())
+                            .unwrap_or(200_000);
+                        if args.bot && context_used as f64 > window as f64 * BOT_CONTEXT_LIMIT {
+                            saving_memory = true;
+                            tx.send(Event::Submit(SAVE_MEMORY.into())).ok();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Event::Exited(_) => {
+                status("idle");
+                print!("\x1b[?2004l");
+                drop(_raw);
+                println!("\r\nclaude exited\r");
+                std::process::exit(claude.wait());
+            }
+        }
+    }
+    std::process::exit(0)
+}
+
+struct Claude {
+    child: Child,
+    stdin: ChildStdin,
+}
+
+impl Claude {
+    fn start(resume: Option<&str>, session_id: Option<&str>, generation: u32, tx: mpsc::Sender<Event>) -> Claude {
+        let mut cmd = Command::new("claude");
+        cmd.args(["--output-format", "stream-json", "--verbose", "--input-format", "stream-json",
+            "--permission-prompt-tool=stdio", "--setting-sources=user,project,local",
+            "--include-partial-messages", "--replay-user-messages",
+            // Questions are plain chat messages in Paddock.
+            "--disallowedTools", "AskUserQuestion"]);
+        if let Some(id) = resume {
+            cmd.args(["--resume", id]);
+        }
+        if let Some(id) = session_id {
+            cmd.args(["--session-id", id]);
+        }
+        let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit())
+            .spawn().unwrap_or_else(|e| fail(&format!("cannot start claude: {e}")));
+        let stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if tx.send(Event::Out(generation, line)).is_err() { return }
+            }
+            tx.send(Event::Exited(generation)).ok();
+        });
+        Claude { child, stdin }
+    }
+
+    fn send(&mut self, line: &str) {
+        writeln!(self.stdin, "{line}").ok();
+        self.stdin.flush().ok();
+    }
+
+    /// Ends claude without letting its reader report the exit as the end of the session.
+    fn stop(&mut self) {
+        unsafe { libc::kill(self.child.id() as i32, libc::SIGTERM) };
+        self.child.wait().ok();
+    }
+
+    fn wait(&mut self) -> i32 {
+        self.child.wait().ok().and_then(|s| s.code()).unwrap_or(1)
+    }
+}
+
+/// What a submitted text becomes on claude's stdin: a stream-json object stays as it is, a
+/// `paddock_file` object is replaced by its file's contents (see `store::spool_path`), and
+/// anything else is a user message.
+fn to_input_line(text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.starts_with('{')
+        && let Ok(v) = serde_json::from_str::<Value>(trimmed)
+        && v.get("type").is_some()
+    {
+        if v["type"] == "paddock_file"
+            && let Some(path) = v["path"].as_str()
+            && let Ok(contents) = std::fs::read_to_string(path)
+        {
+            std::fs::remove_file(path).ok();
+            return to_input_line(&contents);
+        }
+        return v.to_string();
+    }
+    json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": trimmed}]}})
+        .to_string()
+}
+
+/// The transcript line for one of claude's lines: partial messages keep only their text deltas
+/// (Paddock shows them until the whole message arrives), and noise is dropped.
+fn keep_line(v: &Value, line: &str) -> Option<String> {
+    match v["type"].as_str()? {
+        "stream_event" => {
+            let delta = &v["event"]["delta"];
+            (delta["type"] == "text_delta").then(|| json!({"type": "delta", "text": delta["text"]}).to_string())
+        }
+        "system" => matches!(v["subtype"].as_str(), Some("init" | "compact_boundary")).then(|| line.to_string()),
+        "rate_limit_event" => None,
+        _ => Some(line.to_string()),
+    }
+}
+
+/// A readable line in the terminal for `hc read`.
+fn show(v: &Value) {
+    let mut out = String::new();
+    match v["type"].as_str() {
+        Some("user") => {
+            for block in v["message"]["content"].as_array().into_iter().flatten() {
+                if block["type"] == "text" {
+                    out += &format!("\r\n> {}\r\n", block["text"].as_str().unwrap_or("").replace('\n', "\r\n  "));
+                }
+            }
+            if let Some(text) = v["message"]["content"].as_str() {
+                out += &format!("\r\n> {}\r\n", text.replace('\n', "\r\n  "));
+            }
+        }
+        Some("assistant") => {
+            for block in v["message"]["content"].as_array().into_iter().flatten() {
+                match block["type"].as_str() {
+                    Some("text") => out += &format!("\r\n{}\r\n", block["text"].as_str().unwrap_or("").replace('\n', "\r\n")),
+                    Some("tool_use") => out += &format!("· {} {}\r\n", block["name"].as_str().unwrap_or(""),
+                        crate::chat::tool_summary(block["name"].as_str().unwrap_or(""), &block["input"])),
+                    _ => {}
+                }
+            }
+        }
+        Some("control_request") if v["request"]["subtype"] == "can_use_tool" => {
+            out += &format!("? permission: {}\r\n", v["request"]["tool_name"].as_str().unwrap_or(""));
+        }
+        _ => {}
+    }
+    if !out.is_empty() {
+        print!("{out}");
+        std::io::stdout().flush().ok();
+    }
+}
+
+/// Reports the session's state to hc (`hc get`, `hc wait`, Paddock's inbox).
+fn status(state: &str) {
+    print!("\x1b]7501;state={state}\x07");
+    std::io::stdout().flush().ok();
+}
+
+/// claude's own session id from the transcript's last init or restart line, for `--resume`.
+fn last_claude_session(transcript: &PathBuf) -> Option<String> {
+    let text = std::fs::read_to_string(transcript).ok()?;
+    text.lines().rev()
+        .filter(|l| l.contains("\"subtype\":\"init\"") || l.contains("\"event\":\"restarted\""))
+        .find_map(|l| serde_json::from_str::<Value>(l).ok()?["session_id"].as_str().map(String::from))
+}
+
+/// Reads the terminal: plain keys collect into a line submitted on Enter, a bracketed paste is
+/// one block of text, and a lone Esc or ctrl+c interrupts.
+fn spawn_input(tx: mpsc::Sender<Event>) {
+    std::thread::spawn(move || {
+        let mut stdin = std::io::stdin();
+        let mut buf = [0u8; 65536];
+        let mut pending: Vec<u8> = Vec::new();
+        let mut line: Vec<u8> = Vec::new();
+        let mut in_paste = false;
+        loop {
+            let n = match stdin.read(&mut buf) { Ok(0) | Err(_) => return, Ok(n) => n };
+            let chunk = &buf[..n];
+            if !in_paste && pending.is_empty() && (chunk == b"\x1b" || chunk == b"\x03") {
+                tx.send(Event::Interrupt).ok();
+                continue;
+            }
+            pending.extend_from_slice(chunk);
+            let mut i = 0;
+            while i < pending.len() {
+                let rest = &pending[i..];
+                if rest.starts_with(b"\x1b[200~") { in_paste = true; i += 6; continue }
+                if rest.starts_with(b"\x1b[201~") { in_paste = false; i += 6; continue }
+                // A paste marker split across reads: wait for the rest.
+                if rest[0] == 0x1b && rest.len() < 6 && (b"\x1b[200~".starts_with(rest) || b"\x1b[201~".starts_with(rest)) { break }
+                let c = rest[0];
+                i += 1;
+                if !in_paste && (c == b'\r' || c == b'\n') {
+                    if !line.is_empty() {
+                        tx.send(Event::Submit(String::from_utf8_lossy(&line).into_owned())).ok();
+                        line.clear();
+                    }
+                } else if !in_paste && c == 0x7f {
+                    line.pop();
+                } else if in_paste || c >= 0x20 || c == b'\t' || c >= 0x80 {
+                    line.push(if c == b'\r' { b'\n' } else { c });
+                }
+            }
+            pending.drain(..i);
+        }
+    });
+}
+
+/// Puts the terminal in raw mode for the bridge's life: no echo, no line editing or line-length
+/// limit, no signals from ctrl+c.
+struct RawMode(Option<libc::termios>);
+
+impl RawMode {
+    fn enable() -> RawMode {
+        unsafe {
+            let mut t: libc::termios = std::mem::zeroed();
+            if libc::tcgetattr(0, &mut t) != 0 { return RawMode(None) }
+            let saved = t;
+            libc::cfmakeraw(&mut t);
+            // Keep output newline handling off too; the bridge writes \r\n itself.
+            libc::tcsetattr(0, libc::TCSANOW, &t);
+            RawMode(Some(saved))
+        }
+    }
+}
+
+impl Drop for RawMode {
+    fn drop(&mut self) {
+        if let Some(t) = self.0 {
+            unsafe { libc::tcsetattr(0, libc::TCSANOW, &t) };
+        }
+    }
+}
+
+pub fn new_uuid() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/random/uuid").map(|s| s.trim().to_string())
+        .unwrap_or_else(|_| fail("no /proc/sys/kernel/random/uuid"))
+}
+
+fn fail(msg: &str) -> ! {
+    eprintln!("paddock bridge: {msg}");
+    std::process::exit(2)
+}

@@ -1,0 +1,120 @@
+//! The 28px status bar: the most urgent sessions on the left; heavy builds, the MetroGnome timer
+//! and Claude plan usage on the right, with the date and time.
+
+use std::time::Duration;
+
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+use crate::app::Paddock;
+use crate::probes::{self, Heavy, Timer, Usage};
+use crate::theme;
+
+const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+#[derive(Default)]
+pub struct Probes {
+    usage: Option<Usage>,
+    /// None: not known yet; Some(None): no timer running.
+    timer: Option<Option<Timer>>,
+    heavy: Heavy,
+}
+
+/// Starts the polls: usage every 3 minutes (longer when rate-limited), the timer every 30 s,
+/// heavy builds every 4 s.
+pub fn start(cx: &mut Context<Paddock>) -> Vec<Task<()>> {
+    vec![
+        cx.spawn(async move |this, cx| loop {
+            let r = cx.background_executor().spawn(async { probes::usage() }).await;
+            let wait = match &r { Err(secs) if *secs > 180 => *secs, _ => 180 };
+            if this.update(cx, |this, cx| { if let Ok(u) = r { this.probes.usage = Some(u) } cx.notify() }).is_err() { break }
+            cx.background_executor().timer(Duration::from_secs(wait)).await;
+        }),
+        cx.spawn(async move |this, cx| loop {
+            let r = cx.background_executor().spawn(async { probes::timer() }).await;
+            if this.update(cx, |this, cx| { this.probes.timer = r.ok(); cx.notify() }).is_err() { break }
+            cx.background_executor().timer(Duration::from_secs(30)).await;
+        }),
+        cx.spawn(async move |this, cx| loop {
+            let h = cx.background_executor().spawn(async { probes::heavy() }).await;
+            let ok = this.update(cx, |this, cx| {
+                if this.probes.heavy != h { this.probes.heavy = h; cx.notify() }
+            });
+            if ok.is_err() { break }
+            cx.background_executor().timer(Duration::from_secs(4)).await;
+        }),
+        // The clock and the timer's minutes.
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_secs(20)).await;
+            if this.update(cx, |_, cx| cx.notify()).is_err() { break }
+        }),
+    ]
+}
+
+impl Paddock {
+    pub fn status_bar(&self, _cx: &mut Context<Self>) -> impl IntoElement {
+        let now = probes::now();
+        let (waiting, running) = self.counts();
+        let (dot, line) = match (waiting, running) {
+            (0, 0) => (theme::idle(), "No agents running".to_string()),
+            (0, r) => (theme::accent(), format!("{r} working")),
+            (w, 0) => (theme::amber(), format!("{w} need you")),
+            (w, r) => (theme::amber(), format!("{w} need you · {r} working")),
+        };
+        let sep = || div().flex_none().w(px(1.)).h(px(12.)).bg(theme::border());
+        let p = &self.probes;
+        let (wday, hour, min) = probes::local(now);
+        div().h(px(28.)).flex_none().px_2().flex().items_center().gap_2().bg(theme::canvas())
+            .border_t_1().border_color(theme::border()).text_size(px(13.)).text_color(theme::muted())
+            .child(div().flex_1().min_w_0().flex().items_center().gap_2().px_1()
+                .child(div().flex_none().size(px(7.)).rounded_full().bg(dot))
+                .child(div().truncate().text_color(theme::ink()).child(line)))
+            .when_some(heavy_chip(&p.heavy), |d, c| d.child(c))
+            .when_some(timer_chip(&p.timer, now), |d, c| d.child(c))
+            .when_some(p.usage.as_ref(), |d, u| {
+                let (_, sh, sm) = probes::local(u.session.resets_at);
+                let (wd, _, _) = probes::local(u.week.resets_at);
+                d.child(sep())
+                    .child(meter("5H", u.session.percent, format!("{sh:02}:{sm:02}")))
+                    .child(meter("WK", u.week.percent, DAYS[wd as usize].to_uppercase()))
+            })
+            .child(sep())
+            .child(div().flex_none().px_1().text_color(theme::muted())
+                .child(format!("{} {hour:02}:{min:02}", DAYS[wday as usize])))
+    }
+}
+
+fn heavy_chip(h: &Heavy) -> Option<impl IntoElement + use<>> {
+    if h.builds.is_empty() && h.waiting == 0 { return None }
+    let total: u64 = h.builds.iter().map(|b| b.1).sum();
+    let full = h.builds.len() >= h.slots;
+    Some(div().flex_none().h(px(22.)).px_2().flex().items_center().gap_1().rounded_sm()
+        .child(div().text_color(if full { theme::red() } else { theme::amber() }).child("⚒"))
+        .child(div().text_color(theme::ink()).child(format!("{}/{}", h.builds.len(), h.slots)))
+        .when(!h.builds.is_empty(), |d| d.child(div().text_color(theme::dim()).child(probes::gb(total))))
+        .when(h.waiting > 0, |d| d.child(div().text_color(theme::amber()).child(format!("+{}", h.waiting)))))
+}
+
+fn timer_chip(timer: &Option<Option<Timer>>, now: i64) -> Option<impl IntoElement + use<>> {
+    let timer = timer.as_ref()?;
+    let chip = div().flex_none().h(px(22.)).px_2().flex().items_center().gap_2().rounded_sm();
+    Some(match timer {
+        None => chip.child(div().text_color(theme::red()).child("No timer")),
+        Some(t) => {
+            let mins = (now - t.since).max(0) / 60;
+            chip.child(div().text_color(theme::ink()).child(t.label.clone()))
+                .child(div().child(format!("{}:{:02}", mins / 60, mins % 60)))
+        }
+    })
+}
+
+fn meter(label: &'static str, percent: f64, reset: String) -> impl IntoElement {
+    let used = (percent / 100.0).clamp(0.0, 1.0) as f32;
+    let color = if used >= 0.9 { theme::red() } else if used >= 0.75 { theme::amber() } else { theme::accent() };
+    div().flex_none().flex().items_center().gap(px(6.)).px_1().text_color(theme::dim())
+        .child(label)
+        .child(div().w(px(40.)).h(px(4.)).rounded_full().bg(theme::hover()).flex()
+            .child(div().h_full().rounded_full().bg(color).w(relative(used))))
+        .child(div().text_color(theme::muted()).child(format!("{percent:.0}%")))
+        .child(reset)
+}

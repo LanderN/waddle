@@ -1,3 +1,71 @@
 # Paddock
 
-A native (GPUI) app for running coding agents on herdr-core (hc): agent chats, an inbox of sessions, pinned bots, JS mods and a status bar.
+A native (GPUI) app for running coding agents on herdr-core (`hc`): claude chats rendered by
+Paddock, an inbox of sessions, pinned bots and a status bar.
+
+## Run
+
+    heavy-build cargo build -j 8
+    target/debug/paddock
+
+`hc` and `claude` must be on `PATH`. Sessions keep running in hc when Paddock closes; reopen
+Paddock to pick them up.
+
+## Use
+
+- **New chat**: pick a project (a git repo directly under `~/dev`), optionally name a branch to
+  work in a new worktree at `~/.worktrees/<repo>/<branch-slug>` (branched off the remote's
+  default branch, or `HEAD` without a remote), and write the first message.
+- **Inbox**: sessions grouped as *Waiting on me* (a permission request, or a finished turn not yet
+  opened), *Running* and *Done*. Bots are pinned above it.
+- **Chat**: Enter sends, Shift+Enter is a new line, Esc or Stop interrupts. Pasting an image
+  attaches it. Tool calls are collapsed; click one to see its input (edits as a diff) and output.
+  Permission requests show Allow and Deny.
+- **Details** (right): project, folder, branch, terminal, context use; Open terminal (`hc attach`
+  in ghostty), End (kills the terminal), Resume, Archive. A bot also shows its `MEMORY.md`.
+- **Status bar**: what needs you, heavy builds (slots, RAM, queued), the MetroGnome timer, Claude
+  plan usage (5-hour and weekly, with reset times) and the clock.
+
+Other agents reach a session through hc like any terminal: `hc send pd-<id8> "…"`,
+`hc send bot-<name> "…"`, `hc read`, `hc wait`, `hc interrupt`.
+
+## Architecture
+
+One binary, two roles:
+
+- `paddock` opens the window.
+- `paddock bridge --session <id> [--resume] [--bot]` runs inside each session's hc terminal.
+
+| Module | What it does |
+|---|---|
+| `bridge.rs` | Runs claude in stream-json mode on pipes. Text hc pastes into the terminal becomes a user message; a pasted stream-json object (permission answer, message with images) goes to claude as is; Esc/ctrl+c interrupts. Appends claude's output to the session transcript, prints a readable summary for `hc read`, and reports status to hc with OSC 7501 (`working`, `blocked:kind=permission`, `done`, `idle`). For a bot, restarts claude when the context passes 70%. |
+| `hc.rs` | hc through its CLI: `hc run` starts a bridge (labels `app=paddock`, `session=<id>`, name `pd-<id8>` or `bot-<name>`), `hc send`, `hc interrupt`, `hc kill`, `hc ls`, and `hc events` to know when to refresh. Sessions are matched to terminals by name. |
+| `store.rs` | `~/.local/state/paddock/`: `sessions.json` (every session), `sessions/<id>.jsonl` (transcripts), `sessions/<id>.first` (a first message the bridge reads once). |
+| `chat.rs` | Reads a transcript into chat items: messages, tool calls with results and images, permission requests, restarts, errors. |
+| `app.rs` | The window: Herdr's "pro" layout (sidebar card, tabs, chat pane, details column, status bar), the inbox and new-chat form, and sending (through hc when the terminal is live, else by resuming the session with the message). |
+| `chat_view.rs` | One chat: messages (markdown), tool calls, diffs, images, permission cards, composer. |
+| `status_bar.rs`, `probes.rs` | The status bar and its polls: usage API (token passed to curl on stdin), `tracker.ts status`, heavy-build scopes. |
+| `projects.rs` | Repos under `~/dev` and worktree creation. |
+| `bots.rs` | Bot folders and the template in `templates/bot/`. |
+| `theme.rs` | The dark "pro" colours (catppuccin-mocha) and the gpui-component theme. |
+
+Messages go in through hc (`hc send`), so Paddock and other agents use the same path; output
+comes back through the transcript file, which also keeps a chat's history across bridge restarts.
+A session resumes with `claude --resume` using the last claude session id in its transcript.
+
+### Bots
+
+A bot is a folder `~/.config/paddock/bots/<name>/` with `SOUL.md` (its job, written by the owner),
+`MEMORY.md` (kept by the bot) and `CLAUDE.md` (imports both, so every new context starts with
+them). Its claude runs in that folder. When a turn ends with the context above 70% of the window,
+the bridge asks the bot to update `MEMORY.md`, then starts a fresh claude in the same terminal.
+Type a name under *Bots* to create one from the template.
+
+### Extending
+
+Mods and automations are not built yet. Both would sit beside `app.rs` and use the same pieces:
+`hc.rs` to start and message sessions, `store.rs` for sessions, and the probe/render split of
+`status_bar.rs` for panels. gpui-kit's `gpui-shell` is a candidate JS runtime for mods.
+
+The UI uses [gpui-kit](https://crates.io/crates/gpui-kit) (gpui-component on Zed's GPUI, published
+as `gpui-pre`) for text input, the message list and markdown.
