@@ -498,11 +498,7 @@ impl Paddock {
         let e2 = e.clone();
         let mut actions = div().flex().gap_2().flex_wrap();
         if t.is_some() {
-            let name = hc::terminal_name(s);
             actions = actions
-                .child(pill("attach", "Open terminal", theme::surface(), move |_, _| {
-                    std::process::Command::new("ghostty").arg("-e").arg("hc").arg("attach").arg(&name).spawn().ok();
-                }))
                 .child(pill("end", "End", theme::surface(), move |_, cx| { e.update(cx, |this, cx| this.end(&id, cx)).ok(); }));
         } else {
             actions = actions.child(pill("resume", "Resume", theme::accent(), move |_, cx| {
