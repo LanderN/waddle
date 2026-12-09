@@ -24,9 +24,12 @@ Paddock to pick them up.
   call.
 - **Permissions**: Allow, Deny, and Always allow when the request carries permission suggestions
   (the card says what the rule is and where it is kept: this session or a settings file). A
-  request claude withdraws disappears.
+  request claude withdraws disappears. A message typed while a request is open denies it, with
+  the message as what Claude should do instead (Claude Code's "No, and tell Claude what to do
+  differently").
 - **Questions** (AskUserQuestion): option buttons per question (several for a multi-select one)
-  and a free-text answer; Send answers or Skip.
+  and a free-text answer; Send answers or Skip. A message typed while a question is open is the
+  free-text answer to the first unanswered question; the answers go once each question has one.
 - **Details** (right): project, folder, branch, terminal, context use; Open terminal (`hc attach`
   in ghostty), End (kills the terminal), Resume, Archive. A bot also shows its `MEMORY.md`.
 - **Status bar**: what needs you, heavy builds (slots, RAM, queued), the MetroGnome timer, Claude

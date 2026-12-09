@@ -76,9 +76,20 @@ impl ChatView {
         self.transcript.context
     }
 
+    /// The request claude waits on, if any, by item index.
+    fn pending(&self) -> Option<usize> {
+        self.transcript.items.iter().rposition(|i| matches!(i,
+            Item::Permission { answer: Answer::Pending, .. } | Item::Question { answer: Answer::Pending, .. }))
+    }
+
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.input.read(cx).value().trim().to_string();
         if text.is_empty() && self.attachments.is_empty() { return }
+        // While claude waits on a request, typing answers it, as in Claude Code's own prompts.
+        if let Some(ix) = self.pending().filter(|_| !text.is_empty()) {
+            self.input.update(cx, |s, cx| s.set_value("", window, cx));
+            return self.answer_by_typing(ix, text, window, cx);
+        }
         let line = if self.attachments.is_empty() { text } else { image_message(&text, &self.attachments) };
         self.attachments.clear();
         self.input.update(cx, |s, cx| s.set_value("", window, cx));
@@ -101,6 +112,38 @@ impl ChatView {
             (false, _) => serde_json::json!({"behavior": "deny", "message": "The owner denied this. Ask in chat if you need it."}),
         };
         self.respond(request_id, response, cx);
+    }
+
+    /// Typed text for a pending request. A permission is denied with the text as what to do
+    /// instead, worded as Claude Code's "No, and tell Claude what to do differently". For a
+    /// question it is the typed answer ("Type something else") of the first question still
+    /// unanswered; the answers go once every question has one.
+    fn answer_by_typing(&mut self, ix: usize, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.transcript.items[ix] {
+            Item::Permission { request_id, .. } => {
+                let rid = request_id.clone();
+                let message = format!("The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). To tell you how to proceed, the user said:\n{text}\n\nNote: The user's next message may contain a correction or preference. Pay close attention — if they explain what went wrong or how they'd prefer you to work, consider saving that to memory for future sessions.");
+                self.respond(&rid, serde_json::json!({"behavior": "deny", "message": message}), cx);
+            }
+            Item::Question { request_id, input, .. } => {
+                let (rid, input) = (request_id.clone(), input.clone());
+                let count = input["questions"].as_array().map_or(0, |q| q.len());
+                let answered = |this: &Self, qi: usize, cx: &App| {
+                    this.picked.get(&(ix, qi)).is_some_and(|p| !p.is_empty())
+                        || this.other.get(&(ix, qi)).is_some_and(|i| !i.read(cx).value().trim().is_empty())
+                };
+                if let Some(qi) = (0..count).find(|&qi| !answered(self, qi, cx)) {
+                    let other = self.other.entry((ix, qi))
+                        .or_insert_with(|| cx.new(|cx| InputState::new(window, cx).placeholder("Other answer"))).clone();
+                    other.update(cx, |s, cx| s.set_value(text, window, cx));
+                }
+                if (0..count).all(|qi| answered(self, qi, cx)) {
+                    self.answer_questions(ix, &rid, &input, cx);
+                }
+                cx.notify();
+            }
+            _ => {}
+        }
     }
 
     /// Sends AskUserQuestion's answers: each question's text maps to the picked label, the picked
@@ -342,6 +385,10 @@ impl Render for ChatView {
                         .unwrap_or_else(|_| div().into_any_element())
                 }).size_full()))
             .child(div().p_3().border_t_1().border_color(theme::border()).flex().flex_col().gap_2()
+                .when_some(self.pending().map(|ix| match &self.transcript.items[ix] {
+                    Item::Question { .. } => "Enter sends what you type as your answer",
+                    _ => "Enter denies the request and tells Claude what to do instead",
+                }), |d, hint| d.child(div().text_xs().text_color(theme::amber()).child(hint)))
                 .when(!self.attachments.is_empty(), |d| d.child(div().flex().gap_2().items_center()
                     .children(self.attachments.iter().map(|(mime, bytes)| {
                         let format = if mime == "image/png" { ImageFormat::Png } else { ImageFormat::Jpeg };
