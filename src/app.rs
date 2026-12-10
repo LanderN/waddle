@@ -9,8 +9,8 @@
 //! status bar ──────────────────────────────────────────────────────
 //!
 //! Workspaces, agents and terminals come from the Paseo daemon (`paseo`), kept current by one
-//! directory connection. A tab is a workspace, which Paddock calls a task (ADR-0001): its panes
-//! show the workspace's chats and terminals. The panes are `layout`; keys follow Herdr's defaults
+//! directory connection. A tab is a workspace (ADR-0001); the ones Paddock creates are tasks. Its
+//! panes show the workspace's chats and terminals. The panes are `layout`; keys follow Herdr's defaults
 //! behind the ctrl+b prefix.
 
 use std::collections::HashMap;
@@ -69,15 +69,15 @@ impl Paddock {
             prefix: false, resizing: false, focus: cx.focus_handle(),
             probes: Probes::default(), error: None, _tasks: vec![],
         };
-        app._tasks.push(Self::follow_directory(cx));
+        app._tasks.push(Self::follow_directory(window, cx));
         app._tasks.extend(crate::status_bar::start(cx));
         app.sync(window, cx);
         app
     }
 
     /// Keeps the directory connection open, reconnecting (and starting the daemon) when it drops.
-    fn follow_directory(cx: &mut Context<Self>) -> Task<()> {
-        cx.spawn(async move |this, cx| loop {
+    fn follow_directory(window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn_in(window, async move |this, cx| loop {
             let opened = cx.background_executor().spawn(async { DirectoryFeed::open() }).await;
             match opened {
                 Ok((feed, rx)) => {
@@ -85,14 +85,18 @@ impl Paddock {
                     while let Ok(first) = rx.recv().await {
                         let mut batch = vec![first];
                         while let Ok(more) = rx.try_recv() { batch.push(more) }
-                        let alive = this.update(cx, |this, cx| {
+                        let alive = this.update_in(cx, |this, window, cx| {
+                            let mut closed_tabs = false;
                             for event in batch {
                                 match event {
-                                    paseo::Event::Message(m) => if let Some(u) = paseo::parse_directory(&m) { this.apply(u) },
+                                    paseo::Event::Message(m) => if let Some(u) = paseo::parse_directory(&m) {
+                                        closed_tabs |= this.apply(u);
+                                    },
                                     paseo::Event::Closed(why) => this.error = Some(format!("Paseo: {why}")),
                                     paseo::Event::Binary(_) => {}
                                 }
                             }
+                            if closed_tabs { this.sync(window, cx) }
                             cx.notify();
                         });
                         if alive.is_err() { return }
@@ -104,7 +108,8 @@ impl Paddock {
         })
     }
 
-    fn apply(&mut self, update: DirectoryUpdate) {
+    /// Applies a directory update; true when it closed tabs.
+    fn apply(&mut self, update: DirectoryUpdate) -> bool {
         match update {
             DirectoryUpdate::Workspaces(list) => {
                 for w in &list { self.watch_terminals(&w.id) }
@@ -118,7 +123,7 @@ impl Paddock {
                 self.workspaces.retain(|w| w.id != id);
                 self.terminals.remove(&id);
                 self.layout.drop_workspace(&id);
-                layout::save(&self.layout);
+                return true;
             }
             DirectoryUpdate::Agents(list) => self.agents = list,
             DirectoryUpdate::Agent(a) => match self.agents.iter_mut().find(|x| x.id == a.id) {
@@ -128,6 +133,7 @@ impl Paddock {
             DirectoryUpdate::AgentGone(id) => self.agents.retain(|a| a.id != id),
             DirectoryUpdate::Terminals { workspace, terminals } => { self.terminals.insert(workspace, terminals); }
         }
+        false
     }
 
     fn watch_terminals(&self, workspace: &str) {
@@ -422,9 +428,13 @@ impl Paddock {
         bots
     }
 
-    /// Agents waiting on the owner and agents working, for the status bar.
+    /// Agents waiting on the owner and agents working, for the status bar: those the sidebar
+    /// lists (the bots, and the agents of the listed workspaces).
     pub fn counts(&self) -> (usize, usize) {
-        self.agents.iter().filter(|a| a.archived_at.is_none()).fold((0, 0), |(w, r), a| match word(a) {
+        let bots: Vec<&str> = self.bots().iter().map(|a| a.id.as_str()).collect();
+        let listed = |a: &&Agent| a.archived_at.is_none()
+            && (bots.contains(&a.id.as_str()) || a.workspace_id.as_deref().is_some_and(|w| self.workspace(w).is_some()));
+        self.agents.iter().filter(listed).fold((0, 0), |(w, r), a| match word(a) {
             "blocked" => (w + 1, r),
             "working" => (w, r + 1),
             _ => (w, r),

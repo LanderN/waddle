@@ -1,5 +1,5 @@
 //! The main area as Herdr lays it out: tabs, each a tree of panes split right or down. A tab is a
-//! Paseo workspace (a task), named by its id. Saved in `layout.json` in Paddock's state folder
+//! Paseo workspace, named by its id. Saved in `layout.json` in Paddock's state folder
 //! (see `store`) and restored at start.
 
 use serde::{Deserialize, Serialize};
@@ -58,6 +58,13 @@ impl Default for Layout {
     }
 }
 
+impl Tab {
+    /// No workspace and nothing shown.
+    fn blank(&self) -> bool {
+        self.workspace.is_empty() && matches!(self.root, Node::Pane { content: Content::Empty, .. })
+    }
+}
+
 impl Node {
     pub fn panes(&self, out: &mut Vec<(u64, Content)>) {
         match self {
@@ -77,6 +84,13 @@ impl Node {
                 first.rects(Rect { h: r.h * ratio, ..r }, out);
                 second.rects(Rect { y: r.y + r.h * ratio, h: r.h * (1. - ratio), ..r }, out);
             }
+        }
+    }
+
+    fn clear_chats(&mut self) {
+        match self {
+            Node::Pane { content, .. } => if matches!(content, Content::Chat(_)) { *content = Content::Empty },
+            Node::Split { first, second, .. } => { first.clear_chats(); second.clear_chats() }
         }
     }
 
@@ -183,9 +197,11 @@ impl Layout {
         id
     }
 
+    /// Opens a tab; a blank one it replaces closes.
     pub fn new_tab(&mut self) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
+        self.tabs.retain(|t| !t.blank());
         self.tabs.push(Tab { workspace: String::new(), root: Node::Pane { id, content: Content::Empty }, focus: id });
         self.active = self.tabs.len() - 1;
         id
@@ -222,10 +238,7 @@ impl Layout {
             self.active = i;
             return;
         }
-        let t = self.tab();
-        if !(t.workspace.is_empty() && matches!(t.root, Node::Pane { content: Content::Empty, .. })) {
-            self.new_tab();
-        }
+        if !self.tab().blank() { self.new_tab(); }
         self.tab_mut().workspace = workspace.to_string();
     }
 
@@ -234,12 +247,20 @@ impl Layout {
         self.tab_mut().workspace = workspace.to_string();
     }
 
-    /// Closes the tabs of a workspace that is gone.
+    /// Closes the tabs of a workspace that is gone. Another active tab stays active.
     pub fn drop_workspace(&mut self, workspace: &str) {
-        while let Some(i) = self.tabs.iter().position(|t| t.workspace == workspace) {
-            self.active = i;
-            self.close_tab();
+        let keep = self.tab().workspace != workspace;
+        let mut i = 0;
+        while i < self.tabs.len() {
+            if self.tabs[i].workspace != workspace { i += 1; continue }
+            if self.tabs.len() == 1 {
+                self.active = 0;
+                return self.close_tab();
+            }
+            self.tabs.remove(i);
+            if keep && i < self.active { self.active -= 1 }
         }
+        self.active = self.active.min(self.tabs.len() - 1);
     }
 
     pub fn goto_tab(&mut self, i: usize) {
@@ -285,7 +306,14 @@ fn path() -> std::path::PathBuf {
 }
 
 pub fn load() -> Layout {
-    std::fs::read_to_string(path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    let Some(saved) = std::fs::read_to_string(path()).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        else { return Layout::default() };
+    let Ok(mut layout) = Layout::deserialize(&saved) else { return Layout::default() };
+    // A tab saved without a workspace is from before Paddock used Paseo: its chats are hc sessions.
+    for (tab, t) in layout.tabs.iter_mut().zip(saved["tabs"].as_array().into_iter().flatten()) {
+        if t.get("workspace").is_none() { tab.root.clear_chats() }
+    }
+    layout
 }
 
 pub fn save(layout: &Layout) {
@@ -338,7 +366,12 @@ mod tests {
         assert_eq!((l.tabs.len(), l.active), (2, 1));
         l.show_workspace("w1");
         assert_eq!(l.active, 0);
+        // A blank tab goes once another opens.
+        l.new_tab();
+        l.new_tab();
+        assert_eq!((l.tabs.len(), l.active), (3, 2));
         l.drop_workspace("w1");
-        assert_eq!(l.tabs.iter().map(|t| t.workspace.as_str()).collect::<Vec<_>>(), vec!["w2"]);
+        assert_eq!(l.tabs.iter().map(|t| t.workspace.as_str()).collect::<Vec<_>>(), vec!["w2", ""]);
+        assert_eq!(l.active, 1);
     }
 }

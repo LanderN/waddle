@@ -60,7 +60,7 @@ running. The first build fetches Ghostty and builds libghostty-vt with Zig 0.17 
 - **Reconnecting**: when the daemon goes away, the sidebar, chats and terminals reconnect on their
   own once it is back (starting it with `paseo daemon start` if needed); a chat reloads its
   history and a terminal its screen.
-- **Status bar**: agents waiting on you and agents working, heavy builds (slots, RAM, queued), the
+- **Status bar**: agents waiting on you and agents working (of those the sidebar lists), heavy builds (slots, RAM, queued), the
   MetroGnome timer, Claude plan usage (5-hour and weekly, with reset times) and the clock.
 
 ## Architecture
