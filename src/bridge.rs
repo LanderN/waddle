@@ -242,8 +242,9 @@ fn to_input_line(text: &str) -> String {
         .to_string()
 }
 
-/// The transcript line for one of claude's lines: partial messages become small `delta` lines
-/// (Paddock shows them until the whole block arrives), and noise is dropped.
+/// The transcript line for one of claude's lines: every line as it is, except partial messages,
+/// which become small `delta` lines (Paddock shows them until the whole block arrives) or, for the
+/// partial-message events Paddock doesn't stream, nothing, and `ui_invalidate`, which is dropped.
 fn keep_line(v: &Value, line: &str) -> Option<String> {
     match v["type"].as_str()? {
         // Partial messages keep what Paddock streams: text, thinking, and a tool call's input as
@@ -261,10 +262,8 @@ fn keep_line(v: &Value, line: &str) -> Option<String> {
             };
             Some(kept.to_string())
         }
-        // task_started ties a subagent's id to its Agent call, for its hand-back report.
-        "system" => matches!(v["subtype"].as_str(), Some("init" | "compact_boundary" | "task_started"))
-            .then(|| line.to_string()),
-        "rate_limit_event" => None,
+        // A redraw hint with no content, sent every second while claude runs.
+        "system" if v["subtype"] == "ui_invalidate" => None,
         _ => Some(line.to_string()),
     }
 }
