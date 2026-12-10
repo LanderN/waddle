@@ -52,13 +52,14 @@ fn main() {
     }
     if args.get(1).map(String::as_str) == Some("bridge") {
         let flag = |name: &str| args.iter().any(|a| a == name);
-        let session = args.iter().position(|a| a == "--session").and_then(|i| args.get(i + 1)).cloned()
-            .unwrap_or_else(|| { eprintln!("usage: paddock bridge --session <id> [--resume] [--bot]"); std::process::exit(2) });
+        let value = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
+        let session = value("--session")
+            .unwrap_or_else(|| { eprintln!("usage: paddock bridge --session <id> [--task <folder>] [--resume] [--bot]"); std::process::exit(2) });
         // claude's own flags for the session's composer choices pass through.
         let claude = ["--model", "--effort", "--permission-mode"].iter()
             .filter_map(|f| args.iter().position(|a| a == f).and_then(|i| args.get(i + 1)).map(|v| [f.to_string(), v.clone()]))
             .flatten().collect();
-        bridge::run(bridge::Args { session, resume: flag("--resume"), bot: flag("--bot"), claude });
+        bridge::run(bridge::Args { session, task: value("--task").map(Into::into), resume: flag("--resume"), bot: flag("--bot"), claude });
     }
 
     gpui_kit::application().with_assets(AppAssets).run(|cx| {

@@ -127,6 +127,8 @@ pub fn start(session: &Session, resume: bool) -> Result<String, String> {
     args.push("env");
     args.extend(env.iter().map(String::as_str));
     args.extend([exe.as_ref(), "bridge", "--session", &session.id]);
+    let task = session.task.as_ref().map(|t| t.to_string_lossy());
+    if let Some(task) = &task { args.extend(["--task", task]) }
     if resume { args.push("--resume") }
     if session.bot.is_some() { args.push("--bot") }
     for (flag, value) in [("--model", &session.model), ("--effort", &session.effort), ("--permission-mode", &session.mode)] {

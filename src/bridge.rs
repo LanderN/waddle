@@ -40,6 +40,8 @@ const SAVE_MEMORY: &str = "[paddock] Your context is nearly full and you will be
 
 pub struct Args {
     pub session: String,
+    /// The task folder it works in, for the note on where the task's repos go.
+    pub task: Option<PathBuf>,
     pub resume: bool,
     pub bot: bool,
     /// Flags for claude: the model, effort and permission mode picked in the composer.
@@ -169,10 +171,9 @@ impl Claude {
                 if !paths.iter().any(|p| p == dir) { paths.push(dir.to_path_buf()) }
                 if let Ok(joined) = std::env::join_paths(paths) { cmd.env("PATH", joined); }
             }
-        let task = store::load().into_iter().find(|s| s.id == args.session).and_then(|s| s.task)
-            .filter(|t| t.parent() == Some(&crate::projects::tasks_dir()));
+        let task = args.task.as_ref().filter(|t| t.parent() == Some(&crate::projects::tasks_dir()));
         let note = match task {
-            Some(task) => format!("{SPLIT_NOTE}\n\n{}", task_note(&task)),
+            Some(task) => format!("{SPLIT_NOTE}\n\n{}", task_note(task)),
             None => SPLIT_NOTE.to_string(),
         };
         cmd.args(["--append-system-prompt", &note]);
