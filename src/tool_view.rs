@@ -116,12 +116,12 @@ pub struct Layout {
 
 impl Layout {
     /// A run is two or more tool calls (a subagent's aside) and thinking blocks in a row, with the
-    /// usage and system notes between them. The last run while items still arrive at its end is
+    /// system notes between them. The last run while items still arrive at its end is
     /// live: shown open.
     pub fn of(items: &[Item]) -> Layout {
         let mut l = Layout { run_of: vec![None; items.len()], ..Default::default() };
         let activity = |i: &Item| matches!(i, Item::Thinking { .. }) || matches!(i, Item::Tool(t) if !is_agent(t));
-        let between = |i: &Item| matches!(i, Item::Usage(_) | Item::Note(_) | Item::Folded { .. });
+        let between = |i: &Item| matches!(i, Item::Note(_) | Item::Folded { .. });
         let mut ix = 0;
         while ix < items.len() {
             if !activity(&items[ix]) { ix += 1; continue }
@@ -163,7 +163,7 @@ impl Layout {
     pub fn live(&self, items: &[Item]) -> Option<usize> {
         let last = self.run_of.last().copied().flatten()?;
         let end = self.run_end[&last];
-        items[end + 1..].iter().all(|i| matches!(i, Item::Usage(_) | Item::Note(_) | Item::Folded { .. })).then_some(last)
+        items[end + 1..].iter().all(|i| matches!(i, Item::Note(_) | Item::Folded { .. })).then_some(last)
     }
 }
 
@@ -192,7 +192,7 @@ mod tests {
         let items = vec![
             Item::User { text: "go".into(), images: vec![] },
             tool("Bash", json!({"command": "ls"}), Some(""), false),
-            Item::Usage("in 1".into()),
+            Item::Note("api_retry".into()),
             tool("Read", json!({"file_path": "/w/src/a.rs"}), Some("x"), false),
             tool("Edit", edit.clone(), Some("ok"), false),
             tool("Edit", edit, Some("ok"), false),

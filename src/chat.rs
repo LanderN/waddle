@@ -35,8 +35,6 @@ pub enum Item {
     /// Something shown collapsed under a label, opening to `body`: a content block or line type
     /// Paddock doesn't render, a hidden message.
     Folded { label: String, body: String },
-    /// One API message's token use, under its last block (see `usage_line`).
-    Usage(String),
 }
 
 /// A turn's figures from its `result` line; tokens summed over `modelUsage`'s models.
@@ -115,8 +113,6 @@ pub struct Transcript {
     pub commands: Vec<String>,
     /// The first earlier item the last `poll` changed (answered, withdrawn, given a result).
     pub touched: Option<usize>,
-    /// The API message the last `Usage` item belongs to.
-    usage_of: Option<String>,
     /// The slash command the bridge logged last, until claude replays it (see `push_user`).
     command: Option<String>,
 }
@@ -340,11 +336,6 @@ impl Transcript {
 
     fn add_assistant(&mut self, v: &Value) {
         let parent = v["parent_tool_use_id"].as_str().and_then(|p| self.tools.get(p).copied());
-        // Each block of one API message comes in its own line: its usage line moves under the last.
-        let id = v["message"]["id"].as_str().map(String::from);
-        if parent.is_none() && id.is_some() && id == self.usage_of && matches!(self.items.last(), Some(Item::Usage(_))) {
-            self.items.pop();
-        }
         if parent.is_none() {
             self.partial = Partial::default();
             if let Some(model) = v["message"]["model"].as_str() { self.model = Some(model.into()) }
@@ -396,11 +387,6 @@ impl Transcript {
             };
             if is_tool { self.tools.insert(id, place); }
         }
-        if parent.is_none()
-            && let Some(u) = v["message"].get("usage").and_then(usage_line) {
-                self.items.push(Item::Usage(u));
-                self.usage_of = id;
-            }
     }
 
     fn touch(&mut self, i: usize) {
@@ -528,14 +514,6 @@ fn note(subtype: &str, v: &Value) -> String {
         }).collect::<Vec<_>>().join(" · ");
     let text = main.unwrap_or_else(rest);
     if text.is_empty() { subtype.to_string() } else { format!("{subtype} · {text}") }
-}
-
-/// An API message's tokens in one line: in, out, cache read and write.
-fn usage_line(u: &Value) -> Option<String> {
-    let n = |k: &str| u[k].as_u64().unwrap_or(0);
-    if u.as_object().is_none_or(|o| o.is_empty()) { return None }
-    Some(format!("in {} · out {} · cache read {} · cache write {}", tokens(n("input_tokens")), tokens(n("output_tokens")),
-        tokens(n("cache_read_input_tokens")), tokens(n("cache_creation_input_tokens"))))
 }
 
 /// A token count, short: `850`, `14.3k`, `1.2M`.
@@ -696,14 +674,12 @@ mod tests {
         assert!(matches!(&t.items[1], Item::Note(n) if n == "api_retry · overloaded"));
         assert!(matches!(&t.items[2], Item::Note(n) if n.starts_with("rate limit: allowed_warning, resets ")));
         assert!(matches!(&t.items[3], Item::Folded { label, .. } if label == "redacted_thinking"));
-        // One usage line per API message, under its last block.
         assert!(matches!(&t.items[4], Item::Assistant { text } if text == "Done."));
-        assert!(matches!(&t.items[5], Item::Usage(u) if u == "in 3 · out 1.4k · cache read 0 · cache write 0"));
-        assert!(matches!(&t.items[6], Item::Folded { label, body } if label == "Hidden message · meta" && body.contains("/compact")));
-        assert!(matches!(&t.items[7], Item::Turn(s) if s.input == 6 && s.output == 8 && s.cache_read == 11 && s.cache_write == 13
+        assert!(matches!(&t.items[5], Item::Folded { label, body } if label == "Hidden message · meta" && body.contains("/compact")));
+        assert!(matches!(&t.items[6], Item::Turn(s) if s.input == 6 && s.output == 8 && s.cache_read == 11 && s.cache_write == 13
             && s.turns == Some(2) && s.duration_ms == Some(4200)));
-        assert!(matches!(&t.items[8], Item::Folded { label, .. } if label == "something_new"));
-        assert_eq!(t.items.len(), 9);
+        assert!(matches!(&t.items[7], Item::Folded { label, .. } if label == "something_new"));
+        assert_eq!(t.items.len(), 8);
         assert_eq!(model_label("claude-sonnet-4-5-20250929"), "Sonnet 4.5");
     }
 }

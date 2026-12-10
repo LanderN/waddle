@@ -552,7 +552,7 @@ impl ChatView {
                     .child(div().text_xs().text_color(theme::faint()).child(parts.join(" · ")))
                     .into_any_element()
             }
-            Item::Note(text) | Item::Usage(text) => div().px(theme::CONTENT_PAD).py(theme::ROW_GAP).text_xs().text_color(theme::faint())
+            Item::Note(text) => div().px(theme::CONTENT_PAD).py(theme::ROW_GAP).text_xs().text_color(theme::faint())
                 .child(text.clone()).into_any_element(),
             Item::Folded { label, body } => {
                 let open = self.open.contains(&ix);
