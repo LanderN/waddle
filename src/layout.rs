@@ -1,5 +1,8 @@
-//! The main area as Herdr lays it out: tabs, each a tree of panes split right or down. Saved in
-//! `layout.json` in Paddock's state folder (see `store`) and restored at start.
+//! The main area as Herdr lays it out: tabs, each a tree of panes split right or down. A tab is a
+//! task's one view, named by its folder (see `store::Session::task`). Saved in `layout.json` in
+//! Paddock's state folder (see `store`) and restored at start.
+
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -11,8 +14,6 @@ pub enum Content {
     Chat(String),
     /// An hc terminal by address. `owned`: this pane started it, and closing the pane ends it.
     Terminal { address: String, owned: bool },
-    /// The new-chat form; saved as `Empty`.
-    NewChat,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -32,6 +33,9 @@ pub enum Node {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Tab {
+    /// The task folder the tab shows; none for a tab opened before any task.
+    #[serde(default)]
+    pub task: Option<PathBuf>,
     pub root: Node,
     pub focus: u64,
 }
@@ -49,7 +53,14 @@ pub struct Rect { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
 
 impl Default for Layout {
     fn default() -> Self {
-        Layout { tabs: vec![Tab { root: Node::Pane { id: 1, content: Content::Empty }, focus: 1 }], active: 0, next_id: 2 }
+        Layout { tabs: vec![Tab { task: None, root: Node::Pane { id: 1, content: Content::Empty }, focus: 1 }], active: 0, next_id: 2 }
+    }
+}
+
+impl Tab {
+    /// No task and nothing shown.
+    fn blank(&self) -> bool {
+        self.task.is_none() && matches!(self.root, Node::Pane { content: Content::Empty, .. })
     }
 }
 
@@ -169,21 +180,33 @@ impl Layout {
 
     /// Splits the focused pane; the new pane takes the focus. Returns its id.
     pub fn split(&mut self, dir: Dir, content: Content) -> u64 {
-        let id = self.next_id;
-        self.next_id += 1;
-        let tab = self.tab_mut();
-        let focus = tab.focus;
-        tab.root.split(focus, dir, Node::Pane { id, content });
-        tab.focus = id;
+        let id = self.split_beside(self.tab().focus, dir, content);
+        self.tab_mut().focus = id;
         id
     }
 
-    pub fn new_tab(&mut self) -> u64 {
+    /// Splits a pane in whichever tab holds it, leaving the focus alone. Returns the new pane's id.
+    pub fn split_beside(&mut self, pane: u64, dir: Dir, content: Content) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
-        self.tabs.push(Tab { root: Node::Pane { id, content: Content::Empty }, focus: id });
-        self.active = self.tabs.len() - 1;
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.root.contains(pane)) {
+            tab.root.split(pane, dir, Node::Pane { id, content });
+        }
         id
+    }
+
+    /// The focused pane of the task's tab, if it has one.
+    pub fn task_focus(&self, task: &Path) -> Option<u64> {
+        self.tabs.iter().find(|t| t.task.as_deref() == Some(task)).map(|t| t.focus)
+    }
+
+    /// Opens a tab; a blank one closes.
+    fn new_tab(&mut self) {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.tabs.retain(|t| !t.blank());
+        self.tabs.push(Tab { task: None, root: Node::Pane { id, content: Content::Empty }, focus: id });
+        self.active = self.tabs.len() - 1;
     }
 
     /// Closes the focused pane, or its tab when it is the tab's last; the last tab stays, emptied.
@@ -203,10 +226,22 @@ impl Layout {
         if self.tabs.len() == 1 {
             let tab = self.tab_mut();
             tab.root = Node::Pane { id: tab.focus, content: Content::Empty };
+            tab.task = None;
             return;
         }
         self.tabs.remove(self.active);
         self.active = self.active.min(self.tabs.len() - 1);
+    }
+
+    /// Shows the task's tab. Without one, the active tab takes the task when it is blank;
+    /// otherwise a new tab opens.
+    pub fn show_task(&mut self, task: &Path) {
+        if let Some(i) = self.tabs.iter().position(|t| t.task.as_deref() == Some(task)) {
+            self.active = i;
+            return;
+        }
+        if !self.tab().blank() { self.new_tab(); }
+        self.tab_mut().task = Some(task.to_path_buf());
     }
 
     pub fn goto_tab(&mut self, i: usize) {
@@ -239,6 +274,17 @@ impl Layout {
         if let Some((id, _)) = best { tab.focus = *id }
     }
 
+    /// Sets the share of the active tab's split at `path` (from the root: false is the first
+    /// child, true the second), as a border drag does.
+    pub fn set_ratio(&mut self, path: &[bool], ratio: f32) {
+        let mut node = &mut self.tab_mut().root;
+        for &second in path {
+            let Node::Split { first, second: s, .. } = node else { return };
+            node = if second { s } else { first };
+        }
+        if let Node::Split { ratio: r, .. } = node { *r = ratio.clamp(0.1, 0.9) }
+    }
+
     /// Grows (positive) or shrinks the focused pane's share along `dir`.
     pub fn resize(&mut self, dir: Dir, delta: f32) {
         let tab = self.tab_mut();
@@ -256,13 +302,9 @@ pub fn load() -> Layout {
 }
 
 pub fn save(layout: &Layout) {
-    let mut layout = layout.clone();
-    for (_, pane, content) in layout.all() {
-        if content == Content::NewChat { layout.set(pane, Content::Empty) }
-    }
     let path = path();
     let tmp = path.with_extension("json.tmp");
-    if std::fs::write(&tmp, serde_json::to_string_pretty(&layout).unwrap()).is_ok() {
+    if std::fs::write(&tmp, serde_json::to_string_pretty(layout).unwrap()).is_ok() {
         std::fs::rename(tmp, path).ok();
     }
 }
@@ -297,5 +339,18 @@ mod tests {
         l.close();
         l.close();
         assert_eq!(l.all(), vec![(0, l.tab().focus, Content::Empty)]);
+        // A blank tab takes the first task shown; another gets its own tab.
+        l.show_task(Path::new("/w1"));
+        assert_eq!(l.tabs.len(), 1);
+        l.set(l.tab().focus, Content::Chat("a".into()));
+        l.show_task(Path::new("/w2"));
+        assert_eq!((l.tabs.len(), l.active), (2, 1));
+        l.show_task(Path::new("/w1"));
+        assert_eq!(l.active, 0);
+        // A blank tab goes once another opens.
+        l.close_tab();
+        l.new_tab();
+        l.new_tab();
+        assert_eq!((l.tabs.len(), l.active), (2, 1));
     }
 }
