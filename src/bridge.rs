@@ -24,6 +24,9 @@ use crate::store;
 
 /// The share of the context window after which a bot saves its memory and starts over.
 const BOT_CONTEXT_LIMIT: f64 = 0.7;
+/// Tells claude about `paddock split` (see `control`).
+const SPLIT_NOTE: &str = "To run something long-running or interactive that the person should see (a dev server, a watcher, a test run, logs), run `paddock split [--place right|down] -- <command> [args…]`: it opens the command in a terminal pane beside this chat and prints its hc address, for `hc read` (while it runs: hc keeps no screen once it exits), `hc wait`, `hc send` and `hc kill`.";
+
 /// Starts with "[paddock] " so the chat shows it as Paddock's note, not the owner's message.
 const SAVE_MEMORY: &str = "[paddock] Your context is nearly full and you will be restarted with a fresh one after this turn. Update MEMORY.md now with everything you need to keep: open work, decisions, what the owner told you. Reply only \"saved\".";
 
@@ -58,7 +61,7 @@ pub fn run(args: Args) -> ! {
     let resume_id = if args.resume { last_claude_session(&transcript) } else { None };
     let fresh_id = (!args.resume || resume_id.is_none()).then(|| args.session.clone());
     let mut generation = 0;
-    let mut claude = Claude::start(resume_id.as_deref(), fresh_id.as_deref(), generation, tx.clone());
+    let mut claude = Claude::start(&args.session, resume_id.as_deref(), fresh_id.as_deref(), generation, tx.clone());
     status("idle");
 
     if let Ok(text) = std::fs::read_to_string(&first) {
@@ -110,7 +113,7 @@ pub fn run(args: Args) -> ! {
                             writeln!(log, "{}", json!({"type": "paddock", "event": "restarted", "session_id": id})).ok();
                             println!("\r\n── context restarted with MEMORY.md ──\r");
                             generation += 1;
-                            claude = Claude::start(None, Some(&id), generation, tx.clone());
+                            claude = Claude::start(&args.session, None, Some(&id), generation, tx.clone());
                             status("done");
                             continue;
                         }
@@ -144,8 +147,17 @@ struct Claude {
 }
 
 impl Claude {
-    fn start(resume: Option<&str>, session_id: Option<&str>, generation: u32, tx: mpsc::Sender<Event>) -> Claude {
+    fn start(session: &str, resume: Option<&str>, session_id: Option<&str>, generation: u32, tx: mpsc::Sender<Event>) -> Claude {
         let mut cmd = Command::new("claude");
+        // `paddock split` from claude's commands: this binary at the end of PATH, and who is calling.
+        cmd.env("PADDOCK_SESSION", session);
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(dir) = exe.parent() {
+                let mut paths: Vec<PathBuf> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
+                if !paths.iter().any(|p| p == dir) { paths.push(dir.to_path_buf()) }
+                if let Ok(joined) = std::env::join_paths(paths) { cmd.env("PATH", joined); }
+            }
+        cmd.args(["--append-system-prompt", SPLIT_NOTE]);
         cmd.args(["--output-format", "stream-json", "--verbose", "--input-format", "stream-json",
             "--permission-prompt-tool=stdio", "--setting-sources=user,project,local",
             // Replays user messages and control responses, so the transcript has the owner's side.

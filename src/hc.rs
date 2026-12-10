@@ -22,10 +22,10 @@ pub struct Terminal {
     /// idle, working, done, blocked or error; `hc ls` gives the word, `hc get` an object with it.
     #[serde(default)]
     status: Option<serde_json::Value>,
+    /// The program kind hc sees: bash, claude, …
     /// Turns the program has started; the last one ended when the status is done.
     #[serde(default)]
     pub turn: u64,
-    /// The program kind hc sees: bash, claude, …
     #[serde(default)]
     pub agent: String,
     #[serde(default)]
@@ -75,6 +75,20 @@ pub fn shell(cwd: &std::path::Path) -> Result<String, String> {
     v["address"].as_str().map(String::from).ok_or_else(|| format!("hc run: {out}"))
 }
 
+/// Starts `argv` in `cwd` for an agent's split (see `control`). It stays listed after it exits,
+/// so the agent can still `hc read` it.
+pub fn run(cwd: &std::path::Path, name: Option<&str>, argv: &[String]) -> Result<String, String> {
+    let cwd = cwd.to_string_lossy();
+    let mut args = vec!["run", "--bg", "--json", "--no-parent", "--no-notify", "--outlive-parent",
+        "--cwd", &cwd, "--label", APP_LABEL];
+    if let Some(name) = name { args.extend(["--name", name]) }
+    args.push("--");
+    args.extend(argv.iter().map(String::as_str));
+    let out = hc(&args)?;
+    let v: serde_json::Value = serde_json::from_str(&out).map_err(|e| e.to_string())?;
+    v["address"].as_str().map(String::from).ok_or_else(|| format!("hc run: {out}"))
+}
+
 /// The name a session's terminal goes by, so other agents can `hc send` it.
 pub fn terminal_name(session: &Session) -> String {
     match &session.bot {
@@ -94,9 +108,12 @@ pub fn start(session: &Session, resume: bool) -> Result<String, String> {
     let mut args = vec!["run", "--bg", "--json", "--no-parent", "--no-notify", "--outlive-parent",
         "--name", &name, "--cwd", &cwd, "--label", APP_LABEL, "--label", &label, "--"];
     let exe = exe.to_string_lossy();
-    // hc starts programs with its own environment; the bridge must write where Paddock reads.
-    let state = std::env::var("XDG_STATE_HOME").ok().map(|d| format!("XDG_STATE_HOME={d}"));
-    if let Some(state) = &state { args.extend(["env", state.as_str()]) }
+    // hc starts programs with its own environment; the bridge must write where Paddock reads, and
+    // its agents' `paddock split` must reach this Paddock.
+    let mut env = vec![format!("PADDOCK_SOCKET={}", crate::control::socket().display())];
+    env.extend(std::env::var("XDG_STATE_HOME").ok().map(|d| format!("XDG_STATE_HOME={d}")));
+    args.push("env");
+    args.extend(env.iter().map(String::as_str));
     args.extend([exe.as_ref(), "bridge", "--session", &session.id]);
     if resume { args.push("--resume") }
     if session.bot.is_some() { args.push("--bot") }
