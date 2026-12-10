@@ -1,70 +1,250 @@
-//! The plain dark "pro" look: Herdr's catppuccin-mocha theme colours, Inter, 1px borders, small radii.
+//! Paddock's look: the active theme's colour roles, which every view reads through the functions
+//! below, and the gpui-component theme made from them. Inter, thin dividers, small radii.
+//!
+//! A theme is a JSON object of colour roles (`"#rrggbb"`) and, optionally, a `terminal` palette in
+//! herdr-app's theme shape (`background`, `foreground`, `selection`, `cursor`, 16 `ansi`). Two are
+//! shipped (`themes/`); the owner's are `$XDG_CONFIG_HOME/paddock/themes/<name>.json`, where a
+//! role left out comes from the default theme. Without a terminal palette, terminals keep their
+//! own colours on the pane background. The choice is `theme` in `paddock/settings.json`.
 
-use gpui_kit::component::{Theme, ThemeMode};
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, RwLock};
+
+use gpui_kit::component::{Theme as ComponentTheme, ThemeMode};
 use gpui_kit::{App, Hsla, rgb};
+use serde_json::Value;
 
 pub const FONT: &str = "Inter";
+const SHIPPED: [&str; 2] = [include_str!("../themes/paseo-dark.json"), include_str!("../themes/catppuccin-mocha.json")];
 
-pub fn c(hex: u32) -> Hsla {
-    rgb(hex).into()
+macro_rules! roles {
+    ($($role:ident: $what:literal),* $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        pub struct Colors { $(pub $role: Hsla),* }
+
+        impl Colors {
+            fn blank() -> Colors { Colors { $($role: Hsla::default()),* } }
+
+            /// The roles `v` sets, the rest from `base`.
+            fn read(v: &Value, base: &Colors) -> Colors {
+                Colors { $($role: v.get(stringify!($role)).and_then(hex).map(c).unwrap_or(base.$role)),* }
+            }
+        }
+
+        $(#[doc = $what] pub fn $role() -> Hsla { ACTIVE.read().unwrap().colors.$role })*
+    };
 }
 
-pub fn canvas() -> Hsla { c(0x181825) }
-pub fn background() -> Hsla { c(0x1e1e2e) }
-pub fn surface() -> Hsla { c(0x313244) }
-pub fn hover() -> Hsla { c(0x45475a) }
-pub fn selected() -> Hsla { c(0x585b70) }
-pub fn border() -> Hsla { c(0x45475a) }
-pub fn ink() -> Hsla { c(0xcdd6f4) }
-pub fn muted() -> Hsla { c(0xa6adc8) }
-pub fn dim() -> Hsla { c(0x7f849c) }
-pub fn accent() -> Hsla { c(0x89b4fa) }
-pub fn red() -> Hsla { c(0xf38ba8) }
-pub fn green() -> Hsla { c(0xa6e3a1) }
-pub fn amber() -> Hsla { c(0xf9e2af) }
-pub fn idle() -> Hsla { c(0x6c7086) }
+roles! {
+    sidebar: "The sidebar's and status bar's background.",
+    pane: "A pane's background.",
+    surface: "Raised things: composer, inputs, cards, menus.",
+    code: "Code and inline code.",
+    selected: "A selected or hovered row.",
+    bubble: "The owner's messages.",
+    divider: "Borders and dividers.",
+    text: "Primary text.",
+    secondary: "Labels, project names, an MR's state.",
+    faint: "Times and hints.",
+    success: "Passed.",
+    warning: "Running pipelines, waiting on the owner.",
+    info: "Working.",
+    ok: "Live and done.",
+    error: "Failures and errors.",
+    primary: "Primary buttons; their text is `pane`.",
+}
 
-/// An hc status word's colour.
+/// A terminal palette, as 0xrrggbb.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TerminalColors {
+    pub background: u32,
+    pub foreground: u32,
+    pub selection: u32,
+    pub cursor: u32,
+    pub ansi: [u32; 16],
+}
+
+#[derive(Clone, Debug)]
+pub struct Theme {
+    pub name: String,
+    pub colors: Colors,
+    pub terminal: Option<TerminalColors>,
+}
+
+/// The default theme, Paseo Dark: every other theme's fallback.
+static DEFAULT: LazyLock<Theme> = LazyLock::new(|| {
+    let v: Value = serde_json::from_str(SHIPPED[0]).expect("shipped theme");
+    read("Paseo Dark", &v, &Theme { name: String::new(), colors: Colors::blank(), terminal: None })
+});
+static ACTIVE: LazyLock<RwLock<Arc<Theme>>> = LazyLock::new(|| RwLock::new(Arc::new(DEFAULT.clone())));
+/// Bumped on every switch, so views that cache colours (terminals) know to reapply them.
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+fn hex(v: &Value) -> Option<u32> {
+    let s = v.as_str()?.strip_prefix('#')?;
+    (s.len() == 6).then(|| u32::from_str_radix(s, 16).ok()).flatten()
+}
+
+fn read(name: &str, v: &Value, base: &Theme) -> Theme {
+    let t = &v["terminal"];
+    let ansi: Vec<u32> = t["ansi"].as_array().into_iter().flatten().filter_map(hex).collect();
+    let terminal = (|| Some(TerminalColors {
+        background: hex(&t["background"])?, foreground: hex(&t["foreground"])?,
+        selection: hex(&t["selection"])?, cursor: hex(&t["cursor"])?, ansi: ansi.try_into().ok()?,
+    }))();
+    Theme { name: name.to_string(), colors: Colors::read(v, &base.colors), terminal }
+}
+
+pub fn active() -> Arc<Theme> {
+    ACTIVE.read().unwrap().clone()
+}
+
+pub fn generation() -> u64 {
+    GENERATION.load(Ordering::Relaxed)
+}
+
+fn user_dir() -> std::path::PathBuf {
+    crate::store::config_dir().join("themes")
+}
+
+/// A theme file of the owner's; its name is the file's.
+fn load_file(path: &Path) -> Result<Theme, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let v: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    Ok(read(&name, &v, &DEFAULT))
+}
+
+/// Every theme's name, once: the shipped ones, then the owner's.
+pub fn names() -> Vec<String> {
+    let mut names: Vec<String> = SHIPPED.iter()
+        .filter_map(|s| serde_json::from_str::<Value>(s).ok()?["name"].as_str().map(String::from)).collect();
+    let mut own: Vec<String> = std::fs::read_dir(user_dir()).into_iter().flatten().flatten()
+        .map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned())).collect();
+    own.sort();
+    own.retain(|n| !names.contains(n));
+    names.extend(own);
+    names
+}
+
+/// A theme by name; the owner's file wins over a shipped theme of the same name.
+fn load(name: &str) -> Result<Theme, String> {
+    let file = user_dir().join(format!("{name}.json"));
+    if file.exists() { return load_file(&file) }
+    for s in SHIPPED {
+        let v: Value = serde_json::from_str(s).map_err(|e| e.to_string())?;
+        if v["name"] == name { return Ok(read(name, &v, &DEFAULT)) }
+    }
+    Err(format!("no theme {name}"))
+}
+
+fn settings_path() -> std::path::PathBuf {
+    crate::store::config_dir().join("settings.json")
+}
+
+fn settings() -> Value {
+    std::fs::read_to_string(settings_path()).ok().and_then(|s| serde_json::from_str(&s).ok())
+        .filter(Value::is_object).unwrap_or_else(|| serde_json::json!({}))
+}
+
+/// Makes the saved theme active and gives gpui-component its colours. A saved theme that is
+/// gone or broken leaves the default, with the reason.
+pub fn install(cx: &mut App) -> Option<String> {
+    let saved = settings()["theme"].as_str().map(String::from);
+    let error = saved.and_then(|name| match load(&name) {
+        Ok(t) => { *ACTIVE.write().unwrap() = Arc::new(t); None }
+        Err(e) => Some(format!("theme: {e}")),
+    });
+    apply(cx);
+    error
+}
+
+/// Switches to the theme now and saves the choice.
+pub fn choose(name: &str, cx: &mut App) -> Result<(), String> {
+    let theme = load(name)?;
+    *ACTIVE.write().unwrap() = Arc::new(theme);
+    GENERATION.fetch_add(1, Ordering::Relaxed);
+    apply(cx);
+    cx.refresh_windows();
+    let mut s = settings();
+    s["theme"] = name.into();
+    std::fs::create_dir_all(crate::store::config_dir()).map_err(|e| e.to_string())?;
+    std::fs::write(settings_path(), serde_json::to_string_pretty(&s).unwrap()).map_err(|e| e.to_string())
+}
+
+/// A status word's colour: working, blocked (waiting on the owner), error, done.
 pub fn status(word: &str) -> Hsla {
     match word {
-        "working" => accent(),
-        "blocked" | "error" => amber(),
-        "done" => green(),
-        _ => idle(),
+        "working" => info(),
+        "blocked" | "error" => warning(),
+        "done" => ok(),
+        _ => faint(),
     }
 }
 
-/// Switches gpui-component's theme to dark and gives it these colours.
-pub fn install(cx: &mut App) {
-    Theme::change(ThemeMode::Dark, None, cx);
-    let t = Theme::global_mut(cx);
+/// gpui-component's theme, dark, from the active roles.
+fn apply(cx: &mut App) {
+    ComponentTheme::change(ThemeMode::Dark, None, cx);
+    let t = ComponentTheme::global_mut(cx);
     t.font_family = FONT.into();
     t.font_size = gpui_kit::px(14.);
     t.mono_font_family = "Noto Sans Mono".into();
     t.mono_font_size = gpui_kit::px(12.5);
-    t.radius = gpui_kit::px(4.);
+    t.radius = gpui_kit::px(6.);
     let k = &mut t.colors;
-    k.background = background();
-    k.foreground = ink();
-    k.border = border();
-    k.input = border();
-    k.muted = surface();
-    k.muted_foreground = muted();
-    k.accent = surface();
-    k.accent_foreground = ink();
-    k.primary = accent();
-    k.primary_foreground = background();
-    k.primary_hover = c(0xb4befe);
+    k.background = pane();
+    k.foreground = text();
+    k.border = divider();
+    k.input = divider();
+    k.muted = code();
+    k.muted_foreground = secondary();
+    k.accent = selected();
+    k.accent_foreground = text();
+    k.primary = primary();
+    k.primary_foreground = pane();
+    k.primary_hover = primary().opacity(0.9);
     k.secondary = surface();
-    k.secondary_foreground = ink();
-    k.secondary_hover = hover();
-    k.ring = accent();
-    k.caret = c(0xf5e0dc);
-    k.selection = c(0x45475a);
+    k.secondary_foreground = text();
+    k.secondary_hover = selected();
+    k.ring = faint();
+    k.caret = text();
+    k.selection = info().opacity(0.3);
     k.popover = surface();
-    k.popover_foreground = ink();
+    k.popover_foreground = text();
+    k.list_active = selected();
+    k.list_hover = selected();
     k.scrollbar = gpui_kit::transparent_black();
-    k.scrollbar_thumb = hover();
-    k.link = accent();
-    k.link_hover = c(0xb4befe);
+    k.scrollbar_thumb = selected();
+    k.link = info();
+    k.link_hover = info();
+}
+
+/// The shade behind a modal or overlay.
+pub fn scrim() -> Hsla {
+    gpui_kit::hsla(0., 0., 0., 0.55)
+}
+
+/// 0xrrggbb as a colour.
+pub fn c(hex: u32) -> Hsla {
+    rgb(hex).into()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_partial_theme_takes_the_rest_from_the_default() {
+        let dir = std::env::temp_dir().join(format!("paddock-theme-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Mine.json");
+        std::fs::write(&path, r##"{"pane": "#102030"}"##).unwrap();
+        let t = super::load_file(&path).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(t.name, "Mine");
+        assert_eq!(t.colors.pane, super::c(0x102030));
+        assert_eq!(t.colors.text, super::DEFAULT.colors.text);
+        assert_eq!(t.colors.text, super::c(0xeeeeed));
+        assert!(t.terminal.is_none());
+    }
 }

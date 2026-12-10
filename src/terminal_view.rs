@@ -10,7 +10,7 @@ use std::rc::Rc;
 use ghostty_vt::key::{self, Key, Mods};
 use ghostty_vt::render::{CellIterator, RowIterator};
 use ghostty_vt::selection::{FormatOptions, Selection};
-use ghostty_vt::style::{RgbColor, Underline};
+use ghostty_vt::style::{Palette, RgbColor, Underline};
 use ghostty_vt::terminal::{Mode, Point as GridPoint, PointCoordinate, ScrollViewport};
 use ghostty_vt::{Event, RenderState, Terminal, TerminalOptions};
 use gpui_kit::*;
@@ -40,6 +40,10 @@ pub struct TerminalView {
     /// Where a mouse drag started, in viewport cells.
     anchor: Option<(u16, u32)>,
     scrolled: f32,
+    /// libghostty's own 256-colour palette, under a theme's 16 ANSI colours.
+    palette: Option<Palette>,
+    /// The theme generation whose colours the terminal has (see `theme::generation`).
+    themed: Option<u64>,
     pub focus: FocusHandle,
     _task: Task<()>,
 }
@@ -63,12 +67,9 @@ struct Frame {
 
 impl TerminalView {
     pub fn new(terminal: String, cx: &mut Context<Self>) -> Self {
-        let mut term = Terminal::new(TerminalOptions { cols: 80, rows: 24, max_scrollback: SCROLLBACK })
+        let term = Terminal::new(TerminalOptions { cols: 80, rows: 24, max_scrollback: SCROLLBACK })
             .expect("libghostty-vt terminal");
-        let rgb = |c: u32| Some(RgbColor { r: (c >> 16) as u8, g: (c >> 8) as u8, b: c as u8 });
-        term.set_default_bg_color(rgb(0x1e1e2e)).ok();
-        term.set_default_fg_color(rgb(0xcdd6f4)).ok();
-        term.set_default_cursor_color(rgb(0xf5e0dc)).ok();
+        let palette = term.default_color_palette().ok();
         let name = terminal;
         let task = cx.spawn(async move |this, cx| {
             let opened = cx.background_executor().spawn(async move { Attach::open(&name, 80, 24) }).await;
@@ -94,8 +95,27 @@ impl TerminalView {
             render: RenderState::new().expect("render state"), rows: RowIterator::new().expect("rows"),
             cells: CellIterator::new().expect("cells"), encoder: key::Encoder::new().expect("key encoder"),
             attach: None, size: (80, 24), cell: size(px(8.), px(16.)), bounds: Rc::default(), anchor: None,
-            scrolled: 0., focus: cx.focus_handle(), _task: task,
+            scrolled: 0., palette, themed: None, focus: cx.focus_handle(), _task: task,
         }
+    }
+
+    /// Gives the terminal the theme's palette, or its own colours on the pane background.
+    fn apply_theme(&mut self) {
+        if self.themed == Some(theme::generation()) { return }
+        self.themed = Some(theme::generation());
+        let rgb = |c: u32| RgbColor { r: (c >> 16) as u8, g: (c >> 8) as u8, b: c as u8 };
+        let t = theme::active();
+        let pane = t.colors.pane.to_rgb();
+        let pane = RgbColor { r: (pane.r * 255.).round() as u8, g: (pane.g * 255.).round() as u8, b: (pane.b * 255.).round() as u8 };
+        let palette = self.palette.map(|mut p| {
+            if let Some(tc) = &t.terminal { for (i, c) in tc.ansi.iter().enumerate() { p.0[i] = rgb(*c) } }
+            p
+        });
+        let term = &mut self.term;
+        term.set_default_bg_color(Some(t.terminal.as_ref().map_or(pane, |tc| rgb(tc.background)))).ok();
+        term.set_default_fg_color(t.terminal.as_ref().map(|tc| rgb(tc.foreground))).ok();
+        term.set_default_cursor_color(t.terminal.as_ref().map(|tc| rgb(tc.cursor))).ok();
+        term.set_default_color_palette(palette).ok();
     }
 
     fn take(&mut self, incoming: Incoming) {
@@ -240,12 +260,13 @@ impl TerminalView {
 
     /// Reads the screen into spans: one per run of cells that look the same.
     fn frame(&mut self, focused: bool) -> Frame {
+        self.apply_theme();
         let (mut rows, mut cursor) = (Vec::new(), None);
         let Ok(snap) = self.render.update(&self.term) else { return Frame { rows, cursor, cell: self.cell } };
         let colors = snap.colors().ok();
         let hsla = |c: RgbColor| -> Hsla { rgb(u32::from(c.r) << 16 | u32::from(c.g) << 8 | u32::from(c.b)).into() };
-        let default_fg = colors.as_ref().map(|c| hsla(c.foreground)).unwrap_or_else(theme::ink);
-        let default_bg = colors.as_ref().map(|c| hsla(c.background)).unwrap_or_else(theme::background);
+        let default_fg = colors.as_ref().map(|c| hsla(c.foreground)).unwrap_or_else(theme::text);
+        let default_bg = colors.as_ref().map(|c| hsla(c.background)).unwrap_or_else(theme::pane);
         if let Ok(c) = snap.cursor()
             && c.visible && let Some(v) = c.viewport {
                 cursor = Some((v.x, v.y, focused));
@@ -276,8 +297,8 @@ impl TerminalView {
                         if s.invisible { fg = bg.unwrap_or(default_bg) }
                     }
                     if cell.is_selected().unwrap_or(false) {
-                        bg = Some(theme::selected());
-                        fg = theme::ink();
+                        bg = Some(theme::active().terminal.as_ref().map_or_else(theme::selected, |t| theme::c(t.selection)));
+                        fg = theme::text();
                     }
                     match spans.last_mut() {
                         Some(s) if s.fg == fg && s.bg == bg && s.bold == bold && s.italic == italic
@@ -306,7 +327,7 @@ impl Render for TerminalView {
         let entity = cx.entity().downgrade();
         let cell = self.cell;
         let current = self.size;
-        div().id("terminal").size_full().bg(theme::background()).track_focus(&self.focus).cursor_text()
+        div().id("terminal").size_full().bg(theme::pane()).track_focus(&self.focus).cursor_text()
             .on_key_down(cx.listener(Self::key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_move(cx.listener(Self::mouse_move))
@@ -357,7 +378,7 @@ fn paint(b: Bounds<Pixels>, frame: Frame, base: Font, font_size: Pixels, window:
     }
     if let Some((x, y, focused)) = frame.cursor {
         let at = Bounds::new(point(b.origin.x + cell.width * f32::from(x), b.origin.y + cell.height * f32::from(y)), cell);
-        let color = theme::c(0xf5e0dc);
+        let color = theme::active().terminal.as_ref().map_or_else(theme::text, |t| theme::c(t.cursor));
         if focused {
             window.paint_quad(fill(at, color.opacity(0.7)));
         } else {

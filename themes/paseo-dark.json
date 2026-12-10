@@ -1,0 +1,19 @@
+{
+  "name": "Paseo Dark",
+  "sidebar": "#1a1a1c",
+  "pane": "#1e1e21",
+  "surface": "#242427",
+  "code": "#2b2b2e",
+  "selected": "#272729",
+  "bubble": "#414148",
+  "divider": "#29292c",
+  "text": "#eeeeed",
+  "secondary": "#a5a5ae",
+  "faint": "#72727b",
+  "success": "#70b77e",
+  "warning": "#ca9c68",
+  "info": "#62b6ff",
+  "ok": "#3ad06a",
+  "error": "#e5737a",
+  "primary": "#f2f2f5"
+}
