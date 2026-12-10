@@ -1,11 +1,19 @@
-//! Projects are the git repos directly under `~/dev`. A session runs in a project's folder or in a
-//! new worktree of it at `~/.worktrees/<repo>/<branch-slug>`.
+//! Repos and tasks on disk. The repos are the git repos directly under `$PADDOCK_REPOS_DIR`
+//! (default `~/dev`). A task is the folder `~/.worktrees/<task-slug>/` holding a worktree of each
+//! repo it touches, all on the branch `<type>/<task-slug>` (ADR-0001).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// Branch types, as the branch's first part.
+pub const KINDS: [&str; 6] = ["feature", "fix", "refactor", "perf", "chore", "tooling"];
+
+fn repos_dir() -> PathBuf {
+    std::env::var_os("PADDOCK_REPOS_DIR").map(PathBuf::from).unwrap_or_else(|| crate::store::home().join("dev"))
+}
+
 pub fn list() -> Vec<PathBuf> {
-    let mut repos: Vec<PathBuf> = std::fs::read_dir(crate::store::home().join("dev")).into_iter().flatten()
+    let mut repos: Vec<PathBuf> = std::fs::read_dir(repos_dir()).into_iter().flatten()
         .flatten().map(|e| e.path())
         .filter(|p| p.join(".git").exists())
         .collect();
@@ -17,19 +25,37 @@ pub fn name(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-/// `feature/cor-1-x` → `feature-cor-1-x`.
-pub fn slug(branch: &str) -> String {
-    branch.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '-' })
-        .collect::<String>().to_lowercase()
+/// `Fix the Core's boot!` → `fix-the-core-s-boot`.
+pub fn slug(name: &str) -> String {
+    let dashed: String = name.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    dashed.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-")
 }
 
-/// Creates branch `branch` in a new worktree off the repo's default branch and returns its path.
-pub fn add_worktree(repo: &Path, branch: &str) -> Result<PathBuf, String> {
-    let dir = crate::store::home().join(".worktrees").join(name(repo)).join(slug(branch));
-    let base = git(repo, &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
-        .unwrap_or_else(|_| "HEAD".into());
-    let dir_s = dir.to_string_lossy();
-    git(repo, &["worktree", "add", "-b", branch, &dir_s, base.trim()])?;
+/// Creates the task folder with a worktree of each repo on branch `<kind>/<slug>`, branched off
+/// the repo's remote default branch, or `HEAD` without a remote. Returns the folder. When one
+/// worktree fails, the ones already made are removed again.
+pub fn create_task(name: &str, repos: &[PathBuf], kind: &str) -> Result<PathBuf, String> {
+    let slug = slug(name);
+    if slug.is_empty() { return Err("Name the task".into()) }
+    if repos.is_empty() { return Err("Pick at least one repo".into()) }
+    let dir = crate::store::home().join(".worktrees").join(&slug);
+    if dir.exists() { return Err(format!("{} already exists", dir.display())) }
+    let branch = format!("{kind}/{slug}");
+    let mut made: Vec<(&PathBuf, PathBuf)> = vec![];
+    for repo in repos {
+        let base = git(repo, &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
+            .map(|b| b.trim().to_string()).unwrap_or_else(|_| "HEAD".into());
+        let path = dir.join(self::name(repo));
+        if let Err(e) = git(repo, &["worktree", "add", "-b", &branch, &path.to_string_lossy(), &base]) {
+            for (r, p) in &made {
+                git(r, &["worktree", "remove", "--force", &p.to_string_lossy()]).ok();
+                git(r, &["branch", "-D", &branch]).ok();
+            }
+            std::fs::remove_dir(&dir).ok();
+            return Err(format!("{}: {e}", self::name(repo)));
+        }
+        made.push((repo, path));
+    }
     Ok(dir)
 }
 
@@ -42,7 +68,10 @@ fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
     }
 }
 
-/// The checked-out branch of a folder, if it is in a git repo.
-pub fn branch(dir: &Path) -> Option<String> {
-    git(dir, &["branch", "--show-current"]).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn slugs_task_names() {
+        assert_eq!(super::slug("  Fix the Core's boot!  "), "fix-the-core-s-boot");
+    }
 }

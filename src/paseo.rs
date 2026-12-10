@@ -321,6 +321,30 @@ pub fn create_terminal(workspace: &str, cwd: &str) -> Result<String, String> {
     }
 }
 
+/// Registers a folder as a workspace: a task folder, which is not a git repo itself (Paseo
+/// takes it as a `non_git` directory workspace). Returns the workspace id.
+pub fn create_workspace(title: &str, path: &str) -> Result<String, String> {
+    let (conn, rx) = connect()?;
+    let reply = call(&conn, &rx, json!({"type": "workspace.create.request", "title": title,
+        "source": {"kind": "directory", "path": path}}))?;
+    match reply["workspace"]["id"].as_str() {
+        Some(id) => Ok(id.to_string()),
+        None => Err(reply["error"].as_str().unwrap_or("workspace.create failed").to_string()),
+    }
+}
+
+/// Starts a Claude Code agent in a workspace with a first message; the provider's default model
+/// and mode apply. Returns the agent id.
+pub fn create_agent(workspace: &str, cwd: &str, prompt: &str) -> Result<String, String> {
+    let (conn, rx) = connect()?;
+    let reply = call(&conn, &rx, json!({"type": "agent.create.request", "workspaceId": workspace,
+        "config": {"provider": "claude", "cwd": cwd}, "initialPrompt": prompt, "clientMessageId": request_id()}))?;
+    match reply["agent"]["id"].as_str() {
+        Some(id) => Ok(id.to_string()),
+        None => Err(reply["error"].as_str().unwrap_or("agent.create failed").to_string()),
+    }
+}
+
 pub fn kill_terminal(terminal: &str) -> Result<(), String> {
     let (conn, rx) = connect()?;
     call(&conn, &rx, json!({"type": "kill_terminal_request", "terminalId": terminal})).map(|_| ())

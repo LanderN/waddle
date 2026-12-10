@@ -1,5 +1,6 @@
-//! The main area as Herdr lays it out: tabs, each a tree of panes split right or down. Saved in
-//! `layout.json` in Paddock's state folder (see `store`) and restored at start.
+//! The main area as Herdr lays it out: tabs, each a tree of panes split right or down. A tab is a
+//! Paseo workspace (a task), named by its id. Saved in `layout.json` in Paddock's state folder
+//! (see `store`) and restored at start.
 
 use serde::{Deserialize, Serialize};
 
@@ -11,6 +12,8 @@ pub enum Content {
     Chat(String),
     /// A Paseo terminal by id. `owned`: this pane started it, and closing the pane ends it.
     Terminal { id: String, owned: bool },
+    /// The new-task form; saved as `Empty`.
+    NewTask,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -30,6 +33,9 @@ pub enum Node {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Tab {
+    /// The Paseo workspace the tab shows; empty for a tab that has none yet.
+    #[serde(default)]
+    pub workspace: String,
     pub root: Node,
     pub focus: u64,
 }
@@ -47,7 +53,8 @@ pub struct Rect { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
 
 impl Default for Layout {
     fn default() -> Self {
-        Layout { tabs: vec![Tab { root: Node::Pane { id: 1, content: Content::Empty }, focus: 1 }], active: 0, next_id: 2 }
+        Layout { tabs: vec![Tab { workspace: String::new(), root: Node::Pane { id: 1, content: Content::Empty }, focus: 1 }],
+            active: 0, next_id: 2 }
     }
 }
 
@@ -179,7 +186,7 @@ impl Layout {
     pub fn new_tab(&mut self) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
-        self.tabs.push(Tab { root: Node::Pane { id, content: Content::Empty }, focus: id });
+        self.tabs.push(Tab { workspace: String::new(), root: Node::Pane { id, content: Content::Empty }, focus: id });
         self.active = self.tabs.len() - 1;
         id
     }
@@ -201,10 +208,38 @@ impl Layout {
         if self.tabs.len() == 1 {
             let tab = self.tab_mut();
             tab.root = Node::Pane { id: tab.focus, content: Content::Empty };
+            tab.workspace.clear();
             return;
         }
         self.tabs.remove(self.active);
         self.active = self.active.min(self.tabs.len() - 1);
+    }
+
+    /// Shows the workspace's tab. Without one, the active tab takes the workspace when it has
+    /// none and shows nothing; otherwise a new tab opens.
+    pub fn show_workspace(&mut self, workspace: &str) {
+        if let Some(i) = self.tabs.iter().position(|t| t.workspace == workspace) {
+            self.active = i;
+            return;
+        }
+        let t = self.tab();
+        if !(t.workspace.is_empty() && matches!(t.root, Node::Pane { content: Content::Empty, .. })) {
+            self.new_tab();
+        }
+        self.tab_mut().workspace = workspace.to_string();
+    }
+
+    /// Gives the active tab a workspace (a task it just created).
+    pub fn set_workspace(&mut self, workspace: &str) {
+        self.tab_mut().workspace = workspace.to_string();
+    }
+
+    /// Closes the tabs of a workspace that is gone.
+    pub fn drop_workspace(&mut self, workspace: &str) {
+        while let Some(i) = self.tabs.iter().position(|t| t.workspace == workspace) {
+            self.active = i;
+            self.close_tab();
+        }
     }
 
     pub fn goto_tab(&mut self, i: usize) {
@@ -254,9 +289,13 @@ pub fn load() -> Layout {
 }
 
 pub fn save(layout: &Layout) {
+    let mut layout = layout.clone();
+    for (_, pane, content) in layout.all() {
+        if content == Content::NewTask { layout.set(pane, Content::Empty) }
+    }
     let path = path();
     let tmp = path.with_extension("json.tmp");
-    if std::fs::write(&tmp, serde_json::to_string_pretty(layout).unwrap()).is_ok() {
+    if std::fs::write(&tmp, serde_json::to_string_pretty(&layout).unwrap()).is_ok() {
         std::fs::rename(tmp, path).ok();
     }
 }
@@ -291,5 +330,15 @@ mod tests {
         l.close();
         l.close();
         assert_eq!(l.all(), vec![(0, l.tab().focus, Content::Empty)]);
+        // An empty tab takes the first workspace shown; another gets its own tab.
+        l.show_workspace("w1");
+        assert_eq!(l.tabs.len(), 1);
+        l.set(l.tab().focus, Content::Chat("a".into()));
+        l.show_workspace("w2");
+        assert_eq!((l.tabs.len(), l.active), (2, 1));
+        l.show_workspace("w1");
+        assert_eq!(l.active, 0);
+        l.drop_workspace("w1");
+        assert_eq!(l.tabs.iter().map(|t| t.workspace.as_str()).collect::<Vec<_>>(), vec!["w2"]);
     }
 }
