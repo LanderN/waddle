@@ -44,6 +44,10 @@ Paddock to get them back in the same tabs and panes.
 - **Questions** (AskUserQuestion): option buttons per question (several for a multi-select one)
   and a free-text answer; Send answers or Skip. A message typed while a question is open is the
   free-text answer to the first unanswered question; the answers go once each question has one.
+- **Paseo** (sidebar, temporary while Paddock moves to the Paseo daemon, ADR-0001): the local
+  daemon's workspaces with their agents and terminals; click one to show it in a pane, *+ terminal*
+  starts a shell in that workspace, *refresh* lists them again. A Paseo chat steers a running turn
+  with what you send.
 - **Details** (right, while the tab has a chat): the focused chat's session, else the tab's first
   chat's: project, folder, branch, terminal, context use; End (kills the terminal), Resume,
   Archive. A bot also shows its `MEMORY.md`.
@@ -64,7 +68,8 @@ One binary, two roles:
 |---|---|
 | `bridge.rs` | Runs claude in stream-json mode on pipes. Text hc pastes into the terminal becomes a user message; a pasted stream-json object (permission or question answer, message with images) goes to claude as is; Esc/ctrl+c interrupts. Appends claude's output to the session transcript (partial messages as small `delta` lines: text, thinking, tool input), prints a readable summary for `hc read`, and reports status to hc with OSC 7501 (`working`, `blocked:kind=permission`, `blocked:kind=question`, `done`, `idle`). Runs claude with `showThinkingSummaries` (otherwise thinking arrives empty) and `--forward-subagent-text`. For a bot, restarts claude when the context passes 70%. |
 | `hc.rs` | hc through its CLI: `hc run` starts a bridge (labels `app=paddock`, `session=<id>`, name `pd-<id8>` or `bot-<name>`) or a pane's shell (`app=paddock`, removed when it exits), `hc send`, `hc interrupt`, `hc kill`, `hc ls`, and `hc events` to know when to refresh. Sessions are matched to terminals by name. |
-| `attach.rs` | A terminal pane's stream: `hc connect` in framed mode, `terminal.attach` with 10 000 lines of history; output, size changes from hc, keys, replies and resizes. |
+| `attach.rs` | A terminal pane's stream: `hc connect` in framed mode, `terminal.attach` with 10 000 lines of history; output, size changes from hc, keys, replies and resizes. A `paseo:<id>` terminal goes through `paseo.rs` instead. |
+| `paseo.rs` | A client of the local Paseo daemon's WebSocket protocol (`docs/paseo-protocol.md`): hello with the credential in `~/.paseo`, the workspace and agent directory, one agent's timeline (history, live events, messages, permission answers, interrupt) and terminal streams. `chat.rs` reads its timeline into chat items. |
 | `terminal_view.rs` | A terminal pane: libghostty-vt (the `ghostty-vt` crate) parses the stream and keeps screen and scrollback; the view draws its cells in GPUI and encodes keys with ghostty's key encoder (kitty keyboard protocol included). |
 | `layout.rs` | Tabs of panes split right or down, focus by direction, resize, close; saved as `layout.json`. A pane shows a chat, an hc terminal (by address), the new-chat form or nothing. |
 | `store.rs` | `$XDG_STATE_HOME/paddock/` (default `~/.local/state/paddock/`): `sessions.json` (every session), `layout.json` (tabs and panes), `sessions/<id>.jsonl` (transcripts), `sessions/<id>.first` (a first message the bridge reads once). |

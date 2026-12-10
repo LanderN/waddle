@@ -29,7 +29,7 @@ use crate::layout::{self, Content, Dir, Layout, Node};
 use crate::terminal_view::TerminalView;
 use crate::status_bar::Probes;
 use crate::store::{self, Session};
-use crate::{bots, projects, theme};
+use crate::{bots, paseo, projects, theme};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Bucket {
@@ -69,6 +69,8 @@ pub struct Paddock {
     focus: FocusHandle,
     bot_name: Entity<InputState>,
     pub probes: Probes,
+    /// The Paseo daemon's workspaces, agents and terminals, as last listed.
+    paseo: paseo::Directory,
     error: Option<String>,
     _tasks: Vec<Task<()>>,
     _subs: Vec<Subscription>,
@@ -106,8 +108,10 @@ impl Paddock {
             sessions: store::load(), terminals: HashMap::new(), others: vec![], starting: HashMap::new(),
             selected_word: None, layout: layout::load(), chats: HashMap::new(), terms: HashMap::new(), new_chat: None,
             prefix: false, resizing: false, focus: cx.focus_handle(),
-            bot_name, probes: Probes::default(), error: None, _tasks: vec![refresh], _subs: vec![sub],
+            bot_name, probes: Probes::default(), paseo: paseo::Directory::default(), error: None,
+            _tasks: vec![refresh], _subs: vec![sub],
         };
+        app.load_paseo(cx);
         app._tasks.extend(crate::status_bar::start(cx));
         app.sync(window, cx);
         app
@@ -181,6 +185,41 @@ impl Paddock {
             }
         }
         self.sync(window, cx);
+    }
+
+    /// Lists the Paseo daemon's workspaces, agents and terminals again.
+    fn load_paseo(&mut self, cx: &mut Context<Self>) {
+        let task = cx.background_executor().spawn(async { paseo::directory() });
+        cx.spawn(async move |this, cx| {
+            let listed = task.await;
+            this.update(cx, |this, cx| {
+                match listed {
+                    Ok(d) => this.paseo = d,
+                    Err(e) => this.error = Some(format!("paseo: {e}")),
+                }
+                cx.notify();
+            }).ok();
+        }).detach();
+    }
+
+    /// Starts a shell in a Paseo workspace and shows it.
+    fn new_paseo_terminal(&mut self, workspace: paseo::Workspace, window: &mut Window, cx: &mut Context<Self>) {
+        let task = cx.background_executor().spawn(async move { paseo::create_terminal(&workspace) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            this.update_in(cx, |this, window, cx| match result {
+                Ok(id) => {
+                    this.open(Content::Terminal { address: format!("paseo:{id}"), owned: false }, window, cx);
+                    this.load_paseo(cx);
+                }
+                Err(e) => { this.error = Some(e); cx.notify() }
+            }).ok();
+        }).detach();
+    }
+
+    fn paseo_agent(&self, id: &str) -> Option<&paseo::Agent> {
+        let id = id.strip_prefix("paseo:")?;
+        self.paseo.workspaces.iter().flat_map(|w| &w.1).find(|a| a.id == id)
     }
 
     /// Splits the focused pane with a new shell, in the focused chat's or terminal's folder.
@@ -581,6 +620,42 @@ impl Paddock {
                     this.open(Content::Terminal { address: address.clone(), owned: false }, window, cx)
                 })));
         }
+        list = list.child(div().px_3().pt_3().pb_1().flex().justify_between().items_center()
+            .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme::dim()).child("PASEO"))
+            .child(div().id("paseo-refresh").text_xs().text_color(theme::dim()).cursor_pointer().child("refresh")
+                .on_click(cx.listener(|this, _, _, cx| this.load_paseo(cx)))));
+        let chat = selected.clone().unwrap_or_default();
+        for (w, agents, terminals) in &self.paseo.workspaces {
+            list = list.child(div().px_3().pt_2().truncate().text_xs().text_color(theme::muted())
+                .child(w.name.clone().unwrap_or_else(|| w.id.clone())));
+            for a in agents {
+                let word = match a.status.as_str() {
+                    _ if !a.pending_permissions.is_empty() => "blocked",
+                    "running" | "initializing" => "working",
+                    "idle" => "done",
+                    other => other,
+                };
+                let content = Content::Chat(format!("paseo:{}", a.id));
+                let on = chat == format!("paseo:{}", a.id);
+                list = list.child(row(SharedString::from(format!("paseo-{}", a.id)), on, word, word == "blocked",
+                    a.title.as_deref().unwrap_or("untitled agent"), &format!("agent · {}", a.status),
+                    cx.listener(move |this, _, window, cx| this.open(content.clone(), window, cx))));
+            }
+            for t in terminals {
+                let address = format!("paseo:{}", t.id);
+                let on = shown.as_deref() == Some(address.as_str());
+                list = list.child(row(SharedString::from(format!("paseo-{}", t.id)), on, "idle", false,
+                    t.title.as_deref().unwrap_or(&t.name), &format!("terminal · {}", t.name),
+                    cx.listener(move |this, _, window, cx| {
+                        this.open(Content::Terminal { address: address.clone(), owned: false }, window, cx)
+                    })));
+            }
+            let workspace = w.clone();
+            list = list.child(div().id(SharedString::from(format!("paseo-new-{}", w.id))).mx_1().px_2().py(px(3.))
+                .rounded(px(3.)).cursor_pointer().text_xs().text_color(theme::dim()).hover(|s| s.bg(theme::surface()))
+                .child("+ terminal")
+                .on_click(cx.listener(move |this, _, window, cx| this.new_paseo_terminal(workspace.clone(), window, cx))));
+        }
         div().w(px(268.)).flex_none().py_2().flex()
             .child(div().w(px(8.)).flex_none())
             .child(div().flex_1().min_w_0().flex().flex_col().rounded(px(4.)).bg(theme::background())
@@ -627,7 +702,10 @@ impl Paddock {
     /// A pane's name: the chat's title, or the terminal's title or command.
     fn title(&self, content: &Content, cx: &App) -> String {
         match content {
-            Content::Chat(id) => self.session(id).map(|s| s.title.clone()).unwrap_or_default(),
+            Content::Chat(id) => match self.paseo_agent(id) {
+                Some(a) => a.title.clone().unwrap_or_default(),
+                None => self.session(id).map(|s| s.title.clone()).unwrap_or_default(),
+            },
             Content::Terminal { address, .. } => {
                 let title = self.terms.get(address).map(|t| t.read(cx).title.clone()).unwrap_or_default();
                 if !title.is_empty() { return title }
@@ -729,6 +807,20 @@ impl Paddock {
 
     fn details(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let card = div().w(px(340.)).flex_none().flex().flex_col().gap_2();
+        if let Some(id) = self.details_session().filter(|id| id.starts_with("paseo:")) {
+            let mut facts = div().p_3().flex().flex_col().gap_2().rounded(px(4.)).bg(theme::background())
+                .border_1().border_color(theme::border())
+                .child(label("Paseo agent"))
+                .child(fact("Agent", id.trim_start_matches("paseo:").chars().take(8).collect()));
+            if let Some(a) = self.paseo_agent(&id) {
+                facts = facts.child(fact("Title", a.title.clone().unwrap_or_default()));
+            }
+            if let Some((used, window)) = self.chats.get(&id).and_then(|c| c.read(cx).context()) {
+                facts = facts.child(fact("Context", format!("{}k of {}k ({:.0}%)", used / 1000, window / 1000,
+                    used as f64 * 100.0 / window as f64)));
+            }
+            return card.child(facts);
+        }
         let Some(s) = self.details_session().and_then(|id| self.session(&id)) else { return card };
         let t = self.terminals.get(&s.id).filter(|t| t.live());
         let word = self.word(&s.id).to_string();

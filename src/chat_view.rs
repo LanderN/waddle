@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use crate::app::Paddock;
 use crate::chat::{Answer, Item, PartialKind, Tool, Transcript, image_message, tool_summary};
-use crate::theme;
+use crate::{paseo, theme};
 
 /// Claude Code's own words to Claude when the owner says No to a tool call.
 const REJECTED: &str = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file).";
@@ -35,13 +35,16 @@ pub struct ChatView {
     other: HashMap<(usize, usize), Entity<InputState>>,
     /// Images pasted into the composer: mime type and bytes.
     attachments: Vec<(String, Vec<u8>)>,
+    /// The connection of a Paseo agent's chat (session `paseo:<agent id>`), once open.
+    paseo: Option<paseo::AgentFeed>,
     _poll: Task<()>,
     _subscription: Subscription,
 }
 
 impl ChatView {
     pub fn new(session: String, app: WeakEntity<Paddock>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let transcript = Transcript::open(&session);
+        let agent = session.strip_prefix("paseo:").map(String::from);
+        let transcript = if agent.is_some() { Transcript::default() } else { Transcript::open(&session) };
         let rows = transcript.items.len() + 1;
         let scroller = cx.new(|cx| MessageScrollerState::new(rows, cx));
         let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 12)
@@ -55,28 +58,79 @@ impl ChatView {
                 _ => {}
             }
         });
-        // The bridge appends to the transcript; read what is new a few times a second.
-        let poll = cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(Duration::from_millis(150)).await;
-            let alive = this.update(cx, |this, cx| {
-                let before = this.transcript.items.len();
-                if this.transcript.poll() {
-                    let after = this.transcript.items.len();
-                    this.scroller.update(cx, |s, cx| {
-                        if after > before { s.append(after - before, cx); }
-                        // The last row holds the streaming text and the working marker.
-                        let from = this.transcript.touched.unwrap_or(before).min(before.saturating_sub(1));
-                        s.remeasure_items(from..after + 1, cx);
-                    });
-                    cx.notify();
-                }
-            });
-            if alive.is_err() { break }
-        });
+        let poll = match agent {
+            Some(agent) => Self::follow_paseo(agent, cx),
+            // The bridge appends to the transcript; read what is new a few times a second.
+            None => cx.spawn(async move |this, cx| loop {
+                cx.background_executor().timer(Duration::from_millis(150)).await;
+                let alive = this.update(cx, |this, cx| {
+                    let before = this.transcript.items.len();
+                    if this.transcript.poll() { this.rows_changed(before, cx) }
+                });
+                if alive.is_err() { break }
+            }),
+        };
         input.update(cx, |s, cx| s.focus(window, cx));
         ChatView { session, app, transcript, scroller, input, open: HashSet::new(), picked: HashMap::new(),
-            other: HashMap::new(), attachments: vec![],
+            other: HashMap::new(), attachments: vec![], paseo: None,
             _poll: poll, _subscription: subscription }
+    }
+
+    /// Opens a Paseo agent's connection and applies what it delivers.
+    fn follow_paseo(agent: String, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            let opened = cx.background_executor().spawn(async move { paseo::AgentFeed::open(&agent) }).await;
+            let rx = match opened {
+                Ok((feed, rx)) => {
+                    if this.update(cx, |this, _| this.paseo = Some(feed)).is_err() { return }
+                    rx
+                }
+                Err(e) => {
+                    this.update(cx, |this, cx| {
+                        let before = this.transcript.items.len();
+                        this.transcript.items.push(Item::Notice(e));
+                        this.rows_changed(before, cx);
+                    }).ok();
+                    return;
+                }
+            };
+            while let Ok(first) = rx.recv().await {
+                // Take whatever else already arrived, so a burst is drawn once.
+                let mut batch = vec![first];
+                while let Ok(more) = rx.try_recv() { batch.push(more) }
+                let alive = this.update(cx, |this, cx| {
+                    let before = this.transcript.items.len();
+                    let mut touched: Option<usize> = None;
+                    for event in batch {
+                        let update = match event {
+                            paseo::Event::Message(m) => paseo::parse(&m),
+                            paseo::Event::Closed(why) => Some(paseo::Update::Error(format!("Paseo connection closed: {why}"))),
+                            paseo::Event::Binary(_) => None,
+                        };
+                        let Some(update) = update else { continue };
+                        for call in this.transcript.apply_paseo(update) {
+                            if let Some(feed) = &this.paseo { feed.fetch_subagent(&call) }
+                        }
+                        if let Some(t) = this.transcript.touched { touched = Some(touched.map_or(t, |x| x.min(t))) }
+                    }
+                    this.transcript.touched = touched;
+                    this.rows_changed(before, cx);
+                });
+                if alive.is_err() { break }
+            }
+        })
+    }
+
+    /// After the transcript changed: new rows appended, changed ones measured again.
+    fn rows_changed(&mut self, before: usize, cx: &mut Context<Self>) {
+        let after = self.transcript.items.len();
+        self.scroller.update(cx, |s, cx| {
+            if after > before { s.append(after - before, cx); }
+            // The last row holds the streaming text and the working marker.
+            let from = self.transcript.touched.unwrap_or(before).min(before.saturating_sub(1));
+            s.remeasure_items(from..after + 1, cx);
+        });
+        cx.notify();
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
@@ -101,6 +155,12 @@ impl ChatView {
             self.input.update(cx, |s, cx| s.set_value("", window, cx));
             return self.answer_by_typing(ix, text, window, cx);
         }
+        if let Some(feed) = &self.paseo {
+            feed.send(&text, &self.attachments);
+            self.attachments.clear();
+            self.input.update(cx, |s, cx| s.set_value("", window, cx));
+            return;
+        }
         let line = if self.attachments.is_empty() { text } else { image_message(&text, &self.attachments) };
         self.attachments.clear();
         self.input.update(cx, |s, cx| s.set_value("", window, cx));
@@ -109,6 +169,7 @@ impl ChatView {
     }
 
     fn interrupt(&mut self, cx: &mut Context<Self>) {
+        if let Some(feed) = &self.paseo { return feed.interrupt() }
         let id = self.session.clone();
         self.app.update(cx, |app, cx| app.interrupt(&id, cx)).ok();
     }
@@ -131,6 +192,7 @@ impl ChatView {
         let note = self.input.read(cx).value().trim().to_string();
         if allow && !note.is_empty() {
             self.input.update(cx, |s, cx| s.set_value("", window, cx));
+            if let Some(feed) = &self.paseo { return feed.send(&note, &[]) }
             let id = self.session.clone();
             self.app.update(cx, |app, cx| app.send(&id, note, true, cx)).ok();
         }
@@ -191,6 +253,7 @@ impl ChatView {
     }
 
     fn respond(&mut self, request_id: &str, response: Value, cx: &mut Context<Self>) {
+        if let Some(feed) = &self.paseo { return feed.respond(request_id, response) }
         let line = serde_json::json!({"type": "control_response",
             "response": {"subtype": "success", "request_id": request_id, "response": response}}).to_string();
         let id = self.session.clone();
@@ -395,7 +458,8 @@ impl ChatView {
 
 impl Render for ChatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let working = self.app.upgrade().map(|a| a.read(cx).word(&self.session) == "working").unwrap_or(false);
+        let working = if self.session.starts_with("paseo:") { self.transcript.running }
+            else { self.app.upgrade().map(|a| a.read(cx).word(&self.session) == "working").unwrap_or(false) };
         let entity = cx.entity().downgrade();
         let paste_entity = entity.clone();
         let _ = window;

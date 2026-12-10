@@ -1,4 +1,5 @@
-//! A raw stream to an hc terminal: `hc connect` in framed mode, then `terminal.attach`.
+//! A raw stream to a terminal: an hc terminal through `hc connect` in framed mode, then
+//! `terminal.attach`; or a Paseo terminal (address `paseo:<terminal id>`, see `paseo.rs`).
 //!
 //! A frame is `[channel u32 LE][kind u8][len u32 LE][payload]`; channel 0 carries JSON-RPC, the
 //! attach gets its own channel (herdr-core's `wire.rs`).
@@ -26,15 +27,52 @@ pub enum Incoming {
     Closed,
 }
 
-pub struct Attach {
+pub enum Attach {
+    Hc(HcAttach),
+    Paseo(crate::paseo::TerminalStream),
+}
+
+impl Attach {
+    /// Attaches to `terminal` (an hc address or name, or `paseo:<id>`) at `cols`×`rows`; output
+    /// arrives on the channel.
+    pub fn open(terminal: &str, cols: u16, rows: u16) -> Result<(Attach, async_channel::Receiver<Incoming>), String> {
+        match terminal.strip_prefix("paseo:") {
+            Some(id) => crate::paseo::TerminalStream::open(id, cols, rows).map(|(t, rx)| (Attach::Paseo(t), rx)),
+            None => HcAttach::open(terminal, cols, rows).map(|(t, rx)| (Attach::Hc(t), rx)),
+        }
+    }
+
+    /// Keys typed by the owner.
+    pub fn input(&self, bytes: &[u8]) {
+        match self { Attach::Hc(a) => a.send(DATA, bytes), Attach::Paseo(t) => t.input(bytes) }
+    }
+
+    /// Replies the terminal emulator generates (device attributes, size reports), which hc must not
+    /// count as the owner typing. Paseo takes them as input.
+    pub fn reply(&self, bytes: &[u8]) {
+        match self { Attach::Hc(a) => a.send(AUTOMATIC_INPUT, bytes), Attach::Paseo(t) => t.input(bytes) }
+    }
+
+    pub fn resize(&self, cols: u16, rows: u16) {
+        match self {
+            Attach::Hc(a) => {
+                let mut payload = cols.to_le_bytes().to_vec();
+                payload.extend_from_slice(&rows.to_le_bytes());
+                a.send(RESIZE, &payload);
+            }
+            Attach::Paseo(t) => t.resize(cols, rows),
+        }
+    }
+}
+
+pub struct HcAttach {
     writer: Arc<Mutex<ChildStdin>>,
     channel: u32,
     child: Child,
 }
 
-impl Attach {
-    /// Attaches to `terminal` (an address or name) at `cols`×`rows`; output arrives on the channel.
-    pub fn open(terminal: &str, cols: u16, rows: u16) -> Result<(Attach, async_channel::Receiver<Incoming>), String> {
+impl HcAttach {
+    fn open(terminal: &str, cols: u16, rows: u16) -> Result<(HcAttach, async_channel::Receiver<Incoming>), String> {
         let mut child = Command::new("hc").arg("connect")
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
             .spawn().map_err(|e| format!("hc connect: {e}"))?;
@@ -60,24 +98,7 @@ impl Attach {
         let (tx, rx) = async_channel::unbounded();
         let credit = writer.clone();
         std::thread::spawn(move || read_stream(reader, channel, credit, tx));
-        Ok((Attach { writer, channel, child }, rx))
-    }
-
-    /// Keys typed by the owner.
-    pub fn input(&self, bytes: &[u8]) {
-        self.send(DATA, bytes);
-    }
-
-    /// Replies the terminal emulator generates (device attributes, size reports), which hc must not
-    /// count as the owner typing.
-    pub fn reply(&self, bytes: &[u8]) {
-        self.send(AUTOMATIC_INPUT, bytes);
-    }
-
-    pub fn resize(&self, cols: u16, rows: u16) {
-        let mut payload = cols.to_le_bytes().to_vec();
-        payload.extend_from_slice(&rows.to_le_bytes());
-        self.send(RESIZE, &payload);
+        Ok((HcAttach { writer, channel, child }, rx))
     }
 
     fn send(&self, kind: u8, payload: &[u8]) {
@@ -87,7 +108,7 @@ impl Attach {
     }
 }
 
-impl Drop for Attach {
+impl Drop for HcAttach {
     fn drop(&mut self) {
         self.child.kill().ok();
         self.child.wait().ok();
