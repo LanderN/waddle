@@ -82,7 +82,7 @@ pub struct Partial {
 pub enum PartialKind {
     #[default]
     Text,
-    /// A tool call; `text` is its input JSON so far.
+    /// A tool call, by name.
     Tool(String),
 }
 
@@ -324,10 +324,6 @@ impl Transcript {
             (PartialKind::Text, t)
         } else if let Some(name) = v["tool"].as_str() {
             (PartialKind::Tool(name.into()), "")
-        } else if let Some(t) = v["json"].as_str() {
-            if !matches!(self.partial.kind, PartialKind::Tool(_)) { return }
-            self.partial.text.push_str(t);
-            return;
         } else {
             return;
         };

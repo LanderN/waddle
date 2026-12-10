@@ -366,7 +366,8 @@ impl ChatView {
             .into_any_element()
     }
 
-    /// The last row: the block claude is writing, or a marker while it works.
+    /// The last row: the block claude is writing, or a marker while it works. A tool call being
+    /// written shows as its verb, inside the live run when there is one.
     fn partial_row(&self, ix: usize, working: bool) -> AnyElement {
         let p = &self.transcript.partial;
         let row = div().px(theme::CONTENT_PAD).pb(theme::PANEL_PAD);
@@ -376,11 +377,14 @@ impl ChatView {
         }
         match &p.kind {
             PartialKind::Text => row.child(TextView::markdown(("partial", ix), p.text.clone()).selectable(true)),
-            PartialKind::Tool(name) => row.child(div().flex().gap(theme::ICON_GAP).items_center().text_sm()
-                .child(div().text_color(theme::faint()).child("▸"))
-                .child(div().flex_none().text_color(theme::secondary()).font_weight(FontWeight::MEDIUM).child(name.clone()))
-                .child(div().min_w_0().truncate().font_family(theme::MONO).text_xs().text_color(theme::faint())
-                    .child(tail(&p.text, 160)))),
+            PartialKind::Tool(name) => {
+                let look = tool_view::look(name);
+                let verb = if look.done == "Called" { format!("{} {}", look.running, tool_view::subject(name)) } else { look.running.to_string() };
+                let row = row.child(div().px(theme::TIGHT_GAP).flex().gap(theme::ICON_GAP).items_center().text_sm()
+                    .child(div().flex_none().w(theme::ICON).flex().justify_center().child(Spinner::new().color(theme::info())))
+                    .child(div().text_color(theme::secondary()).font_weight(FontWeight::MEDIUM).child(verb)));
+                div().when(self.live.is_some(), |d| d.pl(theme::NEST)).child(row)
+            }
         }.into_any_element()
     }
 
@@ -898,13 +902,6 @@ fn describe_rules(rules: &Value) -> String {
         };
         format!("{what} ({where_})")
     }).collect::<Vec<_>>().join("; ")
-}
-
-/// The last `chars` characters of a text, on one line.
-fn tail(text: &str, chars: usize) -> String {
-    let flat = text.replace('\n', " ");
-    let n = flat.chars().count();
-    if n <= chars { flat } else { format!("…{}", flat.chars().skip(n - chars).collect::<String>()) }
 }
 
 fn str_of(v: &Value) -> String {
