@@ -45,8 +45,11 @@ included). Menus and the palette show each action's key on the right.
   seconds. If naming fails, the row shows why; clicking it reopens the modal with the text.
 - **Panes**: Herdr's keys, behind the `ctrl+b` prefix: `v` / `-` split right / down with a new
   shell, `h/j/k/l` (or arrows) move focus, `x` close the pane, `X` close the task's tab, `a` a new
-  chat in the task, `t` the theme picker, `r` resize mode (`h/j/k/l` move the pane's borders, any
-  other key ends it). Dragging the border between two panes resizes them too. Clicking a pane
+  chat in the task, `t` the theme picker, `z` zoom (the focused pane fills the task's view until
+  `z` again or focus moves; the others keep running; not kept across restarts), `r` resize mode
+  (`h/j/k/l` move the pane's borders, any other key ends it). A pane's header has buttons for
+  split right, split down, zoom and close beside its "⋯" menu; in a narrow pane the header's
+  text truncates first, and below a minimum width the buttons fold into the menu. Dragging the border between two panes resizes them too. Clicking a pane
   focuses it. Opening a chat or terminal from the sidebar focuses the pane that shows it, else
   puts it in the focused pane of its task's tab (beside it when that pane is a terminal). Shell
   outside any task opens in `~`.

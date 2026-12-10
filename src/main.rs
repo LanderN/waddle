@@ -23,9 +23,9 @@ mod theme;
 use gpui_kit::*;
 
 gpui_kit::assets::icon_assets!(ExtraIcons, [GitPullRequest, GitPullRequestDraft, GitPullRequestClosed, GitMerge, CircleSlash,
-    Sparkles, Brain, ShieldCheck]);
+    Sparkles, Brain, ShieldCheck, Columns2, Rows2, Maximize2, Minimize2]);
 
-/// gpui-kit's icons and the few more the sidebar's merge requests and the composer use.
+/// gpui-kit's icons and the few more the sidebar's merge requests, the composer and the pane headers use.
 struct AppAssets;
 
 impl AssetSource for AppAssets {

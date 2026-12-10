@@ -365,6 +365,8 @@ pub const LIST: Rems = r(410.);
 pub const LIST_SM: Rems = r(275.);
 pub const IMAGE: Rems = r(550.);
 pub const THUMB: Rems = r(64.);
+/// Below this width a pane header's buttons fold into its "⋯" menu.
+pub const HEADER_BUTTONS: Rems = r(260.);
 /// Below this width the composer's dropdowns show only their icons.
 pub const COMPOSER_LABELS: Rems = r(400.);
 /// A text field that would otherwise stretch.

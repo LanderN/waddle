@@ -82,6 +82,10 @@ pub struct Paddock {
     prefix: bool,
     /// Resize mode: h/j/k/l move the focused pane's borders until Esc.
     resizing: bool,
+    /// The pane that fills its tab, while it is the tab's focused pane; not saved.
+    zoomed: Option<u64>,
+    /// Each pane's width in rems (see `theme::width_probe`).
+    widths: std::cell::RefCell<HashMap<u64, std::rc::Rc<std::cell::Cell<f32>>>>,
     focus: FocusHandle,
     bot_name: Entity<InputState>,
     pub probes: Probes,
@@ -129,7 +133,7 @@ impl Paddock {
             layout: layout::load(), chats: HashMap::new(), terms: HashMap::new(),
             new_task: None, picker: None, reviews: HashMap::new(), looking: HashSet::new(), folders: vec![], links: vec![],
             removing: None, dragged: false, pending: vec![], next_pending: 0,
-            prefix: false, resizing: false, focus: cx.focus_handle(),
+            prefix: false, resizing: false, zoomed: None, widths: Default::default(), focus: cx.focus_handle(),
             bot_name, probes: Probes::default(), error: theme_error, placing: Task::ready(()), finished: vec![], dirty: news, _tasks: vec![refresh], _subs: vec![sub],
         };
         app.load_folders();

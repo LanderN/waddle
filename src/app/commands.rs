@@ -132,6 +132,10 @@ impl Paddock {
             Act::SplitRight => self.split_shell(Dir::Right, window, cx),
             Act::SplitDown => self.split_shell(Dir::Down, window, cx),
             Act::ClosePane => self.close_pane(window, cx),
+            Act::ZoomPane => {
+                let focus = self.layout.tab().focus;
+                self.zoomed = if self.zoomed == Some(focus) { None } else { Some(focus) };
+            }
             Act::FocusLeft => focus(self, -1., 0., window, cx),
             Act::FocusRight => focus(self, 1., 0., window, cx),
             Act::FocusUp => focus(self, 0., -1., window, cx),
@@ -190,7 +194,7 @@ impl Paddock {
     /// The palette's actions: those of the whole window, the focused pane's, and its task's and
     /// chat's.
     fn palette_items(&self) -> Vec<Pick> {
-        let mut acts = vec![Act::NewTask, Act::Themes, Act::ZoomIn, Act::ZoomOut, Act::ZoomReset, Act::SplitRight, Act::SplitDown, Act::ClosePane,
+        let mut acts = vec![Act::NewTask, Act::Themes, Act::ZoomIn, Act::ZoomOut, Act::ZoomReset, Act::SplitRight, Act::SplitDown, Act::ClosePane, Act::ZoomPane,
             Act::FocusLeft, Act::FocusRight, Act::FocusUp, Act::FocusDown, Act::ResizeMode,
             Act::NextTab, Act::PrevTab, Act::CloseTab];
         if self.tab_task().is_some() { acts.extend([Act::AddAgent, Act::AddTerminal, Act::RemoveTask]) }

@@ -4,11 +4,12 @@
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::Sizable;
+use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::{Paddock, Target};
+use crate::actions::Act;
 use crate::layout::{Content, Dir, Node};
 use crate::{store, theme};
 
@@ -27,8 +28,11 @@ impl Render for Nothing {
 
 impl Render for Paddock {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let root = self.layout.tab().root.clone();
         let focused = self.layout.tab().focus;
+        let root = match self.zoomed == Some(focused) {
+            true => Node::Pane { id: focused, content: self.layout.focused().1 },
+            false => self.layout.tab().root.clone(),
+        };
         let overlay = self.new_task_modal(cx).or_else(|| self.picker_overlay(cx)).or_else(|| self.removing_overlay(cx));
         div().relative().size_full().flex().flex_col().bg(theme::sidebar()).text_color(theme::text())
             .font_family(theme::FONT).text_size(theme::TEXT)
@@ -153,9 +157,20 @@ impl Paddock {
         let items = self.pane_menu(id, content);
         let weak = cx.entity().downgrade();
         let (items2, weak2) = (items.clone(), weak.clone());
-        let header = div().id(("header", id as usize)).h(theme::ROW).flex_none().pl(theme::PANEL_PAD).pr(theme::TIGHT_GAP).flex().items_center().gap(theme::ICON_GAP)
-            .border_b_1().border_color(theme::divider()).text_sm().text_color(theme::faint())
+        let width = self.widths.borrow_mut().entry(id).or_default().clone();
+        let roomy = width.get() >= theme::HEADER_BUTTONS.0;
+        let zoomed = self.zoomed == Some(id) && focused;
+        let header = div().id(("header", id as usize)).relative().h(theme::ROW).flex_none().pl(theme::PANEL_PAD).pr(theme::TIGHT_GAP)
+            .flex().items_center().gap(theme::TIGHT_GAP).border_b_1().border_color(theme::divider()).text_sm().text_color(theme::faint())
+            .child(theme::width_probe(width, cx.entity_id()))
             .child(div().flex_1().min_w_0().truncate().child(self.header_text(content, cx)))
+            .when(roomy, |d| d.children([
+                self.header_button(id, Act::SplitRight, IconName::Columns2, None, cx),
+                self.header_button(id, Act::SplitDown, IconName::Rows2, None, cx),
+                if zoomed { self.header_button(id, Act::ZoomPane, IconName::Minimize2, Some("Unzoom pane"), cx) }
+                else { self.header_button(id, Act::ZoomPane, IconName::Maximize2, None, cx) },
+                self.header_button(id, Act::ClosePane, IconName::Close, None, cx),
+            ]))
             .child(Button::new(("pane-menu", id as usize)).ghost().xsmall().icon(IconName::Ellipsis)
                 .dropdown_menu(move |menu, _, _| super::commands::fill_menu(menu, &weak, &items)))
             .context_menu(move |menu, _, _| super::commands::fill_menu(menu, &weak2, &items2));
@@ -171,11 +186,23 @@ impl Paddock {
             .child(div().flex_1().min_h_0().child(body))
     }
 
+    /// A small icon button in a pane's header that runs `act` on the pane; its tooltip is the
+    /// action's label (or `label`) and key.
+    fn header_button(&self, pane: u64, act: Act, icon: IconName, label: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
+        let a = crate::actions::action(act);
+        let tip = format!("{}{}", label.unwrap_or(a.label), a.key.map(|k| format!("  {}", crate::actions::hint(k))).unwrap_or_default());
+        Button::new(SharedString::from(format!("{act:?}-{pane}"))).ghost().xsmall()
+            .icon(Icon::new(icon).size(theme::ICON_SM).text_color(theme::faint()))
+            .tooltip(tip)
+            .on_click(cx.listener(move |this, _, window, cx| this.run(act, Target::Pane(pane), window, cx)))
+            .into_any_element()
+    }
+
     /// A pane's menu: the pane's own actions, then its chat's.
     fn pane_menu(&self, pane: u64, content: &Content) -> Vec<Option<(crate::actions::Act, Target)>> {
         use crate::actions::Act::*;
         let t = Target::Pane(pane);
-        let mut items: Vec<Option<_>> = [SplitRight, SplitDown, ClosePane].into_iter().map(|a| Some((a, t.clone()))).collect();
+        let mut items: Vec<Option<_>> = [SplitRight, SplitDown, ZoomPane, ClosePane].into_iter().map(|a| Some((a, t.clone()))).collect();
         items.push(None);
         items.extend([FocusLeft, FocusRight, FocusUp, FocusDown, ResizeMode].into_iter().map(|a| Some((a, t.clone()))));
         if let Content::Chat(id) = content {
