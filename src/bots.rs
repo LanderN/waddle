@@ -13,7 +13,7 @@ const MEMORY: &str = include_str!("../templates/bot/MEMORY.md");
 const CLAUDE: &str = include_str!("../templates/bot/CLAUDE.md");
 
 pub fn dir() -> PathBuf {
-    crate::store::home().join(".config/paddock/bots")
+    crate::store::config_dir().join("bots")
 }
 
 /// Bot names, from their folders.

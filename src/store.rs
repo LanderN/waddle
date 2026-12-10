@@ -4,7 +4,7 @@
 //! - `sessions/<id>.first`: the first message, read once by a starting bridge.
 //! - `sessions/<id>.<uuid>.in`: a message too large for `hc send`, read once by the bridge.
 //!
-//! Bots live under `~/.config/paddock/bots/<name>/` (see `bots`).
+//! Bots live under `$XDG_CONFIG_HOME/paddock/bots/<name>/` (`~/.config/paddock/bots/`, see `bots`).
 
 use std::path::{Path, PathBuf};
 
@@ -14,27 +14,39 @@ use serde::{Deserialize, Serialize};
 pub struct Session {
     /// Paddock's id; also claude's session id when it started.
     pub id: String,
+    /// The first message's first line; empty until one is sent.
     pub title: String,
-    /// The repo's directory name under ~/dev, or the bot's name.
-    pub project: String,
     pub cwd: PathBuf,
+    /// The task folder (`~/.worktrees/<task-slug>/`) it belongs to; the task's key. A session
+    /// started before tasks existed has none and belongs to its own folder (see `folder`).
+    #[serde(default)]
+    pub task: Option<PathBuf>,
     /// The bot this session runs, if any.
     #[serde(default)]
     pub bot: Option<String>,
-    /// The worktree branch Paddock created for it, if any.
-    #[serde(default)]
-    pub branch: Option<String>,
     pub created_ms: u64,
     /// The terminal address and turn the owner last looked at; a later finished turn is unread.
     #[serde(default)]
     pub seen: Option<(String, u64)>,
-    /// Archived sessions leave the inbox.
+    /// Archived sessions leave the sidebar.
     #[serde(default)]
     pub archived: bool,
 }
 
+impl Session {
+    /// The folder the sidebar lists it under and whose tab shows it.
+    pub fn folder(&self) -> &Path {
+        self.task.as_deref().unwrap_or(&self.cwd)
+    }
+}
+
 pub fn home() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".into()))
+}
+
+/// `$XDG_CONFIG_HOME/paddock/` (`~/.config/paddock/`): bots, themes and settings.
+pub fn config_dir() -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".config")).join("paddock")
 }
 
 pub fn state_dir() -> PathBuf {
