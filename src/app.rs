@@ -386,7 +386,6 @@ impl Paddock {
         } else if self.prefix {
             self.prefix = false;
             match (k.key.as_str(), m.shift) {
-                ("c", false) => { self.layout.new_tab(); self.sync(window, cx) }
                 ("v", false) => self.split_shell(Dir::Right, window, cx),
                 ("-", false) => self.split_shell(Dir::Down, window, cx),
                 ("x", false) => self.close_pane(window, cx),
@@ -697,7 +696,7 @@ impl Paddock {
             Content::Empty => div().size_full().flex().flex_col().gap_1().items_center().justify_center()
                 .text_sm().text_color(theme::dim())
                 .child("Pick a task, chat or terminal in the sidebar, or start a New task")
-                .child("ctrl+b v / ctrl+b -  split with a shell · h/j/k/l focus · x close · c new tab · r resize")
+                .child("ctrl+b v / ctrl+b -  split with a shell · h/j/k/l focus · x close · r resize")
                 .into_any_element(),
         };
         div().id(("pane", id as usize)).size_full().flex().flex_col().rounded(px(4.)).bg(theme::background())

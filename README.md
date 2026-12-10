@@ -30,11 +30,11 @@ running. The first build fetches Ghostty and builds libghostty-vt with Zig 0.17 
   registers the task folder as a workspace and, with a first message, starts a Claude Code agent
   there. If the workspace cannot be made, the worktrees are removed and the form stays filled in; if
   only the agent fails, the task's tab opens an agent composer holding the first message.
-- **Tabs and panes**: the main area shows one tab; there is no tab bar, the sidebar highlights the
-  shown tab's workspace. Herdr's keys, behind the `ctrl+b` prefix: `c` new tab, `v` / `-` split
-  right / down with a new shell, `h/j/k/l` (or arrows) move focus, `x` close the pane, `X` close
-  the tab, `n` / `p` / `1`–`9` switch tabs, `r` resize mode (`h/j/k/l` move the pane's borders,
-  Esc ends it). Clicking a pane focuses it. Opening a chat or terminal from the sidebar focuses
+- **Tabs and panes**: each workspace has one view, its tab, split into panes as Herdr does; the
+  main area shows one tab and the sidebar highlights its workspace. Herdr's keys, behind the
+  `ctrl+b` prefix: `v` / `-` split right / down with a new shell, `h/j/k/l` (or arrows) move
+  focus, `x` close the pane, `X` close the tab, `n` / `p` / `1`–`9` switch tabs, `r` resize mode
+  (`h/j/k/l` move the pane's borders, Esc ends it). Clicking a pane focuses it. Opening a chat or terminal from the sidebar focuses
   the pane that shows it, else puts it in the focused pane of its task's tab (beside it when that
   pane is a terminal).
 - **Terminal panes**: a workspace's Paseo terminals, or a shell a pane started (Shell, `ctrl+b v`
