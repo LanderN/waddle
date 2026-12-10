@@ -43,8 +43,8 @@ seen working against a running daemon with a Claude agent, through Paddock or a 
    (`status`, `pendingPermissions`, `lastUsage`) and `endCursor.seq`.
 3. Live `agent_stream {seq, epoch, event}` follows. Rows with `seq` up to the page's end are
    already in the page. Older history pages backward with `direction: "before"`; a gap or epoch
-   change is recovered with `direction: "after"` (Paseo's `docs/timeline-sync.md`). Paddock's
-   proof loads one page and does neither.
+   change is recovered with `direction: "after"` (Paseo's `docs/timeline-sync.md`). Paddock
+   loads one page and does neither.
 
 Live, for all three.
 
@@ -61,7 +61,7 @@ Live, for all three.
 | Subagent messages | Parent: `tool_call` with `detail.type == "sub_agent"` (history) or `unknown` (live, once finished). Child rows: `agent.provider_subagents.timeline.get.request {parentAgentId, subagentId: <the Agent call's callId>}` → `rows` (`messages.ts`); `agent.provider_subagents.list.request` lists them | yes | Paddock fetches a subagent's rows when its Agent call finishes. Live child rows come as `agent.provider_subagents.update` events, a category subscribed with `session.events.set_subscription.request`; not implemented. |
 | Permission request | `permission_requested {request}` event and the agent's `pendingPermissions` (`AgentPermissionRequest`: `id`, `name`, `kind`, `input`, `detail`, `suggestions`) | yes | `suggestions` are Claude Code's permission suggestions passed through unchanged (`handlePermissionRequest`, `claude/agent.ts`); seen `setMode`, `addRules`, `addDirectories` with their `destination`. Requests are not timeline rows: once answered they leave no trace in history except the tool call, so a reopened chat shows no answered cards. |
 | Permission answer | `agent_permission_response {agentId, requestId, response}`; `response` is Claude Code's shape `{behavior: "allow", updatedInput?, updatedPermissions?}` or `{behavior: "deny", message?, interrupt?}` (`AgentPermissionResponse`). Resolution: `permission_resolved {requestId, resolution}` | yes | `updatedPermissions` reach Claude Code after a type filter (`normalizePermissionUpdates`, `claude/agent.ts`). After "Yes, and switch to accept edits" the agent's `currentModeId` stayed `default`, and an Edit in a later turn asked again; cause not traced. Deny with a message ("No, and tell Claude what to do differently") works. |
-| AskUserQuestion | `permission_requested` with `kind: "question"`, `name: "AskUserQuestion"`, `input.questions` (Paseo adds `allowOther: true`) | yes | Answer: `allow` with `updatedInput.answers` keyed by question text or header, **each value a string** (`resolveClaudeAskUserQuestionAnswers`, `claude/agent.ts`). An array (Paddock's multi-select shape) is refused with `rpc_error` "requires updatedInput.answers … with a non-empty string value" and the question stays pending; `AgentFeed::respond` joins picks with ", ". The finished tool call shows the answers as `plain_text`. |
+| AskUserQuestion | `permission_requested` with `kind: "question"`, `name: "AskUserQuestion"`, `input.questions` (Paseo adds `allowOther: true`) | yes | Answer: `allow` with `updatedInput.answers` keyed by question text or header, **each value a string** (`resolveClaudeAskUserQuestionAnswers`, `claude/agent.ts`). An array (Paddock's multi-select shape) is refused with `rpc_error` "requires updatedInput.answers … with a non-empty string value" and the question stays pending; Paddock joins picks with ", " (`AgentFeed::respond`). The finished tool call shows the answers as `plain_text`. |
 | Interrupt | `cancel_agent_request {agentId}` → `turn_canceled {reason: "Interrupted"}` | yes | Pending permissions are withdrawn with `permission_resolved {behavior: "deny"}` (`rejectAllPendingPermissions`; read in source, not exercised). `turn_canceled` is an event, not a row, so the interruption is not in history. |
 | Sending a message | `send_agent_message_request {agentId, text, messageId, activeTurnBehavior, images?, attachments?}` → `send_agent_message_response {accepted}`; the prompt comes back as a `user_message` row with `clientMessageId == messageId` | yes | See *Mid-turn* below. |
 | Context usage | `AgentUsage.contextWindowUsedTokens` / `contextWindowMaxTokens` on `turn_completed.usage`, `usage_updated` and the snapshot's `lastUsage` | yes | Also cost and token totals (`sessionMetrics`). |
@@ -96,6 +96,19 @@ Live, for all three.
 | Input | binary `Input` (0x02), UTF-8 (`handleBinaryFrame`, `packages/server/src/terminal/terminal-session-controller.ts`) | yes |
 | Resize | binary `Resize` (0x03) with `{rows, cols, intent: "claim"}`; the PTY follows the last viewer that claims a size | yes |
 | End | `terminal_stream_exit` | no |
+
+## Directory, tasks and bots
+
+| What | Paseo source | Live |
+|---|---|---|
+| Workspaces, kept current | `fetch_workspaces_request {subscribe: {}}` → the list, then `workspace_update` upserts and removes (`messages.ts`) | yes |
+| Agents, kept current | `fetch_agents_request {subscribe: {}, includeBackground: true}` → the list, then `agent_update` upserts and removes. Without `includeBackground` the Bots plugin's agents are missing: they live in background workspaces | yes |
+| A workspace's terminals, kept current | `subscribe_terminals_request {workspaceId}` → `terminals_changed` with the full list, again on every change | yes |
+| A task folder as a workspace | `workspace.create.request {title, source: {kind: "directory", path}}` → `workspace.create.response {workspace}`. A folder that is not a git repo is accepted, as `projectKind: "non_git"`, `workspaceKind: "directory"` | yes |
+| An agent in it | `agent.create.request {workspaceId, config: {provider: "claude", cwd}, initialPrompt}` → `agent.create.response {agent}`; with no `modeId` or `model` the provider's defaults apply | yes |
+| Which agents are bots | The Bots plugin creates each bot's chat agent with `metadata: {"personal-assistants.bot-id": <bot id>}` and the bot's name as title (`index.server.ts` in the plugin); the agent snapshot carries `metadata` | yes |
+| Bots that were never opened | Only through the plugin's own RPC (`plugin.rpc.invoke.request`, the plugin's `list` and `open` operations), which is the plugin's private API; Paddock does not use it, so such a bot is not listed until it has an agent | no |
+| Starting the daemon | `paseo daemon start` (waits until the daemon is ready) | no: the daemon was running throughout |
 
 ## Gaps that matter for the swap
 
