@@ -351,14 +351,27 @@ impl ChatView {
         let Some(item) = self.transcript.items.get(ix) else { return self.partial_row(ix, working) };
         let entity = cx.entity().downgrade();
         match item {
-            Item::User { text, images } => div().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).flex().justify_end().child(
-                div().max_w(relative(0.85)).px(theme::PANEL_PAD).py(theme::ICON_GAP).rounded(theme::RADIUS).bg(theme::bubble()).flex().flex_col().gap(theme::ICON_GAP)
-                    .children(images.iter().map(|i| image_el(i.clone())))
-                    .when(!text.is_empty(), |d| d.child(TextView::markdown(("user", ix), text.clone()).selectable(true))))
-                .into_any_element(),
-            Item::Assistant { text } => div().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y)
-                .child(TextView::markdown(("assistant", ix), text.clone()).selectable(true))
-                .into_any_element(),
+            Item::User { text, images } => {
+                let (copy, edit) = (text.clone(), text.clone());
+                div().group("message").px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).flex().flex_col().items_end().child(
+                    div().max_w(relative(0.85)).px(theme::PANEL_PAD).py(theme::ICON_GAP).rounded(theme::RADIUS).bg(theme::bubble()).flex().flex_col().gap(theme::ICON_GAP)
+                        .children(images.iter().map(|i| image_el(i.clone())))
+                        .when(!text.is_empty(), |d| d.child(TextView::markdown(("user", ix), text.clone()).selectable(true))))
+                    .when(!text.is_empty(), |d| d.child(message_actions()
+                        .child(action(("copy", ix), IconName::Copy, "Copy", move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))))
+                        .child(action(("edit", ix), IconName::Pencil, "Edit", move |window, cx| {
+                            entity.update(cx, |this, cx| this.input.update(cx, |s, cx| { s.set_value(edit.clone(), window, cx); s.focus(window, cx) })).ok();
+                        }))))
+                    .into_any_element()
+            }
+            Item::Assistant { text } => {
+                let copy = text.clone();
+                div().group("message").px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).flex().flex_col()
+                    .child(TextView::markdown(("assistant", ix), text.clone()).selectable(true))
+                    .child(message_actions()
+                        .child(action(("copy", ix), IconName::Copy, "Copy", move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone())))))
+                    .into_any_element()
+            }
             Item::Thinking { text } => {
                 let open = self.open.contains(&ix);
                 div().px(theme::CONTENT_PAD).py(theme::ROW_GAP).flex().flex_col()
@@ -672,6 +685,16 @@ fn tool_input(name: &str, input: &Value) -> Div {
             .children(new.lines().take(60).map(|l| mono(format!("+ {l}"), theme::success())));
     }
     body
+}
+
+/// The buttons under a message, shown while the pointer is over it.
+fn message_actions() -> Div {
+    div().flex().gap(theme::TIGHT_GAP).opacity(0.).group_hover("message", |s| s.opacity(1.))
+}
+
+/// An icon button under a message.
+fn action(id: (&'static str, usize), icon: IconName, tooltip: &'static str, on_click: impl Fn(&mut Window, &mut App) + 'static) -> Button {
+    Button::new(id).ghost().xsmall().icon(icon).tooltip(tooltip).on_click(move |_, window, cx| on_click(window, cx))
 }
 
 /// A clickable row that opens an item: its glyph, a verb, a name, and an argument in mono or plain.
