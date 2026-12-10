@@ -144,7 +144,7 @@ impl Paddock {
                 Target::Bot(name) => self.open_bot(&name, window, cx),
                 Target::Task(t) => { self.layout.show_task(&t); self.sync(window, cx) }
                 Target::Terminal(address, task) =>
-                    self.open(task.as_deref(), crate::layout::Content::Terminal { address, owned: false }, window, cx),
+                    self.open(task.as_deref(), crate::layout::Content::Terminal { address, owned: false, split: false }, window, cx),
                 Target::Focused | Target::Pane(_) => {}
             },
             Act::Interrupt => if let Some(id) = session { self.interrupt(&id, cx) },

@@ -48,7 +48,8 @@ included). Menus and the palette show each action's key on the right.
   puts it in the focused pane of its task's tab (beside it when that pane is a terminal). Shell
   outside any task opens in `~`.
 - **Terminal panes**: any live hc terminal, or a shell a pane started. Closing the pane ends a
-  shell it started; other terminals keep running. Drag selects and copies; ctrl+shift+c copies,
+  shell it started; other terminals keep running. When a terminal's program exits, its pane
+  closes, and so does a pane whose terminal has already finished when Paddock starts. Drag selects and copies; ctrl+shift+c copies,
   ctrl+shift+v pastes, the wheel scrolls back.
 - **Sidebar**: bots pinned at the top, then each task with one line per repo for its merge request
   (number, state, pipeline and the branch; the repo's name, "no MR" and the branch without one,
@@ -87,7 +88,10 @@ included). Menus and the palette show each action's key on the right.
   pane, and prints the terminal's address for `hc read`, `hc wait`, `hc send` and `hc kill`. The
   focused pane keeps the focus; when no pane shows the calling chat, its task's tab comes up and
   the split goes beside that tab's focused pane. hc keeps no screen once a program exits, so
-  `hc read` it while it runs. From a shell that is not a chat's, the split goes beside the focused
+  `hc read` it while it runs. When the command exits, its pane stays with the screen it drew and
+  `exited <code>` in its header, until the person closes it; `hc kill` while it runs, or `hc rm`
+  after, closes it too. `layout.json` marks these panes, and after a restart, when the screen is
+  gone, an exited one closes. From a shell that is not a chat's, the split goes beside the focused
   pane. Without a running Paddock the terminal still starts, and the sidebar lists it under its
   task once Paddock opens.
 - **Themes**: *Theme…* in the gear menu at the bottom of the sidebar (or `ctrl+b t`) picks one; it
@@ -124,7 +128,7 @@ One binary, three roles:
 | `control.rs` | `paddock split` and the socket it reaches the window on: `$XDG_RUNTIME_DIR/paddock.sock`, else `run/paddock.sock` (mode 0700) in Paddock's state folder; `PADDOCK_SOCKET` overrides both, and bridges always get it. |
 | `attach.rs` | A terminal pane's stream: `hc connect` in framed mode, `terminal.attach` with 10 000 lines of history; output, size changes from hc, keys, replies and resizes. |
 | `terminal_view.rs` | A terminal pane: libghostty-vt (the `ghostty-vt` crate) parses the stream and keeps screen and scrollback; the view draws its cells in GPUI and encodes keys with ghostty's key encoder (kitty keyboard protocol included). |
-| `layout.rs` | Tabs (one per task, by folder) of panes split right or down, focus by direction, resize, close; saved as `layout.json`. A pane shows a chat, an hc terminal (by address) or nothing. |
+| `layout.rs` | Tabs (one per task, by folder) of panes split right or down, focus by direction, resize, close; saved as `layout.json`. A pane shows a chat, an hc terminal (by address, and whether it is an agent's split) or nothing; a terminal shows in one pane, and its pane closes when the program ends. |
 | `store.rs` | `$XDG_STATE_HOME/paddock/` (default `~/.local/state/paddock/`): `sessions.json` (every session, with its task folder, the turn last read and its composer choices), `layout.json` (tabs and panes), `sessions/<id>.jsonl` (transcripts), `sessions/<id>.first` (a first message the bridge reads once). |
 | `projects.rs` | Repos under `PADDOCK_REPOS_DIR`, the task folders, making a task's worktrees (undone when one fails) and removing them. |
 | `forge.rs` | A task's repos' merge requests and pipelines, from `glab` or `gh`. |

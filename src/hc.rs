@@ -30,6 +30,12 @@ pub struct Terminal {
     pub agent: String,
     #[serde(default)]
     pub cwd: std::path::PathBuf,
+    /// A finished program's exit code; none when a signal ended it.
+    #[serde(default)]
+    pub exit_code: Option<i64>,
+    /// Why it finished: "exited" on its own, "killed" by `hc kill`.
+    #[serde(default)]
+    pub reason: Option<String>,
 }
 
 impl Terminal {

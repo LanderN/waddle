@@ -23,9 +23,14 @@ const LINE_HEIGHT: f32 = 1.25;
 /// Scrollback kept per pane.
 const SCROLLBACK: usize = 20 << 20;
 
+/// The stream ended: the program exited, or the terminal had finished before the pane attached.
+pub struct Ended;
+
 pub struct TerminalView {
     pub title: String,
     pub closed: bool,
+    /// The pane attached, so it holds the screen the program left.
+    pub attached: bool,
     term: Terminal,
     render: RenderState,
     rows: RowIterator,
@@ -64,6 +69,8 @@ struct Frame {
     cell: Size<Pixels>,
 }
 
+impl EventEmitter<Ended> for TerminalView {}
+
 impl TerminalView {
     pub fn new(terminal: String, cx: &mut Context<Self>) -> Self {
         let term = Terminal::new(TerminalOptions { cols: 80, rows: 24, max_scrollback: SCROLLBACK })
@@ -74,11 +81,11 @@ impl TerminalView {
             let opened = cx.background_executor().spawn(async move { Attach::open(&name, 80, 24) }).await;
             let rx = match opened {
                 Ok((attach, rx)) => {
-                    if this.update(cx, |v, cx| { v.attach = Some(attach); v.send_size(); cx.notify() }).is_err() { return }
+                    if this.update(cx, |v, cx| { v.attach = Some(attach); v.attached = true; v.send_size(); cx.notify() }).is_err() { return }
                     rx
                 }
                 Err(e) => {
-                    this.update(cx, |v, cx| { v.title = e; v.closed = true; cx.notify() }).ok();
+                    this.update(cx, |v, cx| { v.title = e; v.closed = true; cx.emit(Ended); cx.notify() }).ok();
                     return;
                 }
             };
@@ -86,11 +93,15 @@ impl TerminalView {
                 // Take whatever else already arrived, so a burst is drawn once.
                 let mut batch = vec![first];
                 while let Ok(more) = rx.try_recv() { batch.push(more) }
-                if this.update(cx, |v, cx| { for m in batch { v.take(m) } cx.notify() }).is_err() { return }
+                if this.update(cx, |v, cx| {
+                    for m in batch { v.take(m) }
+                    if v.closed { cx.emit(Ended) }
+                    cx.notify()
+                }).is_err() { return }
             }
         });
         TerminalView {
-            title: String::new(), closed: false, term,
+            title: String::new(), closed: false, attached: false, term,
             render: RenderState::new().expect("render state"), rows: RowIterator::new().expect("rows"),
             cells: CellIterator::new().expect("cells"), encoder: key::Encoder::new().expect("key encoder"),
             attach: None, size: (80, 24), cell: size(px(8.), px(16.)), bounds: Rc::default(), anchor: None,

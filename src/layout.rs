@@ -13,7 +13,9 @@ pub enum Content {
     /// A Paddock session's chat.
     Chat(String),
     /// An hc terminal by address. `owned`: this pane started it, and closing the pane ends it.
-    Terminal { address: String, owned: bool },
+    /// `split`: an agent's `paddock split`, which stays after its command exits (see
+    /// `Layout::close_terminal`).
+    Terminal { address: String, owned: bool, #[serde(default)] split: bool },
 }
 
 impl Content {
@@ -187,18 +189,36 @@ impl Layout {
             let all = self.all();
             let Some((keep, drop, content)) = all.iter().enumerate().filter(|(_, p)| p.2 != Content::Empty)
                 .find_map(|(i, p)| all[..i].iter().find(|q| q.2.same(&p.2)).map(|q| (q.1, p.1, p.2.clone()))) else { return };
-            if let Content::Terminal { address, owned: true } = content { self.set(keep, Content::Terminal { address, owned: true }) }
-            let tab = self.tabs.iter_mut().find(|t| t.root.contains(drop)).expect("a listed pane");
-            if tab.root.remove(drop) {
-                if tab.focus == drop {
-                    let mut panes = Vec::new();
-                    tab.root.panes(&mut panes);
-                    tab.focus = panes[0].0;
+            if let Content::Terminal { owned: true, .. } = content
+                && let Some(Content::Terminal { owned, .. }) = self.tabs.iter_mut().find_map(|t| t.root.content_mut(keep)) {
+                    *owned = true;
                 }
-            } else {
-                tab.root = Node::Pane { id: drop, content: Content::Empty };
-            }
+            self.remove(drop);
         }
+    }
+
+    /// Closes a pane in whichever tab holds it; a tab's last pane empties instead, so the tab stays.
+    fn remove(&mut self, pane: u64) {
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.root.contains(pane)) else { return };
+        if tab.root.remove(pane) {
+            if tab.focus == pane {
+                let mut panes = Vec::new();
+                tab.root.panes(&mut panes);
+                tab.focus = panes[0].0;
+            }
+        } else {
+            tab.root = Node::Pane { id: pane, content: Content::Empty };
+        }
+    }
+
+    /// The terminal's program ended: its pane closes, unless it is an agent's split and
+    /// `keep_split`, when it stays to show the output and exit code. Returns whether a pane closed.
+    pub fn close_terminal(&mut self, address: &str, keep_split: bool) -> bool {
+        let closing: Vec<u64> = self.all().into_iter()
+            .filter(|p| matches!(&p.2, Content::Terminal { address: a, split, .. } if a == address && !(keep_split && *split)))
+            .map(|p| p.1).collect();
+        for &pane in &closing { self.remove(pane) }
+        !closing.is_empty()
     }
 
     pub fn set(&mut self, pane: u64, content: Content) {
@@ -386,7 +406,7 @@ mod tests {
 
     #[test]
     fn a_terminal_shows_in_one_pane_whichever_pane_started_it() {
-        let shell = |owned| Content::Terminal { address: "t1".into(), owned };
+        let shell = |owned| Content::Terminal { address: "t1".into(), owned, split: false };
         let mut l = Layout::default();
         l.set(1, shell(true));
         // Opened again from the sidebar: found, not shown twice.
@@ -396,5 +416,23 @@ mod tests {
         l.drop_duplicates();
         assert_eq!(l.all(), vec![(0, 1, shell(true))]);
         assert_eq!(l.tab().focus, 1);
+    }
+
+    #[test]
+    fn an_ended_terminal_closes_its_pane_but_an_agent_split_can_stay() {
+        let t = |address: &str, split| Content::Terminal { address: address.into(), owned: true, split };
+        let mut l = Layout::default();
+        l.set(1, Content::Chat("a".into()));
+        l.split(Dir::Right, t("shell", false));
+        l.split_beside(1, Dir::Down, t("agent", true));
+        assert!(l.close_terminal("shell", true));
+        assert_eq!(l.tab().focus, 1);
+        assert!(!l.close_terminal("agent", true));
+        assert!(l.close_terminal("agent", false));
+        assert_eq!(l.all(), vec![(0, 1, Content::Chat("a".into()))]);
+        // A tab's last pane empties; the tab stays.
+        l.set(1, t("shell", false));
+        l.close_terminal("shell", false);
+        assert_eq!(l.all(), vec![(0, 1, Content::Empty)]);
     }
 }

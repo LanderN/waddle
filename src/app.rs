@@ -33,7 +33,7 @@ use crate::chat_view::ChatView;
 use crate::forge::RepoStatus;
 use crate::hc::{self, Terminal};
 use crate::layout::{self, Content, Dir, Layout};
-use crate::terminal_view::TerminalView;
+use crate::terminal_view::{Ended, TerminalView};
 use crate::status_bar::Probes;
 use crate::store::{self, Session};
 use crate::{bots, forge, theme};
@@ -51,6 +51,10 @@ pub struct Paddock {
     terminals: HashMap<String, Terminal>,
     /// Live terminals that are not sessions: shells and other programs.
     others: Vec<Terminal>,
+    /// hc's finished terminals, for the exit codes of agents' splits.
+    finished: Vec<Terminal>,
+    /// Set when hc or a terminal pane has news; the refresh loop then lists hc's terminals.
+    dirty: Arc<AtomicBool>,
     /// Sessions whose bridge was just started and has no live terminal in `terminals` yet.
     starting: HashMap<String, Instant>,
     layout: Layout,
@@ -88,18 +92,19 @@ impl Paddock {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let dirty = Arc::new(AtomicBool::new(true));
         let flag = dirty.clone();
+        let news = dirty.clone();
         hc::watch(move || { flag.store(true, Ordering::Relaxed); true });
         // Refresh on hc events, and every 10 s in case one was missed.
-        let refresh = cx.spawn(async move |this, cx| {
+        let refresh = cx.spawn_in(window, async move |this, cx| {
             let mut ticks = 0;
             loop {
                 ticks += 1;
                 if dirty.swap(false, Ordering::Relaxed) || ticks % 40 == 0 {
                     let list = cx.background_executor().spawn(async { hc::list() }).await;
-                    let ok = this.update(cx, |this, cx| {
+                    let ok = this.update_in(cx, |this, window, cx| {
                         this.folders = crate::projects::task_folders();
                         match list {
-                            Ok(list) => this.set_terminals(list),
+                            Ok(list) => { this.set_terminals(list); this.settle_panes(window, cx) }
                             Err(e) => this.error = Some(format!("hc: {e}")),
                         }
                         cx.notify();
@@ -120,7 +125,7 @@ impl Paddock {
             new_task: None, picker: None, reviews: HashMap::new(), folders: crate::projects::task_folders(),
             removing: None, dragged: false, pending: vec![], next_pending: 0,
             prefix: false, resizing: false, focus: cx.focus_handle(),
-            bot_name, probes: Probes::default(), error: theme_error, placing: Task::ready(()), _tasks: vec![refresh], _subs: vec![sub],
+            bot_name, probes: Probes::default(), error: theme_error, placing: Task::ready(()), finished: vec![], dirty: news, _tasks: vec![refresh], _subs: vec![sub],
         };
         app._tasks.extend(crate::status_bar::start(cx));
         app._subs.push(cx.observe_window_bounds(window, |this, window, cx| {
@@ -176,8 +181,10 @@ impl Paddock {
                     self.chats.insert(id.clone(), cx.new(|cx| ChatView::new(id, weak, window, cx)));
                 }
                 Content::Terminal { address, .. } if !self.terms.contains_key(address) => {
-                    let address = address.clone();
-                    self.terms.insert(address.clone(), cx.new(|cx| TerminalView::new(address, cx)));
+                    let view = cx.new(|cx| TerminalView::new(address.clone(), cx));
+                    let dirty = self.dirty.clone();
+                    cx.subscribe(&view, move |_, _, _: &Ended, _| dirty.store(true, Ordering::Relaxed)).detach();
+                    self.terms.insert(address.clone(), view);
                 }
                 _ => {}
             }
@@ -295,7 +302,7 @@ impl Paddock {
             (None, None) => self.layout.tab().focus,
         };
         let dir = if split.down { Dir::Down } else { Dir::Right };
-        self.layout.split_beside(pane, dir, Content::Terminal { address: split.address, owned: true });
+        self.layout.split_beside(pane, dir, Content::Terminal { address: split.address, owned: true, split: true });
         self.sync(window, cx);
     }
 
@@ -306,7 +313,7 @@ impl Paddock {
             let result = task.await;
             this.update_in(cx, |this, window, cx| match result {
                 Ok(address) => {
-                    this.layout.set(pane, Content::Terminal { address, owned: true });
+                    this.layout.set(pane, Content::Terminal { address, owned: true, split: false });
                     this.sync(window, cx);
                 }
                 Err(e) => { this.error = Some(e); cx.notify() }
@@ -319,7 +326,7 @@ impl Paddock {
         let ids: Vec<u64> = closing.iter().map(|p| p.0).collect();
         let rest = self.layout.all();
         for (_, content) in closing {
-            if let Content::Terminal { address, owned: true } = content
+            if let Content::Terminal { address, owned: true, .. } = content
                 && !rest.iter().any(|p| !ids.contains(&p.1) && matches!(&p.2, Content::Terminal { address: a, .. } if a == address)) {
                     let address = address.clone();
                     self.run_bg(move || hc::kill(&address), cx);
@@ -412,12 +419,29 @@ impl Paddock {
                 self.terminals.insert(s.id.clone(), (*t).clone());
             }
         }
+        self.finished = list.iter().filter(|t| !t.live()).cloned().collect();
         let names: Vec<String> = self.sessions.iter().map(hc::terminal_name).collect();
         self.others = list.into_iter().filter(|t| t.live() && !t.name.as_ref().is_some_and(|n| names.contains(n))).collect();
         let terminals = &self.terminals;
         self.starting.retain(|id, at| !terminals.get(id).is_some_and(|t| t.live()) && at.elapsed().as_secs() < 30);
         // A turn that ends while its chat is open is read at once.
         self.mark_seen();
+    }
+
+    /// Closes the panes whose terminal's program ended, once its stream ended and hc no longer
+    /// lists it live. An agent's split this run attached to stays when its command exited on its
+    /// own; killed, removed, or found finished at start, it closes too (see
+    /// `Layout::close_terminal`).
+    fn settle_panes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut closed = false;
+        for (_, _, content) in self.layout.all() {
+            let Content::Terminal { address, .. } = content else { continue };
+            let Some((true, attached)) = self.terms.get(&address).map(|v| (v.read(cx).closed, v.read(cx).attached)) else { continue };
+            if self.others.iter().chain(self.terminals.values()).any(|t| t.address == address && t.live()) { continue }
+            let exited = self.finished.iter().any(|t| t.address == address && t.reason.as_deref() == Some("exited"));
+            closed |= self.layout.close_terminal(&address, attached && exited);
+        }
+        if closed { self.sync(window, cx) }
     }
 
     /// Whether the session waits on the owner: blocked on a permission or question, errored, or a

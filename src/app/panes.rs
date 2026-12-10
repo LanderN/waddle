@@ -64,7 +64,7 @@ impl Paddock {
     fn terminal_title(&self, address: &str, cx: &App) -> String {
         let title = self.terms.get(address).map(|t| t.read(cx).title.clone()).unwrap_or_default();
         if !title.is_empty() { return title }
-        self.others.iter().find(|t| t.address == address)
+        self.others.iter().chain(&self.finished).find(|t| t.address == address)
             .map(|t| t.name.clone().unwrap_or_else(|| t.agent.clone())).unwrap_or_else(|| address.to_string())
     }
 
@@ -120,8 +120,12 @@ impl Paddock {
                 format!("{}{}", store::tilde(&s.cwd), context.unwrap_or_default())
             }
             Content::Terminal { address, .. } => {
-                let ended = self.terms.get(address).is_some_and(|t| t.read(cx).closed);
-                format!("{}  ·  {address}{}", self.terminal_title(address, cx), if ended { "  ·  ended" } else { "" })
+                let end = self.terms.get(address).filter(|t| t.read(cx).closed)
+                    .map(|_| match self.finished.iter().find(|t| &t.address == address).and_then(|t| t.exit_code) {
+                        Some(code) => format!("  ·  exited {code}"),
+                        None => "  ·  ended".into(),
+                    });
+                format!("{}  ·  {address}{}", self.terminal_title(address, cx), end.unwrap_or_default())
             }
             Content::Empty => "Empty".into(),
         }
