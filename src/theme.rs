@@ -365,6 +365,19 @@ pub const LIST: Rems = r(410.);
 pub const LIST_SM: Rems = r(275.);
 pub const IMAGE: Rems = r(550.);
 pub const THUMB: Rems = r(64.);
+/// A bot's tile in the sidebar, and its avatar.
+pub const BOT_TILE: Rems = r(64.);
+pub const AVATAR: Rems = r(28.);
+/// The New bot popover.
+pub const POPOVER: Rems = r(240.);
+
+/// A colour for a name, the same for the same name: a bot's avatar.
+pub fn name_colour(name: &str) -> Hsla {
+    const HUES: [f32; 8] = [0.58, 0.47, 0.33, 0.12, 0.03, 0.92, 0.78, 0.68];
+    let h = HUES[name.bytes().map(usize::from).sum::<usize>() % HUES.len()];
+    gpui_kit::hsla(h, 0.45, 0.42, 1.)
+}
+
 /// A pane's drag grip.
 pub const GRIP_W: Rems = r(32.);
 pub const GRIP_H: Rems = r(4.);

@@ -5,6 +5,7 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {
     NewTask,
+    NewBot,
     Palette,
     Themes,
     ZoomIn,
@@ -56,6 +57,7 @@ use Key::{Chord, Prefix};
 
 pub const ACTIONS: &[Action] = &[
     a(Act::NewTask, "New task", None),
+    a(Act::NewBot, "New bot…", None),
     a(Act::Palette, "Command palette", Some(Chord("ctrl-shift-p"))),
     a(Act::Themes, "Theme…", Some(Prefix("t"))),
     a(Act::ZoomIn, "Zoom in", Some(Chord("ctrl-="))),

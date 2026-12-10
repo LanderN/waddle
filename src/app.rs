@@ -93,7 +93,10 @@ pub struct Paddock {
     /// Each pane's width in rems (see `theme::width_probe`).
     widths: std::cell::RefCell<HashMap<u64, std::rc::Rc<std::cell::Cell<f32>>>>,
     focus: FocusHandle,
+    /// The New bot popover's name field, whether it is open, and why the last name failed.
     bot_name: Entity<InputState>,
+    bot_open: bool,
+    bot_error: Option<String>,
     pub probes: Probes,
     error: Option<String>,
     _tasks: Vec<Task<()>>,
@@ -129,7 +132,7 @@ impl Paddock {
                 cx.background_executor().timer(Duration::from_millis(250)).await;
             }
         });
-        let bot_name = cx.new(|cx| InputState::new(window, cx).placeholder("new bot name"));
+        let bot_name = cx.new(|cx| InputState::new(window, cx).placeholder("Bot name"));
         let sub = cx.subscribe_in(&bot_name, window, |this: &mut Self, _, ev: &InputEvent, window, cx| {
             if let InputEvent::PressEnter { .. } = ev { this.create_bot(window, cx) }
         });
@@ -140,7 +143,7 @@ impl Paddock {
             new_task: None, picker: None, reviews: HashMap::new(), looking: HashSet::new(), folders: vec![], links: vec![],
             removing: None, dragged: false, pending: vec![], next_pending: 0,
             prefix: false, resizing: false, zoomed: None, show_archived: HashSet::new(), closing: None, drop_at: None, widths: Default::default(), focus: cx.focus_handle(),
-            bot_name, probes: Probes::default(), error: theme_error, placing: Task::ready(()), finished: vec![], dirty: news, _tasks: vec![refresh], _subs: vec![sub],
+            bot_name, bot_open: false, bot_error: None, probes: Probes::default(), error: theme_error, placing: Task::ready(()), finished: vec![], dirty: news, _tasks: vec![refresh], _subs: vec![sub],
         };
         app.load_folders();
         app._tasks.extend(crate::status_bar::start(cx));
@@ -399,6 +402,8 @@ impl Paddock {
             // Cancels a pane drag (see `panes`).
             cx.stop_active_drag(window);
             self.drop_at = None;
+        } else if self.bot_open && k.key == "escape" {
+            self.adding_bot(false, window, cx);
         } else if let Some(what) = self.closing {
             match k.key.as_str() {
                 "escape" => { self.closing = None; self.sync(window, cx) }
@@ -727,11 +732,20 @@ impl Paddock {
         let name = self.bot_name.read(cx).value().trim().to_string();
         match bots::create(&name) {
             Ok(_) => {
-                self.bot_name.update(cx, |s, cx| s.set_value("", window, cx));
+                self.bot_open = false;
                 self.open_bot(&name, window, cx);
             }
-            Err(e) => { self.error = Some(e); cx.notify() }
+            Err(e) => { self.bot_error = Some(e); cx.notify() }
         }
+    }
+
+    /// Opens or closes the New bot popover; opening focuses its field.
+    pub(super) fn adding_bot(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.bot_open = open;
+        self.bot_error = None;
+        if open { self.bot_name.update(cx, |s, cx| { s.set_value("", window, cx); s.focus(window, cx) }) }
+        else { self.sync(window, cx) }
+        cx.notify();
     }
 
     /// Runs a blocking hc call off the UI thread and shows its error, if any.

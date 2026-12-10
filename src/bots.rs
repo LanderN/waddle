@@ -32,6 +32,7 @@ pub fn create(name: &str) -> Result<PathBuf, String> {
         && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
     if !valid { return Err("a bot name is a-z, 0-9 and -".into()) }
     let folder = dir().join(name);
+    if folder.join("SOUL.md").exists() { return Err(format!("{name} already exists")) }
     std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
     for (file, text) in [("SOUL.md", SOUL), ("MEMORY.md", MEMORY), ("CLAUDE.md", CLAUDE)] {
         let path = folder.join(file);

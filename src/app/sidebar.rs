@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
+use gpui_kit::component::popover::Popover;
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, Sizable};
@@ -25,22 +26,11 @@ impl Paddock {
         let selected = self.selected();
         let shown = match self.layout.focused().1 { Content::Terminal { address, .. } => Some(address), _ => None };
         let mut list = div().id("sidebar-list").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(theme::ROW_GAP)
-            .p(theme::LIST_PAD).child(section("Bots"));
-        for name in bots::list() {
-            let session = self.sessions.iter().rev().find(|s| s.bot.as_deref() == Some(&name) && !s.archived);
-            let word = session.map(|s| self.word(&s.id).to_string()).unwrap_or_else(|| "ended".into());
-            let on = session.is_some_and(|s| selected.as_deref() == Some(&s.id));
-            let mut items: MenuItems = vec![Some((Act::Open, Target::Bot(name.clone())))];
-            if let Some(s) = session {
-                items.extend(self.session_acts(&s.id).into_iter().map(|a| Some((a, Target::Bot(name.clone())))));
-            }
-            let waiting = session.is_some_and(|s| self.waiting(s));
-            let n = name.clone();
-            list = list.child(self.row(format!("bot-{name}"), on, &word, waiting, &name, None,
-                waiting.then(|| "waiting on me".to_string()), items, cx,
-                move |this, window, cx| this.open_bot(&n, window, cx)));
+            .p(theme::LIST_PAD).child(self.bots_heading(cx));
+        let tiles: Vec<AnyElement> = bots::list().into_iter().map(|name| self.bot_tile(name, selected.as_deref(), cx)).collect();
+        if !tiles.is_empty() {
+            list = list.child(div().flex().flex_wrap().gap(theme::ROW_GAP).children(tiles));
         }
-        list = list.child(div().px(theme::LIST_PAD).child(Input::new(&self.bot_name).small()));
 
         // Each terminal goes under the task whose folder holds it (the deepest), else under Terminals.
         let tasks = self.tasks();
@@ -185,6 +175,58 @@ impl Paddock {
                 .border_color(theme::divider()).text_size(theme::TEXT_TINY).text_color(theme::secondary()).child("main")))
                 .into_any_element()
         }).collect()
+    }
+
+    /// "Bots" and a "+" that opens the New bot popover: a name field, its error, Enter creates.
+    fn bots_heading(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (field, error, weak) = (self.bot_name.clone(), self.bot_error.clone(), cx.entity().downgrade());
+        let popover = Popover::new("new-bot").open(self.bot_open)
+            .trigger(Button::new("new-bot-button").ghost().xsmall()
+                .icon(Icon::new(IconName::Plus).size(theme::ICON_SM).text_color(theme::faint()))
+                .tooltip(actions::action(Act::NewBot).label))
+            .on_open_change(move |open, window, cx| { weak.update(cx, |this, cx| this.adding_bot(*open, window, cx)).ok(); })
+            .content(move |_, _, _| div().w(theme::POPOVER).flex().flex_col().gap(theme::TIGHT_GAP)
+                .child(Input::new(&field).small())
+                .when_some(error.clone(), |d, e| d.child(div().text_xs().text_color(theme::error()).child(e))));
+        div().flex().items_center().justify_between().pr(theme::TIGHT_GAP)
+            .child(section("Bots"))
+            .child(div().pt(theme::SECTION_GAP).child(popover))
+    }
+
+    /// A bot as a tile: its avatar (a dot on the corner while it works or waits on the owner) and
+    /// its name; a click opens it, right-click and "⋯" give its menu.
+    fn bot_tile(&self, name: String, selected: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
+        let session = self.sessions.iter().rev().find(|s| s.bot.as_deref() == Some(&name) && !s.archived);
+        let on = session.is_some_and(|s| selected == Some(s.id.as_str()));
+        let mut items: MenuItems = vec![Some((Act::Open, Target::Bot(name.clone())))];
+        if let Some(s) = session {
+            items.extend(self.session_acts(&s.id).into_iter().map(|a| Some((a, Target::Bot(name.clone())))));
+        }
+        let dot = match session {
+            Some(s) if self.waiting(s) => Some(theme::warning()),
+            Some(s) if self.word(&s.id) == "working" => Some(theme::info()),
+            _ => None,
+        };
+        let colour = theme::name_colour(&name);
+        let avatar = div().relative().size(theme::AVATAR).rounded(theme::RADIUS).bg(colour).flex().items_center().justify_center()
+            .text_sm().font_weight(FontWeight::BOLD).text_color(gpui_kit::white())
+            .child(name.chars().next().unwrap_or('?').to_uppercase().to_string())
+            .when_some(dot, |d, c| d.child(div().absolute().top(-theme::ROW_GAP).right(-theme::ROW_GAP).size(theme::DOT)
+                .rounded_full().bg(c).border_1().border_color(theme::sidebar())));
+        let group = SharedString::from(format!("bot-{name}"));
+        let weak = cx.entity().downgrade();
+        let (weak2, items2) = (weak.clone(), items.clone());
+        let n = name.clone();
+        div().id(group.clone()).group(group.clone()).relative().w(theme::BOT_TILE).py(theme::ROW_PAD_Y).px(theme::TIGHT_GAP)
+            .rounded(theme::RADIUS).flex().flex_col().items_center().gap(theme::TIGHT_GAP).cursor_pointer()
+            .when(on, |d| d.bg(theme::selected())).hover(|s| s.bg(theme::selected()))
+            .on_click(cx.listener(move |this, _, window, cx| this.open_bot(&n, window, cx)))
+            .child(avatar)
+            .child(div().w_full().text_center().truncate().text_xs()
+                .text_color(if on { theme::text() } else { theme::secondary() }).child(name))
+            .child(div().absolute().top_0().right_0().child(more(&group, format!("bot-{}-menu", group), weak, items)))
+            .context_menu(move |menu, _, _| fill_menu(menu, &weak2, &items2))
+            .into_any_element()
     }
 
     /// A task's archived chats: a collapsed "Archived (n)" row, and once opened one faint row per

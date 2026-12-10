@@ -63,7 +63,8 @@ included). Menus and the palette show each action's key on the right.
   shell it started; other terminals keep running. When a terminal's program exits, its pane
   closes, and so does a pane whose terminal has already finished when Paddock starts. Drag selects and copies; ctrl+shift+c copies,
   ctrl+shift+v pastes, the wheel scrolls back.
-- **Sidebar**: bots pinned at the top, then each task with one line per repo for its merge request
+- **Sidebar**: bots pinned at the top as tiles (an avatar in a colour from the name, a dot on it
+  while the bot works or waits on the owner, its name under it), then each task with one line per repo for its merge request
   (number, state, pipeline and the branch; the repo's name, "no MR" and the branch without one,
   "?" when `glab` or `gh` failed; a "main" tag on a link to a main checkout; a click opens it in
   the browser), its chats, latest activity first, and its terminals (an hc terminal belongs to the
@@ -170,7 +171,8 @@ A bot is a folder `~/.config/paddock/bots/<name>/` with `SOUL.md` (its job, writ
 `MEMORY.md` (kept by the bot) and `CLAUDE.md` (imports both, so every new context starts with
 them). Its claude runs in that folder. When a turn ends with the context above 70% of the window,
 the bridge asks the bot to update `MEMORY.md`, then starts a fresh claude in the same terminal.
-Type a name under *Bots* to create one from the template.
+The "+" beside *Bots* (or *New bot…* in the palette) asks for a name and creates one from the
+template.
 
 ### Extending
 

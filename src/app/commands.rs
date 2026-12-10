@@ -123,6 +123,7 @@ impl Paddock {
         };
         match act {
             Act::NewTask => self.new_task(window, cx),
+            Act::NewBot => self.adding_bot(true, window, cx),
             Act::Palette => self.toggle_picker(PickerKind::Palette, window, cx),
             Act::Themes => self.toggle_picker(PickerKind::Themes, window, cx),
             Act::ZoomIn | Act::ZoomOut | Act::ZoomReset => {
@@ -193,7 +194,7 @@ impl Paddock {
     /// The palette's actions: those of the whole window, the focused pane's, and its task's and
     /// chat's.
     fn palette_items(&self) -> Vec<Pick> {
-        let mut acts = vec![Act::NewTask, Act::Themes, Act::ZoomIn, Act::ZoomOut, Act::ZoomReset, Act::SplitRight, Act::SplitDown, Act::ClosePane, Act::ZoomPane,
+        let mut acts = vec![Act::NewTask, Act::NewBot, Act::Themes, Act::ZoomIn, Act::ZoomOut, Act::ZoomReset, Act::SplitRight, Act::SplitDown, Act::ClosePane, Act::ZoomPane,
             Act::FocusLeft, Act::FocusRight, Act::FocusUp, Act::FocusDown, Act::ResizeMode,
             Act::NextTab, Act::PrevTab, Act::CloseTab];
         if self.tab_task().is_some() { acts.extend([Act::AddAgent, Act::AddTerminal, Act::RemoveTask]) }
