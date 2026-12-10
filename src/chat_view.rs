@@ -446,13 +446,9 @@ impl ChatView {
                 let mut text = "Context compacted".to_string();
                 if let Some(t) = trigger { text += &format!(" · {t}") }
                 if let Some(n) = pre_tokens { text += &format!(" · {} tokens before", crate::chat::tokens(*n)) }
-                div().px(theme::CONTENT_PAD).py(theme::PANEL_PAD).flex().items_center().gap(theme::ICON_GAP)
-                    .text_xs().text_color(theme::faint())
-                    .child(div().flex_1().h(px(1.)).bg(theme::divider()))
-                    .child(div().flex_none().child(text))
-                    .child(div().flex_1().h(px(1.)).bg(theme::divider()))
-                    .into_any_element()
+                divider(text).into_any_element()
             }
+            Item::Cleared => divider("Conversation cleared".into()).into_any_element(),
             Item::Turn(t) => {
                 let secs = |ms: u64| format!("{:.1}s", ms as f64 / 1000.);
                 let mut parts = vec![];
@@ -597,6 +593,15 @@ impl ChatView {
                     .child(div().flex_1().min_w(theme::TIGHT_GAP))
                     .child(action)))
     }
+}
+
+/// A line across the chat with `text` in the middle.
+fn divider(text: String) -> Div {
+    div().px(theme::CONTENT_PAD).py(theme::PANEL_PAD).flex().items_center().gap(theme::ICON_GAP)
+        .text_xs().text_color(theme::faint())
+        .child(div().flex_1().h(px(1.)).bg(theme::divider()))
+        .child(div().flex_none().child(text))
+        .child(div().flex_1().h(px(1.)).bg(theme::divider()))
 }
 
 fn mono(text: String, color: Hsla) -> Div {

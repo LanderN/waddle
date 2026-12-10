@@ -88,6 +88,12 @@ pub fn run(args: Args) -> ! {
         match event {
             Event::Submit(text) => {
                 let line = to_input_line(&text);
+                // claude doesn't replay its built-in commands (`/clear`, `/cost`): log what was sent.
+                let command = text.trim();
+                if command.starts_with('/') {
+                    writeln!(log, "{}", json!({"type": "paddock", "event": "command", "text": command})).ok();
+                    print!("\r\n> {command}\r\n");
+                }
                 if line.contains("\"control_response\"") || line.contains("\"type\":\"user\"") {
                     status("working");
                 }

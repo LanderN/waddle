@@ -24,6 +24,8 @@ pub enum Item {
     Notice(String),
     /// A message Paddock itself sent, such as a bot's request to save its memory.
     Info(String),
+    /// A `/clear`: claude goes on in a new, empty conversation.
+    Cleared,
     /// claude compacted the context: what started it (`manual`, `auto`) and the tokens before.
     Compacted { trigger: Option<String>, pre_tokens: Option<u64> },
     /// The end of a turn: its `result` line's figures (see `TurnStats`).
@@ -111,6 +113,8 @@ pub struct Transcript {
     pub touched: Option<usize>,
     /// The API message the last `Usage` item belongs to.
     usage_of: Option<String>,
+    /// The slash command the bridge logged last, until claude replays it (see `push_user`).
+    command: Option<String>,
 }
 
 impl Transcript {
@@ -283,6 +287,15 @@ impl Transcript {
                     cache_read: sum("cacheReadInputTokens"), cache_write: sum("cacheCreationInputTokens"),
                 }));
             }
+            Some("paddock") if v["event"] == "command" => {
+                let text = v["text"].as_str().unwrap_or("").to_string();
+                self.command = Some(text.clone());
+                self.items.push(Item::User { text, images: vec![] });
+            }
+            Some("conversation_reset") => {
+                self.context = None;
+                self.items.push(Item::Cleared);
+            }
             Some("paddock") if v["event"] == "restarted" => {
                 self.context = None;
                 self.items.push(Item::Restarted);
@@ -418,7 +431,7 @@ impl Transcript {
         let in_subagent = !v["parent_tool_use_id"].is_null();
         let content = &v["message"]["content"];
         if let Some(text) = content.as_str() {
-            if !in_subagent { self.items.push(Item::User { text: text.into(), images: vec![] }) }
+            if !in_subagent { self.push_user(text.into(), vec![]) }
             return;
         }
         let (mut text, mut images) = (String::new(), vec![]);
@@ -458,9 +471,35 @@ impl Transcript {
         } else if let Some(info) = text.strip_prefix("[paddock] ") {
             self.items.push(Item::Info(info.to_string()));
         } else if !text.is_empty() || !images.is_empty() {
-            self.items.push(Item::User { text, images });
+            self.push_user(text, images);
         }
     }
+
+    /// The owner's message. A command shows as typed: a skill's replay (`<command-name>`) as
+    /// `/name args`, and a replay of the command the bridge logged is skipped. A local command's
+    /// output (`<local-command-stdout>`) is a note.
+    fn push_user(&mut self, text: String, images: Vec<Arc<Image>>) {
+        if let Some(out) = tag(&text, "local-command-stdout") {
+            if !out.trim().is_empty() { self.items.push(Item::Note(out.trim().into())) }
+            return;
+        }
+        let text = match (tag(&text, "command-name"), tag(&text, "command-args")) {
+            (Some(name), Some(args)) if !args.trim().is_empty() => format!("{name} {}", args.trim()),
+            (Some(name), _) => name.to_string(),
+            _ => text,
+        };
+        if self.command.as_deref() == Some(text.as_str()) {
+            self.command = None;
+            return;
+        }
+        self.items.push(Item::User { text, images });
+    }
+}
+
+/// The text inside `<name>…</name>` in a message.
+fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let (_, rest) = text.split_once(&format!("<{name}>"))?;
+    rest.split_once(&format!("</{name}>")).map(|(inside, _)| inside)
 }
 
 /// A system line in a few words: its subtype and its main text, else its other short fields.
@@ -600,6 +639,28 @@ mod tests {
         assert!(matches!(&t.items[4], Item::Permission { answer: Answer::Withdrawn, .. }));
         assert_eq!(t.items.len(), 5);
         assert_eq!(model_label("claude-opus-5-5[1m]"), "Opus 5.5");
+    }
+
+    /// A slash command shows once, as typed, whether or not claude replays it.
+    #[test]
+    fn commands_show_as_typed() {
+        let mut t = Transcript::default();
+        let user = |text: &str| json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": text}]}});
+        let lines = [
+            json!({"type": "paddock", "event": "command", "text": "/clear"}),
+            json!({"type": "conversation_reset"}),
+            json!({"type": "paddock", "event": "command", "text": "/grilling my plan"}),
+            user("<command-message>grilling</command-message>\n<command-name>/grilling</command-name>\n<command-args>my plan</command-args>"),
+            json!({"type": "paddock", "event": "command", "text": "/compact"}),
+            user("<local-command-stdout>Compacted </local-command-stdout>"),
+        ];
+        for l in &lines { t.add(l) }
+        assert!(matches!(&t.items[0], Item::User { text, .. } if text == "/clear"));
+        assert!(matches!(&t.items[1], Item::Cleared));
+        assert!(matches!(&t.items[2], Item::User { text, .. } if text == "/grilling my plan"));
+        assert!(matches!(&t.items[3], Item::User { text, .. } if text == "/compact"));
+        assert!(matches!(&t.items[4], Item::Note(n) if n == "Compacted"));
+        assert_eq!(t.items.len(), 5);
     }
 
     /// Every kind of line becomes an item, except thinking_tokens estimates.
