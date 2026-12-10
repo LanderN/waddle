@@ -243,6 +243,8 @@ impl Transcript {
                         self.cwd = v["cwd"].as_str().map(PathBuf::from);
                         self.commands = v["slash_commands"].as_array().into_iter().flatten()
                             .filter_map(|c| c.as_str().map(String::from)).collect();
+                        // claude's setup, again after each command: read, not shown.
+                        return;
                     }
                     // Ties a subagent's id to its Agent call, for its hand-back report.
                     Some("task_started") => if let (Some(task), Some(tool)) = (v["task_id"].as_str(), v["tool_use_id"].as_str()) {
@@ -252,7 +254,7 @@ impl Transcript {
                 }
                 let subtype = v["subtype"].as_str().unwrap_or("system");
                 let text = note(subtype, v);
-                // Too much for one line (init lists its whole setup): folded.
+                // Too much for one line: folded.
                 if text.chars().count() > 160 { self.fold(subtype, v) } else { self.items.push(Item::Note(text)) }
             }
             Some("rate_limit_event") => {
@@ -651,7 +653,7 @@ mod tests {
         assert_eq!(t.items.len(), 5);
     }
 
-    /// Every kind of line becomes an item, except thinking_tokens and status lines.
+    /// Every kind of line becomes an item, except init, thinking_tokens and status lines.
     #[test]
     fn every_line_kind_yields_an_item() {
         let mut t = Transcript::default();
@@ -670,6 +672,7 @@ mod tests {
             json!({"type": "something_new", "x": 1}),
             json!({"type": "system", "subtype": "thinking_tokens", "estimated_tokens": 49, "estimated_tokens_delta": 4}),
             json!({"type": "system", "subtype": "status", "status": "requesting"}),
+            json!({"type": "system", "subtype": "init", "model": "claude-opus-5-5", "cwd": "/w", "slash_commands": ["clear"]}),
         ];
         for l in &lines { t.add(l) }
         assert!(matches!(&t.items[0], Item::Compacted { trigger: Some(tr), pre_tokens: Some(52000) } if tr == "manual"));
@@ -682,6 +685,7 @@ mod tests {
             && s.turns == Some(2) && s.duration_ms == Some(4200)));
         assert!(matches!(&t.items[7], Item::Folded { label, .. } if label == "something_new"));
         assert_eq!(t.items.len(), 8);
+        assert_eq!((t.model.as_deref(), t.commands.as_slice()), (Some("claude-opus-5-5"), ["clear".to_string()].as_slice()));
         assert_eq!(model_label("claude-sonnet-4-5-20250929"), "Sonnet 4.5");
     }
 }
