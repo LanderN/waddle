@@ -49,7 +49,11 @@ included). Menus and the palette show each action's key on the right.
   `z` again or focus moves; the others keep running; not kept across restarts), `r` resize mode
   (`h/j/k/l` move the pane's borders, any other key ends it). A pane's header has buttons for
   split right, split down, zoom and close beside its "⋯" menu; in a narrow pane the header's
-  text truncates first, and below a minimum width the buttons fold into the menu. Dragging the border between two panes resizes them too. Clicking a pane
+  text truncates first, and below a minimum width the buttons fold into the menu. Dragging the
+  border between two panes resizes them. To move a pane, drag the grip that shows at the top
+  centre of its header on hover: dropped on the centre of another pane the two swap, on an edge it
+  goes beside that pane on that side, and a preview shows where it lands. Escape, or dropping
+  outside another pane, cancels; a tab with one pane, or zoomed, has no grip. Clicking a pane
   focuses it. Opening a chat or terminal from the sidebar focuses the pane that shows it, else
   puts it in the focused pane of its task's tab (beside it when that pane is a terminal). Shell
   outside any task opens in `~`.
@@ -136,7 +140,7 @@ One binary, three roles:
 | `control.rs` | `paddock split` and the socket it reaches the window on: `$XDG_RUNTIME_DIR/paddock.sock`, else `run/paddock.sock` (mode 0700) in Paddock's state folder; `PADDOCK_SOCKET` overrides both, and bridges always get it. |
 | `attach.rs` | A terminal pane's stream: `hc connect` in framed mode, `terminal.attach` with 10 000 lines of history; output, size changes from hc, keys, replies and resizes. |
 | `terminal_view.rs` | A terminal pane: libghostty-vt (the `ghostty-vt` crate) parses the stream and keeps screen and scrollback; the view draws its cells in GPUI and encodes keys with ghostty's key encoder (kitty keyboard protocol included). |
-| `layout.rs` | Tabs (one per task, by folder) of panes split right or down, focus by direction, resize, close; saved as `layout.json`. A pane shows a chat, an hc terminal (by address, and whether it is an agent's split) or nothing; a terminal shows in one pane, and its pane closes when the program ends. |
+| `layout.rs` | Tabs (one per task, by folder) of panes split right or down, focus by direction, resize, close, move (swap, or beside another pane); saved as `layout.json`. A pane shows a chat, an hc terminal (by address, and whether it is an agent's split) or nothing; a terminal shows in one pane, and its pane closes when the program ends. |
 | `store.rs` | `$XDG_STATE_HOME/paddock/` (default `~/.local/state/paddock/`): `sessions.json` (every session, with its task folder, the turn last read and its composer choices), `layout.json` (tabs and panes), `sessions/<id>.jsonl` (transcripts), `sessions/<id>.first` (a first message the bridge reads once). |
 | `projects.rs` | The task folders and the main checkouts they link to, making a task's empty folder and removing a task. |
 | `planner.rs` | Names a new task from its description with a one-shot `claude -p`. |

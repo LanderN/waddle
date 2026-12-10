@@ -10,14 +10,19 @@ use gpui_kit::*;
 
 use super::{Paddock, Target};
 use crate::actions::Act;
-use crate::layout::{Content, Dir, Node};
+use crate::layout::{Content, Dir, Drop, Node};
 use crate::{store, theme};
 
 /// A pane border being dragged: the path of its split in the tab (see `Layout::set_ratio`).
 #[derive(Clone)]
 struct Border(Vec<bool>);
 
-/// What a dragged border shows under the mouse: nothing.
+/// A pane being dragged by its grip.
+#[derive(Clone)]
+struct PaneDrag(u64);
+
+/// What a dragged border or pane shows under the mouse: nothing (a pane's drop preview shows
+/// where it lands).
 struct Nothing;
 
 impl Render for Nothing {
@@ -49,6 +54,14 @@ impl Render for Paddock {
             .child({ let alerts = self.alerts(cx); self.status_bar(alerts) })
             .children(overlay)
     }
+}
+
+/// The drop zone at a point of a pane, as fractions of its size: within a quarter of an edge,
+/// beside it on that side (the nearest edge), else the centre.
+fn zone(x: f32, y: f32) -> Drop {
+    let edges = [(x, Drop::Left), (1. - x, Drop::Right), (y, Drop::Top), (1. - y, Drop::Bottom)];
+    let (d, side) = edges.into_iter().min_by(|a, b| a.0.total_cmp(&b.0)).unwrap_or((1., Drop::Swap));
+    if d < 0.25 { side } else { Drop::Swap }
 }
 
 impl Paddock {
@@ -158,11 +171,19 @@ impl Paddock {
         let weak = cx.entity().downgrade();
         let (items2, weak2) = (items.clone(), weak.clone());
         let width = self.widths.borrow_mut().entry(id).or_default().clone();
+        // As herdr-app: one-pane tabs and a zoomed tab don't drag.
+        let movable = matches!(self.layout.tab().root, Node::Split { .. }) && self.zoomed != Some(self.layout.tab().focus);
+        let grip = div().absolute().top_0().left_0().right_0().flex().justify_center()
+            .child(div().id(("grip", id as usize)).px(theme::ICON_GAP).py(theme::TIGHT_GAP).cursor_grab()
+                .invisible().group_hover(SharedString::from(format!("header-{id}")), |s| s.visible())
+                .on_drag(PaneDrag(id), |_, _, _, cx| cx.new(|_| Nothing))
+                .child(div().w(theme::GRIP_W).h(theme::GRIP_H).rounded_full().bg(theme::faint())));
         let roomy = width.get() >= theme::HEADER_BUTTONS.0;
         let zoomed = self.zoomed == Some(id) && focused;
-        let header = div().id(("header", id as usize)).relative().h(theme::ROW).flex_none().pl(theme::PANEL_PAD).pr(theme::TIGHT_GAP)
+        let header = div().id(("header", id as usize)).group(SharedString::from(format!("header-{id}"))).relative().h(theme::ROW).flex_none().pl(theme::PANEL_PAD).pr(theme::TIGHT_GAP)
             .flex().items_center().gap(theme::TIGHT_GAP).border_b_1().border_color(theme::divider()).text_sm().text_color(theme::faint())
             .child(theme::width_probe(width, cx.entity_id()))
+            .when(movable, |d| d.child(grip))
             .child(div().flex_1().min_w_0().truncate().child(self.header_text(content, cx)))
             .when(roomy, |d| d.children([
                 self.header_button(id, Act::SplitRight, IconName::Columns2, None, cx),
@@ -174,7 +195,18 @@ impl Paddock {
             .child(Button::new(("pane-menu", id as usize)).ghost().xsmall().icon(IconName::Ellipsis)
                 .dropdown_menu(move |menu, _, _| super::commands::fill_menu(menu, &weak, &items)))
             .context_menu(move |menu, _, _| super::commands::fill_menu(menu, &weak2, &items2));
-        div().id(("pane", id as usize)).size_full().flex().flex_col().rounded(theme::RADIUS).bg(theme::pane())
+        let preview = self.drop_at.filter(|d| d.0 == id).map(|(_, zone)| {
+            let half = relative(0.5);
+            let area = div().absolute().bg(theme::info().opacity(0.15)).border_2().border_color(theme::info());
+            match zone {
+                Drop::Swap => area.inset_0(),
+                Drop::Left => area.top_0().bottom_0().left_0().w(half),
+                Drop::Right => area.top_0().bottom_0().right_0().w(half),
+                Drop::Top => area.left_0().right_0().top_0().h(half),
+                Drop::Bottom => area.left_0().right_0().bottom_0().h(half),
+            }
+        });
+        div().id(("pane", id as usize)).relative().size_full().flex().flex_col().rounded(theme::RADIUS).bg(theme::pane())
             .border_1().border_color(if focused { theme::faint() } else { theme::divider() }).overflow_hidden()
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
                 if this.layout.tab().focus != id {
@@ -182,8 +214,29 @@ impl Paddock {
                     this.sync(window, cx);
                 }
             }))
+            .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<PaneDrag>, _, cx| {
+                let at = if e.bounds.contains(&e.event.position) && e.drag(cx).0 != id {
+                    let b = e.bounds;
+                    Some((id, zone((e.event.position.x - b.left()) / b.size.width, (e.event.position.y - b.top()) / b.size.height)))
+                } else { None };
+                // Every pane hears every move; only the one under the mouse sets or clears its own.
+                let mine = this.drop_at.is_some_and(|d| d.0 == id);
+                if (at.is_some() || mine) && this.drop_at != at {
+                    this.drop_at = at;
+                    cx.notify();
+                }
+            }))
+            .on_drop(cx.listener(move |this, drag: &PaneDrag, window, cx| {
+                if let Some((target, zone)) = this.drop_at.take().filter(|d| d.0 == id)
+                    && this.layout.move_pane(drag.0, target, zone) {
+                        crate::layout::save(&this.layout);
+                        this.sync(window, cx);
+                    }
+                cx.notify();
+            }))
             .child(header)
             .child(div().flex_1().min_h_0().child(body))
+            .children(preview)
     }
 
     /// A small icon button in a pane's header that runs `act` on the pane; its tooltip is the

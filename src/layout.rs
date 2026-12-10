@@ -36,6 +36,11 @@ pub enum Dir {
     Down,
 }
 
+/// Where a dragged pane lands on another: the centre swaps the two, an edge puts it beside the
+/// other on that side.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Drop { Swap, Left, Right, Top, Bottom }
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Node {
     Pane { id: u64, content: Content },
@@ -122,6 +127,35 @@ impl Node {
             }
             Node::Pane { .. } => false,
             Node::Split { first, second, .. } => first.split(pane, dir, new.clone()) || second.split(pane, dir, new),
+        }
+    }
+
+    /// Puts `new` beside the pane: a split along `dir`, `new` first when `before`.
+    fn insert(&mut self, pane: u64, dir: Dir, new: Node, before: bool) -> bool {
+        if !self.split(pane, dir, new) { return false }
+        if before {
+            let Some(Node::Split { first, second, .. }) = self.split_of(pane) else { return true };
+            std::mem::swap(first, second);
+        }
+        true
+    }
+
+    /// The split whose child is the pane.
+    fn split_of(&mut self, pane: u64) -> Option<&mut Node> {
+        let Node::Split { first, second, .. } = self else { return None };
+        let here = [&**first, &**second].iter().any(|n| matches!(n, Node::Pane { id, .. } if *id == pane));
+        if here { return Some(self) }
+        let Node::Split { first, second, .. } = self else { return None };
+        first.split_of(pane).or_else(|| second.split_of(pane))
+    }
+
+    /// Exchanges the two panes, ids and contents, leaving the splits as they are.
+    fn swap(&mut self, a: (u64, &Content), b: (u64, &Content)) {
+        match self {
+            Node::Pane { id, content } if *id == a.0 => { *id = b.0; *content = b.1.clone() }
+            Node::Pane { id, content } if *id == b.0 => { *id = a.0; *content = a.1.clone() }
+            Node::Pane { .. } => {}
+            Node::Split { first, second, .. } => { first.swap(a, b); second.swap(a, b) }
         }
     }
 
@@ -240,6 +274,33 @@ impl Layout {
         let id = self.split_beside(self.tab().focus, dir, content);
         self.tab_mut().focus = id;
         id
+    }
+
+    /// Moves `pane` onto `target` in the active tab (see `Drop`), keeping the focus on it. Nothing
+    /// happens when either is not there or they are the same pane.
+    pub fn move_pane(&mut self, pane: u64, target: u64, drop: Drop) -> bool {
+        let tab = self.tab_mut();
+        let mut panes = Vec::new();
+        tab.root.panes(&mut panes);
+        let (Some(a), Some(b)) = (panes.iter().find(|p| p.0 == pane), panes.iter().find(|p| p.0 == target)) else { return false };
+        if pane == target { return false }
+        let moved = Node::Pane { id: pane, content: a.1.clone() };
+        match drop {
+            Drop::Swap => tab.root.swap((a.0, &a.1), (b.0, &b.1)),
+            side => {
+                // Taken out first, the pane's sibling closes the gap and the tree stays normalised.
+                tab.root.remove(pane);
+                let (dir, before) = match side {
+                    Drop::Left => (Dir::Right, true),
+                    Drop::Right => (Dir::Right, false),
+                    Drop::Top => (Dir::Down, true),
+                    _ => (Dir::Down, false),
+                };
+                tab.root.insert(target, dir, moved, before);
+            }
+        }
+        tab.focus = pane;
+        true
     }
 
     /// Splits a pane in whichever tab holds it, leaving the focus alone. Returns the new pane's id.
@@ -434,5 +495,44 @@ mod tests {
         l.set(1, t("shell", false));
         l.close_terminal("shell", false);
         assert_eq!(l.all(), vec![(0, 1, Content::Empty)]);
+    }
+
+    /// A tree as text: `R(1,D(2,3))` is pane 1 left of 2 above 3.
+    fn shape(n: &Node) -> String {
+        match n {
+            Node::Pane { id, .. } => id.to_string(),
+            Node::Split { dir, first, second, .. } =>
+                format!("{}({},{})", if *dir == Dir::Right { "R" } else { "D" }, shape(first), shape(second)),
+        }
+    }
+
+    #[test]
+    fn a_dragged_pane_swaps_or_lands_beside_another() {
+        // 1 | (2 over 3), focus on 3.
+        let three = || {
+            let mut l = Layout::default();
+            l.split(Dir::Right, Content::Chat("b".into()));
+            l.split(Dir::Down, Content::Chat("c".into()));
+            l
+        };
+        let mut l = three();
+        assert_eq!(shape(&l.tab().root), "R(1,D(2,3))");
+        assert!(l.move_pane(1, 3, Drop::Swap));
+        assert_eq!(shape(&l.tab().root), "R(3,D(2,1))");
+        assert_eq!(l.focused(), (1, Content::Empty));
+        assert_eq!(l.all().iter().find(|p| p.1 == 3).unwrap().2, Content::Chat("c".into()));
+        // Out of the nested split: 3's sibling 2 takes that split's place.
+        for (drop, want) in [(Drop::Left, "R(R(3,1),2)"), (Drop::Right, "R(R(1,3),2)"),
+                             (Drop::Top, "R(D(3,1),2)"), (Drop::Bottom, "R(D(1,3),2)")] {
+            let mut l = three();
+            assert!(l.move_pane(3, 1, drop));
+            assert_eq!(shape(&l.tab().root), want, "{drop:?}");
+            assert_eq!(l.tab().focus, 3);
+        }
+        // Onto its own sibling: the split closes and opens again the other way.
+        let mut l = three();
+        assert!(l.move_pane(3, 2, Drop::Left));
+        assert_eq!(shape(&l.tab().root), "R(1,R(3,2))");
+        assert!(!l.move_pane(3, 3, Drop::Top));
     }
 }

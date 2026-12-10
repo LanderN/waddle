@@ -365,6 +365,9 @@ pub const LIST: Rems = r(410.);
 pub const LIST_SM: Rems = r(275.);
 pub const IMAGE: Rems = r(550.);
 pub const THUMB: Rems = r(64.);
+/// A pane's drag grip.
+pub const GRIP_W: Rems = r(32.);
+pub const GRIP_H: Rems = r(4.);
 /// Below this width a pane header's buttons fold into its "⋯" menu.
 pub const HEADER_BUTTONS: Rems = r(260.);
 /// Below this width the composer's dropdowns show only their icons.

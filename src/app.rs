@@ -84,6 +84,8 @@ pub struct Paddock {
     resizing: bool,
     /// The pane that fills its tab, while it is the tab's focused pane; not saved.
     zoomed: Option<u64>,
+    /// Where a dragged pane would land: the pane under the mouse and the zone.
+    drop_at: Option<(u64, layout::Drop)>,
     /// Each pane's width in rems (see `theme::width_probe`).
     widths: std::cell::RefCell<HashMap<u64, std::rc::Rc<std::cell::Cell<f32>>>>,
     focus: FocusHandle,
@@ -133,7 +135,7 @@ impl Paddock {
             layout: layout::load(), chats: HashMap::new(), terms: HashMap::new(),
             new_task: None, picker: None, reviews: HashMap::new(), looking: HashSet::new(), folders: vec![], links: vec![],
             removing: None, dragged: false, pending: vec![], next_pending: 0,
-            prefix: false, resizing: false, zoomed: None, widths: Default::default(), focus: cx.focus_handle(),
+            prefix: false, resizing: false, zoomed: None, drop_at: None, widths: Default::default(), focus: cx.focus_handle(),
             bot_name, probes: Probes::default(), error: theme_error, placing: Task::ready(()), finished: vec![], dirty: news, _tasks: vec![refresh], _subs: vec![sub],
         };
         app.load_folders();
@@ -380,7 +382,11 @@ impl Paddock {
     fn command_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
         let m = k.modifiers;
-        if let Some(task) = self.removing.clone() {
+        if k.key == "escape" && cx.has_active_drag() {
+            // Cancels a pane drag (see `panes`).
+            cx.stop_active_drag(window);
+            self.drop_at = None;
+        } else if let Some(task) = self.removing.clone() {
             match k.key.as_str() {
                 "escape" => { self.removing = None; self.sync(window, cx) }
                 "enter" => self.remove_task(task, window, cx),
