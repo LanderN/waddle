@@ -3,3 +3,4 @@
 | ADR | Decision |
 |---|---|
 | [ADR-0001](ADR-0001-paddock-is-a-paseo-daemon-client.md) | Paddock is a client of the Paseo daemon |
+| [ADR-0002](ADR-0002-paddock-runs-on-herdr-core.md) | Paddock runs on herdr-core (supersedes ADR-0001) |

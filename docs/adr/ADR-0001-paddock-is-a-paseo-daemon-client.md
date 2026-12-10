@@ -1,6 +1,6 @@
 # ADR-0001: Paddock is a client of the Paseo daemon
 
-Status: accepted
+Status: superseded by [ADR-0002](ADR-0002-paddock-runs-on-herdr-core.md)
 
 ## Context
 
