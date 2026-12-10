@@ -30,6 +30,11 @@ seen working against a running daemon with a Claude agent, through Paddock or a 
   `evolvable_hello_rejection`, `agent_active_turn_behaviors`, `provider_subagents`,
   `projected_subagent_timeline`, `timeline_notifications`, and `all_providers` (list agents of
   every provider).
+- **Reconnecting**: every connection Paddock holds (the directory, each chat pane, each terminal
+  pane) is opened again every 3 s while it is down, which also covers a daemon still starting
+  (`paseo.pid` with `listen: null`). A chat loads its history afresh; a terminal attaches again and
+  is replayed. Live: a second daemon (`--home`, own port) stopped and started under an open chat
+  and terminal.
 - **Tolerant reading**: wire objects ignore unknown keys and an unknown variant inside a list
   costs one element (`docs/protocol-compatibility.md`). `paseo.rs` does the same with serde:
   only the fields it reads, `#[serde(other)]` for unknown item, detail and event types.
@@ -64,7 +69,7 @@ Live, for all three.
 | Permission answer | `agent_permission_response {agentId, requestId, response}`; `response` is Claude Code's shape `{behavior: "allow", updatedInput?, updatedPermissions?}` or `{behavior: "deny", message?, interrupt?}` (`AgentPermissionResponse`). Resolution: `permission_resolved {requestId, resolution}` | yes | `updatedPermissions` reach Claude Code after a type filter (`normalizePermissionUpdates`, `claude/agent.ts`). After "Yes, and switch to accept edits" the agent's `currentModeId` stayed `default`, and an Edit in a later turn asked again; cause not traced. Deny with a message ("No, and tell Claude what to do differently") works. |
 | AskUserQuestion | `permission_requested` with `kind: "question"`, `name: "AskUserQuestion"`, `input.questions` (Paseo adds `allowOther: true`) | yes | Answer: `allow` with `updatedInput.answers` keyed by question text or header, **each value a string** (`resolveClaudeAskUserQuestionAnswers`, `claude/agent.ts`). An array (Paddock's multi-select shape) is refused with `rpc_error` "requires updatedInput.answers … with a non-empty string value" and the question stays pending; Paddock joins picks with ", " (`AgentFeed::respond`). The finished tool call shows the answers as `plain_text`. |
 | Interrupt | `cancel_agent_request {agentId}` → `turn_canceled {reason: "Interrupted"}` | yes | Pending permissions are denied with `permission_resolved {behavior: "deny", message: "Permission request canceled"}` before `turn_canceled` (`rejectAllPendingPermissions` and the abort handler, `claude/agent.ts`); closing the agent denies them with "Claude session closed". Nothing else marks such a deny, so Paddock tells it from the owner's No by these two messages and shows the request as withdrawn. `turn_canceled` is an event, not a row, so the interruption is not in history. |
-| Sending a message | `send_agent_message_request {agentId, text, messageId, activeTurnBehavior, images?, attachments?}` → `send_agent_message_response {accepted}`; the prompt comes back as a `user_message` row with `clientMessageId == messageId` | yes | See *Mid-turn* below. |
+| Sending a message | `send_agent_message_request {agentId, text, messageId, activeTurnBehavior, images?, attachments?}` → `send_agent_message_response {accepted, error}`; the prompt comes back as a `user_message` row with `clientMessageId == messageId` | yes | See *Mid-turn* below. Paddock keeps a message until it is accepted: refused (`accepted: false`, or `rpc_error` for its `requestId`) or lost with the connection, it goes back into the composer with a notice. |
 | Context usage | `AgentUsage.contextWindowUsedTokens` / `contextWindowMaxTokens` on `turn_completed.usage`, `usage_updated` and the snapshot's `lastUsage` | yes | Also cost and token totals (`sessionMetrics`). |
 | Session status | Snapshot `status`: `initializing`, `idle`, `running`, `error`, `closed`; `pendingPermissions`; `requiresAttention` + `attentionReason` (`finished`, `error`, `permission`); events `turn_started`, `turn_completed`, `turn_failed`, `turn_canceled`, `attention_required` | yes (running, waiting on a permission or question, done) | Waiting is `running` with a non-empty `pendingPermissions`. The sidebar reads the snapshot; a chat follows the turn events. |
 | Errors and notices | `error {message}`, `notification {level, message}` rows; `turn_failed {error}` | no | Mapped to Paddock's notice and info rows. |
@@ -93,10 +98,11 @@ Live, for all three.
 | What | Paseo source | Live |
 |---|---|---|
 | List and create | `list_terminals_request {workspaceId}`, `create_terminal_request {cwd, workspaceId, size?}` → `terminal.id` (`messages.ts`) | yes |
-| Attach and replay | `subscribe_terminal_request {terminalId, restore: {mode: "full-snapshot", size}}` → `slot`. Binary frames `[opcode, slot, payload]` (`packages/protocol/src/binary-frames/terminal-wire.ts`): with `terminal_chunked_replay`, `ReplayBegin` (0x06, JSON rows/cols/history), `ReplayData` (0x07, ANSI), `ReplayEnd` (0x08); without it, one `Restore` (0x05) (`packages/server/src/terminal/terminal-restore.ts`). Then `Output` (0x01) | yes: a pane closed and reopened shows the earlier screen and scrollback |
+| Attach and replay | `subscribe_terminal_request {terminalId, restore: {mode: "full-snapshot", size}}` → `slot`. Binary frames `[opcode, slot, payload]` (`packages/protocol/src/binary-frames/terminal-wire.ts`): with `terminal_chunked_replay`, `ReplayBegin` (0x06, JSON `{rows, cols, retainedHistoryLines}`), `ReplayData` (0x07, ANSI), `ReplayEnd` (0x08); without it, one `Restore` (0x05) (`packages/server/src/terminal/terminal-restore.ts`). Then `Output` (0x01). The replay is drawn for the PTY's size, which can differ from the pane's: Paddock resets its screen and sizes it to `ReplayBegin`'s rows and cols, then on `ReplayEnd` goes back to the pane's size and claims it, as Paseo's app does | yes: a pane closed and reopened, or reattached after the daemon restarted, shows the earlier screen and scrollback |
 | Input | binary `Input` (0x02), UTF-8 (`handleBinaryFrame`, `packages/server/src/terminal/terminal-session-controller.ts`) | yes |
-| Resize | binary `Resize` (0x03) with `{rows, cols, intent: "claim"}`; the PTY follows the last viewer that claims a size | yes |
-| End | `terminal_stream_exit` | no |
+| Resize | binary `Resize` (0x03) with `{rows, cols, intent: "claim"}`; the PTY follows the last viewer that claims a size. The daemon sends no size to clients and does not say who holds the claim, so a pane whose size another client took over draws the program's output at the wrong width until it claims again (on resize or reattach) | yes |
+| End | `terminal_stream_exit {terminalId}` when the program exited; with an `error` when the daemon dropped the stream (e.g. its live tail overflowed during replay), which Paddock answers by attaching again | no |
+| End a terminal | `kill_terminal_request {terminalId}` → `kill_terminal_response {success}`; Paddock shows `success: false` as an error | yes |
 
 ## Directory, tasks and bots
 

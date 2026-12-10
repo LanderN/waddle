@@ -106,6 +106,7 @@ impl Transcript {
                 }).collect();
                 if let Some(tool) = self.tool_mut(&call_id) { tool.children = children }
             }
+            paseo::Update::Reply { error, .. } => if let Some(e) = error { self.items.push(Item::Notice(e)) },
             paseo::Update::Error(e) => self.items.push(Item::Notice(e)),
         }
         subagents

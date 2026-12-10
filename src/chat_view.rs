@@ -18,6 +18,11 @@ use crate::{paseo, theme};
 /// Claude Code's own words to Claude when the owner says No to a tool call.
 const REJECTED: &str = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file).";
 const REJECTED_NOTE: &str = "Note: The user's next message may contain a correction or preference. Pay close attention — if they explain what went wrong or how they'd prefer you to work, consider saving that to memory for future sessions.";
+/// How long a lost connection waits before it is tried again.
+const RETRY: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Images for a message: mime type and bytes.
+type Images = Vec<(String, Vec<u8>)>;
 
 pub struct ChatView {
     transcript: Transcript,
@@ -29,10 +34,13 @@ pub struct ChatView {
     picked: HashMap<(usize, usize), Vec<String>>,
     /// An open question's free-text answer, by item and question index.
     other: HashMap<(usize, usize), Entity<InputState>>,
-    /// Images pasted into the composer: mime type and bytes.
-    attachments: Vec<(String, Vec<u8>)>,
-    /// The agent's connection, once open.
+    /// Images pasted into the composer.
+    attachments: Images,
+    /// The agent's connection while it is open.
     paseo: Option<paseo::AgentFeed>,
+    /// Messages sent but not yet accepted: request id, text and images. A refused or lost one
+    /// goes back into the composer.
+    unsent: Vec<(String, String, Images)>,
     _poll: Task<()>,
     _subscription: Subscription,
 }
@@ -52,56 +60,125 @@ impl ChatView {
                 _ => {}
             }
         });
-        let poll = Self::follow(agent, cx);
+        let poll = Self::follow(agent, window, cx);
         input.update(cx, |s, cx| s.focus(window, cx));
         ChatView { transcript: Transcript::default(), scroller, input, open: HashSet::new(), picked: HashMap::new(),
-            other: HashMap::new(), attachments: vec![], paseo: None,
+            other: HashMap::new(), attachments: vec![], paseo: None, unsent: vec![],
             _poll: poll, _subscription: subscription }
     }
 
-    /// Opens the agent's connection and applies what it delivers.
-    fn follow(agent: String, cx: &mut Context<Self>) -> Task<()> {
-        cx.spawn(async move |this, cx| {
-            let opened = cx.background_executor().spawn(async move { paseo::AgentFeed::open(&agent) }).await;
-            let rx = match opened {
-                Ok((feed, rx)) => {
-                    if this.update(cx, |this, _| this.paseo = Some(feed)).is_err() { return }
-                    rx
-                }
-                Err(e) => {
-                    this.update(cx, |this, cx| {
-                        let before = this.transcript.items.len();
-                        this.transcript.items.push(Item::Notice(e));
-                        this.rows_changed(before, cx);
-                    }).ok();
-                    return;
-                }
-            };
-            while let Ok(first) = rx.recv().await {
-                // Take whatever else already arrived, so a burst is drawn once.
-                let mut batch = vec![first];
-                while let Ok(more) = rx.try_recv() { batch.push(more) }
-                let alive = this.update(cx, |this, cx| {
-                    let before = this.transcript.items.len();
-                    let mut touched: Option<usize> = None;
-                    for event in batch {
-                        let update = match event {
-                            paseo::Event::Message(m) => paseo::parse(&m),
-                            paseo::Event::Closed(why) => Some(paseo::Update::Error(format!("Paseo connection closed: {why}"))),
-                            paseo::Event::Binary(_) => None,
-                        };
-                        let Some(update) = update else { continue };
-                        for call in this.transcript.apply(update) {
-                            if let Some(feed) = &this.paseo { feed.fetch_subagent(&call) }
-                        }
-                        if let Some(t) = this.transcript.touched { touched = Some(touched.map_or(t, |x| x.min(t))) }
+    /// Opens the agent's connection and applies what it delivers. A lost connection, or a daemon
+    /// not yet listening, is tried again every few seconds; each connection loads the history
+    /// afresh.
+    fn follow(agent: String, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn_in(window, async move |this, cx| {
+            let mut failing = false;
+            loop {
+                let id = agent.clone();
+                let opened = cx.background_executor().spawn(async move { paseo::AgentFeed::open(&id) }).await;
+                let rx = match opened {
+                    Ok((feed, rx)) => {
+                        failing = false;
+                        let alive = this.update(cx, |this, cx| {
+                            this.transcript = Transcript::default();
+                            this.open.clear();
+                            this.picked.clear();
+                            this.other.clear();
+                            this.scroller.update(cx, |s, cx| s.reset(1, cx));
+                            this.paseo = Some(feed);
+                            cx.notify();
+                        });
+                        if alive.is_err() { return }
+                        rx
                     }
-                    this.transcript.touched = touched;
-                    this.rows_changed(before, cx);
-                });
-                if alive.is_err() { break }
+                    Err(e) => {
+                        // One notice per outage, not one per attempt.
+                        if !failing && this.update(cx, |this, cx| this.notice(format!("{e}; retrying"), cx)).is_err() { return }
+                        failing = true;
+                        cx.background_executor().timer(RETRY).await;
+                        continue;
+                    }
+                };
+                while let Ok(first) = rx.recv().await {
+                    // Take whatever else already arrived, so a burst is drawn once.
+                    let mut batch = vec![first];
+                    while let Ok(more) = rx.try_recv() { batch.push(more) }
+                    let alive = this.update_in(cx, |this, window, cx| this.take(batch, window, cx));
+                    if alive.is_err() { return }
+                }
+                cx.background_executor().timer(RETRY).await;
             }
         })
+    }
+
+    /// Applies a batch of what the agent's connection delivered.
+    fn take(&mut self, batch: Vec<paseo::Event>, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.transcript.items.len();
+        let mut touched: Option<usize> = None;
+        for event in batch {
+            let update = match event {
+                paseo::Event::Message(m) => paseo::parse(&m),
+                paseo::Event::Closed(why) => {
+                    self.paseo = None;
+                    self.give_back(&self.unsent.iter().map(|u| u.0.clone()).collect::<Vec<_>>(), window, cx);
+                    Some(paseo::Update::Error(format!("Paseo connection lost ({why}); reconnecting")))
+                }
+                paseo::Event::Binary(_) => None,
+            };
+            let update = match update {
+                Some(paseo::Update::Reply { request_id, error }) if self.unsent.iter().any(|u| u.0 == request_id) => {
+                    match error {
+                        Some(e) => {
+                            self.give_back(&[request_id], window, cx);
+                            paseo::Update::Error(format!("Not sent: {e}"))
+                        }
+                        None => { self.unsent.retain(|u| u.0 != request_id); continue }
+                    }
+                }
+                Some(update) => update,
+                None => continue,
+            };
+            for call in self.transcript.apply(update) {
+                if let Some(feed) = &self.paseo { feed.fetch_subagent(&call) }
+            }
+            if let Some(t) = self.transcript.touched { touched = Some(touched.map_or(t, |x| x.min(t))) }
+        }
+        self.transcript.touched = touched;
+        self.rows_changed(before, cx);
+    }
+
+    /// Puts messages that did not go out back into the composer, ahead of what is typed there.
+    fn give_back(&mut self, request_ids: &[String], window: &mut Window, cx: &mut Context<Self>) {
+        let mut texts = vec![];
+        for (id, text, images) in std::mem::take(&mut self.unsent) {
+            if request_ids.contains(&id) {
+                texts.push(text);
+                self.attachments.extend(images);
+            } else {
+                self.unsent.push((id, text, images));
+            }
+        }
+        if texts.is_empty() { return }
+        let typed = self.input.read(cx).value().to_string();
+        if !typed.trim().is_empty() { texts.push(typed) }
+        self.input.update(cx, |s, cx| s.set_value(texts.join("\n\n"), window, cx));
+    }
+
+    fn notice(&mut self, text: String, cx: &mut Context<Self>) {
+        let before = self.transcript.items.len();
+        self.transcript.items.push(Item::Notice(text));
+        self.rows_changed(before, cx);
+    }
+
+    /// Sends a message, or says why it cannot; returns whether it went out.
+    fn send(&mut self, text: String, images: Images, cx: &mut Context<Self>) -> bool {
+        let Some(feed) = &self.paseo else {
+            self.notice("Not connected to Paseo; the message was not sent".into(), cx);
+            return false;
+        };
+        let id = feed.send(&text, &images);
+        self.unsent.push((id, text, images));
+        true
     }
 
     /// After the transcript changed: new rows appended, changed ones measured again.
@@ -133,18 +210,23 @@ impl ChatView {
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.input.read(cx).value().trim().to_string();
         if text.is_empty() && self.attachments.is_empty() { return }
+        if self.paseo.is_none() { return self.notice("Not connected to Paseo; the message was not sent".into(), cx) }
         // While claude waits on a request, typing answers it, as in Claude Code's own prompts.
         if let Some(ix) = self.pending().filter(|_| !text.is_empty()) {
             self.input.update(cx, |s, cx| s.set_value("", window, cx));
             return self.answer_by_typing(ix, text, window, cx);
         }
-        if let Some(feed) = &self.paseo { feed.send(&text, &self.attachments) }
-        self.attachments.clear();
-        self.input.update(cx, |s, cx| s.set_value("", window, cx));
+        if self.send(text, self.attachments.clone(), cx) {
+            self.attachments.clear();
+            self.input.update(cx, |s, cx| s.set_value("", window, cx));
+        }
     }
 
-    fn interrupt(&mut self) {
-        if let Some(feed) = &self.paseo { feed.interrupt() }
+    fn interrupt(&mut self, cx: &mut Context<Self>) {
+        match &self.paseo {
+            Some(feed) => feed.interrupt(),
+            None => self.notice("Not connected to Paseo".into(), cx),
+        }
     }
 
     /// Answers a permission request. `always` also applies its permission suggestions, the
@@ -155,17 +237,17 @@ impl ChatView {
     /// "Yes, and tell Claude what to do next": the text follows as a message, which claude takes
     /// in the same turn.
     fn answer(&mut self, request_id: &str, input: &Value, allow: bool, always: Option<&Value>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.paseo.is_none() { return self.notice("Not connected to Paseo; the answer was not sent".into(), cx) }
         let response = match (allow, always) {
             (true, Some(rules)) => serde_json::json!({"behavior": "allow", "updatedInput": input, "updatedPermissions": rules}),
             (true, None) => serde_json::json!({"behavior": "allow", "updatedInput": input}),
             (false, _) => serde_json::json!({"behavior": "deny", "interrupt": true,
                 "message": format!("{REJECTED} STOP what you are doing and wait for the user to tell you how to proceed.\n\n{REJECTED_NOTE}")}),
         };
-        self.respond(request_id, response);
+        self.respond(request_id, response, cx);
         let note = self.input.read(cx).value().trim().to_string();
-        if allow && !note.is_empty() {
+        if allow && !note.is_empty() && self.send(note, vec![], cx) {
             self.input.update(cx, |s, cx| s.set_value("", window, cx));
-            if let Some(feed) = &self.paseo { feed.send(&note, &[]) }
         }
     }
 
@@ -178,7 +260,7 @@ impl ChatView {
             Item::Permission { request_id, .. } => {
                 let rid = request_id.clone();
                 let message = format!("{REJECTED} To tell you how to proceed, the user said:\n{text}\n\n{REJECTED_NOTE}");
-                self.respond(&rid, serde_json::json!({"behavior": "deny", "message": message}));
+                self.respond(&rid, serde_json::json!({"behavior": "deny", "message": message}), cx);
             }
             Item::Question { request_id, input, .. } => {
                 let (rid, input) = (request_id.clone(), input.clone());
@@ -220,11 +302,14 @@ impl ChatView {
         }
         let response = serde_json::json!({"behavior": "allow",
             "updatedInput": {"questions": input["questions"], "answers": answers}});
-        self.respond(request_id, response);
+        self.respond(request_id, response, cx);
     }
 
-    fn respond(&mut self, request_id: &str, response: Value) {
-        if let Some(feed) = &self.paseo { feed.respond(request_id, response) }
+    fn respond(&mut self, request_id: &str, response: Value, cx: &mut Context<Self>) {
+        match &self.paseo {
+            Some(feed) => feed.respond(request_id, response),
+            None => self.notice("Not connected to Paseo; the answer was not sent".into(), cx),
+        }
     }
 
     fn paste(&mut self, item: &ClipboardItem) -> bool {
@@ -413,8 +498,8 @@ impl Render for ChatView {
         let paste_entity = entity.clone();
         let _ = window;
         div().size_full().flex().flex_col().min_h_0()
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, _| {
-                if ev.keystroke.key == "escape" { this.interrupt(); }
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                if ev.keystroke.key == "escape" { this.interrupt(cx); }
             }))
             .child(div().flex_1().min_h_0().child(
                 MessageScroller::new("messages", self.scroller.clone(), move |ix, _window, cx| {
@@ -441,7 +526,7 @@ impl Render for ChatView {
                     })))
                     .when(working, |d| d.child(pill("stop", "Stop", theme::surface(), {
                         let e = cx.entity().downgrade();
-                        move |_, cx| { e.update(cx, |this, _| this.interrupt()).ok(); }
+                        move |_, cx| { e.update(cx, |this, cx| this.interrupt(cx)).ok(); }
                     })))))
     }
 }

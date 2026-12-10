@@ -52,10 +52,23 @@ pub enum Event {
 
 /// What a terminal pane receives.
 pub enum Incoming {
-    /// Terminal output: the replayed screen and history, then live bytes.
+    /// A replay of the screen and history starts, drawn at this size: the pane starts over at it.
+    ReplayBegin { cols: u16, rows: u16 },
+    /// Terminal output: the replay, then live bytes.
     Bytes(Vec<u8>),
-    /// The stream ended: the program exited, or the daemon dropped it.
-    Closed,
+    /// The replay is done: from here the pane draws at its own size again.
+    ReplayEnd,
+    /// The program exited.
+    Exited,
+    /// The stream broke (connection lost, or the daemon gave up on it); attaching again recovers.
+    Lost(String),
+}
+
+pub enum AttachError {
+    /// The daemon could not be reached; try again.
+    Unreachable(String),
+    /// The daemon has no such terminal.
+    Gone(String),
 }
 
 /// One connection to the daemon. Dropping it closes the socket.
@@ -356,7 +369,8 @@ pub fn create_agent(workspace: &str, cwd: &str, prompt: &str) -> Result<String, 
 
 pub fn kill_terminal(terminal: &str) -> Result<(), String> {
     let (conn, rx) = connect()?;
-    call(&conn, &rx, json!({"type": "kill_terminal_request", "terminalId": terminal})).map(|_| ())
+    let reply = call(&conn, &rx, json!({"type": "kill_terminal_request", "terminalId": terminal}))?;
+    if reply["success"] == true { Ok(()) } else { Err(format!("Paseo did not end terminal {terminal}")) }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -479,6 +493,8 @@ pub enum Update {
     Stream { seq: Option<u64>, event: StreamEvent },
     /// A subagent's own rows, by the id of the tool call that started it.
     Subagent { call_id: String, entries: Vec<TimelineItem> },
+    /// The answer to a message or request: `error` when the daemon refused it.
+    Reply { request_id: String, error: Option<String> },
     Error(String),
 }
 
@@ -490,6 +506,8 @@ fn entries(list: &Value) -> Vec<TimelineItem> {
 pub fn parse(message: &Value) -> Option<Update> {
     let p = &message["payload"];
     match message["type"].as_str()? {
+        "fetch_agent_timeline_response" if !p["error"].is_null() =>
+            Some(Update::Error(format!("Paseo history: {}", p["error"].as_str().unwrap_or("failed")))),
         "fetch_agent_timeline_response" => Some(Update::Page {
             agent: Agent::deserialize(&p["agent"]).ok(),
             entries: entries(&p["entries"]),
@@ -503,7 +521,14 @@ pub fn parse(message: &Value) -> Option<Update> {
             call_id: p["subagentId"].as_str()?.to_string(),
             entries: entries(&p["rows"]),
         }),
-        "rpc_error" => Some(Update::Error(p["error"].as_str().unwrap_or("error").to_string())),
+        "send_agent_message_response" => Some(Update::Reply {
+            request_id: p["requestId"].as_str()?.to_string(),
+            error: (p["accepted"] != true).then(|| p["error"].as_str().unwrap_or("not accepted").to_string()),
+        }),
+        "rpc_error" => Some(Update::Reply {
+            request_id: p["requestId"].as_str().unwrap_or_default().to_string(),
+            error: Some(p["error"].as_str().unwrap_or("request failed").to_string()),
+        }),
         _ => None,
     }
 }
@@ -527,14 +552,17 @@ impl AgentFeed {
     }
 
     /// A message from the owner. Mid-turn it steers, as typing into Claude Code does: Claude reads
-    /// it at its next step. (Paseo's default for a person is to interrupt the turn.)
-    pub fn send(&self, text: &str, images: &[(String, Vec<u8>)]) {
+    /// it at its next step. (Paseo's default for a person is to interrupt the turn.) Returns the
+    /// request id its `Update::Reply` carries.
+    pub fn send(&self, text: &str, images: &[(String, Vec<u8>)]) -> String {
         use base64::Engine;
         let images: Vec<Value> = images.iter().map(|(mime, bytes)| json!({"mimeType": mime,
             "data": base64::engine::general_purpose::STANDARD.encode(bytes)})).collect();
-        self.conn.send(json!({"type": "send_agent_message_request", "requestId": request_id(),
+        let id = request_id();
+        self.conn.send(json!({"type": "send_agent_message_request", "requestId": id,
             "agentId": self.agent, "text": text, "messageId": request_id(), "activeTurnBehavior": "steer",
             "images": images}));
+        id
     }
 
     /// Answers a permission request or question with Claude Code's own response shape
@@ -574,7 +602,9 @@ const INPUT: u8 = 0x02;
 const RESIZE: u8 = 0x03;
 /// The whole replay in one frame, from a daemon that does not chunk it.
 const RESTORE: u8 = 0x05;
+const REPLAY_BEGIN: u8 = 0x06;
 const REPLAY_DATA: u8 = 0x07;
+const REPLAY_END: u8 = 0x08;
 
 pub struct TerminalStream {
     conn: Conn,
@@ -583,13 +613,14 @@ pub struct TerminalStream {
 
 impl TerminalStream {
     /// Attaches to a terminal: first its screen and history replayed as ANSI, then live output.
-    pub fn open(terminal: &str, cols: u16, rows: u16) -> Result<(TerminalStream, async_channel::Receiver<Incoming>), String> {
-        let (conn, rx) = connect()?;
+    pub fn open(terminal: &str, cols: u16, rows: u16) -> Result<(TerminalStream, async_channel::Receiver<Incoming>), AttachError> {
+        let (conn, rx) = connect().map_err(AttachError::Unreachable)?;
         let reply = call(&conn, &rx, json!({"type": "subscribe_terminal_request", "terminalId": terminal,
-            "restore": {"mode": "full-snapshot", "size": {"rows": rows, "cols": cols}}}))?;
+            "restore": {"mode": "full-snapshot", "size": {"rows": rows, "cols": cols}}}))
+            .map_err(AttachError::Unreachable)?;
         let slot = match reply["slot"].as_u64() {
             Some(slot) => slot as u8,
-            None => return Err(format!("Paseo terminal {terminal}: {}", reply["error"].as_str().unwrap_or("no slot"))),
+            None => return Err(AttachError::Gone(reply["error"].as_str().unwrap_or("no such terminal").to_string())),
         };
         let (tx, out) = async_channel::unbounded();
         std::thread::spawn(move || {
@@ -597,14 +628,26 @@ impl TerminalStream {
                 let incoming = match event {
                     Event::Binary(frame) if frame.len() >= 2 && frame[1] == slot => match frame[0] {
                         OUTPUT | RESTORE | REPLAY_DATA => Incoming::Bytes(frame[2..].to_vec()),
+                        REPLAY_BEGIN => {
+                            let size: Value = serde_json::from_slice(&frame[2..]).unwrap_or_default();
+                            match (size["cols"].as_u64(), size["rows"].as_u64()) {
+                                (Some(cols), Some(rows)) => Incoming::ReplayBegin { cols: cols as u16, rows: rows as u16 },
+                                _ => continue,
+                            }
+                        }
+                        REPLAY_END => Incoming::ReplayEnd,
                         _ => continue,
                     },
-                    Event::Message(m) if m["type"] == "terminal_stream_exit" => Incoming::Closed,
-                    Event::Closed(_) => Incoming::Closed,
+                    // With an `error` the daemon dropped the stream, not the program.
+                    Event::Message(m) if m["type"] == "terminal_stream_exit" => match m["payload"]["error"].as_str() {
+                        Some(e) => Incoming::Lost(e.to_string()),
+                        None => Incoming::Exited,
+                    },
+                    Event::Closed(why) => Incoming::Lost(why),
                     _ => continue,
                 };
-                let closed = matches!(incoming, Incoming::Closed);
-                if tx.send_blocking(incoming).is_err() || closed { return }
+                let ended = matches!(incoming, Incoming::Exited | Incoming::Lost(_));
+                if tx.send_blocking(incoming).is_err() || ended { return }
             }
         });
         Ok((TerminalStream { conn, slot }, out))

@@ -43,7 +43,8 @@ running. The first build fetches Ghostty and builds libghostty-vt with Zig 0.17 
 - **Chat**: Enter sends, Shift+Enter is a new line, Esc or Stop interrupts. A message sent while
   the agent works joins its running turn, as typing into Claude Code does. Pasting an image
   attaches it. Thinking and tool calls are collapsed; click one to open it (an edit shows as a
-  diff). A subagent's steps and report sit inside its Agent call.
+  diff). A subagent's steps and report sit inside its Agent call. A message the daemon refuses, or
+  that is lost with the connection, goes back into the composer.
 - **Permissions**: the choices and words of Claude Code's own prompt. Yes; "Yes, and don't ask
   again for …" when the request carries permission suggestions, labelled from them and applying
   all of them (the card also says where each is kept: this session or a settings file); No, which
@@ -56,6 +57,9 @@ running. The first build fetches Ghostty and builds libghostty-vt with Zig 0.17 
   free-text answer to the first unanswered question; the answers go once each question has one.
 - **Details** (right, while the tab has a chat): the focused chat's agent, else the tab's first
   chat's: title, workspace, folder, status, context use.
+- **Reconnecting**: when the daemon goes away, the sidebar, chats and terminals reconnect on their
+  own once it is back (starting it with `paseo daemon start` if needed); a chat reloads its
+  history and a terminal its screen.
 - **Status bar**: agents waiting on you and agents working, heavy builds (slots, RAM, queued), the
   MetroGnome timer, Claude plan usage (5-hour and weekly, with reset times) and the clock.
 

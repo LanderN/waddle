@@ -15,7 +15,7 @@ use ghostty_vt::terminal::{Mode, Point as GridPoint, PointCoordinate, ScrollView
 use ghostty_vt::{Event, RenderState, Terminal, TerminalOptions};
 use gpui_kit::*;
 
-use crate::paseo::{Incoming, TerminalStream};
+use crate::paseo::{AttachError, Incoming, TerminalStream};
 use crate::theme;
 
 const FONT: &str = "MonaspiceNe Nerd Font Mono";
@@ -23,6 +23,8 @@ const FONT_SIZE: f32 = 13.;
 const LINE_HEIGHT: f32 = 1.25;
 /// Scrollback kept per pane.
 const SCROLLBACK: usize = 20 << 20;
+/// How long a lost stream waits before it is attached again.
+const RETRY: std::time::Duration = std::time::Duration::from_secs(3);
 
 pub struct TerminalView {
     pub title: String,
@@ -69,23 +71,38 @@ impl TerminalView {
         term.set_default_bg_color(rgb(0x1e1e2e)).ok();
         term.set_default_fg_color(rgb(0xcdd6f4)).ok();
         term.set_default_cursor_color(rgb(0xf5e0dc)).ok();
+        // Attaches, and attaches again whenever the stream breaks; each attach replays the screen.
         let task = cx.spawn(async move |this, cx| {
-            let opened = cx.background_executor().spawn(async move { TerminalStream::open(&terminal, 80, 24) }).await;
-            let rx = match opened {
-                Ok((stream, rx)) => {
-                    if this.update(cx, |v, cx| { v.stream = Some(stream); v.send_size(); cx.notify() }).is_err() { return }
-                    rx
+            let mut failing = false;
+            loop {
+                let Ok((cols, rows)) = this.update(cx, |v, _| v.size) else { return };
+                let id = terminal.clone();
+                let opened = cx.background_executor().spawn(async move { TerminalStream::open(&id, cols, rows) }).await;
+                let rx = match opened {
+                    Ok((stream, rx)) => {
+                        failing = false;
+                        if this.update(cx, |v, cx| { v.stream = Some(stream); v.send_size(); cx.notify() }).is_err() { return }
+                        rx
+                    }
+                    Err(AttachError::Gone(e)) => {
+                        this.update(cx, |v, cx| { v.title = e; v.closed = true; cx.notify() }).ok();
+                        return;
+                    }
+                    Err(AttachError::Unreachable(e)) => {
+                        if !failing && this.update(cx, |v, cx| { v.note(&format!("{e}; retrying")); cx.notify() }).is_err() { return }
+                        failing = true;
+                        cx.background_executor().timer(RETRY).await;
+                        continue;
+                    }
+                };
+                while let Ok(first) = rx.recv().await {
+                    // Take whatever else already arrived, so a burst is drawn once.
+                    let mut batch = vec![first];
+                    while let Ok(more) = rx.try_recv() { batch.push(more) }
+                    if this.update(cx, |v, cx| { for m in batch { v.take(m) } cx.notify() }).is_err() { return }
                 }
-                Err(e) => {
-                    this.update(cx, |v, cx| { v.title = e; v.closed = true; cx.notify() }).ok();
-                    return;
-                }
-            };
-            while let Ok(first) = rx.recv().await {
-                // Take whatever else already arrived, so a burst is drawn once.
-                let mut batch = vec![first];
-                while let Ok(more) = rx.try_recv() { batch.push(more) }
-                if this.update(cx, |v, cx| { for m in batch { v.take(m) } cx.notify() }).is_err() { return }
+                if this.update(cx, |v, _| v.closed).unwrap_or(true) { return }
+                cx.background_executor().timer(RETRY).await;
             }
         });
         TerminalView {
@@ -109,8 +126,27 @@ impl TerminalView {
                     }
                 }
             }
-            Incoming::Closed => self.closed = true,
+            // Paseo's own client does the same: the replay is drawn at the size it was taken at,
+            // then the screen goes back to the pane's size, which this pane claims.
+            Incoming::ReplayBegin { cols, rows } => {
+                self.term.reset();
+                self.resize_screen(cols, rows);
+            }
+            Incoming::ReplayEnd => {
+                self.resize_screen(self.size.0, self.size.1);
+                self.send_size();
+            }
+            Incoming::Exited => self.closed = true,
+            Incoming::Lost(why) => {
+                self.stream = None;
+                self.note(&format!("Paseo stream lost ({why}); reattaching"));
+            }
         }
+    }
+
+    /// A line of Paddock's own on the screen; the next attach's replay clears it.
+    fn note(&mut self, text: &str) {
+        self.term.vt_write(format!("\r\n\x1b[2m[{text}]\x1b[0m\r\n").as_bytes());
     }
 
     fn resize_screen(&mut self, cols: u16, rows: u16) {
