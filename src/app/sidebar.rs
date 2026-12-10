@@ -63,7 +63,8 @@ impl Paddock {
             list = list.children(self.archived_rows(task, cx));
         }
         list = list.children(self.pending_rows(cx));
-        let loose: Vec<&Terminal> = self.others.iter().filter(|t| home(t).is_none()).collect();
+        // Another machine's terminals show only under its tasks: the rest are that machine's own.
+        let loose: Vec<&Terminal> = self.others.iter().filter(|t| home(t).is_none() && t.machine().is_none()).collect();
         if !loose.is_empty() { list = list.child(section("Terminals")) }
         for t in loose {
             list = list.child(self.terminal_row(t, None, shown.as_deref(), cx));

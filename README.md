@@ -47,9 +47,9 @@ included). Menus and the palette show each action's key on the right.
   seconds. If naming fails, the row shows why; clicking it reopens the modal with the text.
 - **Other machines**: while hc is connected to another machine (`hc machine add`), New task also
   offers it, and the task's folder, worktrees, chats and terminals are all on that machine; its
-  sidebar heading carries the machine's name (ADR-0003). The machine needs `paddock` built for it
-  on hc's `PATH` there, as new as this one; Paddock lists its tasks every 10 seconds through it,
-  and shows the error when that fails. Bots stay on this machine. A `paddock split` there is placed
+  sidebar heading carries the machine's name (ADR-0003); its terminals outside its tasks are not
+  listed. The machine needs `paddock` built for it on hc's `PATH` there, as new as this one;
+  Paddock lists its tasks every 10 seconds through it, and shows the error when that fails. Bots stay on this machine. A `paddock split` there is placed
   when a chat runs it, not from a plain shell.
 - **Panes**: Herdr's keys, behind the `ctrl+b` prefix: `v` / `-` split right / down with a new
   shell, `h/j/k/l` (or arrows) move focus, `x` close the pane, `X` close the task's tab, `a` a new
