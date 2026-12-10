@@ -182,7 +182,7 @@ impl Claude {
             "--include-partial-messages", "--replay-user-messages",
             // A subagent's text and thinking, tagged with its Agent call's id.
             "--forward-subagent-text",
-            // Without this the streamed thinking is empty.
+            // Without this thinking blocks arrive empty.
             "--settings", r#"{"showThinkingSummaries":true}"#]);
         if let Some(id) = resume {
             cmd.args(["--resume", id]);
@@ -247,14 +247,13 @@ fn to_input_line(text: &str) -> String {
 /// partial-message events Paddock doesn't stream, nothing, and `ui_invalidate`, which is dropped.
 fn keep_line(v: &Value, line: &str) -> Option<String> {
     match v["type"].as_str()? {
-        // Partial messages keep what Paddock streams: text, thinking, and a tool call's input as
+        // Partial messages keep what Paddock streams: text and a tool call's input as
         // it is written. A subagent's partials are not forwarded by claude.
         "stream_event" => {
             let e = &v["event"];
             let delta = &e["delta"];
             let kept = match (e["type"].as_str()?, delta["type"].as_str()) {
                 ("content_block_delta", Some("text_delta")) => json!({"type": "delta", "text": delta["text"]}),
-                ("content_block_delta", Some("thinking_delta")) => json!({"type": "delta", "thinking": delta["thinking"]}),
                 ("content_block_delta", Some("input_json_delta")) => json!({"type": "delta", "json": delta["partial_json"]}),
                 ("content_block_start", _) if e["content_block"]["type"] == "tool_use" =>
                     json!({"type": "delta", "tool": e["content_block"]["name"]}),

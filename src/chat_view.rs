@@ -265,9 +265,6 @@ impl ChatView {
         }
         match &p.kind {
             PartialKind::Text => row.child(TextView::markdown(("partial", ix), p.text.clone()).selectable(true)),
-            PartialKind::Thinking => row.child(div().text_sm().text_color(theme::faint()).flex().flex_col().gap(theme::TIGHT_GAP)
-                .child(div().text_color(theme::secondary()).child("Thinking…"))
-                .child(div().italic().child(tail(&p.text, 400)))),
             PartialKind::Tool(name) => row.child(div().flex().gap(theme::ICON_GAP).items_center().text_sm()
                 .child(div().text_color(theme::faint()).child("▸"))
                 .child(div().flex_none().text_color(theme::secondary()).font_weight(FontWeight::MEDIUM).child(name.clone()))

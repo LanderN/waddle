@@ -82,7 +82,6 @@ pub struct Partial {
 pub enum PartialKind {
     #[default]
     Text,
-    Thinking,
     /// A tool call; `text` is its input JSON so far.
     Tool(String),
 }
@@ -200,6 +199,8 @@ impl Transcript {
                 self.context = None;
                 self.items.push(Item::Compacted { trigger: m["trigger"].as_str().map(String::from), pre_tokens: m["pre_tokens"].as_u64() });
             }
+            // A running estimate during extended thinking, several per second.
+            Some("system") if v["subtype"] == "thinking_tokens" => {}
             Some("system") => {
                 match v["subtype"].as_str() {
                     Some("init") => self.model = v["model"].as_str().map(String::from),
@@ -270,8 +271,6 @@ impl Transcript {
     fn add_delta(&mut self, v: &Value) {
         let (kind, piece) = if let Some(t) = v["text"].as_str() {
             (PartialKind::Text, t)
-        } else if let Some(t) = v["thinking"].as_str() {
-            (PartialKind::Thinking, t)
         } else if let Some(name) = v["tool"].as_str() {
             (PartialKind::Tool(name.into()), "")
         } else if let Some(t) = v["json"].as_str() {
@@ -564,7 +563,7 @@ mod tests {
         assert_eq!(model_label("claude-opus-5-5[1m]"), "Opus 5.5");
     }
 
-    /// Nothing claude prints is dropped: every kind of line becomes an item.
+    /// Every kind of line becomes an item, except thinking_tokens estimates.
     #[test]
     fn every_line_kind_yields_an_item() {
         let mut t = Transcript::default();
@@ -581,6 +580,7 @@ mod tests {
                 "total_cost_usd": 0.0123, "modelUsage": {"a": {"inputTokens": 5, "outputTokens": 7, "cacheReadInputTokens": 11,
                 "cacheCreationInputTokens": 13}, "b": {"inputTokens": 1, "outputTokens": 1}}}),
             json!({"type": "something_new", "x": 1}),
+            json!({"type": "system", "subtype": "thinking_tokens", "estimated_tokens": 49, "estimated_tokens_delta": 4}),
         ];
         for l in &lines { t.add(l) }
         assert!(matches!(&t.items[0], Item::Compacted { trigger: Some(tr), pre_tokens: Some(52000) } if tr == "manual"));
