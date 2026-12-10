@@ -111,6 +111,10 @@ impl Paddock {
             Act::NewTask => self.new_task(window, cx),
             Act::Palette => self.toggle_picker(PickerKind::Palette, window, cx),
             Act::Themes => self.toggle_picker(PickerKind::Themes, window, cx),
+            Act::ZoomIn | Act::ZoomOut | Act::ZoomReset => {
+                let scale = match act { Act::ZoomIn => theme::scale() + 0.1, Act::ZoomOut => theme::scale() - 0.1, _ => 1. };
+                if let Err(e) = theme::set_scale(scale, cx) { self.error = Some(format!("settings: {e}")) }
+            }
             Act::SplitRight => self.split_shell(Dir::Right, window, cx),
             Act::SplitDown => self.split_shell(Dir::Down, window, cx),
             Act::ClosePane => self.close_pane(window, cx),
@@ -172,7 +176,7 @@ impl Paddock {
     /// The palette's actions: those of the whole window, the focused pane's, and its task's and
     /// chat's.
     fn palette_items(&self) -> Vec<Pick> {
-        let mut acts = vec![Act::NewTask, Act::Themes, Act::SplitRight, Act::SplitDown, Act::ClosePane,
+        let mut acts = vec![Act::NewTask, Act::Themes, Act::ZoomIn, Act::ZoomOut, Act::ZoomReset, Act::SplitRight, Act::SplitDown, Act::ClosePane,
             Act::FocusLeft, Act::FocusRight, Act::FocusUp, Act::FocusDown, Act::ResizeMode,
             Act::NextTab, Act::PrevTab, Act::CloseTab];
         if self.tab_task().is_some() { acts.extend([Act::AddAgent, Act::AddTerminal, Act::RemoveTask]) }
@@ -229,9 +233,9 @@ impl Paddock {
             Branches stay. A worktree with uncommitted changes stops it.",
             if repos == 1 { "" } else { "s" }, crate::store::tilde(&task), if chats == 1 { "" } else { "s" });
         let confirm = task.clone();
-        let button = |id: &'static str, label: &'static str, bg: Hsla, fg: Hsla| div().id(id).h(px(30.)).px_3().rounded(px(6.))
+        let button = |id: &'static str, label: &'static str, bg: Hsla, fg: Hsla| div().id(id).h(theme::ROW).px_3().rounded(theme::RADIUS)
             .flex().items_center().cursor_pointer().bg(bg).text_color(fg).text_sm().hover(|s| s.opacity(0.9)).child(label);
-        let card = div().id("remove-task").w(px(440.)).p_5().flex().flex_col().gap_3().rounded(px(10.)).border_1()
+        let card = div().id("remove-task").w(theme::DIALOG).p_5().flex().flex_col().gap_3().rounded(theme::RADIUS_XL).border_1()
             .border_color(theme::divider()).bg(theme::surface())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(theme::text())
@@ -253,26 +257,25 @@ impl Paddock {
     pub(super) fn picker_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = self.picker.as_ref()?;
         let current = theme::active().name.clone();
-        let mut list = div().id("picks").max_h(px(360.)).overflow_y_scroll().flex().flex_col().p_1();
+        let mut list = div().id("picks").max_h(theme::LIST).overflow_y_scroll().flex().flex_col().p_1();
         for (i, pick) in self.picks(cx).into_iter().enumerate() {
             let on = i == p.selected;
             let check = matches!(&pick.run, PickRun::Theme(n) if *n == current);
-            list = list.child(div().id(("pick", i)).h(px(34.)).px_3().rounded(px(6.)).flex().items_center().gap_2()
+            list = list.child(div().id(("pick", i)).h(theme::ROW).px_3().rounded(theme::RADIUS).flex().items_center().gap_2()
                 .cursor_pointer().text_sm().when(on, |d| d.bg(theme::selected())).hover(|s| s.bg(theme::selected()))
                 .on_click(cx.listener(move |this, _, window, cx| this.pick(Some(i), window, cx)))
-                .when(p.kind == PickerKind::Themes, |d| d.child(div().w(px(14.)).flex_none()
-                    .when(check, |d| d.child(Icon::new(IconName::Check).size(px(14.)).text_color(theme::text())))))
+                .when(p.kind == PickerKind::Themes, |d| d.child(div().w(theme::ICON).flex_none()
+                    .when(check, |d| d.child(Icon::new(IconName::Check).size(theme::ICON).text_color(theme::text())))))
                 .child(item_row(pick.label, pick.hint)));
         }
-        let card = div().id("picker").w(px(520.)).mt(px(96.)).flex().flex_col().rounded(px(10.)).border_1()
+        let card = div().id("picker").w(theme::MODAL).mt(theme::MODAL_TOP).flex().flex_col().rounded(theme::RADIUS_XL).border_1()
             .border_color(theme::divider()).bg(theme::surface()).overflow_hidden()
-            .shadow(vec![BoxShadow { color: theme::scrim(), offset: point(px(0.), px(24.)), blur_radius: px(72.),
-                spread_radius: px(0.), inset: false }])
+            .shadow(theme::shadow())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .capture_key_down(cx.listener(Self::picker_key))
             .child(div().p_2().border_b_1().border_color(theme::divider())
                 .child(Input::new(&p.query).appearance(false)
-                    .prefix(Icon::new(IconName::Search).size(px(14.)).text_color(theme::faint()))))
+                    .prefix(Icon::new(IconName::Search).size(theme::ICON).text_color(theme::faint()))))
             .child(list);
         Some(div().id("picker-scrim").absolute().inset_0().occlude().flex().flex_col().items_center()
             .bg(theme::scrim())

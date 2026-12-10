@@ -31,7 +31,7 @@ impl Render for Paddock {
         let focused = self.layout.tab().focus;
         let overlay = self.new_task_modal(cx).or_else(|| self.picker_overlay(cx)).or_else(|| self.removing_overlay(cx));
         div().relative().size_full().flex().flex_col().bg(theme::sidebar()).text_color(theme::text())
-            .font_family(theme::FONT).text_size(px(14.))
+            .font_family(theme::FONT).text_size(theme::TEXT)
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::command_key))
             // A border drag ends with the mouse coming up anywhere.
@@ -82,7 +82,7 @@ impl Paddock {
         let dir = *dir;
         let key = path.iter().map(|&s| if s { '1' } else { '0' }).collect::<String>();
         let border = div().id(SharedString::from(format!("border-{key}"))).flex_none()
-            .map(|d| match dir { Dir::Right => d.w(px(6.)).h_full().cursor_col_resize(), Dir::Down => d.h(px(6.)).w_full().cursor_row_resize() })
+            .map(|d| match dir { Dir::Right => d.w_1p5().h_full().cursor_col_resize(), Dir::Down => d.h_1p5().w_full().cursor_row_resize() })
             .on_drag(Border(path.clone()), |_, _, _, cx| cx.new(|_| Nothing));
         let mine = path.clone();
         let container = div().id(SharedString::from(format!("split-{key}"))).size_full().flex()
@@ -146,13 +146,13 @@ impl Paddock {
         let items = self.pane_menu(id, content);
         let weak = cx.entity().downgrade();
         let (items2, weak2) = (items.clone(), weak.clone());
-        let header = div().id(("header", id as usize)).h(px(32.)).flex_none().pl_3().pr_1().flex().items_center().gap_2()
-            .border_b_1().border_color(theme::divider()).text_xs().text_color(theme::faint())
+        let header = div().id(("header", id as usize)).h(theme::ROW).flex_none().pl_3().pr_1().flex().items_center().gap_2()
+            .border_b_1().border_color(theme::divider()).text_sm().text_color(theme::faint())
             .child(div().flex_1().min_w_0().truncate().child(self.header_text(content, cx)))
             .child(Button::new(("pane-menu", id as usize)).ghost().xsmall().icon(IconName::Ellipsis)
                 .dropdown_menu(move |menu, _, _| super::commands::fill_menu(menu, &weak, &items)))
             .context_menu(move |menu, _, _| super::commands::fill_menu(menu, &weak2, &items2));
-        div().id(("pane", id as usize)).size_full().flex().flex_col().rounded(px(6.)).bg(theme::pane())
+        div().id(("pane", id as usize)).size_full().flex().flex_col().rounded(theme::RADIUS).bg(theme::pane())
             .border_1().border_color(if focused { theme::faint() } else { theme::divider() }).overflow_hidden()
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
                 if this.layout.tab().focus != id {

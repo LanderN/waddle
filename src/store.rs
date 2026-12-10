@@ -57,6 +57,20 @@ pub fn config_dir() -> PathBuf {
     std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".config")).join("paddock")
 }
 
+/// `settings.json` in the config dir: the theme and `ui_scale`.
+pub fn settings() -> serde_json::Value {
+    std::fs::read_to_string(config_dir().join("settings.json")).ok().and_then(|s| serde_json::from_str(&s).ok())
+        .filter(serde_json::Value::is_object).unwrap_or_else(|| serde_json::json!({}))
+}
+
+/// Sets one key of `settings.json`, keeping the rest.
+pub fn save_setting(key: &str, value: serde_json::Value) -> Result<(), String> {
+    let mut s = settings();
+    s[key] = value;
+    std::fs::create_dir_all(config_dir()).map_err(|e| e.to_string())?;
+    std::fs::write(config_dir().join("settings.json"), serde_json::to_string_pretty(&s).unwrap()).map_err(|e| e.to_string())
+}
+
 pub fn state_dir() -> PathBuf {
     let base = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".local/state"));
     let dir = base.join("paddock/sessions");

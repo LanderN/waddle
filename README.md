@@ -90,11 +90,14 @@ included). Menus and the palette show each action's key on the right.
   `hc read` it while it runs. From a shell that is not a chat's, the split goes beside the focused
   pane. Without a running Paddock the terminal still starts, and the sidebar lists it under its
   task once Paddock opens.
-- **Themes**: the gear at the bottom of the sidebar (or `ctrl+b t`) picks one; it applies at once
-  and is kept as `theme` in `~/.config/paddock/settings.json`. Paseo Dark (the default) and
+- **Themes**: *Theme…* in the gear menu at the bottom of the sidebar (or `ctrl+b t`) picks one; it
+  applies at once and is kept as `theme` in `~/.config/paddock/settings.json`. Paseo Dark (the default) and
   Catppuccin Mocha are built in; a JSON file in `~/.config/paddock/themes/<name>.json` adds one
   (see `theme.rs` for the roles; a role it leaves out comes from Paseo Dark), or replaces a built-in
   one of the same name.
+- **Size**: Zoom in (`ctrl+=`), Zoom out (`ctrl+-`) and Reset zoom (`ctrl+0`), in the gear menu and
+  the palette, scale the whole window, terminals included, in steps of 0.1. The scale is kept as
+  `ui_scale` in `settings.json` (1.0 by default).
 - **Status bar**: chats waiting on you (as marked in the sidebar) and chats working, the `ctrl+b` or resize mode, Paddock's
   last error (click to dismiss), heavy builds (slots, RAM, queued), the MetroGnome timer, Claude
   plan usage (5-hour and weekly, with reset times) and the clock.
@@ -128,7 +131,7 @@ One binary, three roles:
 | `chat_view.rs` | One chat: messages (markdown), thinking, tool calls, diffs, images, permission and question cards, composer. |
 | `status_bar.rs`, `probes.rs` | The status bar and its polls: usage API (token passed to curl on stdin), `tracker.ts status`, heavy-build scopes. |
 | `bots.rs` | Bot folders and the template in `templates/bot/`. |
-| `theme.rs`, `themes/` | Themes: colour roles from JSON, the active one, and the gpui-component theme made from it. |
+| `theme.rs`, `themes/` | Themes: colour roles from JSON, the active one, and the gpui-component theme made from it; the UI scale and every size, in rems of the scaled base. |
 
 Messages go in through hc (`hc send`), so Paddock and other agents use the same path; output
 comes back through the transcript file, which also keeps a chat's history across bridge restarts.

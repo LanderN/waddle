@@ -6,16 +6,21 @@
 //! shipped (`themes/`); the owner's are `$XDG_CONFIG_HOME/paddock/themes/<name>.json`, where a
 //! role left out comes from the default theme. Without a terminal palette, terminals keep their
 //! own colours on the pane background. The choice is `theme` in `paddock/settings.json`.
+//!
+//! Sizes live here too, in rems: gpui-component makes the window's rem the theme's font size,
+//! which is `REM` times `ui_scale` (`settings.json`, 1.0 by default). So these sizes, gpui's own
+//! scale (`text_sm`, `p_2`, …) and gpui-component's controls all follow the scale.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, RwLock};
 
 use gpui_kit::component::{Theme as ComponentTheme, ThemeMode};
-use gpui_kit::{App, Hsla, rgb};
+use gpui_kit::{App, BoxShadow, Hsla, Pixels, Rems, point, px, rgb};
 use serde_json::Value;
 
 pub const FONT: &str = "Inter";
+pub const MONO: &str = "Noto Sans Mono";
 const SHIPPED: [&str; 2] = [include_str!("../themes/paseo-dark.json"), include_str!("../themes/catppuccin-mocha.json")];
 
 macro_rules! roles {
@@ -140,19 +145,12 @@ fn load(name: &str) -> Result<Theme, String> {
     Err(format!("no theme {name}"))
 }
 
-fn settings_path() -> std::path::PathBuf {
-    crate::store::config_dir().join("settings.json")
-}
-
-fn settings() -> Value {
-    std::fs::read_to_string(settings_path()).ok().and_then(|s| serde_json::from_str(&s).ok())
-        .filter(Value::is_object).unwrap_or_else(|| serde_json::json!({}))
-}
-
-/// Makes the saved theme active and gives gpui-component its colours. A saved theme that is
-/// gone or broken leaves the default, with the reason.
+/// Makes the saved theme and scale active and gives gpui-component its colours and sizes. A saved
+/// theme that is gone or broken leaves the default, with the reason.
 pub fn install(cx: &mut App) -> Option<String> {
-    let saved = settings()["theme"].as_str().map(String::from);
+    let settings = crate::store::settings();
+    if let Some(s) = settings["ui_scale"].as_f64() { SCALE.store(clamp(s as f32).to_bits(), Ordering::Relaxed) }
+    let saved = settings["theme"].as_str().map(String::from);
     let error = saved.and_then(|name| match load(&name) {
         Ok(t) => { *ACTIVE.write().unwrap() = Arc::new(t); None }
         Err(e) => Some(format!("theme: {e}")),
@@ -168,10 +166,28 @@ pub fn choose(name: &str, cx: &mut App) -> Result<(), String> {
     GENERATION.fetch_add(1, Ordering::Relaxed);
     apply(cx);
     cx.refresh_windows();
-    let mut s = settings();
-    s["theme"] = name.into();
-    std::fs::create_dir_all(crate::store::config_dir()).map_err(|e| e.to_string())?;
-    std::fs::write(settings_path(), serde_json::to_string_pretty(&s).unwrap()).map_err(|e| e.to_string())
+    crate::store::save_setting("theme", name.into())
+}
+
+/// `ui_scale` as f32 bits.
+static SCALE: AtomicU32 = AtomicU32::new(0x3f80_0000);
+
+pub fn scale() -> f32 {
+    f32::from_bits(SCALE.load(Ordering::Relaxed))
+}
+
+/// Two decimals, so steps of 0.1 come back to 1.0, and within reach of a readable window.
+fn clamp(scale: f32) -> f32 {
+    ((scale * 100.).round() / 100.).clamp(0.5, 3.)
+}
+
+/// Sets the scale now and saves it.
+pub fn set_scale(scale: f32, cx: &mut App) -> Result<(), String> {
+    let scale = clamp(scale);
+    SCALE.store(scale.to_bits(), Ordering::Relaxed);
+    apply(cx);
+    cx.refresh_windows();
+    crate::store::save_setting("ui_scale", ((f64::from(scale) * 100.).round() / 100.).into())
 }
 
 /// A status word's colour: working, blocked (waiting on the owner), error, done.
@@ -189,10 +205,10 @@ fn apply(cx: &mut App) {
     ComponentTheme::change(ThemeMode::Dark, None, cx);
     let t = ComponentTheme::global_mut(cx);
     t.font_family = FONT.into();
-    t.font_size = gpui_kit::px(14.);
-    t.mono_font_family = "Noto Sans Mono".into();
-    t.mono_font_size = gpui_kit::px(12.5);
-    t.radius = gpui_kit::px(6.);
+    t.font_size = px(REM * scale());
+    t.mono_font_family = MONO.into();
+    t.mono_font_size = px(14. * scale());
+    t.radius = px(7. * scale());
     let k = &mut t.colors;
     k.background = pane();
     k.foreground = text();
@@ -221,6 +237,11 @@ fn apply(cx: &mut App) {
     k.link_hover = info();
 }
 
+/// A modal card's drop shadow.
+pub fn shadow() -> Vec<BoxShadow> {
+    vec![BoxShadow { color: scrim(), offset: point(px(0.), px(24.)), blur_radius: px(72.), spread_radius: px(0.), inset: false }]
+}
+
 /// The shade behind a modal or overlay.
 pub fn scrim() -> Hsla {
     gpui_kit::hsla(0., 0., 0., 0.55)
@@ -230,6 +251,76 @@ pub fn scrim() -> Hsla {
 pub fn c(hex: u32) -> Hsla {
     rgb(hex).into()
 }
+
+/// The window's rem at scale 1.0; the sizes below are written in pixels at that scale.
+const REM: f32 = 16.;
+
+const fn r(px: f32) -> Rems {
+    Rems(px / REM)
+}
+
+/// The terminal's font size, which follows the scale like everything else.
+pub fn terminal_font_size() -> Pixels {
+    px(14.5 * scale())
+}
+
+/// Body text.
+pub const TEXT: Rems = r(16.);
+/// Row titles, the status bar.
+pub const TEXT_ROW: Rems = r(15.);
+pub const TEXT_SMALL: Rems = r(14.);
+/// The second line under a title, a branch.
+pub const TEXT_NOTE: Rems = r(12.5);
+/// Key caps and badge letters.
+pub const TEXT_TINY: Rems = r(11.5);
+
+/// One line of a row: an MR line, a chat's title line.
+pub const LINE: Rems = r(23.);
+/// Small buttons and chips.
+pub const CHIP: Rems = r(27.);
+/// The status bar, a task's heading, the composer's toolbar.
+pub const BAR: Rems = r(32.);
+/// Sidebar and picker rows, pane headers, buttons.
+pub const ROW: Rems = r(36.);
+/// Text fields.
+pub const FIELD: Rems = r(40.);
+/// The sidebar's foot.
+pub const FOOT: Rems = r(46.);
+
+pub const ICON_XS: Rems = r(11.5);
+pub const ICON_SM: Rems = r(14.);
+pub const ICON: Rems = r(16.);
+pub const ICON_LG: Rems = r(18.);
+/// A status dot.
+pub const DOT: Rems = r(8.);
+
+pub const RADIUS_SM: Rems = r(4.5);
+pub const RADIUS: Rems = r(7.);
+pub const RADIUS_LG: Rems = r(9.);
+pub const RADIUS_XL: Rems = r(12.);
+
+pub const SIDEBAR: Rems = r(310.);
+/// Where an MR line starts: under the task's name.
+pub const INDENT: Rems = r(41.);
+/// A confirmation card.
+pub const DIALOG: Rems = r(500.);
+/// The New task card and the pickers.
+pub const MODAL: Rems = r(590.);
+/// A picker's distance from the top.
+pub const MODAL_TOP: Rems = r(110.);
+/// The New task form's label column.
+pub const LABEL: Rems = r(88.);
+/// A list in a card, an image or tool output in a chat, before it scrolls or is cut.
+pub const LIST: Rems = r(410.);
+pub const LIST_SM: Rems = r(275.);
+pub const IMAGE: Rems = r(550.);
+pub const THUMB: Rems = r(64.);
+/// A text field or chip that would otherwise stretch.
+pub const FIELD_MAX: Rems = r(480.);
+pub const CHIP_MAX: Rems = r(300.);
+/// The status bar's usage meters.
+pub const METER: Rems = r(46.);
+pub const METER_H: Rems = r(4.5);
 
 #[cfg(test)]
 mod tests {

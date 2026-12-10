@@ -345,8 +345,8 @@ impl Paddock {
             }
         } else if self.new_task.is_some() {
             return;
-        } else if actions::chord(&actions::stroke(k)) == Some(Act::Palette) {
-            self.run(Act::Palette, Target::Focused, window, cx);
+        } else if let Some(act @ (Act::Palette | Act::ZoomIn | Act::ZoomOut | Act::ZoomReset)) = actions::chord(&actions::stroke(k)) {
+            self.run(act, Target::Focused, window, cx);
         } else if self.picker.is_some() {
             return;
         } else if self.resizing {

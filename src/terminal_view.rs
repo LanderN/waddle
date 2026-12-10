@@ -19,7 +19,6 @@ use crate::attach::{Attach, Incoming};
 use crate::theme;
 
 const FONT: &str = "MonaspiceNe Nerd Font Mono";
-const FONT_SIZE: f32 = 13.;
 const LINE_HEIGHT: f32 = 1.25;
 /// Scrollback kept per pane.
 const SCROLLBACK: usize = 20 << 20;
@@ -318,7 +317,7 @@ impl TerminalView {
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let font = font(FONT);
-        let font_size = px(FONT_SIZE);
+        let font_size = theme::terminal_font_size();
         let id = window.text_system().resolve_font(&font);
         let width = window.text_system().advance(id, font_size, 'm').map(|s| s.width).unwrap_or(px(8.));
         self.cell = size(width, (font_size * LINE_HEIGHT).round());

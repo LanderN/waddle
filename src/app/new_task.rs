@@ -120,32 +120,32 @@ impl Paddock {
             let id = p.id;
             let failed = p.error.is_some();
             let icon = if failed {
-                Icon::new(IconName::TriangleAlert).size(px(16.)).text_color(theme::error()).into_any_element()
+                Icon::new(IconName::TriangleAlert).size(theme::ICON_LG).text_color(theme::error()).into_any_element()
             } else {
-                Icon::new(IconName::LoaderCircle).size(px(16.)).text_color(theme::secondary())
+                Icon::new(IconName::LoaderCircle).size(theme::ICON_LG).text_color(theme::secondary())
                     .with_animation(("spin", id as usize), Animation::new(std::time::Duration::from_secs(1)).repeat(),
                         |icon, t| icon.rotate(percentage(t)))
                     .into_any_element()
             };
-            div().id(("pending", id as usize)).mx_1().mt_1().px_2().py(px(6.)).rounded(px(8.)).flex().gap_2()
+            div().id(("pending", id as usize)).mx_1().mt_1().px_2().py_2().rounded(theme::RADIUS_LG).flex().gap_2()
                 .items_center().border_1().border_color(theme::divider()).bg(theme::surface())
                 .when(failed, |d| d.cursor_pointer().hover(|s| s.bg(theme::selected())))
                 .on_click(cx.listener(move |this, _, window, cx| this.reopen_task(id, window, cx)))
                 .child(div().flex_none().child(icon))
                 .child(div().flex_1().min_w_0().flex().flex_col()
-                    .child(div().truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme::text())
+                    .child(div().truncate().text_size(theme::TEXT_ROW).font_weight(FontWeight::MEDIUM).text_color(theme::text())
                         .child(p.draft.name.clone()))
-                    .child(div().truncate().text_size(px(11.))
+                    .child(div().truncate().text_size(theme::TEXT_NOTE)
                         .text_color(if failed { theme::error() } else { theme::secondary() })
                         .child(p.error.clone().unwrap_or_else(|| "Creating worktrees…".into()))))
-                .when(failed, |d| d.child(div().id(("dismiss", id as usize)).flex_none().p_1().rounded(px(4.))
+                .when(failed, |d| d.child(div().id(("dismiss", id as usize)).flex_none().p_1().rounded(theme::RADIUS_SM)
                     .hover(|s| s.bg(theme::selected()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.pending.retain(|p| p.id != id);
                         cx.stop_propagation();
                         cx.notify();
                     }))
-                    .child(Icon::new(IconName::Close).size(px(12.)).text_color(theme::secondary()))))
+                    .child(Icon::new(IconName::Close).size(theme::ICON_SM).text_color(theme::secondary()))))
                 .into_any_element()
         }).collect()
     }
@@ -154,10 +154,9 @@ impl Paddock {
     pub(super) fn new_task_modal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let form = self.new_task.as_ref()?;
         let slug = projects::slug(&form.name.read(cx).value());
-        let card = div().id("new-task").w(px(512.)).max_h(relative(0.85)).flex().flex_col().gap_4().p_6()
-            .rounded(px(10.)).border_1().border_color(theme::divider()).bg(theme::pane())
-            .shadow(vec![BoxShadow { color: theme::scrim(), offset: point(px(0.), px(24.)),
-                blur_radius: px(72.), spread_radius: px(0.), inset: false }])
+        let card = div().id("new-task").w(theme::MODAL).max_h(relative(0.85)).flex().flex_col().gap_4().p_6()
+            .rounded(theme::RADIUS_XL).border_1().border_color(theme::divider()).bg(theme::pane())
+            .shadow(theme::shadow())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 let k = &ev.keystroke;
@@ -166,27 +165,27 @@ impl Paddock {
             }))
             .child(div().flex().items_center().justify_between()
                 .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child("Create task"))
-                .child(div().id("close-new-task").p_1().rounded(px(4.)).opacity(0.7).cursor_pointer()
+                .child(div().id("close-new-task").p_1().rounded(theme::RADIUS_SM).opacity(0.7).cursor_pointer()
                     .hover(|s| s.opacity(1.).bg(theme::surface()))
                     .on_click(cx.listener(|this, _, window, cx| this.close_new_task(window, cx)))
-                    .child(Icon::new(IconName::Close).size(px(16.)).text_color(theme::secondary()))))
+                    .child(Icon::new(IconName::Close).size(theme::ICON_LG).text_color(theme::secondary()))))
             .child(div().id("new-task-body").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap_4().pt_3()
                 .child(self.repos_field(form, cx))
                 .child(div().flex().flex_col().gap_1()
                     .child(field_label("Task").child(branch_chip(form.kind, &slug)))
-                    .child(Input::new(&form.name).h(px(36.))))
+                    .child(Input::new(&form.name).h(theme::FIELD)))
                 .child(self.advanced_field(form, &slug, cx))
-                .when_some(form.error.clone(), |d, e| d.child(div().px_3().py_2().rounded(px(8.)).border_1()
+                .when_some(form.error.clone(), |d, e| d.child(div().px_3().py_2().rounded(theme::RADIUS_LG).border_1()
                     .border_color(theme::error().opacity(0.3)).bg(theme::error().opacity(0.1))
                     .text_xs().text_color(theme::error()).child(e))))
-            .child(div().pt(px(10.)).flex().justify_end()
-                .child(div().id("create-task").h(px(32.)).px_3().rounded(px(8.)).flex().items_center().gap_1()
+            .child(div().pt_2p5().flex().justify_end()
+                .child(div().id("create-task").h(theme::ROW).px_3().rounded(theme::RADIUS_LG).flex().items_center().gap_1()
                     .bg(theme::primary()).text_color(theme::pane()).text_xs().font_weight(FontWeight::MEDIUM)
                     .cursor_pointer().hover(|s| s.opacity(0.9))
                     .on_click(cx.listener(|this, _, window, cx| this.create_task(window, cx)))
                     .child("Create task")
-                    .child(div().ml_1().px(px(6.)).py(px(1.)).rounded(px(4.)).border_1()
-                        .border_color(theme::pane().opacity(0.25)).text_size(px(10.)).child("Ctrl ↵"))));
+                    .child(div().ml_1().px_1p5().py_px().rounded(theme::RADIUS_SM).border_1()
+                        .border_color(theme::pane().opacity(0.25)).text_size(theme::TEXT_TINY).child("Ctrl ↵"))));
         Some(div().id("new-task-scrim").absolute().inset_0().occlude().flex().items_center().justify_center()
             .bg(theme::scrim())
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_new_task(window, cx)))
@@ -197,7 +196,7 @@ impl Paddock {
     /// The repos: a closed field naming the picked ones, or the list to pick from.
     fn repos_field(&self, form: &NewTask, cx: &mut Context<Self>) -> impl IntoElement {
         let names = form.picked.iter().map(|p| projects::name(p)).collect::<Vec<_>>().join(", ");
-        let shell = div().id("repos-field").h(px(36.)).px(px(10.)).rounded(px(8.)).border_1()
+        let shell = div().id("repos-field").h(theme::FIELD).px_3().rounded(theme::RADIUS_LG).border_1()
             .border_color(if form.picking { theme::secondary() } else { theme::divider() })
             .flex().items_center().gap_2().cursor_pointer().text_sm()
             .on_click(cx.listener(|this, _, window, cx| {
@@ -210,16 +209,16 @@ impl Paddock {
             .child(div().flex_1().min_w_0().truncate()
                 .text_color(if names.is_empty() { theme::faint() } else { theme::text() })
                 .child(if names.is_empty() { "Pick one or more repos".to_string() } else { names }))
-            .child(Icon::new(IconName::ChevronsUpDown).size(px(14.)).text_color(theme::faint()));
+            .child(Icon::new(IconName::ChevronsUpDown).size(theme::ICON).text_color(theme::faint()));
         let mut field = div().flex().flex_col().gap_1().child(field_label("Repos")).child(shell);
         if form.picking {
             let filter = form.filter.read(cx).value().to_lowercase();
-            let mut list = div().id("repo-list").max_h(px(240.)).overflow_y_scroll().flex().flex_col().p_1();
+            let mut list = div().id("repo-list").max_h(theme::LIST_SM).overflow_y_scroll().flex().flex_col().p_1();
             for p in form.repos.iter().filter(|p| projects::name(p).to_lowercase().contains(&filter)) {
                 let on = form.picked.contains(p);
                 let path = p.clone();
-                list = list.child(div().id(SharedString::from(p.to_string_lossy().to_string())).h(px(36.)).px(px(10.))
-                    .rounded(px(6.)).flex().items_center().gap_2().text_size(px(13.)).cursor_pointer()
+                list = list.child(div().id(SharedString::from(p.to_string_lossy().to_string())).h(theme::FIELD).px_3()
+                    .rounded(theme::RADIUS).flex().items_center().gap_2().text_size(theme::TEXT_ROW).cursor_pointer()
                     .hover(|s| s.bg(theme::surface()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(form) = &mut this.new_task {
@@ -230,17 +229,17 @@ impl Paddock {
                         }
                         cx.notify();
                     }))
-                    .child(div().w(px(14.)).flex_none().when(on, |d| d
-                        .child(Icon::new(IconName::Check).size(px(14.)).text_color(theme::primary()))))
+                    .child(div().w(theme::ICON).flex_none().when(on, |d| d
+                        .child(Icon::new(IconName::Check).size(theme::ICON).text_color(theme::primary()))))
                     .child(div().flex_none().text_color(theme::text()).child(projects::name(p)))
-                    .child(div().flex_1().min_w_0().truncate().text_size(px(11.)).text_color(theme::faint())
+                    .child(div().flex_1().min_w_0().truncate().text_size(theme::TEXT_NOTE).text_color(theme::faint())
                         .child(store::tilde(p))));
             }
-            field = field.child(div().rounded(px(8.)).border_1().border_color(theme::divider()).bg(theme::sidebar())
+            field = field.child(div().rounded(theme::RADIUS_LG).border_1().border_color(theme::divider()).bg(theme::sidebar())
                 .flex().flex_col()
                 .child(div().p_1().border_b_1().border_color(theme::divider())
                     .child(Input::new(&form.filter).appearance(false)
-                        .prefix(Icon::new(IconName::Search).size(px(14.)).text_color(theme::faint()))))
+                        .prefix(Icon::new(IconName::Search).size(theme::ICON).text_color(theme::faint()))))
                 .child(list));
         }
         field
@@ -256,12 +255,12 @@ impl Paddock {
             }))
             .child("Advanced")
             .child(Icon::new(if form.advanced { IconName::ChevronDown } else { IconName::ChevronRight })
-                .size(px(12.)));
+                .size(theme::ICON_SM));
         let mut kinds = div().flex().flex_wrap().gap_1();
         for kind in projects::KINDS {
             let on = form.kind == kind;
-            kinds = kinds.child(div().id(kind).h(px(24.)).px_2().rounded(px(6.)).flex().items_center()
-                .text_size(px(12.5)).cursor_pointer().border_1()
+            kinds = kinds.child(div().id(kind).h(theme::CHIP).px_2().rounded(theme::RADIUS).flex().items_center()
+                .text_size(theme::TEXT_SMALL).cursor_pointer().border_1()
                 .border_color(if on { theme::secondary() } else { theme::divider() })
                 .text_color(if on { theme::text() } else { theme::secondary() })
                 .hover(|s| s.bg(theme::surface()))
@@ -274,27 +273,27 @@ impl Paddock {
         let folder = if slug.is_empty() { String::new() } else { format!("~/.worktrees/{slug}/") };
         div().flex().flex_col().child(toggle).when(form.advanced, |d| d.child(div().mt_2().flex().flex_col()
             .child(advanced_row("Branch type", kinds))
-            .child(advanced_row("Folder", div().text_size(px(12.5)).text_color(theme::faint()).child(folder)))))
+            .child(advanced_row("Folder", div().text_size(theme::TEXT_SMALL).text_color(theme::faint()).child(folder)))))
     }
 }
 
-/// A field's label row: 20 px, small, muted, with room on the right.
+/// A field's label row: one line, small, muted, with room on the right.
 fn field_label(text: &'static str) -> Div {
-    div().h(px(20.)).flex().items_center().justify_between()
+    div().h(theme::LINE).flex().items_center().justify_between()
         .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(theme::secondary()).child(text))
 }
 
 /// The branch the task gets, beside the name's label.
 fn branch_chip(kind: &str, slug: &str) -> impl IntoElement {
     let branch = if slug.is_empty() { format!("{kind}/…") } else { format!("{kind}/{slug}") };
-    div().h(px(20.)).max_w(px(260.)).px(px(6.)).rounded(px(8.)).border_1().border_color(theme::divider())
+    div().h(theme::LINE).max_w(theme::CHIP_MAX).px_1p5().rounded(theme::RADIUS_LG).border_1().border_color(theme::divider())
         .bg(theme::surface().opacity(0.3)).flex().items_center()
-        .font_family("Noto Sans Mono").text_size(px(11.)).text_color(theme::secondary())
+        .font_family(theme::MONO).text_size(theme::TEXT_NOTE).text_color(theme::secondary())
         .child(div().truncate().child(branch))
 }
 
 fn advanced_row(key: &'static str, value: impl IntoElement) -> impl IntoElement {
-    div().min_h(px(38.)).py_1().flex().items_center().border_b_1().border_color(theme::divider())
-        .child(div().w(px(76.)).flex_none().text_xs().text_color(theme::secondary()).child(key))
+    div().min_h(theme::FOOT).py_1().flex().items_center().border_b_1().border_color(theme::divider())
+        .child(div().w(theme::LABEL).flex_none().text_xs().text_color(theme::secondary()).child(key))
         .child(div().flex_1().min_w_0().child(value))
 }
