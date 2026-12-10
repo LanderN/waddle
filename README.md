@@ -1,39 +1,75 @@
 # Paddock
 
 A native (GPUI) app for running coding agents on herdr-core (`hc`): a terminal multiplexer like
-Herdr whose panes are terminals (drawn with libghostty-vt) or claude chats rendered by Paddock,
-with an inbox of sessions, pinned bots and a status bar.
+Herdr whose panes are terminals (drawn with libghostty-vt) or claude chats rendered by Paddock.
+Work is organised in tasks; bots are pinned in the sidebar, with a status bar below.
 
 ## Run
 
     heavy-build cargo build -j 8
     target/debug/paddock
 
-`hc` and `claude` must be on `PATH`. The first build fetches Ghostty and builds libghostty-vt with
-Zig 0.17 (`zig` on `PATH`). Sessions and terminals keep running in hc when Paddock closes; reopen
-Paddock to get them back in the same tabs and panes.
+`hc` and `claude` must be on `PATH`; `glab` and `gh` for merge request status. The first build
+fetches Ghostty and builds libghostty-vt with Zig 0.17 (`zig` on `PATH`). Sessions and terminals
+keep running in hc when Paddock closes; reopen Paddock to get them back in the same panes.
 
 ## Use
 
-- **Tabs and panes**: Herdr's keys, behind the `ctrl+b` prefix: `c` new tab, `v` / `-` split
-  right / down with a new shell, `h/j/k/l` (or arrows) move focus, `x` close the pane, `X` close
-  the tab, `n` / `p` / `1`–`9` switch tabs, `r` resize mode (`h/j/k/l` move the pane's borders,
-  Esc ends it). Clicking a pane focuses it; Shell splits the focused pane with a shell.
-  Opening a chat or terminal from the sidebar focuses the pane that shows it, else puts it in the
-  focused pane (beside it when that pane is a terminal).
-- **Terminal panes**: any live hc terminal (*Terminals* in the sidebar lists those that are not
-  chats), or a shell a pane started, in the folder of the focused chat or terminal. Closing the
-  pane ends a shell it started; other terminals keep running. Drag selects and copies;
-  ctrl+shift+c copies, ctrl+shift+v pastes, the wheel scrolls back.
-- **New chat**: pick a project (a git repo directly under `~/dev`), optionally name a branch to
-  work in a new worktree at `~/.worktrees/<repo>/<branch-slug>` (branched off the remote's
-  default branch, or `HEAD` without a remote), and write the first message.
-- **Inbox**: sessions grouped as *Waiting on me* (a permission request, an open question, or a
-  finished turn not yet opened), *Running* and *Done*. Bots are pinned above it.
-- **Chat**: Enter sends, Shift+Enter is a new line, Esc or Stop interrupts. Pasting an image
-  attaches it. Thinking and tool calls are collapsed; click one to open it (an edit shows as a
-  diff). Both stream while claude writes them. A subagent's steps and report sit inside its Agent
-  call.
+Every action is reachable with the mouse: the "⋯" menu of each pane header (or a right-click on
+it), the right-click menu and hover "⋯" of each sidebar row, the buttons at the top of the sidebar,
+and the command palette (Search, or `ctrl+shift+p` from anywhere, a text field or terminal
+included). Menus and the palette show each action's key on the right.
+
+- **Tasks**: a task is one piece of work, often across several repos: the folder
+  `~/.worktrees/<task-slug>/` with a worktree of each repo (ADR-0002). Every folder directly under
+  `~/.worktrees` is a task for as long as it exists. Each task has one view, a tab, split into
+  panes. Click a task in the sidebar to show it; `ctrl+b` `n` / `p` step through the tasks in the
+  sidebar's order and `1`–`9` pick one by its place there. "+ agent" opens a new chat and
+  "+ terminal" a shell, in the task folder, or in one of its repos when the focused pane is there.
+  A tab with nothing in it closes once another opens. Chats started before tasks existed are
+  listed under their own folder. *Remove task…* in a task's menu asks first, then archives its
+  chats, closes its tab, and removes its worktrees (`git worktree remove`, which stops at one with
+  uncommitted changes) and its folder; branches stay.
+- **New task**: pick one or more repos (the git repos directly under `PADDOCK_REPOS_DIR`, default
+  `~/dev`), name the task, and under Advanced pick the branch type (`feature`, `fix`, `refactor`,
+  `perf`, `chore`, `tooling`). Enter in the name, `Ctrl+Enter` anywhere in the modal, or Create
+  task creates it: a worktree of each repo at `~/.worktrees/<task-slug>/<repo>` on the branch
+  `<type>/<task-slug>`, branched off `origin/HEAD`, or the repo's `HEAD` when `origin/HEAD` is not
+  set. A repo that already has the branch stops it first. The modal closes at once and a row in the sidebar
+  shows the progress; then the task's tab opens with a new chat, its composer empty and focused.
+  claude starts with the first message. If a worktree cannot be made, the worktrees and branches
+  already made (the failing one's included) are removed and the row shows why; clicking it
+  reopens the modal as it was filled in.
+- **Panes**: Herdr's keys, behind the `ctrl+b` prefix: `v` / `-` split right / down with a new
+  shell, `h/j/k/l` (or arrows) move focus, `x` close the pane, `X` close the task's tab, `a` a new
+  chat in the task, `t` the theme picker, `r` resize mode (`h/j/k/l` move the pane's borders, any
+  other key ends it). Dragging the border between two panes resizes them too. Clicking a pane
+  focuses it. Opening a chat or terminal from the sidebar focuses the pane that shows it, else
+  puts it in the focused pane of its task's tab (beside it when that pane is a terminal). Shell
+  outside any task opens in `~`.
+- **Terminal panes**: any live hc terminal, or a shell a pane started. Closing the pane ends a
+  shell it started; other terminals keep running. Drag selects and copies; ctrl+shift+c copies,
+  ctrl+shift+v pastes, the wheel scrolls back.
+- **Sidebar**: bots pinned at the top, then each task with one line per repo for its merge request
+  (number, state, pipeline and the branch; the repo's name, "no MR" and the branch without one,
+  "?" when `glab` or `gh` failed; a click opens it in the browser), its chats, latest activity
+  first, and its terminals (an hc terminal belongs to the task whose folder holds its working
+  directory), then terminals outside any task. A chat or bot is marked *waiting on me* while it
+  waits on a permission request or question, after an error, or once a turn has finished that
+  the owner has not opened since; opening it clears the mark. Merge requests are looked up at
+  start, when a task is made, and every 2 minutes, through `glab` for GitLab remotes and `gh` for
+  GitHub ones (picked by the remote's host); a detached HEAD has none.
+- **Chat**: Enter or the send button sends, Shift+Enter is a new line, Esc or the stop button
+  interrupts. A message that cannot be sent stays in the composer and the status bar says why.
+  Pasting an image, or picking one with "+", attaches it. The composer's dropdowns pick the model
+  (Claude Code's aliases), effort and permission mode, and Shift+Tab steps through the modes in
+  Claude Code's order; a change reaches the running claude at once (`set_model`,
+  `apply_flag_settings` with `effortLevel`, `set_permission_mode`; effort counts from claude's
+  next call to the model) and is kept for its next start. Thinking and tool calls are collapsed;
+  click one to open it (an edit shows as a diff). Both stream while claude writes them. A
+  subagent's steps and report sit inside its Agent call. The pane header shows the chat's folder
+  and context use; its menu holds End (kills the terminal), Resume, Copy hc address, and Archive
+  (or Open MEMORY.md for a bot).
 - **Permissions**: the choices and words of Claude Code's own prompt. Yes; "Yes, and don't ask
   again for …" when the request carries permission suggestions, labelled from them and applying
   all of them (the card also says where each is kept: this session or a settings file); No, which
@@ -44,10 +80,23 @@ Paddock to get them back in the same tabs and panes.
 - **Questions** (AskUserQuestion): option buttons per question (several for a multi-select one)
   and a free-text answer; Send answers or Skip. A message typed while a question is open is the
   free-text answer to the first unanswered question; the answers go once each question has one.
-- **Details** (right, while the tab has a chat): the focused chat's session, else the tab's first
-  chat's: project, folder, branch, terminal, context use; End (kills the terminal), Resume,
-  Archive. A bot also shows its `MEMORY.md`.
-- **Status bar**: what needs you, heavy builds (slots, RAM, queued), the MetroGnome timer, Claude
+- **Agent splits**: an agent runs something the person should see (a dev server, a watcher, a test
+  run, logs) with `paddock split [--place right|down] [--folder <dir>] [--name <name>] -- <command>
+  [args…]`. It starts the command in an hc terminal (in `--folder`, relative to the current
+  folder, which is also the default), shows it right of (default) or under the calling chat's
+  pane, and prints the terminal's address for `hc read`, `hc wait`, `hc send` and `hc kill`. The
+  focused pane keeps the focus; when no pane shows the calling chat, its task's tab comes up and
+  the split goes beside that tab's focused pane. hc keeps no screen once a program exits, so
+  `hc read` it while it runs. From a shell that is not a chat's, the split goes beside the focused
+  pane. Without a running Paddock the terminal still starts, and the sidebar lists it under its
+  task once Paddock opens.
+- **Themes**: the gear at the bottom of the sidebar (or `ctrl+b t`) picks one; it applies at once
+  and is kept as `theme` in `~/.config/paddock/settings.json`. Paseo Dark (the default) and
+  Catppuccin Mocha are built in; a JSON file in `~/.config/paddock/themes/<name>.json` adds one
+  (see `theme.rs` for the roles; a role it leaves out comes from Paseo Dark), or replaces a built-in
+  one of the same name.
+- **Status bar**: chats waiting on you (as marked in the sidebar) and chats working, the `ctrl+b` or resize mode, Paddock's
+  last error (click to dismiss), heavy builds (slots, RAM, queued), the MetroGnome timer, Claude
   plan usage (5-hour and weekly, with reset times) and the clock.
 
 Other agents reach a session through hc like any terminal: `hc send pd-<id8> "…"`,
@@ -55,26 +104,31 @@ Other agents reach a session through hc like any terminal: `hc send pd-<id8> "�
 
 ## Architecture
 
-One binary, two roles:
+One binary, three roles:
 
 - `paddock` opens the window.
-- `paddock bridge --session <id> [--resume] [--bot]` runs inside each session's hc terminal.
+- `paddock bridge --session <id> [--resume] [--bot] [--model <m>] [--effort <e>] [--permission-mode <p>]`
+  runs inside each session's hc terminal; the last three pass to claude.
+- `paddock split …` is the agents' command above.
 
 | Module | What it does |
 |---|---|
-| `bridge.rs` | Runs claude in stream-json mode on pipes. Text hc pastes into the terminal becomes a user message; a pasted stream-json object (permission or question answer, message with images) goes to claude as is; Esc/ctrl+c interrupts. Appends claude's output to the session transcript (partial messages as small `delta` lines: text, thinking, tool input), prints a readable summary for `hc read`, and reports status to hc with OSC 7501 (`working`, `blocked:kind=permission`, `blocked:kind=question`, `done`, `idle`). Runs claude with `showThinkingSummaries` (otherwise thinking arrives empty) and `--forward-subagent-text`. For a bot, restarts claude when the context passes 70%. |
-| `hc.rs` | hc through its CLI: `hc run` starts a bridge (labels `app=paddock`, `session=<id>`, name `pd-<id8>` or `bot-<name>`) or a pane's shell (`app=paddock`, removed when it exits), `hc send`, `hc interrupt`, `hc kill`, `hc ls`, and `hc events` to know when to refresh. Sessions are matched to terminals by name. |
+| `bridge.rs` | Runs claude in stream-json mode on pipes. Text hc pastes into the terminal becomes a user message; a pasted stream-json object (permission or question answer, message with images) goes to claude as is; Esc/ctrl+c interrupts. Appends claude's output to the session transcript (partial messages as small `delta` lines: text, thinking, tool input), prints a readable summary for `hc read`, and reports status to hc with OSC 7501 (`working`, `blocked:kind=permission`, `blocked:kind=question`, `done`, `idle`). Runs claude with `showThinkingSummaries` (otherwise thinking arrives empty), `--forward-subagent-text`, a note on `paddock split` in its system prompt, `PADDOCK_SESSION` set and this binary's folder at the end of `PATH`. For a bot, restarts claude when the context passes 70%. |
+| `hc.rs` | hc through its CLI: `hc run` starts a bridge (labels `app=paddock`, `session=<id>`, name `pd-<id8>` or `bot-<name>`), a pane's shell (`app=paddock`, removed when it exits) or a split's command, `hc send`, `hc interrupt`, `hc kill`, `hc ls`, and `hc events` to know when to refresh. Sessions are matched to terminals by name. |
+| `control.rs` | `paddock split` and the socket it reaches the window on: `$XDG_RUNTIME_DIR/paddock.sock`, else `run/paddock.sock` (mode 0700) in Paddock's state folder; `PADDOCK_SOCKET` overrides both, and bridges always get it. |
 | `attach.rs` | A terminal pane's stream: `hc connect` in framed mode, `terminal.attach` with 10 000 lines of history; output, size changes from hc, keys, replies and resizes. |
 | `terminal_view.rs` | A terminal pane: libghostty-vt (the `ghostty-vt` crate) parses the stream and keeps screen and scrollback; the view draws its cells in GPUI and encodes keys with ghostty's key encoder (kitty keyboard protocol included). |
-| `layout.rs` | Tabs of panes split right or down, focus by direction, resize, close; saved as `layout.json`. A pane shows a chat, an hc terminal (by address), the new-chat form or nothing. |
-| `store.rs` | `$XDG_STATE_HOME/paddock/` (default `~/.local/state/paddock/`): `sessions.json` (every session), `layout.json` (tabs and panes), `sessions/<id>.jsonl` (transcripts), `sessions/<id>.first` (a first message the bridge reads once). |
+| `layout.rs` | Tabs (one per task, by folder) of panes split right or down, focus by direction, resize, close; saved as `layout.json`. A pane shows a chat, an hc terminal (by address) or nothing. |
+| `store.rs` | `$XDG_STATE_HOME/paddock/` (default `~/.local/state/paddock/`): `sessions.json` (every session, with its task folder, the turn last read and its composer choices), `layout.json` (tabs and panes), `sessions/<id>.jsonl` (transcripts), `sessions/<id>.first` (a first message the bridge reads once). |
+| `projects.rs` | Repos under `PADDOCK_REPOS_DIR`, the task folders, making a task's worktrees (undone when one fails) and removing them. |
+| `forge.rs` | A task's repos' merge requests and pipelines, from `glab` or `gh`. |
 | `chat.rs` | Reads a transcript into chat items: messages, thinking, tool calls with results, images and a subagent's messages (by `parent_tool_use_id`), permission requests and questions with their answers or withdrawal, restarts, errors. |
-| `app.rs` | The window: Herdr's "pro" layout (sidebar card, tabs, panes, details column, status bar), the prefix keys, the inbox and new-chat form, and sending (through hc when the terminal is live, else by resuming the session with the message). |
+| `actions.rs` | Every action with its label and key: the keymap, menus, palette and hints read it. |
+| `app.rs`, `app/` | The window: tasks, sessions and their terminals, sending (through hc when the terminal is live, else by starting or resuming the session with the message), and placing agent splits. `sidebar.rs`, `panes.rs` (panes, headers, border drags), `commands.rs` (running actions, menus, the palette and theme picker), `new_task.rs` (the New task modal and pending rows). |
 | `chat_view.rs` | One chat: messages (markdown), thinking, tool calls, diffs, images, permission and question cards, composer. |
 | `status_bar.rs`, `probes.rs` | The status bar and its polls: usage API (token passed to curl on stdin), `tracker.ts status`, heavy-build scopes. |
-| `projects.rs` | Repos under `~/dev` and worktree creation. |
 | `bots.rs` | Bot folders and the template in `templates/bot/`. |
-| `theme.rs` | The dark "pro" colours (catppuccin-mocha) and the gpui-component theme. |
+| `theme.rs`, `themes/` | Themes: colour roles from JSON, the active one, and the gpui-component theme made from it. |
 
 Messages go in through hc (`hc send`), so Paddock and other agents use the same path; output
 comes back through the transcript file, which also keeps a chat's history across bridge restarts.
@@ -95,4 +149,5 @@ Mods and automations are not built yet. Both would sit beside `app.rs` and use t
 `status_bar.rs` for panels. gpui-kit's `gpui-shell` is a candidate JS runtime for mods.
 
 The UI uses [gpui-kit](https://crates.io/crates/gpui-kit) (gpui-component on Zed's GPUI, published
-as `gpui-pre`) for text input, the message list and markdown.
+as `gpui-pre`) for text input, menus, the message list and markdown. `control.rs` adapts code from
+herdr-app (Apache-2.0); see `THIRD-PARTY-NOTICES`.
