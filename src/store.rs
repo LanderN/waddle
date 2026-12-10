@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Session {
     /// Paddock's id; also claude's session id when it started.
     pub id: String,
@@ -28,6 +28,14 @@ pub struct Session {
     /// The terminal address and turn the owner last looked at; a later finished turn is unread.
     #[serde(default)]
     pub seen: Option<(String, u64)>,
+    /// The model, effort and permission mode the owner picked in the composer; none is claude's
+    /// default. A running claude gets them as control requests, a starting one as flags.
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub mode: Option<String>,
     /// Archived sessions leave the sidebar.
     #[serde(default)]
     pub archived: bool,

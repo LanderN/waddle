@@ -20,9 +20,10 @@ mod theme;
 
 use gpui_kit::*;
 
-gpui_kit::assets::icon_assets!(ExtraIcons, [GitPullRequest, GitPullRequestDraft, GitPullRequestClosed, GitMerge, CircleSlash]);
+gpui_kit::assets::icon_assets!(ExtraIcons, [GitPullRequest, GitPullRequestDraft, GitPullRequestClosed, GitMerge, CircleSlash,
+    Sparkles, Brain, ShieldCheck]);
 
-/// gpui-kit's icons and the few more the sidebar's merge requests use.
+/// gpui-kit's icons and the few more the sidebar's merge requests and the composer use.
 struct AppAssets;
 
 impl AssetSource for AppAssets {
@@ -51,7 +52,11 @@ fn main() {
         let flag = |name: &str| args.iter().any(|a| a == name);
         let session = args.iter().position(|a| a == "--session").and_then(|i| args.get(i + 1)).cloned()
             .unwrap_or_else(|| { eprintln!("usage: paddock bridge --session <id> [--resume] [--bot]"); std::process::exit(2) });
-        bridge::run(bridge::Args { session, resume: flag("--resume"), bot: flag("--bot") });
+        // claude's own flags for the session's composer choices pass through.
+        let claude = ["--model", "--effort", "--permission-mode"].iter()
+            .filter_map(|f| args.iter().position(|a| a == f).and_then(|i| args.get(i + 1)).map(|v| [f.to_string(), v.clone()]))
+            .flatten().collect();
+        bridge::run(bridge::Args { session, resume: flag("--resume"), bot: flag("--bot"), claude });
     }
 
     gpui_kit::application().with_assets(AppAssets).run(|cx| {

@@ -6,15 +6,20 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, OutdentInline, Textarea, TextareaState};
 use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
 use gpui_kit::component::text::TextView;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::Value;
 
-use crate::app::Paddock;
-use crate::chat::{Answer, Item, PartialKind, Tool, Transcript, image_message, tool_summary};
+use crate::app::{EFFORTS, MODELS, MODES, Paddock, SessionOption};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::{Icon, Sizable};
+
+use crate::chat::{Answer, Item, PartialKind, Tool, Transcript, image_message, model_label, tool_summary};
 use crate::theme;
 
 /// Claude Code's own words to Claude when the owner says No to a tool call.
@@ -45,13 +50,13 @@ impl ChatView {
         let rows = transcript.items.len() + 1;
         let scroller = cx.new(|cx| MessageScrollerState::new(rows, cx));
         let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 12)
-            .placeholder("Message  (Enter sends, Shift+Enter for a new line, Esc interrupts)")
+            .placeholder("Message Claude")
             .submit_on_enter(true));
         let subscription = cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, window, cx| {
             match ev {
                 InputEvent::PressEnter { shift: false, .. } => this.submit(window, cx),
-                // An open permission card's Allow button says whether it carries the typed text.
-                InputEvent::Change if this.pending().is_some() => cx.notify(),
+                // The send button, and an open permission card's Allow button, follow the text.
+                InputEvent::Change => cx.notify(),
                 _ => {}
             }
         });
@@ -217,6 +222,29 @@ impl ChatView {
             }
         }
         took
+    }
+
+    /// Attaches images picked in a file dialog.
+    fn pick_images(&mut self, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true,
+            prompt: Some("Attach images".into()) });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else { return };
+            this.update(cx, |this, cx| {
+                for path in paths {
+                    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+                    let mime = match ext.as_str() {
+                        "png" => "image/png",
+                        "jpg" | "jpeg" => "image/jpeg",
+                        "gif" => "image/gif",
+                        "webp" => "image/webp",
+                        _ => continue,
+                    };
+                    if let Ok(bytes) = std::fs::read(&path) { this.attachments.push((mime.into(), bytes)) }
+                }
+                cx.notify();
+            }).ok();
+        }).detach();
     }
 
     fn toggle(&mut self, ix: usize, cx: &mut Context<Self>) {
@@ -398,44 +426,109 @@ impl ChatView {
 }
 
 impl Render for ChatView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let working = self.app.upgrade().map(|a| a.read(cx).word(&self.session) == "working").unwrap_or(false);
         let entity = cx.entity().downgrade();
-        let paste_entity = entity.clone();
-        let _ = window;
         div().size_full().flex().flex_col().min_h_0()
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
                 if crate::actions::chord(&crate::actions::stroke(&ev.keystroke)) == Some(crate::actions::Act::Interrupt) {
                     this.interrupt(cx);
                 }
             }))
+            // The text field binds shift-tab to outdent; take it before the field does.
+            .capture_action(cx.listener(|this, _: &OutdentInline, _, cx| {
+                let id = this.session.clone();
+                this.app.update(cx, |app, cx| app.cycle_mode(&id, cx)).ok();
+                cx.stop_propagation();
+            }))
             .child(div().flex_1().min_h_0().child(
                 MessageScroller::new("messages", self.scroller.clone(), move |ix, _window, cx| {
                     entity.update(cx, |this, cx| this.row(ix, working, _window, cx))
                         .unwrap_or_else(|_| div().into_any_element())
                 }).size_full()))
-            .child(div().p_3().border_t_1().border_color(theme::divider()).flex().flex_col().gap_2()
-                .when_some(self.pending().map(|ix| match &self.transcript.items[ix] {
-                    Item::Question { .. } => "Enter sends what you type as your answer",
-                    _ => "Enter says No and tells Claude what to do instead; Yes sends it as what to do next",
-                }), |d, hint| d.child(div().text_xs().text_color(theme::warning()).child(hint)))
-                .when(!self.attachments.is_empty(), |d| d.child(div().flex().gap_2().items_center()
-                    .children(self.attachments.iter().map(|(mime, bytes)| {
-                        let format = if mime == "image/png" { ImageFormat::Png } else { ImageFormat::Jpeg };
-                        div().size(px(48.)).rounded_sm().overflow_hidden()
-                            .child(img(Arc::new(Image::from_bytes(format, bytes.clone()))).size_full().object_fit(ObjectFit::Cover))
-                    }))
-                    .child(div().id("clear-attachments").text_sm().text_color(theme::faint()).cursor_pointer()
-                        .child("remove images")
-                        .on_click(cx.listener(|this, _, _, cx| { this.attachments.clear(); cx.notify(); })))))
-                .child(div().flex().gap_2().items_end()
-                    .child(div().flex_1().child(Textarea::new(&self.input).on_paste(move |item, _, cx| {
-                        paste_entity.update(cx, |this, cx| { let took = this.paste(item); cx.notify(); took }).unwrap_or(false)
-                    })))
-                    .when(working, |d| d.child(pill("stop", "Stop", theme::surface(), {
-                        let e = cx.entity().downgrade();
-                        move |_, cx| { e.update(cx, |this, cx| this.interrupt(cx)).ok(); }
-                    })))))
+            .child(self.composer(working, cx))
+    }
+}
+
+impl ChatView {
+    /// The composer, after Paseo's: one card with the images, the text, and a toolbar to attach
+    /// images, see the model, and send or stop.
+    /// The model, effort and permission-mode dropdowns: what the session runs with, changed on
+    /// the running claude (see `Paddock::set_option`).
+    fn options(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(app) = self.app.upgrade() else { return vec![] };
+        let Some(s) = app.read(cx).session(&self.session).cloned() else { return vec![] };
+        let label = |list: &[(Option<&str>, &'static str)], value: &Option<String>| {
+            list.iter().find(|(v, _)| *v == value.as_deref()).map_or("", |(_, l)| *l).to_string()
+        };
+        // The model claude reports wins over the default's name.
+        let model = match (&s.model, &self.transcript.model) {
+            (None, Some(running)) => model_label(running),
+            (chosen, _) => label(&MODELS, chosen),
+        };
+        [(SessionOption::Model, "model", IconName::Sparkles, model, &MODELS[..], s.model.clone()),
+         (SessionOption::Effort, "effort", IconName::Brain, label(&EFFORTS, &s.effort), &EFFORTS[..], s.effort.clone()),
+         (SessionOption::Mode, "mode", IconName::ShieldCheck, label(&MODES, &s.mode), &MODES[..], s.mode.clone())]
+            .into_iter().map(|(option, id, icon, text, list, current)| {
+                let list: Vec<(Option<String>, &'static str)> = list.iter().map(|(v, l)| (v.map(String::from), *l)).collect();
+                let (app, session) = (self.app.clone(), self.session.clone());
+                Button::new(id).ghost().xsmall().icon(icon).label(text).dropdown_caret(true)
+                    .dropdown_menu(move |mut menu, _, _| {
+                        for (value, text) in &list {
+                            let (app, session, value) = (app.clone(), session.clone(), value.clone());
+                            menu = menu.item(PopupMenuItem::new(*text).checked(value == current).on_click(move |_, _, cx| {
+                                app.update(cx, |app, cx| app.set_option(&session, option, value.clone(), cx)).ok();
+                            }));
+                        }
+                        menu
+                    })
+                    .into_any_element()
+            }).collect()
+    }
+
+    fn composer(&self, working: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let paste_entity = cx.entity().downgrade();
+        let empty = self.input.read(cx).value().trim().is_empty() && self.attachments.is_empty();
+        let hint = self.pending().map(|ix| match &self.transcript.items[ix] {
+            Item::Question { .. } => "Enter sends what you type as your answer",
+            _ => "Enter says No and tells Claude what to do instead; Yes sends it as what to do next",
+        });
+        let thumbs = self.attachments.iter().enumerate().map(|(i, (mime, bytes))| {
+            let format = match mime.as_str() {
+                "image/png" => ImageFormat::Png,
+                "image/gif" => ImageFormat::Gif,
+                "image/webp" => ImageFormat::Webp,
+                _ => ImageFormat::Jpeg,
+            };
+            div().relative().size(px(56.)).rounded(px(6.)).overflow_hidden().border_1().border_color(theme::divider())
+                .child(img(Arc::new(Image::from_bytes(format, bytes.clone()))).size_full().object_fit(ObjectFit::Cover))
+                .child(div().id(("remove-image", i)).absolute().top(px(2.)).right(px(2.)).size(px(16.)).rounded_full()
+                    .bg(theme::scrim()).flex().items_center().justify_center().cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| { this.attachments.remove(i); cx.notify() }))
+                    .child(Icon::new(IconName::Close).size(px(10.)).text_color(theme::text())))
+        });
+        let (send, glyph) = if working { ("stop", IconName::Square) } else { ("send", IconName::ArrowUp) };
+        let action = div().id(send).size(px(28.)).flex_none().rounded_full().flex().items_center().justify_center()
+            .cursor_pointer().bg(if working || !empty { theme::primary() } else { theme::selected() })
+            .hover(|s| s.opacity(0.9))
+            .on_click(cx.listener(move |this, _, window, cx| if working { this.interrupt(cx) } else { this.submit(window, cx) }))
+            .child(Icon::new(glyph).size(px(14.)).text_color(if working || !empty { theme::pane() } else { theme::faint() }));
+        div().px_3().pb_3().pt_1().flex().flex_col().gap_1()
+            .when_some(hint, |d, h| d.child(div().px_1().text_xs().text_color(theme::warning()).child(h)))
+            .child(div().flex().flex_col().gap_2().px_3().pt_3().pb_2().rounded(px(12.)).border_1()
+                .border_color(theme::divider()).bg(theme::surface())
+                .when(!self.attachments.is_empty(), |d| d.child(div().flex().gap_2().children(thumbs)))
+                .child(Textarea::new(&self.input).appearance(false).on_paste(move |item, _, cx| {
+                    paste_entity.update(cx, |this, cx| { let took = this.paste(item); cx.notify(); took }).unwrap_or(false)
+                }))
+                .child(div().h(px(28.)).flex().items_center().gap_2()
+                    .child(div().id("attach").size(px(24.)).rounded(px(6.)).flex().items_center().justify_center()
+                        .cursor_pointer().hover(|s| s.bg(theme::selected()))
+                        .on_click(cx.listener(|this, _, _, cx| this.pick_images(cx)))
+                        .child(Icon::new(IconName::Plus).size(px(15.)).text_color(theme::secondary())))
+                    .children(self.options(cx))
+                    .child(div().flex_1())
+                    .child(action)))
     }
 }
 

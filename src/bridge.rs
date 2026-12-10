@@ -34,6 +34,8 @@ pub struct Args {
     pub session: String,
     pub resume: bool,
     pub bot: bool,
+    /// Flags for claude: the model, effort and permission mode picked in the composer.
+    pub claude: Vec<String>,
 }
 
 enum Event {
@@ -61,7 +63,7 @@ pub fn run(args: Args) -> ! {
     let resume_id = if args.resume { last_claude_session(&transcript) } else { None };
     let fresh_id = (!args.resume || resume_id.is_none()).then(|| args.session.clone());
     let mut generation = 0;
-    let mut claude = Claude::start(&args.session, resume_id.as_deref(), fresh_id.as_deref(), generation, tx.clone());
+    let mut claude = Claude::start(&args, resume_id.as_deref(), fresh_id.as_deref(), generation, tx.clone());
     status("idle");
 
     if let Ok(text) = std::fs::read_to_string(&first) {
@@ -113,7 +115,7 @@ pub fn run(args: Args) -> ! {
                             writeln!(log, "{}", json!({"type": "paddock", "event": "restarted", "session_id": id})).ok();
                             println!("\r\n── context restarted with MEMORY.md ──\r");
                             generation += 1;
-                            claude = Claude::start(&args.session, None, Some(&id), generation, tx.clone());
+                            claude = Claude::start(&args, None, Some(&id), generation, tx.clone());
                             status("done");
                             continue;
                         }
@@ -147,8 +149,10 @@ struct Claude {
 }
 
 impl Claude {
-    fn start(session: &str, resume: Option<&str>, session_id: Option<&str>, generation: u32, tx: mpsc::Sender<Event>) -> Claude {
+    fn start(args: &Args, resume: Option<&str>, session_id: Option<&str>, generation: u32, tx: mpsc::Sender<Event>) -> Claude {
         let mut cmd = Command::new("claude");
+        cmd.args(&args.claude);
+        let session = args.session.as_str();
         // `paddock split` from claude's commands: this binary at the end of PATH, and who is calling.
         cmd.env("PADDOCK_SESSION", session);
         if let Ok(exe) = std::env::current_exe()

@@ -79,6 +79,8 @@ pub struct Transcript {
     /// Tokens in the context after the last reply, and the window.
     pub context: Option<(u64, u64)>,
     last_used: u64,
+    /// The model claude last started with.
+    pub model: Option<String>,
     /// The first earlier item the last `poll` changed (answered, withdrawn, given a result).
     pub touched: Option<usize>,
 }
@@ -133,6 +135,11 @@ impl Transcript {
             }
             Some("control_response") => {
                 let r = &v["response"];
+                // A model, effort or mode switch claude refused.
+                if r["subtype"] == "error" && !r["request_id"].as_str().is_some_and(|id| self.permissions.contains_key(id)) {
+                    self.items.push(Item::Notice(r["error"].as_str().unwrap_or("claude refused the change").to_string()));
+                    return;
+                }
                 let Some(&i) = r["request_id"].as_str().and_then(|id| self.permissions.get(id)) else { return };
                 self.touch(i);
                 let decided = match &r["response"] {
@@ -158,6 +165,7 @@ impl Transcript {
                     self.touch(i);
                 }
             }
+            Some("system") if v["subtype"] == "init" => self.model = v["model"].as_str().map(String::from),
             Some("system") if v["subtype"] == "task_started" => {
                 if let (Some(task), Some(tool)) = (v["task_id"].as_str(), v["tool_use_id"].as_str()) {
                     self.tasks.insert(task.into(), tool.into());
@@ -216,6 +224,7 @@ impl Transcript {
         let parent = v["parent_tool_use_id"].as_str().and_then(|p| self.tools.get(p).copied());
         if parent.is_none() {
             self.partial = Partial::default();
+            if let Some(model) = v["message"]["model"].as_str() { self.model = Some(model.into()) }
             if let Some(u) = v["message"].get("usage") {
                 self.last_used = ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"]
                     .iter().map(|k| u[k].as_u64().unwrap_or(0)).sum();
@@ -359,6 +368,18 @@ pub fn image_message(text: &str, images: &[(String, Vec<u8>)]) -> String {
     serde_json::json!({"type": "user", "message": {"role": "user", "content": content}}).to_string()
 }
 
+/// A model id as Claude Code names it: `claude-opus-5-5[1m]` → `Opus 5.5`.
+pub fn model_label(id: &str) -> String {
+    let id = id.split('[').next().unwrap_or(id);
+    let mut parts = id.strip_prefix("claude-").unwrap_or(id).split('-');
+    let family = parts.next().unwrap_or("");
+    // A trailing date is not part of the version.
+    let version: Vec<&str> = parts.filter(|p| p.len() <= 2).collect();
+    let mut name: String = family.chars().take(1).flat_map(char::to_uppercase).chain(family.chars().skip(1)).collect();
+    if !version.is_empty() { name = format!("{name} {}", version.join(".")) }
+    name
+}
+
 /// The one-line gist of a tool call: its command, file or pattern.
 pub fn tool_summary(name: &str, input: &Value) -> String {
     let field = |k: &str| input[k].as_str().map(String::from);
@@ -413,5 +434,7 @@ mod tests {
         assert!(matches!(&t.items[2], Item::Question { answer: Answer::Allowed, answers, .. } if answers["Colour?"] == "Blue"));
         assert!(matches!(&t.items[3], Item::Permission { answer: Answer::Withdrawn, .. }));
         assert_eq!(t.items.len(), 4);
+        assert_eq!(model_label("claude-opus-5-5[1m]"), "Opus 5.5");
+        assert_eq!(model_label("claude-sonnet-4-5-20250929"), "Sonnet 4.5");
     }
 }

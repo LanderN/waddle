@@ -263,7 +263,7 @@ impl Paddock {
     fn add_agent(&mut self, task: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let session = Session {
             id: crate::bridge::new_uuid(), title: String::new(), cwd: self.cwd_in(&task), task: Some(task.clone()),
-            bot: None, created_ms: store::now_ms(), seen: None, archived: false,
+            bot: None, created_ms: store::now_ms(), ..Default::default()
         };
         let id = session.id.clone();
         self.sessions.push(session);
@@ -512,6 +512,40 @@ impl Paddock {
         Ok(())
     }
 
+    /// Sets a session's model, effort or permission mode (`None`: claude's default) and applies
+    /// it to its running claude at once, through Claude Code's control requests.
+    pub fn set_option(&mut self, id: &str, option: SessionOption, value: Option<String>, cx: &mut Context<Self>) {
+        let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) else { return };
+        let request = match option {
+            SessionOption::Model => {
+                s.model = value.clone();
+                serde_json::json!({"subtype": "set_model", "model": value.as_deref().unwrap_or("default")})
+            }
+            SessionOption::Effort => {
+                s.effort = value.clone();
+                serde_json::json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": value}})
+            }
+            SessionOption::Mode => {
+                s.mode = value.clone();
+                serde_json::json!({"subtype": "set_permission_mode", "mode": value.as_deref().unwrap_or("default")})
+            }
+        };
+        store::save(&self.sessions);
+        if self.live_or_starting(id) {
+            let line = serde_json::json!({"type": "control_request", "request_id": crate::bridge::new_uuid(), "request": request});
+            self.send(id, line.to_string(), true, cx).ok();
+        }
+        cx.notify();
+    }
+
+    /// Shift+Tab: the next permission mode, in Claude Code's order.
+    pub fn cycle_mode(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(s) = self.session(id) else { return };
+        let i = MODES.iter().position(|(m, _)| *m == s.mode.as_deref()).unwrap_or(0);
+        let next = MODES[(i + 1) % MODES.len()].0.map(String::from);
+        self.set_option(id, SessionOption::Mode, next, cx);
+    }
+
     pub fn interrupt(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Some(t) = self.terminals.get(id).filter(|t| t.live()) {
             let address = t.address.clone();
@@ -553,7 +587,7 @@ impl Paddock {
             None => {
                 let session = Session {
                     id: crate::bridge::new_uuid(), title: name.into(), cwd: bots::dir().join(name), task: None,
-                    bot: Some(name.into()), created_ms: store::now_ms(), seen: None, archived: false,
+                    bot: Some(name.into()), created_ms: store::now_ms(), ..Default::default()
                 };
                 let id = session.id.clone();
                 self.launch(session, cx);
@@ -584,7 +618,7 @@ impl Paddock {
         }).detach();
     }
 
-    fn session(&self, id: &str) -> Option<&Session> {
+    pub fn session(&self, id: &str) -> Option<&Session> {
         self.sessions.iter().find(|s| s.id == id)
     }
 
@@ -652,6 +686,21 @@ impl Paddock {
         self.sync(window, cx);
     }
 }
+
+/// What the composer's dropdowns set (see `Paddock::set_option`).
+#[derive(Clone, Copy, PartialEq)]
+pub enum SessionOption { Model, Effort, Mode }
+
+/// The models the composer offers, by Claude Code's aliases; `None` is its default.
+pub const MODELS: [(Option<&str>, &str); 5] =
+    [(None, "Default model"), (Some("opus"), "Opus"), (Some("sonnet"), "Sonnet"), (Some("haiku"), "Haiku"), (Some("fable"), "Fable")];
+/// Effort levels, as `claude --effort` takes them.
+pub const EFFORTS: [(Option<&str>, &str); 6] = [(None, "Default effort"), (Some("low"), "Low"), (Some("medium"), "Medium"),
+    (Some("high"), "High"), (Some("xhigh"), "Extra high"), (Some("max"), "Max")];
+/// Permission modes in Shift+Tab's order. `bypassPermissions` needs claude started with it, so it
+/// is not offered.
+pub const MODES: [(Option<&str>, &str); 4] =
+    [(None, "Ask before edits"), (Some("acceptEdits"), "Accept edits"), (Some("plan"), "Plan mode"), (Some("auto"), "Auto mode")];
 
 /// When a session last did something: its transcript's last write, else its start.
 pub fn activity(s: &Session) -> u64 {

@@ -117,6 +117,9 @@ pub fn start(session: &Session, resume: bool) -> Result<String, String> {
     args.extend([exe.as_ref(), "bridge", "--session", &session.id]);
     if resume { args.push("--resume") }
     if session.bot.is_some() { args.push("--bot") }
+    for (flag, value) in [("--model", &session.model), ("--effort", &session.effort), ("--permission-mode", &session.mode)] {
+        if let Some(value) = value { args.extend([flag, value.as_str()]) }
+    }
     let out = hc(&args)?;
     let v: serde_json::Value = serde_json::from_str(&out).map_err(|e| e.to_string())?;
     v["address"].as_str().map(String::from).ok_or_else(|| format!("hc run: {out}"))
