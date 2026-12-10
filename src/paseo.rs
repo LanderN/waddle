@@ -399,7 +399,11 @@ pub enum TimelineItem {
         #[serde(default)]
         images: Vec<UploadedImage>,
     },
-    AssistantMessage { text: String },
+    AssistantMessage {
+        text: String,
+        #[serde(default, rename = "messageId")]
+        message_id: Option<String>,
+    },
     Reasoning { text: String },
     ToolCall(Box<ToolCall>),
     Error { message: String },
@@ -428,7 +432,15 @@ pub enum ToolDetail {
     Read { #[serde(default)] file_path: String, content: Option<String> },
     Edit { #[serde(default)] file_path: String, old_string: Option<String>, new_string: Option<String> },
     Write { #[serde(default)] file_path: String, content: Option<String> },
-    Search { #[serde(default)] query: String, content: Option<String> },
+    Search {
+        #[serde(default)] query: String,
+        /// `search`, `grep`, `glob` or `web_search`.
+        tool_name: Option<String>,
+        content: Option<String>,
+        file_paths: Option<Vec<String>>,
+        num_files: Option<u64>,
+        web_results: Option<Vec<WebResult>>,
+    },
     Fetch { #[serde(default)] url: String, result: Option<String> },
     SubAgent { sub_agent_type: Option<String>, description: Option<String> },
     PlainText { label: Option<String>, text: Option<String> },
@@ -436,6 +448,12 @@ pub enum ToolDetail {
     Unknown { #[serde(default)] input: Value, #[serde(default)] output: Value },
     #[serde(other)]
     Other,
+}
+
+#[derive(Deserialize)]
+pub struct WebResult {
+    pub title: String,
+    pub url: String,
 }
 
 #[derive(Deserialize)]

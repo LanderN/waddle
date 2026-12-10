@@ -30,7 +30,7 @@ pub enum Answer {
     /// Allowed, with the request's permission suggestions applied.
     AlwaysAllowed,
     Denied,
-    /// The turn ended before an answer, e.g. after an interrupt.
+    /// Withdrawn unanswered: the turn ended or was interrupted.
     Withdrawn,
 }
 
@@ -59,6 +59,10 @@ pub struct Transcript {
     pub running: bool,
     /// The last timeline row applied; `None` until the history page arrived.
     seq: Option<u64>,
+    /// Live events that arrived before the history page, applied after it.
+    early: Vec<(Option<u64>, paseo::StreamEvent)>,
+    /// The `messageId` of the last assistant row, whose live pieces append to it.
+    message: Option<String>,
 }
 
 impl Transcript {
@@ -78,7 +82,6 @@ impl Transcript {
         self.touched = None;
         let mut subagents = vec![];
         match update {
-            // Live rows that arrived before the page are in it.
             paseo::Update::Page { agent, entries, end_seq } => {
                 if self.seq.is_some() { return subagents }
                 for item in entries { self.item(item, false, &mut subagents) }
@@ -88,47 +91,15 @@ impl Transcript {
                     self.usage(agent.last_usage.as_ref());
                     for r in agent.pending_permissions { self.request(r) }
                 }
+                for (seq, event) in std::mem::take(&mut self.early) { self.stream(seq, event, &mut subagents) }
             }
-            paseo::Update::Stream { seq, event } => {
-                let Some(applied) = self.seq else { return subagents };
-                match event {
-                    paseo::StreamEvent::Timeline { item } => {
-                        if seq.is_some_and(|s| s <= applied) { return subagents }
-                        self.seq = seq.or(self.seq);
-                        self.item(item, true, &mut subagents);
-                    }
-                    paseo::StreamEvent::TurnStarted {} => self.running = true,
-                    paseo::StreamEvent::TurnCompleted { usage } => {
-                        self.usage(usage.as_ref());
-                        self.turn_ended(None);
-                    }
-                    paseo::StreamEvent::TurnFailed { error } => self.turn_ended(Some(error)),
-                    paseo::StreamEvent::TurnCanceled {} => self.turn_ended(Some("Interrupted".into())),
-                    paseo::StreamEvent::UsageUpdated { usage } => self.usage(Some(&usage)),
-                    paseo::StreamEvent::PermissionRequested { request } => self.request(request),
-                    paseo::StreamEvent::PermissionResolved { request_id, resolution } => {
-                        let Some(&i) = self.permissions.get(&request_id) else { return subagents };
-                        self.touch(i);
-                        let decided = match &resolution {
-                            r if r["behavior"] != "allow" => Answer::Denied,
-                            r if r["updatedPermissions"].as_array().is_some_and(|u| !u.is_empty()) => Answer::AlwaysAllowed,
-                            _ => Answer::Allowed,
-                        };
-                        match &mut self.items[i] {
-                            Item::Permission { answer, .. } => *answer = decided,
-                            Item::Question { answer, answers, .. } => {
-                                *answer = decided;
-                                *answers = resolution["updatedInput"]["answers"].clone();
-                            }
-                            _ => {}
-                        }
-                    }
-                    paseo::StreamEvent::Other => {}
-                }
-            }
+            paseo::Update::Stream { seq, event } => match self.seq {
+                Some(_) => self.stream(seq, event, &mut subagents),
+                None => self.early.push((seq, event)),
+            },
             paseo::Update::Subagent { call_id, entries } => {
                 let children: Vec<Item> = entries.into_iter().filter_map(|item| match item {
-                    paseo::TimelineItem::AssistantMessage { text } => Some(Item::Assistant { text }),
+                    paseo::TimelineItem::AssistantMessage { text, .. } => Some(Item::Assistant { text }),
                     paseo::TimelineItem::Reasoning { text } => Some(Item::Thinking { text }),
                     paseo::TimelineItem::ToolCall(call) => Some(Item::Tool(tool_from(*call))),
                     _ => None,
@@ -138,6 +109,49 @@ impl Transcript {
             paseo::Update::Error(e) => self.items.push(Item::Notice(e)),
         }
         subagents
+    }
+
+    fn stream(&mut self, seq: Option<u64>, event: paseo::StreamEvent, subagents: &mut Vec<String>) {
+        match event {
+            paseo::StreamEvent::Timeline { item } => {
+                // Rows up to the page's end are in the page.
+                if seq.is_some_and(|s| self.seq.is_some_and(|applied| s <= applied)) { return }
+                self.seq = seq.or(self.seq);
+                self.item(item, true, subagents);
+            }
+            paseo::StreamEvent::TurnStarted {} => self.running = true,
+            paseo::StreamEvent::TurnCompleted { usage } => {
+                self.usage(usage.as_ref());
+                self.turn_ended(None);
+            }
+            paseo::StreamEvent::TurnFailed { error } => self.turn_ended(Some(error)),
+            paseo::StreamEvent::TurnCanceled {} => self.turn_ended(Some("Interrupted".into())),
+            paseo::StreamEvent::UsageUpdated { usage } => self.usage(Some(&usage)),
+            paseo::StreamEvent::PermissionRequested { request } => self.request(request),
+            paseo::StreamEvent::PermissionResolved { request_id, resolution } => {
+                let Some(&i) = self.permissions.get(&request_id) else { return };
+                self.touch(i);
+                // Interrupting the turn or closing the agent denies what is open, with one of
+                // these messages (Paseo's Claude provider), before the turn ends.
+                let withdrawn = matches!(resolution["message"].as_str(),
+                    Some("Permission request canceled" | "Claude session closed"));
+                let decided = match &resolution {
+                    _ if withdrawn => Answer::Withdrawn,
+                    r if r["behavior"] != "allow" => Answer::Denied,
+                    r if r["updatedPermissions"].as_array().is_some_and(|u| !u.is_empty()) => Answer::AlwaysAllowed,
+                    _ => Answer::Allowed,
+                };
+                match &mut self.items[i] {
+                    Item::Permission { answer, .. } => *answer = decided,
+                    Item::Question { answer, answers, .. } => {
+                        *answer = decided;
+                        *answers = resolution["updatedInput"]["answers"].clone();
+                    }
+                    _ => {}
+                }
+            }
+            paseo::StreamEvent::Other => {}
+        }
     }
 
     fn usage(&mut self, usage: Option<&paseo::Usage>) {
@@ -172,7 +186,8 @@ impl Transcript {
     }
 
     /// One timeline row. Live text and thinking arrive in pieces, each appended to the block
-    /// before it; a tool call arrives again whenever its input, output or status changes.
+    /// before it (text only while its `messageId` is the same); a tool call arrives again whenever
+    /// its input, output or status changes.
     fn item(&mut self, item: paseo::TimelineItem, live: bool, subagents: &mut Vec<String>) {
         use paseo::TimelineItem as T;
         let last = self.items.len().saturating_sub(1);
@@ -181,10 +196,14 @@ impl Transcript {
                 let images = images.iter().filter_map(|i| file_image(&i.path, &i.mime_type)).collect();
                 self.items.push(Item::User { text, images });
             }
-            T::AssistantMessage { text } => match self.items.last_mut() {
-                Some(Item::Assistant { text: t }) if live => { t.push_str(&text); self.touch(last) }
-                _ => self.items.push(Item::Assistant { text }),
-            },
+            T::AssistantMessage { text, message_id } => {
+                let same = message_id.is_none() || message_id == self.message;
+                match self.items.last_mut() {
+                    Some(Item::Assistant { text: t }) if live && same => { t.push_str(&text); self.touch(last) }
+                    _ => self.items.push(Item::Assistant { text }),
+                }
+                if message_id.is_some() { self.message = message_id }
+            }
             T::Reasoning { text } => match self.items.last_mut() {
                 Some(Item::Thinking { text: t }) if live => { t.push_str(&text); self.touch(last) }
                 _ => self.items.push(Item::Thinking { text: text.trim().to_string() }),
@@ -232,7 +251,17 @@ fn tool_from(call: paseo::ToolCall) -> Tool {
         D::Edit { file_path, old_string, new_string } =>
             (json!({"file_path": file_path, "old_string": old_string, "new_string": new_string}), None),
         D::Write { file_path, content } => (json!({"file_path": file_path, "content": content}), None),
-        D::Search { query, content } => (json!({"pattern": query}), content),
+        D::Search { query, tool_name, content, file_paths, num_files, web_results } => {
+            let input = if tool_name.as_deref() == Some("web_search") || call.name == "WebSearch" {
+                json!({"query": query})
+            } else {
+                json!({"pattern": query})
+            };
+            let found = file_paths.filter(|f| !f.is_empty()).map(|f| f.join("\n"))
+                .or(web_results.filter(|w| !w.is_empty()).map(|w| w.iter().map(|r| format!("{} — {}", r.title, r.url)).collect::<Vec<_>>().join("\n")))
+                .or(num_files.map(|n| format!("{n} files")));
+            (input, content.or(found))
+        }
         D::Fetch { url, result } => (json!({"url": url}), result),
         D::SubAgent { sub_agent_type, description } =>
             (json!({"description": description, "subagent_type": sub_agent_type}), None),
@@ -298,16 +327,16 @@ mod tests {
         let mut apply = |m: serde_json::Value| t.apply(paseo::parse(&m).unwrap());
         let stream = |seq: Option<u64>, event: serde_json::Value| json!({"type": "agent_stream",
             "payload": {"agentId": "a", "seq": seq, "event": event}});
+        // Live rows that come before the page: one it holds, one newer.
+        apply(stream(Some(2), json!({"type": "timeline", "item": {"type": "assistant_message", "text": "Hel", "messageId": "m1"}})));
+        apply(stream(Some(3), json!({"type": "timeline", "item": {"type": "assistant_message", "text": "lo", "messageId": "m1"}})));
         apply(json!({"type": "fetch_agent_timeline_response", "payload": {
             "endCursor": {"epoch": "e", "seq": 2},
             "agent": {"id": "a", "status": "running", "pendingPermissions": [],
                 "lastUsage": {"contextWindowMaxTokens": 1000, "contextWindowUsedTokens": 100}},
             "entries": [
                 {"seqEnd": 1, "item": {"type": "user_message", "text": "hi"}},
-                {"seqEnd": 2, "item": {"type": "assistant_message", "text": "Hel"}}]}}));
-        // A row the page already holds, then the rest of the reply.
-        apply(stream(Some(2), json!({"type": "timeline", "item": {"type": "assistant_message", "text": "Hel"}})));
-        apply(stream(Some(3), json!({"type": "timeline", "item": {"type": "assistant_message", "text": "lo"}})));
+                {"seqEnd": 2, "item": {"type": "assistant_message", "text": "Hel", "messageId": "m1"}}]}}));
         apply(stream(Some(4), json!({"type": "timeline", "item": {"type": "tool_call", "callId": "e1", "name": "Edit",
             "status": "running", "error": null,
             "detail": {"type": "edit", "filePath": "/f", "oldString": "a", "newString": "b"}}})));
@@ -324,6 +353,17 @@ mod tests {
         assert_eq!(subagents, vec!["s1".to_string()]);
         apply(json!({"type": "agent.provider_subagents.timeline.get.response", "payload": {"subagentId": "s1",
             "rows": [{"item": {"type": "assistant_message", "text": "2"}}]}}));
+        apply(stream(Some(7), json!({"type": "timeline", "item": {"type": "tool_call", "callId": "w1",
+            "name": "WebSearch", "status": "completed", "error": null, "detail": {"type": "search",
+            "query": "paseo", "toolName": "web_search", "webResults": [{"title": "Paseo", "url": "https://p"}]}}})));
+        // A second message right after the first is its own block.
+        apply(stream(Some(8), json!({"type": "timeline", "item": {"type": "assistant_message", "text": "A", "messageId": "m2"}})));
+        apply(stream(Some(9), json!({"type": "timeline", "item": {"type": "assistant_message", "text": "B", "messageId": "m3"}})));
+        apply(stream(None, json!({"type": "permission_requested", "request": {"id": "p2", "name": "Bash",
+            "kind": "tool", "input": {"command": "ls"}}})));
+        // Interrupting denies the open request before the turn ends.
+        apply(stream(None, json!({"type": "permission_resolved", "requestId": "p2",
+            "resolution": {"behavior": "deny", "message": "Permission request canceled"}})));
         apply(stream(None, json!({"type": "turn_completed",
             "usage": {"contextWindowMaxTokens": 1000, "contextWindowUsedTokens": 200}})));
 
@@ -334,7 +374,13 @@ mod tests {
         assert!(matches!(&t.items[3], Item::Permission { answer: Answer::AlwaysAllowed, .. }));
         let Item::Tool(agent) = &t.items[4] else { panic!("Agent call") };
         assert!(matches!(&agent.children[..], [Item::Assistant { text }] if text == "2"));
-        assert_eq!(t.items.len(), 5);
+        let Item::Tool(search) = &t.items[5] else { panic!("WebSearch call") };
+        assert_eq!(tool_summary(&search.name, &search.input), "paseo");
+        assert_eq!(search.result.as_deref(), Some("Paseo — https://p"));
+        assert!(matches!(&t.items[6], Item::Assistant { text } if text == "A"));
+        assert!(matches!(&t.items[7], Item::Assistant { text } if text == "B"));
+        assert!(matches!(&t.items[8], Item::Permission { answer: Answer::Withdrawn, .. }));
+        assert_eq!(t.items.len(), 9);
         assert!(!t.running);
         assert_eq!(t.context, Some((200, 1000)));
     }

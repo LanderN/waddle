@@ -48,7 +48,7 @@ running. The first build fetches Ghostty and builds libghostty-vt with Zig 0.17 
   again for …" when the request carries permission suggestions, labelled from them and applying
   all of them (the card also says where each is kept: this session or a settings file); No, which
   sends Claude Code's rejection and stops the turn. A request left open when the turn ends
-  disappears. With a message typed in the composer, Yes becomes "Yes, and tell Claude what to do
+  or is interrupted disappears. With a message typed in the composer, Yes becomes "Yes, and tell Claude what to do
   next" and sends the message right after the approval; Enter instead denies with the message as
   what Claude should do instead ("No, and tell Claude what to do differently").
 - **Questions** (AskUserQuestion): option buttons per question (several for a multi-select one)
