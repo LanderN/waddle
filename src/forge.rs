@@ -5,9 +5,10 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RepoStatus {
     pub repo: String,
     /// The checked-out branch; none on a detached HEAD (a rebase, a bisect).
@@ -17,7 +18,7 @@ pub struct RepoStatus {
     pub main: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Review {
     /// No remote on a forge Paddock knows.
     NoRemote,
@@ -28,10 +29,10 @@ pub enum Review {
     Mr { number: u64, state: State, pipeline: Option<Pipeline>, url: String },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum State { Draft, Open, Merged, Closed }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Pipeline { Running, Passed, Failed, Canceled }
 
 impl State {
@@ -57,6 +58,16 @@ pub fn repos(task: &Path) -> Vec<PathBuf> {
         .map(|e| e.path()).filter(|p| p.join(".git").exists()).collect();
     repos.sort();
     repos
+}
+
+/// The names of a task's repos (see `repos`).
+pub fn repo_names(task: &Path) -> Vec<String> {
+    repos(task).iter().map(|r| crate::projects::name(r)).collect()
+}
+
+/// Each of the task's repos with its merge request (see `status`).
+pub fn statuses(task: &Path) -> Vec<RepoStatus> {
+    repos(task).iter().map(|r| status(r)).collect()
 }
 
 pub fn status(repo: &Path) -> RepoStatus {

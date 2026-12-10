@@ -45,6 +45,12 @@ included). Menus and the palette show each action's key on the right.
   decides per repo whether to make a worktree or work in the main checkout, and links the repo
   into the task folder either way (see the bridge's note below); the sidebar picks it up within
   seconds. If naming fails, the row shows why; clicking it reopens the modal with the text.
+- **Other machines**: while hc is connected to another machine (`hc machine add`), New task also
+  offers it, and the task's folder, worktrees, chats and terminals are all on that machine; its
+  sidebar heading carries the machine's name (ADR-0003). The machine needs `paddock` built for it
+  on hc's `PATH` there, as new as this one; Paddock lists its tasks every 10 seconds through it,
+  and shows the error when that fails. Bots stay on this machine. A `paddock split` there is placed
+  when a chat runs it, not from a plain shell.
 - **Panes**: Herdr's keys, behind the `ctrl+b` prefix: `v` / `-` split right / down with a new
   shell, `h/j/k/l` (or arrows) move focus, `x` close the pane, `X` close the task's tab, `a` a new
   chat in the task, `t` the theme picker, `z` zoom (the focused pane fills the task's view until
@@ -133,7 +139,8 @@ included). Menus and the palette show each action's key on the right.
   last error (click to dismiss), heavy builds (slots, RAM, queued), the MetroGnome timer, Claude
   plan usage (5-hour and weekly, with reset times) and the clock.
 
-Other agents reach a session through hc like any terminal: `hc send pd-<id8> "…"`,
+Other agents reach a session through hc like any terminal: `hc send pd-<id8> "…"` (`<machine>/pd-<id8>`
+on another machine),
 `hc send bot-<name> "…"`, `hc read`, `hc wait`, `hc interrupt`.
 
 ## Architecture
@@ -141,15 +148,18 @@ Other agents reach a session through hc like any terminal: `hc send pd-<id8> "�
 One binary, three roles:
 
 - `paddock` opens the window.
-- `paddock bridge --session <id> [--resume] [--bot] [--model <m>] [--effort <e>] [--permission-mode <p>]`
+- `paddock bridge --session <id> [--task <folder>] [--resume] [--bot] [--model <m>] [--effort <e>] [--permission-mode <p>]`
   runs inside each session's hc terminal; the last three pass to claude.
 - `paddock split …` is the agents' command above.
+- `paddock remote tasks | new-task <slug> | remove-task <folder> | reviews <folder>` is how Paddock
+  reads and changes another machine's tasks, through `hc exec` (see `machine.rs`).
 
 | Module | What it does |
 |---|---|
 | `bridge.rs` | Runs claude in stream-json mode on pipes. Text hc pastes into the terminal becomes a user message; a pasted stream-json object (permission or question answer, message with images) goes to claude as is; Esc/ctrl+c interrupts. Appends every line claude prints to the session transcript (partial messages only as small `delta` lines: text, tool input), prints a readable summary for `hc read`, and reports status to hc with OSC 7501 (`working`, `blocked:kind=permission`, `blocked:kind=question`, `done`, `idle`). Runs claude with `showThinkingSummaries` (otherwise thinking arrives empty), `--forward-subagent-text`, a note on `paddock split` in its system prompt (for a chat in a task folder, also one saying that each repo it works on gets a link there, to the worktree it made in `~/.worktrees/<task-slug>/` or to the main checkout), `PADDOCK_SESSION` set and this binary's folder at the end of `PATH`. For a bot, restarts claude when the context passes 70%. |
-| `hc.rs` | hc through its CLI: `hc run` starts a bridge (labels `app=paddock`, `session=<id>`, name `pd-<id8>` or `bot-<name>`), a pane's shell (`app=paddock`, removed when it exits) or a split's command, `hc send`, `hc interrupt`, `hc kill`, `hc ls`, and `hc events` to know when to refresh. Sessions are matched to terminals by name. |
-| `control.rs` | `paddock split` and the socket it reaches the window on: `$XDG_RUNTIME_DIR/paddock.sock`, else `run/paddock.sock` (mode 0700) in Paddock's state folder; `PADDOCK_SOCKET` overrides both, and bridges always get it. |
+| `hc.rs` | hc through its CLI: `hc run` starts a bridge (labels `app=paddock`, `session=<id>`, name `pd-<id8>` or `bot-<name>`), a pane's shell (`app=paddock`, removed when it exits) or a split's command, on the folder's machine, `hc send`, `hc interrupt`, `hc kill`, `hc ls`, `hc exec`, `hc file read`, `hc file write`, and `hc events` to know when to refresh; `hc connect` for `doc.get` and `doc.set`, which the CLI lacks. Sessions are matched to terminals by name and machine. |
+| `machine.rs` | Tasks on other machines: the `<machine>:<path>` form of their folders, and `paddock remote …`, run there through `hc exec` to list, make and remove tasks and look up their merge requests. |
+| `control.rs` | `paddock split` and the socket it reaches the window on: `$XDG_RUNTIME_DIR/paddock.sock`, else `run/paddock.sock` (mode 0700) in Paddock's state folder; `PADDOCK_SOCKET` overrides both, and bridges here always get it. A bridge on another machine gets `PADDOCK_RELAY`, and its splits go through the hc document `paddock-splits` on that machine instead. |
 | `attach.rs` | A terminal pane's stream: `hc connect` in framed mode, `terminal.attach` with 10 000 lines of history; output, size changes from hc, keys, replies and resizes. |
 | `terminal_view.rs` | A terminal pane: libghostty-vt (the `ghostty-vt` crate) parses the stream and keeps screen and scrollback; the view draws its cells in GPUI and encodes keys with ghostty's key encoder (kitty keyboard protocol included). |
 | `layout.rs` | Tabs (one per task, by folder) of panes split right or down, focus by direction, resize, close, move (swap, or beside another pane); saved as `layout.json`. A pane shows a chat, an hc terminal (by address, and whether it is an agent's split) or nothing; a terminal shows in one pane, and its pane closes when the program ends. |

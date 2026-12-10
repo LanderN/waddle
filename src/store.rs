@@ -16,6 +16,7 @@ pub struct Session {
     pub id: String,
     /// The first message's first line; empty until one is sent.
     pub title: String,
+    /// Where its claude runs; `<machine>:<path>` on another machine (see `machine`).
     pub cwd: PathBuf,
     /// The task folder (`~/.paddock/tasks/<task-slug>/`) it belongs to; the task's key. A session
     /// started before tasks existed has none and belongs to its own folder (see `folder`).
@@ -45,6 +46,11 @@ impl Session {
     /// The folder the sidebar lists it under and whose tab shows it.
     pub fn folder(&self) -> &Path {
         self.task.as_deref().unwrap_or(&self.cwd)
+    }
+
+    /// The machine it runs on; none for this one.
+    pub fn machine(&self) -> Option<&str> {
+        crate::machine::split(&self.cwd).0
     }
 }
 
@@ -78,17 +84,24 @@ pub fn state_dir() -> PathBuf {
     dir.parent().unwrap().to_path_buf()
 }
 
+/// A session's file `<id>.<kind>` under `sessions/` in `state`, the state folder of the machine it
+/// runs on: `state_dir()` here.
+pub fn session_file(state: &Path, id: &str, kind: &str) -> PathBuf {
+    state.join("sessions").join(format!("{id}.{kind}"))
+}
+
 pub fn transcript_path(id: &str) -> PathBuf {
-    state_dir().join("sessions").join(format!("{id}.jsonl"))
+    session_file(&state_dir(), id, "jsonl")
 }
 
 pub fn first_message_path(id: &str) -> PathBuf {
-    state_dir().join("sessions").join(format!("{id}.first"))
+    session_file(&state_dir(), id, "first")
 }
 
-/// A new file for one message too large to paste through hc; the bridge reads and removes it.
-pub fn spool_path(id: &str) -> PathBuf {
-    state_dir().join("sessions").join(format!("{id}.{}.in", crate::bridge::new_uuid()))
+/// A new file for one message too large to paste through hc, in `state` (see `session_file`); the
+/// bridge reads and removes it.
+pub fn spool_path(state: &Path, id: &str) -> PathBuf {
+    session_file(state, id, &format!("{}.in", crate::bridge::new_uuid()))
 }
 
 fn sessions_path() -> PathBuf {

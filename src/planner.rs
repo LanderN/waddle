@@ -10,8 +10,8 @@ use crate::projects;
 const MODEL: &str = "claude-sonnet-5-5";
 const SYSTEM: &str = "You name a coding task from its description. Answer only through the JSON schema.";
 
-/// Asks claude for the task's slug, then checks it (see `check`).
-pub fn plan(text: &str) -> Result<String, String> {
+/// Asks claude for the task's slug, then checks it against the task folders `taken` (see `check`).
+pub fn plan(text: &str, taken: impl Fn(&str) -> bool) -> Result<String, String> {
     let prompt = format!("Task description:\n{text}\n\nGive a short kebab-case slug for the task's folder and \
         branch. When the description names a ticket key such as COR-1545, the slug starts with it.");
     let schema = json!({
@@ -28,7 +28,7 @@ pub fn plan(text: &str) -> Result<String, String> {
     let reply: Value = serde_json::from_slice(&out.stdout)
         .map_err(|_| format!("claude: {}", String::from_utf8_lossy(&out.stderr).trim()))?;
     if reply["is_error"] != false { return Err(format!("claude: {}", reply["result"].as_str().unwrap_or("no answer"))) }
-    check(&reply["structured_output"], projects::taken)
+    check(&reply["structured_output"], taken)
 }
 
 /// Turns claude's answer into a slug: cleaned and, while `taken`, with `-2`, `-3`, ….

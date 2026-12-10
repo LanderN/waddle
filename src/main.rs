@@ -13,6 +13,7 @@ mod hc;
 mod planner;
 mod placement;
 mod layout;
+mod machine;
 mod probes;
 mod projects;
 mod status_bar;
@@ -49,6 +50,9 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("split") {
         std::process::exit(control::split(&args[2..]));
+    }
+    if args.get(1).map(String::as_str) == Some("remote") {
+        std::process::exit(machine::serve(&args[2..]));
     }
     if args.get(1).map(String::as_str) == Some("bridge") {
         let flag = |name: &str| args.iter().any(|a| a == name);

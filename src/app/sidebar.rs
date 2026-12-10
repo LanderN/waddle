@@ -119,6 +119,7 @@ impl Paddock {
                 .child(name.chars().next().unwrap_or('?').to_uppercase().to_string()))
             .child(div().flex_1().min_w_0().truncate().text_sm().font_weight(FontWeight::MEDIUM)
                 .text_color(if on { theme::text() } else { theme::secondary() }).child(name))
+            .when_some(crate::machine::split(task).0, |d, m| d.child(tag(m.to_string())))
             // Over the name's end while hovered, so the name keeps the room.
             .child(div().absolute().right(theme::TIGHT_GAP).h_full().flex().items_center().pl(theme::ICON_GAP).rounded(theme::RADIUS).bg(theme::selected())
                 .invisible().group_hover(group.clone(), |s| s.visible())
@@ -171,9 +172,7 @@ impl Paddock {
                         .child(branch)
                 }
             };
-            line.when(r.main, |d| d.child(div().flex_none().px(theme::TIGHT_GAP).rounded(theme::RADIUS_SM).border_1()
-                .border_color(theme::divider()).text_size(theme::TEXT_TINY).text_color(theme::secondary()).child("main")))
-                .into_any_element()
+            line.when(r.main, |d| d.child(tag("main".into()))).into_any_element()
         }).collect()
     }
 
@@ -330,12 +329,19 @@ fn badge_colour(name: &str) -> Hsla {
     colours[name.bytes().map(usize::from).sum::<usize>() % colours.len()]
 }
 
+/// A small bordered label: "main" on a main checkout's line, the machine on a task's heading.
+fn tag(text: String) -> impl IntoElement {
+    div().flex_none().px(theme::TIGHT_GAP).rounded(theme::RADIUS_SM).border_1()
+        .border_color(theme::divider()).text_size(theme::TEXT_TINY).text_color(theme::secondary()).child(text)
+}
+
 /// A task's name: a task folder's name, or the folder of a session from before tasks.
 pub(super) fn task_name(task: &Path) -> String {
-    if task.parent() == Some(&crate::projects::tasks_dir()) {
-        crate::projects::name(task)
-    } else {
-        store::tilde(task)
+    match crate::machine::split(task) {
+        (None, _) if task.parent() == Some(&crate::projects::tasks_dir()) => crate::projects::name(task),
+        (None, _) => store::tilde(task),
+        (Some(_), path) if path.parent().is_some_and(|p| p.ends_with(".paddock/tasks")) => crate::projects::name(task),
+        (Some(_), _) => task.display().to_string(),
     }
 }
 

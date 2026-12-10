@@ -1,7 +1,8 @@
 //! New task, laid out after Orca's new-workspace composer: a centred modal where the person
 //! describes the task. Creating closes it at once; a pending row in the sidebar shows the
 //! progress while `planner` names it, and the task's tab then opens on its empty folder with a chat
-//! whose first message is the description.
+//! whose first message is the description. With machines connected, the modal also picks the
+//! machine the task's folder is made on (see `machine`).
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
@@ -10,11 +11,13 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::Paddock;
-use crate::{planner, projects, theme};
+use crate::{machine, planner, projects, theme};
 
 /// The modal's field.
 pub(super) struct NewTask {
     text: Entity<TextareaState>,
+    /// The machine to make it on; none for this one.
+    machine: Option<String>,
     /// Why the last try failed.
     error: Option<String>,
     _subs: Vec<Subscription>,
@@ -27,15 +30,17 @@ pub(super) struct Pending {
     text: String,
     /// The description's first line.
     title: String,
+    /// The machine it is made on, kept with the description.
+    machine: Option<String>,
     error: Option<String>,
 }
 
 impl Paddock {
     pub(super) fn new_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_new_task(String::new(), None, window, cx);
+        self.open_new_task(String::new(), None, None, window, cx);
     }
 
-    fn open_new_task(&mut self, text: String, error: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_new_task(&mut self, text: String, machine: Option<String>, error: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let field = cx.new(|cx| TextareaState::new(window, cx).auto_grow(5, 14).placeholder("Describe the task"));
         field.update(cx, |s, cx| { s.set_value(text, window, cx); s.focus(window, cx) });
         let subs = vec![cx.subscribe_in(&field, window, |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
@@ -44,7 +49,7 @@ impl Paddock {
             InputEvent::Change => cx.notify(),
             _ => {}
         })];
-        self.new_task = Some(NewTask { text: field, error, _subs: subs });
+        self.new_task = Some(NewTask { text: field, machine, error, _subs: subs });
         cx.notify();
     }
 
@@ -63,19 +68,28 @@ impl Paddock {
             form.error = Some("Describe the task".into());
             return cx.notify();
         }
+        let on = form.machine.take();
+        // The task folders on that machine, for the planner to name the new one apart.
+        let taken: Vec<String> = on.as_ref().and_then(|m| self.listings.get(m)?.as_ref().ok())
+            .map(|l| l.tasks.iter().map(|t| projects::name(&t.0)).collect()).unwrap_or_default();
         self.new_task = None;
         self.next_pending += 1;
         let id = self.next_pending;
         let title = text.lines().next().unwrap_or_default().to_string();
-        self.pending.push(Pending { id, text: text.clone(), title, error: None });
+        self.pending.push(Pending { id, text: text.clone(), title, machine: on.clone(), error: None });
         self.sync(window, cx);
         cx.spawn_in(window, async move |this, cx| {
             let asked = text.clone();
-            let made = cx.background_executor()
-                .spawn(async move { planner::plan(&asked).and_then(|slug| projects::create_task(&slug)) }).await;
+            let made = cx.background_executor().spawn(async move { match &on {
+                None => planner::plan(&asked, projects::taken).and_then(|slug| projects::create_task(&slug)),
+                Some(m) => planner::plan(&asked, |slug| taken.iter().any(|t| t == slug)).and_then(|slug| machine::create_task(m, &slug)),
+            }}).await;
             this.update_in(cx, |this, window, cx| match made {
                 Ok(dir) => {
                     this.pending.retain(|p| p.id != id);
+                    // Listed now rather than at the machine's next listing.
+                    if let (Some(m), _) = machine::split(&dir)
+                        && let Some(Ok(listing)) = this.listings.get_mut(m) { listing.tasks.push((dir.clone(), vec![])) }
                     this.load_folders();
                     this.reviews.insert(dir.clone(), vec![]);
                     let chat = this.add_agent(dir, window, cx);
@@ -95,7 +109,7 @@ impl Paddock {
     fn reopen_task(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(i) = self.pending.iter().position(|p| p.id == id && p.error.is_some()) else { return };
         let p = self.pending.remove(i);
-        self.open_new_task(p.text, p.error, window, cx);
+        self.open_new_task(p.text, p.machine, p.error, window, cx);
     }
 
     /// The pending rows, under the listed tasks.
@@ -134,6 +148,27 @@ impl Paddock {
         }).collect()
     }
 
+    /// The machines a task can be made on, this one first, while another is connected.
+    fn machine_choice(&self, picked: Option<&str>, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let mut others: Vec<&String> = self.listings.iter().filter(|(_, l)| l.is_ok()).map(|(m, _)| m).collect();
+        if others.is_empty() { return None }
+        others.sort();
+        let choices = std::iter::once(None).chain(others.into_iter().map(|m| Some(m.clone())));
+        Some(div().flex().flex_wrap().items_center().gap(theme::TIGHT_GAP).children(choices.enumerate().map(|(i, m)| {
+            let on = m.as_deref() == picked;
+            let label = m.clone().unwrap_or_else(|| "This machine".into());
+            div().id(("machine", i)).h(theme::LINE).px(theme::ROW_PAD_X).rounded(theme::RADIUS_LG).flex().items_center()
+                .border_1().border_color(theme::divider()).text_xs().cursor_pointer()
+                .when(on, |d| d.bg(theme::selected()).text_color(theme::text()))
+                .when(!on, |d| d.text_color(theme::secondary()).hover(|s| s.bg(theme::surface())))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(form) = &mut this.new_task { form.machine = m.clone() }
+                    cx.notify();
+                }))
+                .child(label)
+        })).into_any_element())
+    }
+
     /// The modal over the window, while it is open.
     pub(super) fn new_task_modal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let form = self.new_task.as_ref()?;
@@ -154,6 +189,7 @@ impl Paddock {
                 .child(div().px(theme::PANEL_PAD).py(theme::ICON_GAP).rounded(theme::RADIUS_LG).border_1().border_color(theme::divider())
                     .text_size(theme::TEXT_ROW)
                     .child(Textarea::new(&form.text).appearance(false)))
+                .when_some(self.machine_choice(form.machine.as_deref(), cx), |d, row| d.child(row))
                 .when_some(form.error.clone(), |d, e| d.child(div().px(theme::PANEL_PAD).py(theme::ICON_GAP).rounded(theme::RADIUS_LG).border_1()
                     .border_color(theme::error().opacity(0.3)).bg(theme::error().opacity(0.1))
                     .text_xs().text_color(theme::error()).child(e))))

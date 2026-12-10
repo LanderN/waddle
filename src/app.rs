@@ -12,7 +12,8 @@
 //!
 //! The main area shows the active tab, the one view of a task (ADR-0002); the sidebar highlights
 //! its task, and `ctrl+b` `n`/`p`/`1`–`9` switch tabs. A task is its folder (`Session::task`, the
-//! tab's `task`); an hc terminal belongs to the task whose folder holds its working directory.
+//! tab's `task`); an hc terminal belongs to the task whose folder holds its working directory. A
+//! task on another machine is keyed `<machine>:<folder>` (see `machine`).
 //!
 //! The sessions come from `store`, their live state from hc terminals (`hc`), refreshed on
 //! `hc events`. The panes are `layout`; keys follow Herdr's defaults behind the ctrl+b prefix.
@@ -36,7 +37,7 @@ use crate::layout::{self, Content, Dir, Layout};
 use crate::terminal_view::{Ended, TerminalView};
 use crate::status_bar::Probes;
 use crate::store::{self, Session};
-use crate::{bots, forge, theme};
+use crate::{bots, forge, machine, theme};
 
 mod commands;
 mod new_task;
@@ -67,7 +68,9 @@ pub struct Paddock {
     reviews: HashMap<PathBuf, Vec<RepoStatus>>,
     /// Tasks whose merge requests are looked up because their repos changed.
     looking: HashSet<PathBuf>,
-    /// The folders under `~/.paddock/tasks`: each is a task.
+    /// Each connected machine's tasks (see `machine::Listing`), or why they could not be listed.
+    listings: HashMap<String, Result<machine::Listing, String>>,
+    /// The folders under `~/.paddock/tasks`, here and on the connected machines: each is a task.
     folders: Vec<PathBuf>,
     /// The main checkouts the task folders link to (see `projects::links`).
     links: Vec<(PathBuf, PathBuf)>,
@@ -110,7 +113,16 @@ impl Paddock {
         let dirty = Arc::new(AtomicBool::new(true));
         let flag = dirty.clone();
         let news = dirty.clone();
-        hc::watch(move || { flag.store(true, Ordering::Relaxed); true });
+        // Agents' `paddock split`s: over the socket here, through an hc document on another machine.
+        let (splits, rx) = async_channel::unbounded();
+        let relayed = splits.clone();
+        hc::watch(move |event| {
+            flag.store(true, Ordering::Relaxed);
+            if let Some(m) = crate::control::relayed(event) {
+                for split in crate::control::take(&m).unwrap_or_default() { relayed.send_blocking(split).ok(); }
+            }
+            true
+        });
         // Refresh on hc events, and every 10 s in case one was missed.
         let refresh = cx.spawn_in(window, async move |this, cx| {
             let mut ticks = 0;
@@ -140,7 +152,7 @@ impl Paddock {
         let mut app = Paddock {
             sessions: store::load(), terminals: HashMap::new(), others: vec![], starting: HashMap::new(),
             layout: layout::load(), chats: HashMap::new(), terms: HashMap::new(),
-            new_task: None, picker: None, reviews: HashMap::new(), looking: HashSet::new(), folders: vec![], links: vec![],
+            new_task: None, picker: None, reviews: HashMap::new(), looking: HashSet::new(), listings: HashMap::new(), folders: vec![], links: vec![],
             removing: None, dragged: false, pending: vec![], next_pending: 0,
             prefix: false, resizing: false, zoomed: None, show_archived: HashSet::new(), closing: None, drop_at: None, widths: Default::default(), focus: cx.focus_handle(),
             bot_name, bot_open: false, bot_error: None, probes: Probes::default(), error: theme_error, placing: Task::ready(()), finished: vec![], dirty: news, _tasks: vec![refresh], _subs: vec![sub],
@@ -155,9 +167,7 @@ impl Paddock {
                 }).ok();
             });
         }));
-        // Agents' `paddock split`s.
-        let (tx, rx) = async_channel::unbounded();
-        if let Err(e) = crate::control::listen(tx) { app.error = Some(e) }
+        if let Err(e) = crate::control::listen(splits) { app.error = Some(e) }
         app._tasks.push(cx.spawn_in(window, async move |this, cx| {
             while let Ok(split) = rx.recv().await {
                 if this.update_in(cx, |this, window, cx| this.place_split(split, window, cx)).is_err() { break }
@@ -169,6 +179,14 @@ impl Paddock {
             let Ok(refresh) = this.update(cx, |this, cx| this.refresh_reviews(tasks, cx)) else { break };
             refresh.await;
             cx.background_executor().timer(Duration::from_secs(120)).await;
+        }));
+        // The connected machines' tasks: at start, then every 10 s.
+        app._tasks.push(cx.spawn(async move |this, cx| loop {
+            let listings = cx.background_executor().spawn(async {
+                hc::machines().unwrap_or_default().into_iter().map(|m| { let l = machine::listing(&m); (m, l) }).collect()
+            }).await;
+            if this.update(cx, |this, cx| this.set_listings(listings, cx)).is_err() { break }
+            cx.background_executor().timer(Duration::from_secs(10)).await;
         }));
         app.sync(window, cx);
         app
@@ -197,7 +215,8 @@ impl Paddock {
             match content {
                 Content::Chat(id) if !self.chats.contains_key(id) => {
                     let (id, weak) = (id.clone(), weak.clone());
-                    self.chats.insert(id.clone(), cx.new(|cx| ChatView::new(id, weak, window, cx)));
+                    let transcript = self.transcript_of(&id);
+                    self.chats.insert(id.clone(), cx.new(|cx| ChatView::new(id, transcript, weak, window, cx)));
                 }
                 Content::Terminal { address, .. } if !self.terms.contains_key(address) => {
                     let view = cx.new(|cx| TerminalView::new(address.clone(), cx));
@@ -452,9 +471,10 @@ impl Paddock {
     /// it arrives: a full round over every task takes minutes.
     fn refresh_reviews(&mut self, tasks: Vec<PathBuf>, cx: &mut Context<Self>) -> Task<()> {
         let (tx, rx) = async_channel::unbounded();
+        let tasks: Vec<(PathBuf, Vec<String>)> = tasks.into_iter().map(|t| { let names = self.repo_names(&t).unwrap_or_default(); (t, names) }).collect();
         cx.background_executor().spawn(async move {
-            for t in tasks {
-                let repos: Vec<RepoStatus> = forge::repos(&t).iter().map(|r| forge::status(r)).collect();
+            for (t, names) in tasks {
+                let repos = machine::reviews(&t, &names);
                 if tx.send((t, repos)).await.is_err() { break }
             }
         }).detach();
@@ -475,17 +495,81 @@ impl Paddock {
     /// wait for it.
     fn review_new_repos(&mut self, cx: &mut Context<Self>) {
         let changed: Vec<PathBuf> = self.reviews.iter().filter(|(t, _)| !self.looking.contains(*t)).filter(|(t, known)| {
-            let names: Vec<String> = forge::repos(t).iter().map(|r| crate::projects::name(r)).collect();
-            names != known.iter().map(|r| r.repo.clone()).collect::<Vec<_>>()
+            self.repo_names(t).is_some_and(|names| names != known.iter().map(|r| r.repo.clone()).collect::<Vec<_>>())
         }).map(|(t, _)| t.clone()).collect();
         if changed.is_empty() { return }
         self.looking.extend(changed.iter().cloned());
         self.refresh_reviews(changed, cx).detach();
     }
 
+    /// The names of a task's repos: from its folder here, from its machine's last listing there;
+    /// none while that machine is not listed.
+    fn repo_names(&self, task: &Path) -> Option<Vec<String>> {
+        let Some(m) = machine::split(task).0 else {
+            return Some(forge::repo_names(task));
+        };
+        let listing = self.listings.get(m)?.as_ref().ok()?;
+        Some(listing.tasks.iter().find(|t| t.0 == task).map(|t| t.1.clone()).unwrap_or_default())
+    }
+
     fn load_folders(&mut self) {
         self.folders = crate::projects::task_folders();
         self.links = crate::projects::links(&self.folders);
+        for listing in self.listings.values().flatten() {
+            self.folders.extend(listing.tasks.iter().map(|t| t.0.clone()));
+            self.links.extend(listing.links.iter().cloned());
+        }
+    }
+
+    /// Takes the machines' new listings and looks up the merge requests of the tasks new in them. A
+    /// machine that failed shows why once, until the reason changes. A machine that just connected drops the splits its agents made while Paddock could
+    /// not hear them, as the socket here does while Paddock is closed.
+    fn set_listings(&mut self, listings: Vec<(String, Result<machine::Listing, String>)>, cx: &mut Context<Self>) {
+        for (m, listing) in &listings {
+            match (listing, self.listings.get(m)) {
+                (Err(e), Some(Err(before))) if e == before => {}
+                (Err(e), _) => self.error = Some(e.clone()),
+                (Ok(_), None) => {
+                    let m = m.clone();
+                    self.run_bg(move || crate::control::take(&m).map(|_| ()), cx);
+                }
+                _ => {}
+            }
+        }
+        self.listings = listings.into_iter().collect();
+        self.load_folders();
+        // Their merge requests at once rather than at the next round.
+        let fresh: Vec<PathBuf> = self.listings.values().flatten().flat_map(|l| l.tasks.iter().map(|t| t.0.clone()))
+            .filter(|t| !self.reviews.contains_key(t) && !self.looking.contains(t)).collect();
+        if !fresh.is_empty() {
+            self.looking.extend(fresh.iter().cloned());
+            self.refresh_reviews(fresh, cx).detach();
+        }
+        cx.notify();
+    }
+
+    /// The state folder of the machine a session runs on (see `store::session_file`), or why that
+    /// machine is not listed.
+    fn state_of(&self, s: &Session) -> Result<PathBuf, String> {
+        match s.machine() {
+            None => Ok(store::state_dir()),
+            Some(m) => match self.listings.get(m) {
+                Some(listing) => listing.as_ref().map(|l| l.state.clone()).map_err(Clone::clone),
+                None => Err(format!("{m} is not connected")),
+            },
+        }
+    }
+
+    /// Where a session's bridge writes its transcript, on its machine.
+    pub fn transcript_of(&self, id: &str) -> Option<PathBuf> {
+        let s = self.session(id)?;
+        Some(store::session_file(&self.state_of(s).ok()?, id, "jsonl"))
+    }
+
+    /// Whether the session has a transcript to resume from. On another machine the bridge finds
+    /// out itself (see `bridge::run`).
+    fn has_transcript(&self, s: &Session) -> bool {
+        s.machine().is_some() || store::transcript_path(&s.id).exists()
     }
 
     /// Matches hc's terminals to sessions by name; a live terminal wins over a finished one. A cwd
@@ -494,16 +578,17 @@ impl Paddock {
     fn set_terminals(&mut self, mut list: Vec<Terminal>) {
         for t in &mut list { t.cwd = crate::projects::through_links(&t.cwd, &self.links) }
         self.terminals.clear();
-        for s in &self.sessions {
-            let name = hc::terminal_name(s);
-            let named: Vec<&Terminal> = list.iter().filter(|t| t.name.as_deref() == Some(name.as_str())).collect();
+        let names: Vec<(Option<&str>, String)> = self.sessions.iter().map(|s| (s.machine(), hc::terminal_name(s))).collect();
+        let is = |t: &Terminal, (m, name): &(Option<&str>, String)| t.machine() == *m && t.name.as_deref() == Some(name.as_str());
+        for (s, name) in self.sessions.iter().zip(&names) {
+            let named: Vec<&Terminal> = list.iter().filter(|t| is(t, name)).collect();
             if let Some(t) = named.iter().find(|t| t.live()).or(named.first()) {
                 self.terminals.insert(s.id.clone(), (*t).clone());
             }
         }
         self.finished = list.iter().filter(|t| !t.live()).cloned().collect();
-        let names: Vec<String> = self.sessions.iter().map(hc::terminal_name).collect();
-        self.others = list.into_iter().filter(|t| t.live() && !t.name.as_ref().is_some_and(|n| names.contains(n))).collect();
+        let others = list.into_iter().filter(|t| t.live() && !names.iter().any(|n| is(t, n))).collect();
+        self.others = others;
         let terminals = &self.terminals;
         self.starting.retain(|id, at| !terminals.get(id).is_some_and(|t| t.live()) && at.elapsed().as_secs() < 30);
         // A turn that ends while its chat is open is read at once.
@@ -520,6 +605,8 @@ impl Paddock {
             let Content::Terminal { address, .. } = content else { continue };
             let Some((true, attached)) = self.terms.get(&address).map(|v| (v.read(cx).closed, v.read(cx).attached)) else { continue };
             if self.others.iter().chain(self.terminals.values()).any(|t| t.address == address && t.live()) { continue }
+            // A machine that dropped takes its terminals out of hc's list; they run on there.
+            if address.split_once('/').is_some_and(|(m, _)| !self.listings.contains_key(m)) { continue }
             let exited = self.finished.iter().any(|t| t.address == address && t.reason.as_deref() == Some("exited"));
             closed |= self.layout.close_terminal(&address, attached && exited);
         }
@@ -576,17 +663,21 @@ impl Paddock {
     fn launch(&mut self, session: Session, cx: &mut Context<Self>) {
         self.sessions.push(session.clone());
         store::save(&self.sessions);
-        self.start(&session.id, None, false, cx);
+        self.start(&session.id, None, false, cx).ok();
     }
 
-    /// Starts a session's bridge; `first` is its first message.
-    fn start(&mut self, id: &str, first: Option<String>, resume: bool, cx: &mut Context<Self>) {
-        let Some(session) = self.session(id).cloned() else { return };
-        if let Some(text) = first {
-            std::fs::write(store::first_message_path(id), text).ok();
-        }
+    /// Starts a session's bridge; `first` is its first message. Fails, with the error shown, when
+    /// its machine is not listed.
+    fn start(&mut self, id: &str, first: Option<String>, resume: bool, cx: &mut Context<Self>) -> Result<(), String> {
+        let Some(session) = self.session(id).cloned() else { return Ok(()) };
+        let state = self.state_of(&session).inspect_err(|e| { self.error = Some(e.clone()); cx.notify() })?;
+        let first = first.map(|text| (store::session_file(&state, id, "first"), text));
         self.starting.insert(id.to_string(), Instant::now());
-        self.run_bg(move || hc::start(&session, resume).map(|_| ()), cx);
+        self.run_bg(move || {
+            if let Some((path, text)) = first { machine::write(&path, text.as_bytes())? }
+            hc::start(&session, resume).map(|_| ())
+        }, cx);
+        Ok(())
     }
 
     fn live_or_starting(&self, id: &str) -> bool {
@@ -609,23 +700,26 @@ impl Paddock {
         }
         let session = self.session(id).expect("found above");
         if self.live_or_starting(id) {
-            let name = hc::terminal_name(session);
+            let name = hc::session_address(session);
             // An argument over 128 KB fails to exec (a pasted image easily is): pass a file instead.
             let line = if line.len() > 64 * 1024 {
-                let path = store::spool_path(id);
-                if let Err(e) = std::fs::write(&path, &line) {
-                    self.error = Some(format!("message not sent: {e}"));
-                    cx.notify();
-                    return Err(e.to_string());
+                let written = self.state_of(session).map(|state| store::spool_path(&state, id))
+                    .and_then(|path| machine::write(&path, line.as_bytes()).map(|_| path));
+                match written {
+                    Ok(path) => serde_json::json!({"type": "paddock_file", "path": machine::split(&path).1}).to_string(),
+                    Err(e) => {
+                        self.error = Some(format!("message not sent: {e}"));
+                        cx.notify();
+                        return Err(e);
+                    }
                 }
-                serde_json::json!({"type": "paddock_file", "path": path}).to_string()
             } else { line };
             self.run_bg(move || hc::send(&name, &line, force), cx);
+            Ok(())
         } else {
-            let resume = store::transcript_path(id).exists();
-            self.start(id, Some(line), resume, cx);
+            let resume = self.has_transcript(session);
+            self.start(id, Some(line), resume, cx)
         }
-        Ok(())
     }
 
     /// Sets a session's model, effort or permission mode (`None`: claude's default) and applies
@@ -671,8 +765,8 @@ impl Paddock {
 
     fn resume(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.live_or_starting(id) { return }
-        let resume = store::transcript_path(id).exists();
-        self.start(id, None, resume, cx);
+        let Some(resume) = self.session(id).map(|s| self.has_transcript(s)) else { return };
+        self.start(id, None, resume, cx).ok();
     }
 
     fn end(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -814,11 +908,15 @@ impl Paddock {
         }
         self.reviews.remove(&task);
         let gone = task.clone();
-        let removed = cx.background_executor().spawn(async move { crate::projects::remove_task(&gone) });
+        let removed = cx.background_executor().spawn(async move { machine::remove_task(&gone) });
         cx.spawn(async move |this, cx| {
             let result = removed.await;
             this.update(cx, |this, cx| {
-                if let Err(e) = result { this.error = Some(format!("Remove task: {e}")) }
+                match result {
+                    Err(e) => this.error = Some(format!("Remove task: {e}")),
+                    // Gone from the sidebar now rather than at the machine's next listing.
+                    Ok(()) => for listing in this.listings.values_mut().flatten() { listing.tasks.retain(|t| t.0 != task) },
+                }
                 this.load_folders();
                 cx.notify();
             }).ok();

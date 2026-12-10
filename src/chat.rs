@@ -88,7 +88,10 @@ pub enum PartialKind {
 
 #[derive(Default)]
 pub struct Transcript {
-    path: PathBuf,
+    /// The file its bridge writes; `<machine>:<path>` on another machine (see `machine`), read
+    /// through hc; none until Paddock knows where that machine keeps it.
+    path: Option<PathBuf>,
+    /// Bytes read from a file here; whole lines read from one on another machine.
     offset: u64,
     rest: Vec<u8>,
     pub items: Vec<Item>,
@@ -111,22 +114,49 @@ pub struct Transcript {
 }
 
 impl Transcript {
-    pub fn open(id: &str) -> Transcript {
-        let mut t = Transcript { path: crate::store::transcript_path(id), ..Default::default() };
+    pub fn open(path: Option<PathBuf>) -> Transcript {
+        let mut t = Transcript { path, ..Default::default() };
         t.poll();
         t
     }
 
-    /// Reads what the bridge appended since the last call; true when anything changed.
+    pub fn has_path(&self) -> bool {
+        self.path.is_some()
+    }
+
+    pub fn set_path(&mut self, path: PathBuf) {
+        self.path = Some(path);
+    }
+
+    /// For a transcript on another machine: the machine, the file there and the first line not
+    /// read yet, for `fetch`.
+    pub fn remote(&self) -> Option<(String, PathBuf, u64)> {
+        let (Some(machine), path) = crate::machine::split(self.path.as_deref()?) else { return None };
+        Some((machine.to_string(), path.to_path_buf(), self.offset))
+    }
+
+    /// Reads what the bridge appended here since the last call; true when anything changed.
     pub fn poll(&mut self) -> bool {
         self.touched = None;
-        let Ok(mut file) = std::fs::File::open(&self.path) else { return false };
+        let Some(path) = self.path.as_ref().filter(|p| crate::machine::split(p).0.is_none()) else { return false };
+        let Ok(mut file) = std::fs::File::open(path) else { return false };
         let Ok(len) = file.metadata().map(|m| m.len()) else { return false };
         if len <= self.offset { return false }
         let mut buf = Vec::new();
         if file.seek(SeekFrom::Start(self.offset)).is_err() || file.read_to_end(&mut buf).is_err() { return false }
         self.offset += buf.len() as u64;
-        self.rest.extend_from_slice(&buf);
+        self.feed(&buf)
+    }
+
+    /// Adds whole lines `fetch` read on another machine; true when anything changed.
+    pub fn add_lines(&mut self, lines: &[u8]) -> bool {
+        self.touched = None;
+        self.offset += lines.iter().filter(|&&b| b == b'\n').count() as u64;
+        self.feed(lines)
+    }
+
+    fn feed(&mut self, buf: &[u8]) -> bool {
+        self.rest.extend_from_slice(buf);
         let Some(end) = self.rest.iter().rposition(|&b| b == b'\n') else { return false };
         let complete: Vec<u8> = self.rest.drain(..=end).collect();
         for line in complete.split(|&b| b == b'\n') {
@@ -521,6 +551,15 @@ pub fn tool_summary(name: &str, input: &Value) -> String {
     }.unwrap_or_default();
     let line = s.lines().next().unwrap_or("").to_string();
     if line.chars().count() > 120 { line.chars().take(119).collect::<String>() + "…" } else { line }
+}
+
+/// The whole lines of `path` on `machine` from line `from` (counted from 0), through hc; none
+/// when it cannot be read yet.
+pub fn fetch(machine: &str, path: &std::path::Path, from: u64) -> Vec<u8> {
+    let text = crate::hc::read_lines(machine, path, from).unwrap_or_default().into_bytes();
+    // The bridge may be writing the last line.
+    let end = text.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+    text[..end].to_vec()
 }
 
 #[cfg(test)]

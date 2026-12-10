@@ -47,8 +47,9 @@ pub struct ChatView {
 }
 
 impl ChatView {
-    pub fn new(session: String, app: WeakEntity<Paddock>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let transcript = Transcript::open(&session);
+    /// `transcript` is where its bridge writes (see `Paddock::transcript_of`); none until known.
+    pub fn new(session: String, transcript: Option<std::path::PathBuf>, app: WeakEntity<Paddock>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let transcript = Transcript::open(transcript);
         let rows = transcript.items.len() + 1;
         let scroller = cx.new(|cx| MessageScrollerState::new(rows, cx));
         let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 12)
@@ -62,12 +63,33 @@ impl ChatView {
                 _ => {}
             }
         });
-        // The bridge appends to the transcript; read what is new a few times a second.
+        // The bridge appends to the transcript; read what is new a few times a second, through hc
+        // twice a second on another machine.
         let poll = cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(Duration::from_millis(150)).await;
+            let Ok(remote) = this.update(cx, |this, cx| {
+                if !this.transcript.has_path()
+                    && let Some(path) = this.app.upgrade().and_then(|app| app.read(cx).transcript_of(&this.session)) {
+                        this.transcript.set_path(path);
+                    }
+                this.transcript.remote()
+            }) else { break };
+            let fetched = match remote {
+                Some((machine, path, from)) => {
+                    cx.background_executor().timer(Duration::from_millis(500)).await;
+                    Some(cx.background_executor().spawn(async move { crate::chat::fetch(&machine, &path, from) }).await)
+                }
+                None => {
+                    cx.background_executor().timer(Duration::from_millis(150)).await;
+                    None
+                }
+            };
             let alive = this.update(cx, |this, cx| {
                 let before = this.transcript.items.len();
-                if this.transcript.poll() {
+                let changed = match &fetched {
+                    Some(lines) => this.transcript.add_lines(lines),
+                    None => this.transcript.poll(),
+                };
+                if changed {
                     let after = this.transcript.items.len();
                     this.scroller.update(cx, |s, cx| {
                         if after > before { s.append(after - before, cx); }

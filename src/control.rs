@@ -9,6 +9,9 @@
 //! 0700); `PADDOCK_SOCKET` overrides both. One JSON line per request. The
 //! caller is the session in `PADDOCK_SESSION`, which each bridge sets for its claude. Without a
 //! running Paddock the terminal still starts, and the sidebar lists it under its task.
+//!
+//! A bridge on another machine has `RELAY` set instead: there the split goes into the hc document
+//! `SPLITS` on that machine, whose change reaches Paddock as an hc event (see `take`).
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -26,6 +29,11 @@ pub struct Split {
     /// Below the pane instead of right of it.
     pub down: bool,
 }
+
+/// Set for a bridge on another machine (see `hc::start`).
+pub const RELAY: &str = "PADDOCK_RELAY";
+/// The hc document holding a machine's splits until Paddock places them: a list of `Split`s.
+pub const SPLITS: &str = "paddock-splits";
 
 pub fn socket() -> PathBuf {
     if let Some(path) = std::env::var_os("PADDOCK_SOCKET") { return path.into() }
@@ -89,15 +97,61 @@ pub fn split(args: &[String]) -> i32 {
         Err(e) => return fail(&format!("hc: {e}")),
     };
     let split = Split { address: address.clone(), session: std::env::var("PADDOCK_SESSION").ok(), down };
-    // No running Paddock: the sidebar lists the terminal under its task when it opens.
-    if let Ok(mut stream) = UnixStream::connect(socket()) {
+    if std::env::var_os(RELAY).is_some() {
+        if let Err(e) = relay(&split) { eprintln!("paddock split: the pane is not placed: {e}") }
+    } else if let Ok(mut stream) = UnixStream::connect(socket()) {
+        // No running Paddock: the sidebar lists the terminal under its task when it opens.
         writeln!(stream, "{}", serde_json::to_string(&split).unwrap()).ok();
     }
     println!("{address}");
     0
 }
 
+/// Adds the split to this machine's `SPLITS` document, retrying when another write got in first.
+fn relay(split: &Split) -> Result<(), String> {
+    let mut last = String::new();
+    for _ in 0..5 {
+        let doc = crate::hc::call("doc.get", serde_json::json!({"name": SPLITS}))?;
+        let mut splits: Vec<Split> = serde_json::from_value(doc["value"].clone()).unwrap_or_default();
+        splits.push(split.clone());
+        match crate::hc::call("doc.set", serde_json::json!({"name": SPLITS, "value": splits, "version": doc["version"]})) {
+            Ok(_) => return Ok(()),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
+/// The machine whose `SPLITS` document an `hc events` line says changed.
+pub fn relayed(event: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(event).ok()?;
+    let p = &v["params"];
+    (p["type"] == "doc" && p["data"]["name"] == SPLITS).then(|| p["machine"].as_str().map(String::from))?
+}
+
+/// Takes the splits waiting in `machine`'s `SPLITS` document, their addresses as this machine's hc
+/// reaches them. None when another write got in first; its event brings them back.
+pub fn take(machine: &str) -> Result<Vec<Split>, String> {
+    let doc = crate::hc::call("doc.get", serde_json::json!({"name": SPLITS, "on": machine}))?;
+    let splits: Vec<Split> = serde_json::from_value(doc["value"].clone()).unwrap_or_default();
+    if splits.is_empty() { return Ok(vec![]) }
+    let cleared = serde_json::json!({"name": SPLITS, "on": machine, "value": null, "version": doc["version"]});
+    if crate::hc::call("doc.set", cleared).is_err() { return Ok(vec![]) }
+    Ok(splits.into_iter().map(|s| Split { address: format!("{machine}/{}", s.address), ..s }).collect())
+}
+
 fn fail(message: &str) -> i32 {
     eprintln!("paddock split: {message}");
     2
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_machines_splits_document_event_names_the_machine() {
+        let doc = |name: &str| format!(r#"{{"jsonrpc":"2.0","method":"event","params":{{"data":{{"name":"{name}","version":4}},"machine":"eevee","seq":181,"type":"doc"}}}}"#);
+        assert_eq!(super::relayed(&doc(super::SPLITS)).as_deref(), Some("eevee"));
+        assert_eq!(super::relayed(&doc("other")), None);
+        assert_eq!(super::relayed(r#"{"jsonrpc":"2.0","method":"event","params":{"terminal":"t1","type":"status"}}"#), None);
+    }
 }

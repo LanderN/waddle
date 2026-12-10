@@ -97,7 +97,7 @@ impl Paddock {
         if self.word(id) == "working" { acts.push(Act::Interrupt) }
         acts.push(Act::CycleMode);
         if self.live_or_starting(id) { acts.push(Act::End) }
-        else if crate::store::transcript_path(id).exists() { acts.push(Act::Resume) }
+        else if self.has_transcript(s) { acts.push(Act::Resume) }
         acts.push(Act::CopyAddress);
         if s.bot.is_some() { acts.push(Act::OpenMemory) }
         acts
@@ -153,7 +153,7 @@ impl Paddock {
                 window.focus(&self.focus, cx);
             },
             Act::CopyAddress => if let Some(s) = session.as_deref().and_then(|id| self.session(id)) {
-                cx.write_to_clipboard(ClipboardItem::new_string(crate::hc::terminal_name(s)));
+                cx.write_to_clipboard(ClipboardItem::new_string(crate::hc::session_address(s)));
             },
             Act::OpenMemory => if let Some(s) = session.as_deref().and_then(|id| self.session(id)) {
                 crate::forge::open(&s.cwd.join("MEMORY.md").to_string_lossy());
@@ -246,13 +246,17 @@ impl Paddock {
     pub(super) fn removing_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let task = self.removing.clone()?;
         let chats = self.sessions.iter().filter(|s| !s.archived && s.folder() == task).count();
-        let links = crate::forge::repos(&task).len();
-        let worktrees = crate::projects::own_worktrees(&task).len();
+        let links = self.repo_names(&task).map_or(0, |names| names.len());
+        // On another machine the worktrees are counted there, when it removes them.
+        let worktrees = if crate::machine::split(&task).0.is_some() { 0 } else { crate::projects::own_worktrees(&task).len() };
         let plural = |n: usize| if n == 1 { "" } else { "s" };
         let mut parts = vec![];
         if worktrees > 0 { parts.push(format!("the {worktrees} worktree{} in ~/.worktrees/{}", plural(worktrees), crate::projects::name(&task))) }
         if links > 0 { parts.push(format!("the {links} link{}", plural(links))) }
-        parts.push(format!("the folder {}", crate::store::tilde(&task)));
+        parts.push(match crate::machine::split(&task) {
+            (Some(m), path) => format!("the folder {} on {m}", path.display()),
+            (None, _) => format!("the folder {}", crate::store::tilde(&task)),
+        });
         let what = format!("Removes {}, and archives its {chats} chat{}. Branches and main checkouts stay.{}", parts.join(", "),
             plural(chats), if worktrees == 0 { "" } else { " A worktree with uncommitted changes stops it." });
         let confirm = task.clone();
