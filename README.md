@@ -23,8 +23,10 @@ included). Menus and the palette show each action's key on the right.
 - **Tasks**: a task is one piece of work, often across several repos: the folder
   `~/.worktrees/<task-slug>/` with a worktree of each repo (ADR-0002). Every folder directly under
   `~/.worktrees` is a task for as long as it exists. Each task has one view, a tab, split into
-  panes. Click a task in the sidebar to show it; `ctrl+b` `n` / `p` step through the tasks in the
-  sidebar's order and `1`–`9` pick one by its place there. "+ agent" opens a new chat and
+  panes. Clicking a task in the sidebar (or *Open* in its menu) brings up its tab as it was; a task
+  without one gets a tab showing its most recently active chat, or a new chat when it has none.
+  `ctrl+b` `n` / `p` step through the tasks in the sidebar's order and `1`–`9` pick one by its
+  place there. "+ agent" opens a new chat and
   "+ terminal" a shell, in the task folder, or in one of its repos when the focused pane is there.
   A tab with nothing in it closes once another opens. Chats started before tasks existed are
   listed under their own folder. *Remove task…* in a task's menu asks first, then archives its

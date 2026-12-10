@@ -275,6 +275,21 @@ impl Paddock {
         self.start_shell(pane, cwd, window, cx);
     }
 
+    /// Brings up the task's tab as it was. A task without one gets a tab with its most recently
+    /// active chat, or with a new chat when it has none.
+    fn open_task(&mut self, task: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if self.layout.task_focus(&task).is_some() {
+            self.layout.show_task(&task);
+            return self.sync(window, cx);
+        }
+        let latest = self.sessions.iter().filter(|s| !s.archived && s.bot.is_none() && s.folder() == task)
+            .max_by_key(|s| activity(s)).map(|s| s.id.clone());
+        match latest {
+            Some(id) => self.open(Some(&task), Content::Chat(id), window, cx),
+            None => self.add_agent(task, window, cx),
+        }
+    }
+
     /// A new chat in the task, in its tab, with an empty composer. Its claude starts with the
     /// first message (see `send`).
     fn add_agent(&mut self, task: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
