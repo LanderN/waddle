@@ -276,6 +276,15 @@ impl Layout {
         id
     }
 
+    /// Puts `content` in the focused pane when it shows nothing, else in a new pane right of it,
+    /// so no pane's chat or terminal is replaced. Returns the pane.
+    pub fn place(&mut self, content: Content) -> u64 {
+        match self.focused() {
+            (pane, Content::Empty) => { self.set(pane, content); pane }
+            _ => self.split(Dir::Right, content),
+        }
+    }
+
     /// Moves `pane` onto `target` in the active tab (see `Drop`), keeping the focus on it. Nothing
     /// happens when either is not there or they are the same pane.
     pub fn move_pane(&mut self, pane: u64, target: u64, drop: Drop) -> bool {
@@ -427,8 +436,10 @@ mod tests {
     #[test]
     fn splits_focus_resize_and_close_like_herdr() {
         let mut l = Layout::default();
-        l.set(1, Content::Chat("a".into()));
-        let right = l.split(Dir::Right, Content::Empty);
+        assert_eq!(l.place(Content::Chat("a".into())), 1);
+        let right = l.place(Content::Chat("b".into()));
+        assert_eq!(l.all().len(), 2);
+        l.set(right, Content::Empty);
         let below = l.split(Dir::Down, Content::Empty);
         assert_eq!(l.tab().focus, below);
         l.focus_toward(-1., 0.);

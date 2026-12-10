@@ -253,29 +253,22 @@ impl Paddock {
         }
     }
 
-    /// Shows `content`: focuses a pane that already shows it, else puts it in the focused pane of
-    /// `task`'s tab (the active tab without one), or beside it when that pane is a terminal.
+    /// Shows `content`: focuses a pane that already shows it, else places it in `task`'s tab (the
+    /// active tab without one; see `Layout::place`).
     fn open(&mut self, task: Option<&Path>, content: Content, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(pane) = self.layout.showing(&content) {
             self.layout.focus(pane);
         } else {
             if let Some(task) = task { self.layout.show_task(task) }
-            match self.layout.focused() {
-                (_, Content::Terminal { .. }) => { self.layout.split(Dir::Right, content); }
-                (pane, _) => self.layout.set(pane, content),
-            }
+            self.layout.place(content);
         }
         self.sync(window, cx);
     }
 
-    /// A pane in the task's tab for something new: the focused one when it shows nothing, else a
-    /// new one beside it.
+    /// A pane in the task's tab for something new (see `Layout::place`).
     fn fresh_pane(&mut self, task: &Path, content: Content) -> u64 {
         self.layout.show_task(task);
-        match self.layout.focused() {
-            (pane, Content::Empty) => { self.layout.set(pane, content); pane }
-            _ => self.layout.split(Dir::Right, content),
-        }
+        self.layout.place(content)
     }
 
     /// The folder of the focused pane's chat or terminal.
