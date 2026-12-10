@@ -220,6 +220,7 @@ impl TerminalView {
         if let Ok(Some(bytes)) = self.term.format_selection_alloc(opts) {
             let text = String::from_utf8_lossy(&bytes).to_string();
             cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
             cx.write_to_primary(ClipboardItem::new_string(text));
         }
     }

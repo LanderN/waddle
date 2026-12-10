@@ -155,9 +155,10 @@ fn run(dir: &Path, program: &str, args: &[&str]) -> Result<String, String> {
     else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
 }
 
-/// Opens a URL or file with `xdg-open`.
+/// Opens a URL or file with `open` on macOS, `xdg-open` elsewhere.
 pub fn open(url: &str) {
-    if let Ok(mut child) = Command::new("xdg-open").arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+    let cmd = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    if let Ok(mut child) = Command::new(cmd).arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
         std::thread::spawn(move || child.wait());
     }
 }

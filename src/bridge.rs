@@ -385,9 +385,16 @@ impl Drop for RawMode {
     }
 }
 
+/// A random (version 4) UUID.
 pub fn new_uuid() -> String {
-    std::fs::read_to_string("/proc/sys/kernel/random/uuid").map(|s| s.trim().to_string())
-        .unwrap_or_else(|_| fail("no /proc/sys/kernel/random/uuid"))
+    use std::io::Read;
+    let mut b = [0u8; 16];
+    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b))
+        .unwrap_or_else(|_| fail("cannot read /dev/urandom"));
+    b[6] = b[6] & 0x0f | 0x40;
+    b[8] = b[8] & 0x3f | 0x80;
+    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
 }
 
 fn fail(msg: &str) -> ! {

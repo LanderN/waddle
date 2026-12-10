@@ -6,7 +6,7 @@ Work is organised in tasks; bots are pinned in the sidebar, with a status bar be
 
 ## Run
 
-    heavy-build cargo build -j 8
+    cargo build -j 8
     target/debug/paddock
 
 `hc` and `claude` must be on `PATH`; `glab` and `gh` for merge request status. The first build
