@@ -24,7 +24,7 @@ pub fn green() -> Hsla { c(0xa6e3a1) }
 pub fn amber() -> Hsla { c(0xf9e2af) }
 pub fn idle() -> Hsla { c(0x6c7086) }
 
-/// An hc status word's colour.
+/// A status word's colour: working, blocked (waiting on the owner), error, done.
 pub fn status(word: &str) -> Hsla {
     match word {
         "working" => accent(),

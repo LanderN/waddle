@@ -7,12 +7,10 @@ use serde::{Deserialize, Serialize};
 pub enum Content {
     /// Nothing yet: a new tab, or a shell still starting.
     Empty,
-    /// A Paddock session's chat.
+    /// A Paseo agent's chat, by agent id.
     Chat(String),
-    /// An hc terminal by address. `owned`: this pane started it, and closing the pane ends it.
-    Terminal { address: String, owned: bool },
-    /// The new-chat form; saved as `Empty`.
-    NewChat,
+    /// A Paseo terminal by id. `owned`: this pane started it, and closing the pane ends it.
+    Terminal { id: String, owned: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -256,13 +254,9 @@ pub fn load() -> Layout {
 }
 
 pub fn save(layout: &Layout) {
-    let mut layout = layout.clone();
-    for (_, pane, content) in layout.all() {
-        if content == Content::NewChat { layout.set(pane, Content::Empty) }
-    }
     let path = path();
     let tmp = path.with_extension("json.tmp");
-    if std::fs::write(&tmp, serde_json::to_string_pretty(&layout).unwrap()).is_ok() {
+    if std::fs::write(&tmp, serde_json::to_string_pretty(layout).unwrap()).is_ok() {
         std::fs::rename(tmp, path).ok();
     }
 }

@@ -17,7 +17,6 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tungstenite::{Message, WebSocket};
 
-use crate::attach::Incoming;
 
 /// The only WebSocket protocol version Paseo has (its `WS_PROTOCOL_VERSION`).
 const PROTOCOL_VERSION: u32 = 1;
@@ -51,6 +50,14 @@ pub enum Event {
     Closed(String),
 }
 
+/// What a terminal pane receives.
+pub enum Incoming {
+    /// Terminal output: the replayed screen and history, then live bytes.
+    Bytes(Vec<u8>),
+    /// The stream ended: the program exited, or the daemon dropped it.
+    Closed,
+}
+
 /// One connection to the daemon. Dropping it closes the socket.
 pub struct Conn {
     out: mpsc::Sender<Message>,
@@ -78,10 +85,26 @@ pub fn request_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
+/// Connects to the local daemon, starting it with `paseo daemon start` when none answers. The
+/// daemon keeps running when Paddock closes.
+pub fn connect() -> Result<(Conn, async_channel::Receiver<Event>), String> {
+    // One start at a time: every pane connects on its own when Paddock opens.
+    static STARTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    if let Ok(connected) = open() { return Ok(connected) }
+    let _one = STARTING.lock().unwrap_or_else(|e| e.into_inner());
+    if let Ok(connected) = open() { return Ok(connected) }
+    let out = std::process::Command::new("paseo").args(["daemon", "start"]).output()
+        .map_err(|e| format!("paseo daemon start: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("paseo daemon start: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    open()
+}
+
 /// Connects the way the `paseo` CLI does: the address the daemon publishes in `paseo.pid`, and
 /// the token in `local-credential` as hello's credential. Returns once the daemon accepted hello
 /// (answered with `server_info`); the daemon closes a socket that sends anything before that.
-pub fn connect() -> Result<(Conn, async_channel::Receiver<Event>), String> {
+fn open() -> Result<(Conn, async_channel::Receiver<Event>), String> {
     let home = home();
     let pid = std::fs::read_to_string(home.join("paseo.pid"))
         .map_err(|e| format!("no Paseo daemon running ({}: {e})", home.display()))?;
@@ -179,7 +202,7 @@ fn call(conn: &Conn, rx: &async_channel::Receiver<Event>, mut message: Value) ->
 }
 
 // ---------------------------------------------------------------------------------------------
-// Directory: workspaces, their agents and terminals.
+// Directory: workspaces, agents and terminals, kept current by the daemon.
 
 #[derive(Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -199,12 +222,25 @@ pub struct Agent {
     pub workspace_id: Option<String>,
     #[serde(default)]
     pub title: Option<String>,
+    pub cwd: String,
     /// `initializing`, `idle`, `running`, `error` or `closed`.
     pub status: String,
     #[serde(default)]
     pub pending_permissions: Vec<PermissionRequest>,
     #[serde(default)]
     pub last_usage: Option<Usage>,
+    #[serde(default)]
+    pub archived_at: Option<String>,
+    /// Plugins' keys on the agent (Paseo's `EntityMetadata`).
+    #[serde(default)]
+    pub metadata: Value,
+}
+
+impl Agent {
+    /// Waiting on the owner: a permission request or question is open.
+    pub fn waiting(&self) -> bool {
+        !self.pending_permissions.is_empty()
+    }
 }
 
 #[derive(Deserialize, Clone)]
@@ -213,11 +249,8 @@ pub struct TerminalInfo {
     pub name: String,
     #[serde(default)]
     pub title: Option<String>,
-}
-
-#[derive(Default)]
-pub struct Directory {
-    pub workspaces: Vec<(Workspace, Vec<Agent>, Vec<TerminalInfo>)>,
+    #[serde(default)]
+    pub cwd: Option<String>,
 }
 
 /// Parses each element of a JSON array as `T`, skipping the ones that do not fit.
@@ -225,32 +258,72 @@ fn each<T: for<'de> Deserialize<'de>>(list: &Value) -> Vec<T> {
     list.as_array().into_iter().flatten().filter_map(|v| T::deserialize(v).ok()).collect()
 }
 
-/// The active workspaces with their agents and terminals.
-pub fn directory() -> Result<Directory, String> {
-    let (conn, rx) = connect()?;
-    let workspaces: Vec<Workspace> =
-        each(&call(&conn, &rx, json!({"type": "fetch_workspaces_request"}))?["entries"]);
-    let agents = call(&conn, &rx, json!({"type": "fetch_agents_request", "page": {"limit": 200}}))?;
-    let agents: Vec<Agent> = each(&Value::Array(
-        agents["entries"].as_array().into_iter().flatten().map(|e| e["agent"].clone()).collect()));
-    let mut out = Directory::default();
-    for w in workspaces {
-        let terminals = call(&conn, &rx, json!({"type": "list_terminals_request", "workspaceId": w.id}))?;
-        let mine = agents.iter().filter(|a| a.workspace_id.as_deref() == Some(w.id.as_str())).cloned().collect();
-        out.workspaces.push((w, mine, each(&terminals["terminals"])));
-    }
-    Ok(out)
+/// What the directory connection delivers, parsed.
+pub enum DirectoryUpdate {
+    Workspaces(Vec<Workspace>),
+    Workspace(Workspace),
+    WorkspaceGone(String),
+    Agents(Vec<Agent>),
+    Agent(Agent),
+    AgentGone(String),
+    Terminals { workspace: String, terminals: Vec<TerminalInfo> },
 }
 
-/// Starts a shell in a workspace; returns its terminal id.
-pub fn create_terminal(workspace: &Workspace) -> Result<String, String> {
+/// A connection that lists the active workspaces and the agents, and keeps both current
+/// (`subscribe` on each list). Agents include background ones, where the Bots plugin keeps its
+/// bots. A workspace's terminals are followed once `watch_terminals` names it.
+pub struct DirectoryFeed {
+    conn: Conn,
+}
+
+impl DirectoryFeed {
+    pub fn open() -> Result<(DirectoryFeed, async_channel::Receiver<Event>), String> {
+        let (conn, rx) = connect()?;
+        conn.send(json!({"type": "fetch_workspaces_request", "requestId": request_id(), "subscribe": {}}));
+        conn.send(json!({"type": "fetch_agents_request", "requestId": request_id(), "subscribe": {},
+            "includeBackground": true, "page": {"limit": 200}}));
+        Ok((DirectoryFeed { conn }, rx))
+    }
+
+    pub fn watch_terminals(&self, workspace: &str) {
+        self.conn.send(json!({"type": "subscribe_terminals_request", "requestId": request_id(),
+            "workspaceId": workspace}));
+    }
+}
+
+/// Reads one message of the directory connection; `None` for messages Paddock has no use for.
+pub fn parse_directory(message: &Value) -> Option<DirectoryUpdate> {
+    let p = &message["payload"];
+    let kind = p["kind"].as_str();
+    Some(match message["type"].as_str()? {
+        "fetch_workspaces_response" => DirectoryUpdate::Workspaces(each(&p["entries"])),
+        "fetch_agents_response" => DirectoryUpdate::Agents(each(&Value::Array(
+            p["entries"].as_array().into_iter().flatten().map(|e| e["agent"].clone()).collect()))),
+        "workspace_update" if kind == Some("upsert") => DirectoryUpdate::Workspace(Workspace::deserialize(&p["workspace"]).ok()?),
+        "workspace_update" if kind == Some("remove") => DirectoryUpdate::WorkspaceGone(p["id"].as_str()?.to_string()),
+        "agent_update" if kind == Some("upsert") => DirectoryUpdate::Agent(Agent::deserialize(&p["agent"]).ok()?),
+        "agent_update" if kind == Some("remove") => DirectoryUpdate::AgentGone(p["agentId"].as_str()?.to_string()),
+        "terminals_changed" => DirectoryUpdate::Terminals {
+            workspace: p["workspaceId"].as_str()?.to_string(),
+            terminals: each(&p["terminals"]),
+        },
+        _ => return None,
+    })
+}
+
+/// Starts a shell in a workspace, in `cwd`; returns its terminal id.
+pub fn create_terminal(workspace: &str, cwd: &str) -> Result<String, String> {
     let (conn, rx) = connect()?;
-    let reply = call(&conn, &rx, json!({"type": "create_terminal_request",
-        "cwd": workspace.workspace_directory, "workspaceId": workspace.id}))?;
+    let reply = call(&conn, &rx, json!({"type": "create_terminal_request", "cwd": cwd, "workspaceId": workspace}))?;
     match reply["terminal"]["id"].as_str() {
         Some(id) => Ok(id.to_string()),
         None => Err(reply["error"].as_str().unwrap_or("create_terminal failed").to_string()),
     }
+}
+
+pub fn kill_terminal(terminal: &str) -> Result<(), String> {
+    let (conn, rx) = connect()?;
+    call(&conn, &rx, json!({"type": "kill_terminal_request", "terminalId": terminal})).map(|_| ())
 }
 
 // ---------------------------------------------------------------------------------------------

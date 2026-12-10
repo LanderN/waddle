@@ -1,4 +1,4 @@
-//! A terminal pane: an hc terminal's stream parsed by libghostty-vt (the `ghostty-vt` crate), its
+//! A terminal pane: a Paseo terminal's stream parsed by libghostty-vt (the `ghostty-vt` crate), its
 //! screen drawn cell by cell here, keys encoded by ghostty's key encoder.
 //!
 //! Mouse drag selects (and copies, as Herdr does); ctrl+shift+c copies, ctrl+shift+v pastes; the
@@ -15,7 +15,7 @@ use ghostty_vt::terminal::{Mode, Point as GridPoint, PointCoordinate, ScrollView
 use ghostty_vt::{Event, RenderState, Terminal, TerminalOptions};
 use gpui_kit::*;
 
-use crate::attach::{Attach, Incoming};
+use crate::paseo::{Incoming, TerminalStream};
 use crate::theme;
 
 const FONT: &str = "MonaspiceNe Nerd Font Mono";
@@ -32,7 +32,7 @@ pub struct TerminalView {
     rows: RowIterator,
     cells: CellIterator,
     encoder: key::Encoder,
-    attach: Option<Attach>,
+    stream: Option<TerminalStream>,
     /// The size in cells this pane last asked for.
     size: (u16, u16),
     cell: Size<Pixels>,
@@ -69,12 +69,11 @@ impl TerminalView {
         term.set_default_bg_color(rgb(0x1e1e2e)).ok();
         term.set_default_fg_color(rgb(0xcdd6f4)).ok();
         term.set_default_cursor_color(rgb(0xf5e0dc)).ok();
-        let name = terminal;
         let task = cx.spawn(async move |this, cx| {
-            let opened = cx.background_executor().spawn(async move { Attach::open(&name, 80, 24) }).await;
+            let opened = cx.background_executor().spawn(async move { TerminalStream::open(&terminal, 80, 24) }).await;
             let rx = match opened {
-                Ok((attach, rx)) => {
-                    if this.update(cx, |v, cx| { v.attach = Some(attach); v.send_size(); cx.notify() }).is_err() { return }
+                Ok((stream, rx)) => {
+                    if this.update(cx, |v, cx| { v.stream = Some(stream); v.send_size(); cx.notify() }).is_err() { return }
                     rx
                 }
                 Err(e) => {
@@ -93,7 +92,7 @@ impl TerminalView {
             title: String::new(), closed: false, term,
             render: RenderState::new().expect("render state"), rows: RowIterator::new().expect("rows"),
             cells: CellIterator::new().expect("cells"), encoder: key::Encoder::new().expect("key encoder"),
-            attach: None, size: (80, 24), cell: size(px(8.), px(16.)), bounds: Rc::default(), anchor: None,
+            stream: None, size: (80, 24), cell: size(px(8.), px(16.)), bounds: Rc::default(), anchor: None,
             scrolled: 0., focus: cx.focus_handle(), _task: task,
         }
     }
@@ -104,13 +103,12 @@ impl TerminalView {
                 self.term.vt_write(&bytes);
                 for event in self.term.events().collect::<Vec<_>>() {
                     match event {
-                        Event::PtyWrite(reply) => if let Some(a) = &self.attach { a.reply(&reply) },
+                        Event::PtyWrite(reply) => if let Some(t) = &self.stream { t.input(&reply) },
                         Event::TitleChanged(title) => self.title = title,
                         _ => {}
                     }
                 }
             }
-            Incoming::Size(cols, rows) => self.resize_screen(cols, rows),
             Incoming::Closed => self.closed = true,
         }
     }
@@ -120,7 +118,7 @@ impl TerminalView {
         self.term.resize(cols.max(1), rows.max(1), w, h).ok();
     }
 
-    /// Follows the pane's size: the local screen at once, the program through hc.
+    /// Follows the pane's size: the local screen at once, the program through the daemon.
     fn set_size(&mut self, cols: u16, rows: u16) {
         if self.size == (cols, rows) { return }
         self.size = (cols, rows);
@@ -129,14 +127,14 @@ impl TerminalView {
     }
 
     fn send_size(&self) {
-        if let Some(a) = &self.attach { a.resize(self.size.0, self.size.1) }
+        if let Some(t) = &self.stream { t.resize(self.size.0, self.size.1) }
     }
 
     fn write(&mut self, bytes: &[u8]) {
         if bytes.is_empty() { return }
         // Typing returns to the live screen.
         self.term.scroll_viewport(ScrollViewport::Bottom);
-        if let Some(a) = &self.attach { a.input(bytes) }
+        if let Some(t) = &self.stream { t.input(bytes) }
     }
 
     fn key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {

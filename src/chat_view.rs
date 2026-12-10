@@ -1,10 +1,9 @@
-//! One session's chat: the transcript as messages, collapsed thinking and tool calls (a
+//! One agent's chat: its timeline as messages, collapsed thinking and tool calls (a
 //! subagent's work inside its Agent call), diffs and images, permission requests and questions,
 //! and the composer.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Duration;
 
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
@@ -13,8 +12,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::Value;
 
-use crate::app::Paddock;
-use crate::chat::{Answer, Item, PartialKind, Tool, Transcript, image_message, tool_summary};
+use crate::chat::{Answer, Item, Tool, Transcript, tool_summary};
 use crate::{paseo, theme};
 
 /// Claude Code's own words to Claude when the owner says No to a tool call.
@@ -22,8 +20,6 @@ const REJECTED: &str = "The user doesn't want to proceed with this tool use. The
 const REJECTED_NOTE: &str = "Note: The user's next message may contain a correction or preference. Pay close attention — if they explain what went wrong or how they'd prefer you to work, consider saving that to memory for future sessions.";
 
 pub struct ChatView {
-    pub session: String,
-    app: WeakEntity<Paddock>,
     transcript: Transcript,
     scroller: Entity<MessageScrollerState>,
     input: Entity<TextareaState>,
@@ -35,18 +31,16 @@ pub struct ChatView {
     other: HashMap<(usize, usize), Entity<InputState>>,
     /// Images pasted into the composer: mime type and bytes.
     attachments: Vec<(String, Vec<u8>)>,
-    /// The connection of a Paseo agent's chat (session `paseo:<agent id>`), once open.
+    /// The agent's connection, once open.
     paseo: Option<paseo::AgentFeed>,
     _poll: Task<()>,
     _subscription: Subscription,
 }
 
 impl ChatView {
-    pub fn new(session: String, app: WeakEntity<Paddock>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let agent = session.strip_prefix("paseo:").map(String::from);
-        let transcript = if agent.is_some() { Transcript::default() } else { Transcript::open(&session) };
-        let rows = transcript.items.len() + 1;
-        let scroller = cx.new(|cx| MessageScrollerState::new(rows, cx));
+    pub fn new(agent: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // The last row holds the working marker.
+        let scroller = cx.new(|cx| MessageScrollerState::new(1, cx));
         let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 12)
             .placeholder("Message  (Enter sends, Shift+Enter for a new line, Esc interrupts)")
             .submit_on_enter(true));
@@ -58,26 +52,15 @@ impl ChatView {
                 _ => {}
             }
         });
-        let poll = match agent {
-            Some(agent) => Self::follow_paseo(agent, cx),
-            // The bridge appends to the transcript; read what is new a few times a second.
-            None => cx.spawn(async move |this, cx| loop {
-                cx.background_executor().timer(Duration::from_millis(150)).await;
-                let alive = this.update(cx, |this, cx| {
-                    let before = this.transcript.items.len();
-                    if this.transcript.poll() { this.rows_changed(before, cx) }
-                });
-                if alive.is_err() { break }
-            }),
-        };
+        let poll = Self::follow(agent, cx);
         input.update(cx, |s, cx| s.focus(window, cx));
-        ChatView { session, app, transcript, scroller, input, open: HashSet::new(), picked: HashMap::new(),
+        ChatView { transcript: Transcript::default(), scroller, input, open: HashSet::new(), picked: HashMap::new(),
             other: HashMap::new(), attachments: vec![], paseo: None,
             _poll: poll, _subscription: subscription }
     }
 
-    /// Opens a Paseo agent's connection and applies what it delivers.
-    fn follow_paseo(agent: String, cx: &mut Context<Self>) -> Task<()> {
+    /// Opens the agent's connection and applies what it delivers.
+    fn follow(agent: String, cx: &mut Context<Self>) -> Task<()> {
         cx.spawn(async move |this, cx| {
             let opened = cx.background_executor().spawn(async move { paseo::AgentFeed::open(&agent) }).await;
             let rx = match opened {
@@ -108,7 +91,7 @@ impl ChatView {
                             paseo::Event::Binary(_) => None,
                         };
                         let Some(update) = update else { continue };
-                        for call in this.transcript.apply_paseo(update) {
+                        for call in this.transcript.apply(update) {
                             if let Some(feed) = &this.paseo { feed.fetch_subagent(&call) }
                         }
                         if let Some(t) = this.transcript.touched { touched = Some(touched.map_or(t, |x| x.min(t))) }
@@ -155,23 +138,13 @@ impl ChatView {
             self.input.update(cx, |s, cx| s.set_value("", window, cx));
             return self.answer_by_typing(ix, text, window, cx);
         }
-        if let Some(feed) = &self.paseo {
-            feed.send(&text, &self.attachments);
-            self.attachments.clear();
-            self.input.update(cx, |s, cx| s.set_value("", window, cx));
-            return;
-        }
-        let line = if self.attachments.is_empty() { text } else { image_message(&text, &self.attachments) };
+        if let Some(feed) = &self.paseo { feed.send(&text, &self.attachments) }
         self.attachments.clear();
         self.input.update(cx, |s, cx| s.set_value("", window, cx));
-        let id = self.session.clone();
-        self.app.update(cx, |app, cx| app.send(&id, line, false, cx)).ok();
     }
 
-    fn interrupt(&mut self, cx: &mut Context<Self>) {
-        if let Some(feed) = &self.paseo { return feed.interrupt() }
-        let id = self.session.clone();
-        self.app.update(cx, |app, cx| app.interrupt(&id, cx)).ok();
+    fn interrupt(&mut self) {
+        if let Some(feed) = &self.paseo { feed.interrupt() }
     }
 
     /// Answers a permission request. `always` also applies its permission suggestions, the
@@ -188,13 +161,11 @@ impl ChatView {
             (false, _) => serde_json::json!({"behavior": "deny", "interrupt": true,
                 "message": format!("{REJECTED} STOP what you are doing and wait for the user to tell you how to proceed.\n\n{REJECTED_NOTE}")}),
         };
-        self.respond(request_id, response, cx);
+        self.respond(request_id, response);
         let note = self.input.read(cx).value().trim().to_string();
         if allow && !note.is_empty() {
             self.input.update(cx, |s, cx| s.set_value("", window, cx));
-            if let Some(feed) = &self.paseo { return feed.send(&note, &[]) }
-            let id = self.session.clone();
-            self.app.update(cx, |app, cx| app.send(&id, note, true, cx)).ok();
+            if let Some(feed) = &self.paseo { feed.send(&note, &[]) }
         }
     }
 
@@ -207,7 +178,7 @@ impl ChatView {
             Item::Permission { request_id, .. } => {
                 let rid = request_id.clone();
                 let message = format!("{REJECTED} To tell you how to proceed, the user said:\n{text}\n\n{REJECTED_NOTE}");
-                self.respond(&rid, serde_json::json!({"behavior": "deny", "message": message}), cx);
+                self.respond(&rid, serde_json::json!({"behavior": "deny", "message": message}));
             }
             Item::Question { request_id, input, .. } => {
                 let (rid, input) = (request_id.clone(), input.clone());
@@ -249,15 +220,11 @@ impl ChatView {
         }
         let response = serde_json::json!({"behavior": "allow",
             "updatedInput": {"questions": input["questions"], "answers": answers}});
-        self.respond(request_id, response, cx);
+        self.respond(request_id, response);
     }
 
-    fn respond(&mut self, request_id: &str, response: Value, cx: &mut Context<Self>) {
-        if let Some(feed) = &self.paseo { return feed.respond(request_id, response) }
-        let line = serde_json::json!({"type": "control_response",
-            "response": {"subtype": "success", "request_id": request_id, "response": response}}).to_string();
-        let id = self.session.clone();
-        self.app.update(cx, |app, cx| app.send(&id, line, true, cx)).ok();
+    fn respond(&mut self, request_id: &str, response: Value) {
+        if let Some(feed) = &self.paseo { feed.respond(request_id, response) }
     }
 
     fn paste(&mut self, item: &ClipboardItem) -> bool {
@@ -284,29 +251,15 @@ impl ChatView {
         cx.notify();
     }
 
-    /// The last row: the block claude is writing, or a marker while it works.
-    fn partial_row(&self, ix: usize, working: bool) -> AnyElement {
-        let p = &self.transcript.partial;
-        let row = div().px_4().pb_3();
-        if p.text.is_empty() && !matches!(p.kind, PartialKind::Tool(_)) {
-            return row.when(working, |d| d.child(div().text_color(theme::accent()).text_sm().child("working…")))
-                .into_any_element();
-        }
-        match &p.kind {
-            PartialKind::Text => row.child(TextView::markdown(("partial", ix), p.text.clone()).selectable(true)),
-            PartialKind::Thinking => row.child(div().text_sm().text_color(theme::dim()).flex().flex_col().gap_1()
-                .child(div().text_color(theme::muted()).child("Thinking…"))
-                .child(div().italic().child(tail(&p.text, 400)))),
-            PartialKind::Tool(name) => row.child(div().flex().gap_2().items_center().text_sm()
-                .child(div().text_color(theme::accent()).child("▸"))
-                .child(div().flex_none().text_color(theme::muted()).font_weight(FontWeight::MEDIUM).child(name.clone()))
-                .child(div().min_w_0().truncate().font_family("Noto Sans Mono").text_xs().text_color(theme::dim())
-                    .child(tail(&p.text, 160)))),
-        }.into_any_element()
+    /// The last row: a marker while the agent works.
+    fn working_row(working: bool) -> AnyElement {
+        div().px_4().pb_3()
+            .when(working, |d| d.child(div().text_color(theme::accent()).text_sm().child("working…")))
+            .into_any_element()
     }
 
     fn row(&mut self, ix: usize, working: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let Some(item) = self.transcript.items.get(ix) else { return self.partial_row(ix, working) };
+        let Some(item) = self.transcript.items.get(ix) else { return Self::working_row(working) };
         let entity = cx.entity().downgrade();
         match item {
             Item::User { text, images } => div().px_4().py_2().flex().justify_end().child(
@@ -344,7 +297,6 @@ impl ChatView {
                         .when(steps > 0, |d| d.child(div().flex_none().text_xs().text_color(theme::dim())
                             .child(format!("· {steps} tool call{}", if steps == 1 { "" } else { "s" })))))
                     .when(open, |d| d.child(tool_body(tool, ix)))
-                    .children(tool.images.iter().map(|i| div().pl_5().pt_1().child(image_el(i.clone()))))
                     .into_any_element()
             }
             // A request claude withdrew needs nothing from the owner any more.
@@ -448,8 +400,6 @@ impl ChatView {
                     })));
                 div().px_4().py_2().child(card).into_any_element()
             }
-            Item::Restarted => div().px_4().py_3().text_sm().text_color(theme::dim()).flex().justify_center()
-                .child("── context restarted with MEMORY.md ──").into_any_element(),
             Item::Info(text) => div().px_4().py_2().text_sm().text_color(theme::dim()).child(text.clone()).into_any_element(),
             Item::Notice(text) => div().px_4().py_1().text_sm().text_color(theme::red()).child(text.clone()).into_any_element(),
         }
@@ -458,14 +408,13 @@ impl ChatView {
 
 impl Render for ChatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let working = if self.session.starts_with("paseo:") { self.transcript.running }
-            else { self.app.upgrade().map(|a| a.read(cx).word(&self.session) == "working").unwrap_or(false) };
+        let working = self.transcript.running;
         let entity = cx.entity().downgrade();
         let paste_entity = entity.clone();
         let _ = window;
         div().size_full().flex().flex_col().min_h_0()
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-                if ev.keystroke.key == "escape" { this.interrupt(cx); }
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, _| {
+                if ev.keystroke.key == "escape" { this.interrupt(); }
             }))
             .child(div().flex_1().min_h_0().child(
                 MessageScroller::new("messages", self.scroller.clone(), move |ix, _window, cx| {
@@ -492,7 +441,7 @@ impl Render for ChatView {
                     })))
                     .when(working, |d| d.child(pill("stop", "Stop", theme::surface(), {
                         let e = cx.entity().downgrade();
-                        move |_, cx| { e.update(cx, |this, cx| this.interrupt(cx)).ok(); }
+                        move |_, cx| { e.update(cx, |this, _| this.interrupt()).ok(); }
                     })))))
     }
 }
@@ -616,13 +565,6 @@ fn describe_rules(rules: &Value) -> String {
         };
         format!("{what} ({where_})")
     }).collect::<Vec<_>>().join("; ")
-}
-
-/// The last `chars` characters of a text, on one line.
-fn tail(text: &str, chars: usize) -> String {
-    let flat = text.replace('\n', " ");
-    let n = flat.chars().count();
-    if n <= chars { flat } else { format!("…{}", flat.chars().skip(n - chars).collect::<String>()) }
 }
 
 fn str_of(v: &Value) -> String {
