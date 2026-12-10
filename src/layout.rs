@@ -16,6 +16,16 @@ pub enum Content {
     Terminal { address: String, owned: bool },
 }
 
+impl Content {
+    /// The same chat or terminal; a terminal is the same whichever pane started it.
+    fn same(&self, other: &Content) -> bool {
+        match (self, other) {
+            (Content::Terminal { address: a, .. }, Content::Terminal { address: b, .. }) => a == b,
+            (a, b) => a == b,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Dir {
     /// Side by side.
@@ -164,6 +174,33 @@ impl Layout {
         out
     }
 
+    /// The pane, in any tab, that shows this chat or terminal. Two panes on one terminal would
+    /// both drive it, so a terminal is shown once.
+    pub fn showing(&self, content: &Content) -> Option<u64> {
+        self.all().into_iter().find(|p| p.2.same(content)).map(|p| p.1)
+    }
+
+    /// Closes each pane that repeats what an earlier pane shows, as an older Paddock could save
+    /// them; the pane that stays owns the terminal if either did.
+    fn drop_duplicates(&mut self) {
+        loop {
+            let all = self.all();
+            let Some((keep, drop, content)) = all.iter().enumerate().filter(|(_, p)| p.2 != Content::Empty)
+                .find_map(|(i, p)| all[..i].iter().find(|q| q.2.same(&p.2)).map(|q| (q.1, p.1, p.2.clone()))) else { return };
+            if let Content::Terminal { address, owned: true } = content { self.set(keep, Content::Terminal { address, owned: true }) }
+            let tab = self.tabs.iter_mut().find(|t| t.root.contains(drop)).expect("a listed pane");
+            if tab.root.remove(drop) {
+                if tab.focus == drop {
+                    let mut panes = Vec::new();
+                    tab.root.panes(&mut panes);
+                    tab.focus = panes[0].0;
+                }
+            } else {
+                tab.root = Node::Pane { id: drop, content: Content::Empty };
+            }
+        }
+    }
+
     pub fn set(&mut self, pane: u64, content: Content) {
         for t in &mut self.tabs {
             if let Some(c) = t.root.content_mut(pane) { *c = content; return }
@@ -289,7 +326,9 @@ fn path() -> std::path::PathBuf {
 }
 
 pub fn load() -> Layout {
-    std::fs::read_to_string(path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    let mut layout: Layout = std::fs::read_to_string(path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    layout.drop_duplicates();
+    layout
 }
 
 pub fn save(layout: &Layout) {
@@ -343,5 +382,19 @@ mod tests {
         l.new_tab();
         l.new_tab();
         assert_eq!((l.tabs.len(), l.active), (2, 1));
+    }
+
+    #[test]
+    fn a_terminal_shows_in_one_pane_whichever_pane_started_it() {
+        let shell = |owned| Content::Terminal { address: "t1".into(), owned };
+        let mut l = Layout::default();
+        l.set(1, shell(true));
+        // Opened again from the sidebar: found, not shown twice.
+        assert_eq!(l.showing(&shell(false)), Some(1));
+        // A layout.json that already shows it twice keeps the first pane, which still owns it.
+        l.split(Dir::Right, shell(false));
+        l.drop_duplicates();
+        assert_eq!(l.all(), vec![(0, 1, shell(true))]);
+        assert_eq!(l.tab().focus, 1);
     }
 }

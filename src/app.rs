@@ -211,7 +211,7 @@ impl Paddock {
     /// Shows `content`: focuses a pane that already shows it, else puts it in the focused pane of
     /// `task`'s tab (the active tab without one), or beside it when that pane is a terminal.
     fn open(&mut self, task: Option<&Path>, content: Content, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((_, pane, _)) = self.layout.all().into_iter().find(|p| p.2 == content) {
+        if let Some(pane) = self.layout.showing(&content) {
             self.layout.focus(pane);
         } else {
             if let Some(task) = task { self.layout.show_task(task) }
