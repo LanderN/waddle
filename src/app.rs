@@ -18,7 +18,7 @@
 //! `hc events`. The panes are `layout`; keys follow Herdr's defaults behind the ctrl+b prefix.
 //! Every action is in `actions`, reachable from the keys, the menus and the command palette.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -65,6 +65,8 @@ pub struct Paddock {
     picker: Option<commands::Picker>,
     /// Each task's repos and their merge requests, by task folder.
     reviews: HashMap<PathBuf, Vec<RepoStatus>>,
+    /// Tasks whose merge requests are looked up because their repos changed.
+    looking: HashSet<PathBuf>,
     /// The folders under `~/.worktrees`: each is a task.
     folders: Vec<PathBuf>,
     /// The main checkouts the task folders link to (see `projects::links`).
@@ -105,6 +107,7 @@ impl Paddock {
                     let list = cx.background_executor().spawn(async { hc::list() }).await;
                     let ok = this.update_in(cx, |this, window, cx| {
                         this.load_folders();
+                        this.review_new_repos(cx);
                         match list {
                             Ok(list) => { this.set_terminals(list); this.settle_panes(window, cx) }
                             Err(e) => this.error = Some(format!("hc: {e}")),
@@ -124,7 +127,7 @@ impl Paddock {
         let mut app = Paddock {
             sessions: store::load(), terminals: HashMap::new(), others: vec![], starting: HashMap::new(),
             layout: layout::load(), chats: HashMap::new(), terms: HashMap::new(),
-            new_task: None, picker: None, reviews: HashMap::new(), folders: vec![], links: vec![],
+            new_task: None, picker: None, reviews: HashMap::new(), looking: HashSet::new(), folders: vec![], links: vec![],
             removing: None, dragged: false, pending: vec![], next_pending: 0,
             prefix: false, resizing: false, focus: cx.focus_handle(),
             bot_name, probes: Probes::default(), error: theme_error, placing: Task::ready(()), finished: vec![], dirty: news, _tasks: vec![refresh], _subs: vec![sub],
@@ -423,9 +426,27 @@ impl Paddock {
         }).detach();
         cx.spawn(async move |this, cx| {
             while let Ok((task, repos)) = rx.recv().await {
-                if this.update(cx, |this, cx| { this.reviews.insert(task, repos); cx.notify() }).is_err() { break }
+                let done = this.update(cx, |this, cx| {
+                    this.looking.remove(&task);
+                    this.reviews.insert(task, repos);
+                    cx.notify()
+                });
+                if done.is_err() { break }
             }
         })
+    }
+
+    /// Looks up the merge requests of the tasks whose folder gained or lost a repo (the chat
+    /// working on it makes them), rather than at the next round. Tasks no round has reached yet
+    /// wait for it.
+    fn review_new_repos(&mut self, cx: &mut Context<Self>) {
+        let changed: Vec<PathBuf> = self.reviews.iter().filter(|(t, _)| !self.looking.contains(*t)).filter(|(t, known)| {
+            let names: Vec<String> = forge::repos(t).iter().map(|r| crate::projects::name(r)).collect();
+            names != known.iter().map(|r| r.repo.clone()).collect::<Vec<_>>()
+        }).map(|(t, _)| t.clone()).collect();
+        if changed.is_empty() { return }
+        self.looking.extend(changed.iter().cloned());
+        self.refresh_reviews(changed, cx).detach();
     }
 
     fn load_folders(&mut self) {

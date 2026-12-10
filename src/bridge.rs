@@ -27,6 +27,14 @@ const BOT_CONTEXT_LIMIT: f64 = 0.7;
 /// Tells claude about `paddock split` (see `control`).
 const SPLIT_NOTE: &str = "To run something long-running or interactive that the person should see (a dev server, a watcher, a test run, logs), run `paddock split [--place right|down] -- <command> [args…]`: it opens the command in a terminal pane beside this chat and prints its hc address, for `hc read` (while it runs: hc keeps no screen once it exits), `hc wait`, `hc send` and `hc kill`.";
 
+/// Tells claude where a task's repos go, so the sidebar shows them (see `forge::repos`).
+fn task_note(task: &std::path::Path) -> String {
+    let dir = task.display();
+    format!("{dir} is this task's folder. Put each repo you work on in it, so Paddock's sidebar shows the repo with its \
+        branch and MR: a worktree you create at {dir}/<repo>, or, when you work in the repo's main checkout, a symlink \
+        {dir}/<repo> to that checkout.")
+}
+
 /// Starts with "[paddock] " so the chat shows it as Paddock's note, not the owner's message.
 const SAVE_MEMORY: &str = "[paddock] Your context is nearly full and you will be restarted with a fresh one after this turn. Update MEMORY.md now with everything you need to keep: open work, decisions, what the owner told you. Reply only \"saved\".";
 
@@ -161,7 +169,13 @@ impl Claude {
                 if !paths.iter().any(|p| p == dir) { paths.push(dir.to_path_buf()) }
                 if let Ok(joined) = std::env::join_paths(paths) { cmd.env("PATH", joined); }
             }
-        cmd.args(["--append-system-prompt", SPLIT_NOTE]);
+        let task = store::load().into_iter().find(|s| s.id == args.session).and_then(|s| s.task)
+            .filter(|t| t.parent() == Some(&store::home().join(".worktrees")));
+        let note = match task {
+            Some(task) => format!("{SPLIT_NOTE}\n\n{}", task_note(&task)),
+            None => SPLIT_NOTE.to_string(),
+        };
+        cmd.args(["--append-system-prompt", &note]);
         cmd.args(["--output-format", "stream-json", "--verbose", "--input-format", "stream-json",
             "--permission-prompt-tool=stdio", "--setting-sources=user,project,local",
             // Replays user messages and control responses, so the transcript has the owner's side.

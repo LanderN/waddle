@@ -1,7 +1,7 @@
 //! New task, laid out after Orca's new-workspace composer: a centred modal where the person
 //! describes the task. Creating closes it at once; a pending row in the sidebar shows the
-//! progress while `planner` picks the repos, branch type and name and the worktrees are made, and
-//! the task's tab then opens with a chat whose first message is the description.
+//! progress while `planner` names it, and the task's tab then opens on its empty folder with a chat
+//! whose first message is the description.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
@@ -20,15 +20,13 @@ pub(super) struct NewTask {
     _subs: Vec<Subscription>,
 }
 
-/// A task on its way: a sidebar row while it is planned and its worktrees are made, or with why
-/// that failed.
+/// A task on its way: a sidebar row while it is named, or with why that failed.
 pub(super) struct Pending {
     id: u64,
     /// The description, kept to reopen the modal after a failure.
     text: String,
-    /// The description's first line, then the task's name once planned.
+    /// The description's first line.
     title: String,
-    stage: &'static str,
     error: Option<String>,
 }
 
@@ -55,7 +53,7 @@ impl Paddock {
         self.sync(window, cx);
     }
 
-    /// Closes the modal, plans the task (see `planner`) and makes its worktrees; its tab then opens
+    /// Closes the modal, names the task (see `planner`) and makes its folder; its tab then opens
     /// with a chat that starts on the description. A failure leaves a row in the sidebar, which
     /// reopens the modal with the description.
     fn create_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -69,26 +67,17 @@ impl Paddock {
         self.next_pending += 1;
         let id = self.next_pending;
         let title = text.lines().next().unwrap_or_default().to_string();
-        self.pending.push(Pending { id, text: text.clone(), title, stage: "Planning…", error: None });
+        self.pending.push(Pending { id, text: text.clone(), title, error: None });
         self.sync(window, cx);
         cx.spawn_in(window, async move |this, cx| {
             let asked = text.clone();
-            let plan = match cx.background_executor().spawn(async move { planner::plan(&asked) }).await {
-                Ok(plan) => plan,
-                Err(e) => { this.update(cx, |this, cx| this.task_failed(id, e, cx)).ok(); return }
-            };
-            this.update(cx, |this, cx| {
-                if let Some(p) = this.pending.iter_mut().find(|p| p.id == id) {
-                    p.title = plan.slug.clone();
-                    p.stage = "Creating worktrees…";
-                }
-                cx.notify();
-            }).ok();
-            let made = cx.background_executor().spawn(async move { projects::create_task(&plan.slug, &plan.repos, plan.kind) }).await;
+            let made = cx.background_executor()
+                .spawn(async move { planner::plan(&asked).and_then(|slug| projects::create_task(&slug)) }).await;
             this.update_in(cx, |this, window, cx| match made {
                 Ok(dir) => {
                     this.pending.retain(|p| p.id != id);
-                    this.refresh_reviews(vec![dir.clone()], cx).detach();
+                    this.load_folders();
+                    this.reviews.insert(dir.clone(), vec![]);
                     let chat = this.add_agent(dir, window, cx);
                     this.send(&chat, text, false, cx).ok();
                 }
@@ -132,7 +121,7 @@ impl Paddock {
                         .child(p.title.clone()))
                     .child(div().truncate().text_size(theme::TEXT_NOTE)
                         .text_color(if failed { theme::error() } else { theme::secondary() })
-                        .child(p.error.clone().unwrap_or_else(|| p.stage.into()))))
+                        .child(p.error.clone().unwrap_or_else(|| "Naming…".into()))))
                 .when(failed, |d| d.child(div().id(("dismiss", id as usize)).flex_none().p_1().rounded(theme::RADIUS_SM)
                     .hover(|s| s.bg(theme::selected()))
                     .on_click(cx.listener(move |this, _, _, cx| {
