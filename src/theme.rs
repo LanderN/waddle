@@ -268,7 +268,6 @@ pub fn terminal_font_size() -> Pixels {
 pub const TEXT: Rems = r(16.);
 /// Row titles, the status bar.
 pub const TEXT_ROW: Rems = r(15.);
-pub const TEXT_SMALL: Rems = r(14.);
 /// The second line under a title, a branch.
 pub const TEXT_NOTE: Rems = r(12.5);
 /// Key caps and badge letters.
@@ -282,8 +281,6 @@ pub const CHIP: Rems = r(27.);
 pub const BAR: Rems = r(32.);
 /// Sidebar and picker rows, pane headers, buttons.
 pub const ROW: Rems = r(36.);
-/// Text fields.
-pub const FIELD: Rems = r(40.);
 /// The sidebar's foot.
 pub const FOOT: Rems = r(46.);
 
@@ -308,16 +305,13 @@ pub const DIALOG: Rems = r(500.);
 pub const MODAL: Rems = r(590.);
 /// A picker's distance from the top.
 pub const MODAL_TOP: Rems = r(110.);
-/// The New task form's label column.
-pub const LABEL: Rems = r(88.);
 /// A list in a card, an image or tool output in a chat, before it scrolls or is cut.
 pub const LIST: Rems = r(410.);
 pub const LIST_SM: Rems = r(275.);
 pub const IMAGE: Rems = r(550.);
 pub const THUMB: Rems = r(64.);
-/// A text field or chip that would otherwise stretch.
+/// A text field that would otherwise stretch.
 pub const FIELD_MAX: Rems = r(480.);
-pub const CHIP_MAX: Rems = r(300.);
 /// The status bar's usage meters.
 pub const METER: Rems = r(46.);
 pub const METER_H: Rems = r(4.5);

@@ -35,27 +35,29 @@ fn task_dir(slug: &str) -> PathBuf {
     crate::store::home().join(".worktrees").join(slug)
 }
 
-/// The folder a new task gets, or why it cannot be made.
-pub fn check(name: &str, repos: &[PathBuf]) -> Result<PathBuf, String> {
-    let slug = slug(name);
-    if slug.is_empty() { return Err("Name the task".into()) }
-    if repos.is_empty() { return Err("Pick at least one repo".into()) }
-    let dir = task_dir(&slug);
-    if dir.exists() { return Err(format!("{} already exists", crate::store::tilde(&dir))) }
-    Ok(dir)
+/// Whether a task `slug` would clash: its folder exists, or a repo has its branch.
+pub fn taken(slug: &str, kind: &str, repos: &[PathBuf]) -> bool {
+    task_dir(slug).exists() || repos.iter().any(|r| has_branch(r, &format!("{kind}/{slug}")))
 }
 
-/// Creates the task folder with a worktree of each repo on branch `<kind>/<slug>`, branched off
-/// the repo's `origin/HEAD`, or `HEAD` when that is not set. Returns the folder. A repo that
-/// already has the branch stops it before anything is made; when a worktree fails, the worktrees
-/// and branches it made, the failing one's included, are removed again.
-pub fn create_task(name: &str, repos: &[PathBuf], kind: &str) -> Result<PathBuf, String> {
-    let dir = check(name, repos)?;
-    let branch = format!("{kind}/{}", slug(name));
-    for repo in repos {
-        if git(repo, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_ok() {
-            return Err(format!("{}: branch {branch} already exists", self::name(repo)));
-        }
+fn has_branch(repo: &Path, branch: &str) -> bool {
+    git(repo, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_ok()
+}
+
+/// Creates the task folder `slug` with a worktree of each repo on branch `<kind>/<slug>`,
+/// branched off the repo's `origin/HEAD`, or `HEAD` when that is not set; with no repos, an
+/// empty folder. Returns the folder. A taken folder or branch stops it before anything is made;
+/// when a worktree fails, the worktrees and branches it made, the failing one's included, are
+/// removed again.
+pub fn create_task(slug: &str, repos: &[PathBuf], kind: &str) -> Result<PathBuf, String> {
+    let dir = task_dir(slug);
+    if dir.exists() { return Err(format!("{} already exists", crate::store::tilde(&dir))) }
+    let branch = format!("{kind}/{slug}");
+    if let Some(repo) = repos.iter().find(|r| has_branch(r, &branch)) {
+        return Err(format!("{}: branch {branch} already exists", self::name(repo)));
+    }
+    if repos.is_empty() {
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", crate::store::tilde(&dir)))?;
     }
     let mut made: Vec<&PathBuf> = vec![];
     for repo in repos {

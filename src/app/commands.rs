@@ -126,7 +126,7 @@ impl Paddock {
             Act::NextTab => self.step_task(1, None, window, cx),
             Act::PrevTab => self.step_task(-1, None, window, cx),
             Act::CloseTab => self.close_tab(window, cx),
-            Act::AddAgent => if let Some(t) = task { self.add_agent(t, window, cx) },
+            Act::AddAgent => if let Some(t) = task { { self.add_agent(t, window, cx); } },
             Act::AddTerminal => if let Some(t) = task { self.add_terminal(t, window, cx) },
             Act::RemoveTask => if let Some(t) = task {
                 // The window takes the keys: Enter removes, Esc cancels (see `command_key`).

@@ -286,13 +286,13 @@ impl Paddock {
             .max_by_key(|s| activity(s)).map(|s| s.id.clone());
         match latest {
             Some(id) => self.open(Some(&task), Content::Chat(id), window, cx),
-            None => self.add_agent(task, window, cx),
+            None => { self.add_agent(task, window, cx); }
         }
     }
 
     /// A new chat in the task, in its tab, with an empty composer. Its claude starts with the
     /// first message (see `send`).
-    fn add_agent(&mut self, task: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    fn add_agent(&mut self, task: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> String {
         let session = Session {
             id: crate::bridge::new_uuid(), title: String::new(), cwd: self.cwd_in(&task), task: Some(task.clone()),
             bot: None, created_ms: store::now_ms(), ..Default::default()
@@ -300,8 +300,9 @@ impl Paddock {
         let id = session.id.clone();
         self.sessions.push(session);
         store::save(&self.sessions);
-        self.fresh_pane(&task, Content::Chat(id));
+        self.fresh_pane(&task, Content::Chat(id.clone()));
         self.sync(window, cx);
+        id
     }
 
     /// Shows an agent's split right of or under the calling chat's pane, without moving the

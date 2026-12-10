@@ -129,7 +129,7 @@ impl Paddock {
             .child(div().absolute().right_1().h_full().flex().items_center().pl_2().rounded(theme::RADIUS).bg(theme::selected())
                 .invisible().group_hover(group.clone(), |s| s.visible())
                 .child(link(SharedString::from(format!("add-agent-{key}")), "+ agent",
-                    cx.listener(move |this, _, window, cx| { cx.stop_propagation(); this.add_agent(agent.clone(), window, cx) })))
+                    cx.listener(move |this, _, window, cx| { cx.stop_propagation(); this.add_agent(agent.clone(), window, cx); })))
                 .child(link(SharedString::from(format!("add-terminal-{key}")), "+ terminal",
                     cx.listener(move |this, _, window, cx| { cx.stop_propagation(); this.add_terminal(terminal.clone(), window, cx) })))
                 .child(more(&group, format!("task-menu-{key}"), weak, items)))

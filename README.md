@@ -32,16 +32,20 @@ included). Menus and the palette show each action's key on the right.
   listed under their own folder. *Remove task…* in a task's menu asks first, then archives its
   chats, closes its tab, and removes its worktrees (`git worktree remove`, which stops at one with
   uncommitted changes) and its folder; branches stay.
-- **New task**: pick one or more repos (the git repos directly under `PADDOCK_REPOS_DIR`, default
-  `~/dev`), name the task, and under Advanced pick the branch type (`feature`, `fix`, `refactor`,
-  `perf`, `chore`, `tooling`). Enter in the name, `Ctrl+Enter` anywhere in the modal, or Create
-  task creates it: a worktree of each repo at `~/.worktrees/<task-slug>/<repo>` on the branch
-  `<type>/<task-slug>`, branched off `origin/HEAD`, or the repo's `HEAD` when `origin/HEAD` is not
-  set. A repo that already has the branch stops it first. The modal closes at once and a row in the sidebar
-  shows the progress; then the task's tab opens with a new chat, its composer empty and focused.
-  claude starts with the first message. If a worktree cannot be made, the worktrees and branches
-  already made (the failing one's included) are removed and the row shows why; clicking it
-  reopens the modal as it was filled in.
+- **New task**: describe the task in words (Enter makes a new line; `Ctrl+Enter` or Create task
+  creates it). The modal closes at once and a row in the sidebar shows the progress. First
+  `claude -p` (`claude-sonnet-5-5`, JSON answers checked against a schema) plans it from the text
+  and the git repos directly under `PADDOCK_REPOS_DIR` (default `~/dev`), each described by its row
+  in `~/.config/agents/repo-map.md` or else its README's first lines: the repos it changes (none
+  is allowed, and gives an empty folder), the branch type (`feature`, `fix`, `refactor`, `perf`,
+  `chore`, `tooling`) and a kebab-case name, starting with the ticket key when the text names
+  one. A name whose folder or branch is taken gets `-2`, `-3`, …. Then a worktree of each repo is
+  made at `~/.worktrees/<task-slug>/<repo>` on the branch `<type>/<task-slug>`, branched off
+  `origin/HEAD`, or the repo's `HEAD` when `origin/HEAD` is not set, and the task's tab opens with
+  a chat whose first message is the text, so claude starts at once. Nothing is asked in between;
+  *Remove task…* undoes a wrong pick. If planning fails or a worktree cannot be made, the
+  worktrees and branches already made (the failing one's included) are removed and the row shows
+  why; clicking it reopens the modal with the text.
 - **Panes**: Herdr's keys, behind the `ctrl+b` prefix: `v` / `-` split right / down with a new
   shell, `h/j/k/l` (or arrows) move focus, `x` close the pane, `X` close the task's tab, `a` a new
   chat in the task, `t` the theme picker, `r` resize mode (`h/j/k/l` move the pane's borders, any
@@ -133,6 +137,7 @@ One binary, three roles:
 | `layout.rs` | Tabs (one per task, by folder) of panes split right or down, focus by direction, resize, close; saved as `layout.json`. A pane shows a chat, an hc terminal (by address, and whether it is an agent's split) or nothing; a terminal shows in one pane, and its pane closes when the program ends. |
 | `store.rs` | `$XDG_STATE_HOME/paddock/` (default `~/.local/state/paddock/`): `sessions.json` (every session, with its task folder, the turn last read and its composer choices), `layout.json` (tabs and panes), `sessions/<id>.jsonl` (transcripts), `sessions/<id>.first` (a first message the bridge reads once). |
 | `projects.rs` | Repos under `PADDOCK_REPOS_DIR`, the task folders, making a task's worktrees (undone when one fails) and removing them. |
+| `planner.rs` | Plans a new task from its description with a one-shot `claude -p`: its repos, branch type and name. |
 | `forge.rs` | A task's repos' merge requests and pipelines, from `glab` or `gh`. |
 | `chat.rs` | Reads a transcript into chat items: messages, thinking, tool calls with results, images and a subagent's messages (by `parent_tool_use_id`), permission requests and questions with their answers or withdrawal, restarts, errors. |
 | `actions.rs` | Every action with its label and key: the keymap, menus, palette and hints read it. |

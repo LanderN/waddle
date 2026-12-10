@@ -10,6 +10,7 @@ mod chat_view;
 mod control;
 mod forge;
 mod hc;
+mod planner;
 mod placement;
 mod layout;
 mod probes;
