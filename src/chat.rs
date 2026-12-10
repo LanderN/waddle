@@ -24,6 +24,30 @@ pub enum Item {
     Notice(String),
     /// A message Paddock itself sent, such as a bot's request to save its memory.
     Info(String),
+    /// claude compacted the context: what started it (`manual`, `auto`) and the tokens before.
+    Compacted { trigger: Option<String>, pre_tokens: Option<u64> },
+    /// The end of a turn: its `result` line's figures (see `TurnStats`).
+    Turn(TurnStats),
+    /// One of claude's own events in a line: a system event, a rate limit.
+    Note(String),
+    /// Something shown collapsed under a label, opening to `body`: a content block or line type
+    /// Paddock doesn't render, a hidden message.
+    Folded { label: String, body: String },
+    /// One API message's token use, under its last block (see `usage_line`).
+    Usage(String),
+}
+
+/// A turn's figures from its `result` line; tokens summed over `modelUsage`'s models.
+#[derive(Default)]
+pub struct TurnStats {
+    pub duration_ms: Option<u64>,
+    pub api_ms: Option<u64>,
+    pub cost_usd: Option<f64>,
+    pub turns: Option<u64>,
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -83,6 +107,8 @@ pub struct Transcript {
     pub model: Option<String>,
     /// The first earlier item the last `poll` changed (answered, withdrawn, given a result).
     pub touched: Option<usize>,
+    /// The API message the last `Usage` item belongs to.
+    usage_of: Option<String>,
 }
 
 impl Transcript {
@@ -117,7 +143,8 @@ impl Transcript {
             Some("delta") => self.add_delta(v),
             Some("user") => self.add_user(v),
             Some("assistant") => self.add_assistant(v),
-            Some("control_request") if v["request"]["subtype"] == "can_use_tool" => {
+            Some("control_request") if v["request"]["subtype"] != "can_use_tool" => self.fold("control_request", v),
+            Some("control_request") => {
                 let r = &v["request"];
                 let request_id = v["request_id"].as_str().unwrap_or("").to_string();
                 self.permissions.insert(request_id.clone(), self.items.len());
@@ -135,6 +162,9 @@ impl Transcript {
             }
             Some("control_response") => {
                 let r = &v["response"];
+                let ours = r["request_id"].as_str().is_some_and(|id| self.permissions.contains_key(id));
+                // A model, effort or mode switch claude accepted.
+                if r["subtype"] != "error" && !ours { return self.fold("control_response", v) }
                 // A model, effort or mode switch claude refused.
                 if r["subtype"] == "error" && !r["request_id"].as_str().is_some_and(|id| self.permissions.contains_key(id)) {
                     self.items.push(Item::Notice(r["error"].as_str().unwrap_or("claude refused the change").to_string()));
@@ -165,11 +195,34 @@ impl Transcript {
                     self.touch(i);
                 }
             }
-            Some("system") if v["subtype"] == "init" => self.model = v["model"].as_str().map(String::from),
-            Some("system") if v["subtype"] == "task_started" => {
-                if let (Some(task), Some(tool)) = (v["task_id"].as_str(), v["tool_use_id"].as_str()) {
-                    self.tasks.insert(task.into(), tool.into());
+            Some("system") if v["subtype"] == "compact_boundary" => {
+                let m = &v["compact_metadata"];
+                self.context = None;
+                self.items.push(Item::Compacted { trigger: m["trigger"].as_str().map(String::from), pre_tokens: m["pre_tokens"].as_u64() });
+            }
+            Some("system") => {
+                match v["subtype"].as_str() {
+                    Some("init") => self.model = v["model"].as_str().map(String::from),
+                    // Ties a subagent's id to its Agent call, for its hand-back report.
+                    Some("task_started") => if let (Some(task), Some(tool)) = (v["task_id"].as_str(), v["tool_use_id"].as_str()) {
+                        self.tasks.insert(task.into(), tool.into());
+                    },
+                    _ => {}
                 }
+                let subtype = v["subtype"].as_str().unwrap_or("system");
+                let text = note(subtype, v);
+                // Too much for one line (init lists its whole setup): folded.
+                if text.chars().count() > 160 { self.fold(subtype, v) } else { self.items.push(Item::Note(text)) }
+            }
+            Some("rate_limit_event") => {
+                let info = &v["rate_limit_info"];
+                let mut text = format!("rate limit: {}", info["status"].as_str().unwrap_or("?"));
+                if let Some(kind) = info["rateLimitType"].as_str() { text += &format!(" ({kind})") }
+                if let Some(at) = info["resetsAt"].as_i64() {
+                    let (_, h, m) = crate::probes::local(at);
+                    text += &format!(", resets {h:02}:{m:02}");
+                }
+                self.items.push(Item::Note(text));
             }
             Some("result") => {
                 self.partial = Partial::default();
@@ -191,13 +244,27 @@ impl Transcript {
                     let why = v["result"].as_str().or(v["subtype"].as_str()).unwrap_or("error");
                     self.items.push(Item::Notice(why.to_string()));
                 }
+                let sum = |k: &str| v["modelUsage"].as_object().into_iter().flatten().filter_map(|(_, u)| u[k].as_u64()).sum();
+                self.items.push(Item::Turn(TurnStats {
+                    duration_ms: v["duration_ms"].as_u64(), api_ms: v["duration_api_ms"].as_u64(),
+                    cost_usd: v["total_cost_usd"].as_f64(), turns: v["num_turns"].as_u64(),
+                    input: sum("inputTokens"), output: sum("outputTokens"),
+                    cache_read: sum("cacheReadInputTokens"), cache_write: sum("cacheCreationInputTokens"),
+                }));
             }
             Some("paddock") if v["event"] == "restarted" => {
                 self.context = None;
                 self.items.push(Item::Restarted);
             }
-            _ => {}
+            Some(kind) => self.fold(kind, v),
+            None => self.fold("line", v),
         }
+    }
+
+    /// A line shown collapsed under `label`, opening to its JSON.
+    fn fold(&mut self, label: &str, v: &Value) {
+        let body = serde_json::to_string_pretty(v).unwrap_or_default();
+        self.items.push(Item::Folded { label: label.into(), body });
     }
 
     fn add_delta(&mut self, v: &Value) {
@@ -222,6 +289,11 @@ impl Transcript {
 
     fn add_assistant(&mut self, v: &Value) {
         let parent = v["parent_tool_use_id"].as_str().and_then(|p| self.tools.get(p).copied());
+        // Each block of one API message comes in its own line: its usage line moves under the last.
+        let id = v["message"]["id"].as_str().map(String::from);
+        if parent.is_none() && id.is_some() && id == self.usage_of && matches!(self.items.last(), Some(Item::Usage(_))) {
+            self.items.pop();
+        }
         if parent.is_none() {
             self.partial = Partial::default();
             if let Some(model) = v["message"]["model"].as_str() { self.model = Some(model.into()) }
@@ -250,7 +322,11 @@ impl Transcript {
                     input: block["input"].clone(),
                     result: None, is_error: false, images: vec![], children: vec![],
                 }),
-                _ => continue,
+                // redacted_thinking, server tool blocks, anything new.
+                kind => Item::Folded {
+                    label: kind.unwrap_or("block").into(),
+                    body: serde_json::to_string_pretty(block).unwrap_or_default(),
+                },
             };
             let id = block["id"].as_str().unwrap_or("").to_string();
             let is_tool = matches!(item, Item::Tool(_));
@@ -269,6 +345,11 @@ impl Transcript {
             };
             if is_tool { self.tools.insert(id, place); }
         }
+        if parent.is_none()
+            && let Some(u) = v["message"].get("usage").and_then(usage_line) {
+                self.items.push(Item::Usage(u));
+                self.usage_of = id;
+            }
     }
 
     fn touch(&mut self, i: usize) {
@@ -297,7 +378,14 @@ impl Transcript {
             }
             return;
         }
-        if v["isSynthetic"] == true || v["isMeta"] == true { return }
+        if v["isSynthetic"] == true || v["isMeta"] == true {
+            let kind = if v["isMeta"] == true { "meta" } else { v["origin"]["kind"].as_str().unwrap_or("synthetic") };
+            let content = &v["message"]["content"];
+            let body = content.as_str().map(String::from).unwrap_or_else(|| content.as_array().into_iter().flatten()
+                .map(|b| b["text"].as_str().map(String::from).unwrap_or_else(|| b.to_string())).collect::<Vec<_>>().join("\n"));
+            self.items.push(Item::Folded { label: format!("Hidden message · {kind}"), body });
+            return;
+        }
         let in_subagent = !v["parent_tool_use_id"].is_null();
         let content = &v["message"]["content"];
         if let Some(text) = content.as_str() {
@@ -329,6 +417,8 @@ impl Transcript {
                     }
                     tool.result = Some(out);
                 }
+                Some(kind) if !in_subagent =>
+                    self.items.push(Item::Folded { label: kind.into(), body: serde_json::to_string_pretty(block).unwrap_or_default() }),
                 _ => {}
             }
         }
@@ -341,6 +431,42 @@ impl Transcript {
         } else if !text.is_empty() || !images.is_empty() {
             self.items.push(Item::User { text, images });
         }
+    }
+}
+
+/// A system line in a few words: its subtype and its main text, else its other short fields.
+fn note(subtype: &str, v: &Value) -> String {
+    let main = ["message", "status", "content", "text", "error"].iter().find_map(|k| match &v[*k] {
+        Value::String(s) if !s.is_empty() => Some(s.clone()),
+        Value::Null => None,
+        other => Some(other.to_string()),
+    });
+    let rest = || v.as_object().into_iter().flatten()
+        .filter(|(k, _)| !matches!(k.as_str(), "type" | "subtype" | "session_id" | "uuid"))
+        .filter_map(|(k, x)| match x {
+            Value::String(s) if s.len() <= 80 => Some(format!("{k}: {s}")),
+            Value::Number(n) => Some(format!("{k}: {n}")),
+            Value::Bool(b) => Some(format!("{k}: {b}")),
+            _ => None,
+        }).collect::<Vec<_>>().join(" · ");
+    let text = main.unwrap_or_else(rest);
+    if text.is_empty() { subtype.to_string() } else { format!("{subtype} · {text}") }
+}
+
+/// An API message's tokens in one line: in, out, cache read and write.
+fn usage_line(u: &Value) -> Option<String> {
+    let n = |k: &str| u[k].as_u64().unwrap_or(0);
+    if u.as_object().is_none_or(|o| o.is_empty()) { return None }
+    Some(format!("in {} · out {} · cache read {} · cache write {}", tokens(n("input_tokens")), tokens(n("output_tokens")),
+        tokens(n("cache_read_input_tokens")), tokens(n("cache_creation_input_tokens"))))
+}
+
+/// A token count, short: `850`, `14.3k`, `1.2M`.
+pub fn tokens(n: u64) -> String {
+    match n {
+        0..1000 => n.to_string(),
+        1000..1_000_000 => format!("{:.1}k", n as f64 / 1000.),
+        _ => format!("{:.1}M", n as f64 / 1_000_000.),
     }
 }
 
@@ -431,10 +557,44 @@ mod tests {
         let Item::Tool(agent) = &t.items[1] else { panic!("Agent call") };
         assert!(matches!(&agent.children[0], Item::Tool(b) if b.result.as_deref() == Some("a\nb")));
         assert!(matches!(&agent.children[1], Item::Assistant { text } if text == "2 entries"));
-        assert!(matches!(&t.items[2], Item::Question { answer: Answer::Allowed, answers, .. } if answers["Colour?"] == "Blue"));
-        assert!(matches!(&t.items[3], Item::Permission { answer: Answer::Withdrawn, .. }));
-        assert_eq!(t.items.len(), 4);
+        assert!(matches!(&t.items[2], Item::Note(n) if n.starts_with("task_started")));
+        assert!(matches!(&t.items[3], Item::Question { answer: Answer::Allowed, answers, .. } if answers["Colour?"] == "Blue"));
+        assert!(matches!(&t.items[4], Item::Permission { answer: Answer::Withdrawn, .. }));
+        assert_eq!(t.items.len(), 5);
         assert_eq!(model_label("claude-opus-5-5[1m]"), "Opus 5.5");
+    }
+
+    /// Nothing claude prints is dropped: every kind of line becomes an item.
+    #[test]
+    fn every_line_kind_yields_an_item() {
+        let mut t = Transcript::default();
+        let lines = [
+            json!({"type": "system", "subtype": "compact_boundary", "compact_metadata": {"trigger": "manual", "pre_tokens": 52000}}),
+            json!({"type": "system", "subtype": "api_retry", "attempt": 2, "error": "overloaded"}),
+            json!({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed_warning", "resetsAt": 1796916410}}),
+            json!({"type": "assistant", "message": {"id": "m1", "usage": {"input_tokens": 3, "output_tokens": 1200},
+                "content": [{"type": "redacted_thinking", "data": "x"}]}}),
+            json!({"type": "assistant", "message": {"id": "m1", "usage": {"input_tokens": 3, "output_tokens": 1400},
+                "content": [{"type": "text", "text": "Done."}]}}),
+            json!({"type": "user", "isMeta": true, "message": {"content": "<command-name>/compact</command-name>"}}),
+            json!({"type": "result", "subtype": "success", "duration_ms": 4200, "duration_api_ms": 3900, "num_turns": 2,
+                "total_cost_usd": 0.0123, "modelUsage": {"a": {"inputTokens": 5, "outputTokens": 7, "cacheReadInputTokens": 11,
+                "cacheCreationInputTokens": 13}, "b": {"inputTokens": 1, "outputTokens": 1}}}),
+            json!({"type": "something_new", "x": 1}),
+        ];
+        for l in &lines { t.add(l) }
+        assert!(matches!(&t.items[0], Item::Compacted { trigger: Some(tr), pre_tokens: Some(52000) } if tr == "manual"));
+        assert!(matches!(&t.items[1], Item::Note(n) if n == "api_retry · overloaded"));
+        assert!(matches!(&t.items[2], Item::Note(n) if n.starts_with("rate limit: allowed_warning, resets ")));
+        assert!(matches!(&t.items[3], Item::Folded { label, .. } if label == "redacted_thinking"));
+        // One usage line per API message, under its last block.
+        assert!(matches!(&t.items[4], Item::Assistant { text } if text == "Done."));
+        assert!(matches!(&t.items[5], Item::Usage(u) if u == "in 3 · out 1.4k · cache read 0 · cache write 0"));
+        assert!(matches!(&t.items[6], Item::Folded { label, body } if label == "Hidden message · meta" && body.contains("/compact")));
+        assert!(matches!(&t.items[7], Item::Turn(s) if s.input == 6 && s.output == 8 && s.cache_read == 11 && s.cache_write == 13
+            && s.turns == Some(2) && s.duration_ms == Some(4200)));
+        assert!(matches!(&t.items[8], Item::Folded { label, .. } if label == "something_new"));
+        assert_eq!(t.items.len(), 9);
         assert_eq!(model_label("claude-sonnet-4-5-20250929"), "Sonnet 4.5");
     }
 }

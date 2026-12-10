@@ -423,6 +423,43 @@ impl ChatView {
                 .child("── context restarted with MEMORY.md ──").into_any_element(),
             Item::Info(text) => div().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).text_sm().text_color(theme::faint()).child(text.clone()).into_any_element(),
             Item::Notice(text) => div().px(theme::CONTENT_PAD).py(theme::TIGHT_GAP).text_sm().text_color(theme::error()).child(text.clone()).into_any_element(),
+            Item::Compacted { trigger, pre_tokens } => {
+                let mut text = "Context compacted".to_string();
+                if let Some(t) = trigger { text += &format!(" · {t}") }
+                if let Some(n) = pre_tokens { text += &format!(" · {} tokens before", crate::chat::tokens(*n)) }
+                div().px(theme::CONTENT_PAD).py(theme::PANEL_PAD).flex().items_center().gap(theme::ICON_GAP)
+                    .text_xs().text_color(theme::faint())
+                    .child(div().flex_1().h(px(1.)).bg(theme::divider()))
+                    .child(div().flex_none().child(text))
+                    .child(div().flex_1().h(px(1.)).bg(theme::divider()))
+                    .into_any_element()
+            }
+            Item::Turn(t) => {
+                let secs = |ms: u64| format!("{:.1}s", ms as f64 / 1000.);
+                let mut parts = vec![];
+                if let Some(ms) = t.duration_ms { parts.push(secs(ms)) }
+                if let Some(ms) = t.api_ms { parts.push(format!("API {}", secs(ms))) }
+                if let Some(c) = t.cost_usd { parts.push(format!("${c:.4}")) }
+                if let Some(n) = t.turns { parts.push(format!("{n} turn{}", if n == 1 { "" } else { "s" })) }
+                let tk = crate::chat::tokens;
+                parts.push(format!("in {} · out {} · cache read {} · cache write {}", tk(t.input), tk(t.output), tk(t.cache_read), tk(t.cache_write)));
+                div().px(theme::CONTENT_PAD).pb(theme::ROW_PAD_Y).text_xs().text_color(theme::faint())
+                    .child(parts.join(" · ")).into_any_element()
+            }
+            Item::Note(text) | Item::Usage(text) => div().px(theme::CONTENT_PAD).py(theme::ROW_GAP).text_xs().text_color(theme::faint())
+                .child(text.clone()).into_any_element(),
+            Item::Folded { label, body } => {
+                let open = self.open.contains(&ix);
+                div().px(theme::CONTENT_PAD).py(theme::ROW_GAP).flex().flex_col()
+                    .child(div().id(("folded", ix)).flex().gap(theme::ICON_GAP).items_center().text_xs().text_color(theme::faint())
+                        .cursor_pointer().rounded(theme::RADIUS_SM).px(theme::TIGHT_GAP).hover(|s| s.bg(theme::surface()))
+                        .on_click(move |_, _, cx| { entity.update(cx, |this, cx| this.toggle(ix, cx)).ok(); })
+                        .child(div().child(if open { "▾" } else { "▸" }))
+                        .child(div().min_w_0().truncate().child(label.clone())))
+                    .when(open, |d| d.child(div().ml(theme::NEST).my(theme::TIGHT_GAP).p(theme::ICON_GAP).rounded(theme::RADIUS_SM)
+                        .bg(theme::sidebar()).child(mono(clip(body, 60), theme::faint()))))
+                    .into_any_element()
+            }
         }
     }
 }
@@ -448,7 +485,10 @@ impl Render for ChatView {
                 MessageScroller::new("messages", self.scroller.clone(), move |ix, _window, cx| {
                     entity.update(cx, |this, cx| this.row(ix, working, _window, cx))
                         .unwrap_or_else(|_| div().into_any_element())
-                }).size_full()))
+                })
+                // Each item spaces itself (see `row`), from the theme's roles.
+                .with_row_style(StyleRefinement::default().p_0())
+                .size_full()))
             .child(self.composer(working, cx))
     }
 }
@@ -593,6 +633,7 @@ fn tool_body(tool: &Tool, ix: usize) -> impl IntoElement {
                 Item::Thinking { text } => div().text_sm().italic().text_color(theme::faint()).child(text.clone()),
                 Item::Assistant { text } => div().text_sm()
                     .child(TextView::markdown(("sub", ix * 1000 + ci), text.clone()).selectable(true)),
+                Item::Folded { label, .. } => div().text_xs().text_color(theme::faint()).child(label.clone()),
                 _ => div(),
             });
         }
