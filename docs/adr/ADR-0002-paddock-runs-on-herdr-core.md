@@ -19,10 +19,10 @@ and run on herdr-core (`hc`) instead.
 - Web and iOS clients come later. When they do, they need a server of Paddock's own on top of hc,
   so session state and the chat model must not live in GPUI views.
 - A tab is a task: one piece of work, often across several repos. A task is a folder
-  `~/.worktrees/<task-slug>/` holding a worktree of each repo it touches
-  (`~/.worktrees/<task-slug>/<repo>`), all on the task's branch, even when there is only one repo.
-  Its chats and terminals run in that folder or in one of its repos. The tab is the task's one
-  view, split into panes with Herdr's `ctrl+b` keys.
+  `~/.paddock/tasks/<task-slug>/` holding one link per repo it works on, named after the repo. The
+  link points at a worktree `~/.worktrees/<task-slug>/<repo>`, which the chat agent makes by the
+  owner's rules, or at the repo's main checkout. Its chats and terminals run in that folder or in
+  one of its repos. The tab is the task's one view, split into panes with Herdr's `ctrl+b` keys.
 - Bots are Paddock's own: `~/.config/paddock/bots/<name>/` with `SOUL.md` and `MEMORY.md`, run in
   hc like any session, with a fresh context when the window passes 70%.
 - Where the behaviour of the chat could follow Claude Code's TUI or Paseo's app, it follows Claude

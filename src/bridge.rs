@@ -29,10 +29,10 @@ const SPLIT_NOTE: &str = "To run something long-running or interactive that the 
 
 /// Tells claude where a task's repos go, so the sidebar shows them (see `forge::repos`).
 fn task_note(task: &std::path::Path) -> String {
-    let dir = task.display();
-    format!("{dir} is this task's folder. Put each repo you work on in it, so Paddock's sidebar shows the repo with its \
-        branch and MR: a worktree you create at {dir}/<repo>, or, when you work in the repo's main checkout, a symlink \
-        {dir}/<repo> to that checkout.")
+    let (dir, slug) = (task.display(), crate::projects::name(task));
+    format!("{dir} is this task's folder: each repo you work on gets a link here named after the repo, so Paddock's \
+        sidebar shows it with its branch and MR. The link points at the worktree you made for the repo \
+        (~/.worktrees/{slug}/<repo>, per your rules) or at its main checkout.")
 }
 
 /// Starts with "[paddock] " so the chat shows it as Paddock's note, not the owner's message.
@@ -170,7 +170,7 @@ impl Claude {
                 if let Ok(joined) = std::env::join_paths(paths) { cmd.env("PATH", joined); }
             }
         let task = store::load().into_iter().find(|s| s.id == args.session).and_then(|s| s.task)
-            .filter(|t| t.parent() == Some(&store::home().join(".worktrees")));
+            .filter(|t| t.parent() == Some(&crate::projects::tasks_dir()));
         let note = match task {
             Some(task) => format!("{SPLIT_NOTE}\n\n{}", task_note(&task)),
             None => SPLIT_NOTE.to_string(),

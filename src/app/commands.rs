@@ -245,15 +245,15 @@ impl Paddock {
     pub(super) fn removing_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let task = self.removing.clone()?;
         let chats = self.sessions.iter().filter(|s| !s.archived && s.folder() == task).count();
-        let (links, repos): (Vec<_>, Vec<_>) = crate::forge::repos(&task).into_iter().partition(|r| r.is_symlink());
+        let links = crate::forge::repos(&task).len();
+        let worktrees = crate::projects::own_worktrees(&task).len();
         let plural = |n: usize| if n == 1 { "" } else { "s" };
         let mut parts = vec![];
-        if !repos.is_empty() { parts.push(format!("the {} worktree{}", repos.len(), plural(repos.len()))) }
-        if !links.is_empty() { parts.push(format!("the {} link{} to a main checkout", links.len(), plural(links.len()))) }
+        if worktrees > 0 { parts.push(format!("the {worktrees} worktree{} in ~/.worktrees/{}", plural(worktrees), crate::projects::name(&task))) }
+        if links > 0 { parts.push(format!("the {links} link{}", plural(links))) }
         parts.push(format!("the folder {}", crate::store::tilde(&task)));
-        let what = format!("Removes {}, and archives its {chats} chat{}. Branches stay{}.{}", parts.join(", "), plural(chats),
-            if links.is_empty() { "" } else { ", and main checkouts stay as they are" },
-            if repos.is_empty() { "" } else { " A worktree with uncommitted changes stops it." });
+        let what = format!("Removes {}, and archives its {chats} chat{}. Branches and main checkouts stay.{}", parts.join(", "),
+            plural(chats), if worktrees == 0 { "" } else { " A worktree with uncommitted changes stops it." });
         let confirm = task.clone();
         Some(dialog(format!("Remove task {}?", super::sidebar::task_name(&task)), what, "Remove task",
             cx.listener(move |this, _, window, cx| this.remove_task(confirm.clone(), window, cx)),

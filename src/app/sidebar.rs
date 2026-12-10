@@ -290,7 +290,7 @@ fn badge_colour(name: &str) -> Hsla {
 
 /// A task's name: a task folder's name, or the folder of a session from before tasks.
 pub(super) fn task_name(task: &Path) -> String {
-    if task.parent() == Some(&store::home().join(".worktrees")) {
+    if task.parent() == Some(&crate::projects::tasks_dir()) {
         crate::projects::name(task)
     } else {
         store::tilde(task)

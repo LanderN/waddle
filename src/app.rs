@@ -67,7 +67,7 @@ pub struct Paddock {
     reviews: HashMap<PathBuf, Vec<RepoStatus>>,
     /// Tasks whose merge requests are looked up because their repos changed.
     looking: HashSet<PathBuf>,
-    /// The folders under `~/.worktrees`: each is a task.
+    /// The folders under `~/.paddock/tasks`: each is a task.
     folders: Vec<PathBuf>,
     /// The main checkouts the task folders link to (see `projects::links`).
     links: Vec<(PathBuf, PathBuf)>,
@@ -444,7 +444,7 @@ impl Paddock {
     }
 
     /// Looks up the merge requests of the tasks' repos off the UI thread, showing each task's as
-    /// it arrives: a full round over every folder in `~/.worktrees` takes minutes.
+    /// it arrives: a full round over every task takes minutes.
     fn refresh_reviews(&mut self, tasks: Vec<PathBuf>, cx: &mut Context<Self>) -> Task<()> {
         let (tx, rx) = async_channel::unbounded();
         cx.background_executor().spawn(async move {
@@ -749,7 +749,7 @@ impl Paddock {
     }
 
     /// The task folders the sidebar lists, latest activity first: every folder under
-    /// `~/.worktrees`, and the folders of the sessions that are not archived and of the open tabs
+    /// `~/.paddock/tasks`, and the folders of the sessions that are not archived and of the open tabs
     /// (sessions from before tasks).
     fn tasks(&self) -> Vec<PathBuf> {
         let mut tasks: Vec<(u64, PathBuf)> = self.folders.iter().map(|f| (modified_ms(f), f.clone())).collect();

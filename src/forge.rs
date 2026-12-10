@@ -49,8 +49,8 @@ impl Pipeline {
     }
 }
 
-/// The repos of a task folder: its worktrees and links to main checkouts, or the folder itself
-/// when it is a repo (a session's folder from before tasks).
+/// The repos of a task folder: its links (see `projects`), or the folder itself when it is a repo
+/// (a session's folder from before tasks).
 pub fn repos(task: &Path) -> Vec<PathBuf> {
     if task.join(".git").exists() { return vec![task.to_path_buf()] }
     let mut repos: Vec<PathBuf> = std::fs::read_dir(task).into_iter().flatten().flatten()
@@ -63,7 +63,7 @@ pub fn status(repo: &Path) -> RepoStatus {
     let branch = run(repo, "git", &["branch", "--show-current"]).ok()
         .map(|b| b.trim().to_string()).filter(|b| !b.is_empty());
     let review = review(repo, branch.as_deref());
-    RepoStatus { repo: crate::projects::name(repo), branch, review, main: repo.is_symlink() }
+    RepoStatus { repo: crate::projects::name(repo), branch, review, main: crate::projects::is_main(repo) }
 }
 
 /// A remote URL's host: `git@gitlab.com:a/b.git`, `ssh://git@host:22/a`, `https://github.com/a`.

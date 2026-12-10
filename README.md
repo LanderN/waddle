@@ -21,9 +21,10 @@ and the command palette (Search, or `ctrl+shift+p` from anywhere, a text field o
 included). Menus and the palette show each action's key on the right.
 
 - **Tasks**: a task is one piece of work, often across several repos: the folder
-  `~/.worktrees/<task-slug>/` holding each repo it works on, as a worktree or as a link to the
-  repo's main checkout (`<repo>` → `~/dev/<repo>`). Every folder directly under
-  `~/.worktrees` is a task for as long as it exists. Each task has one view, a tab, split into
+  `~/.paddock/tasks/<task-slug>/` holding one link per repo it works on, named after the repo, to
+  the worktree made for it (`~/.worktrees/<task-slug>/<repo>`) or to the repo's main checkout
+  (`~/dev/<repo>`) (ADR-0002). Every folder directly under `~/.paddock/tasks` is a task for as
+  long as it exists. Each task has one view, a tab, split into
   panes. Clicking a task in the sidebar (or *Open* in its menu) brings up its tab as it was; a task
   without one gets a tab showing its most recently active chat, or a new chat when it has none.
   `ctrl+b` `n` / `p` step through the tasks in the sidebar's order and `1`–`9` pick one by its
@@ -31,17 +32,18 @@ included). Menus and the palette show each action's key on the right.
   "+ terminal" a shell, in the task folder, or in one of its repos when the focused pane is there.
   A tab with nothing in it closes once another opens. Chats started before tasks existed are
   listed under their own folder. *Remove task…* in a task's menu asks first, then archives its
-  chats, closes its tab, and removes its worktrees (`git worktree remove`, which stops at one with
-  uncommitted changes), its links (only the link: the main checkout stays as it is) and its
-  folder; branches stay.
+  chats, closes its tab, and removes the worktrees its links point to under
+  `~/.worktrees/<task-slug>/` (`git worktree remove`, which stops at one with uncommitted changes)
+  and that folder once empty, then its links and its folder. Branches and main checkouts stay as
+  they are.
 - **New task**: describe the task in words (Enter makes a new line; `Ctrl+Enter` or Create task
   creates it). The modal closes at once and a row in the sidebar shows the progress while
   `claude -p` (`claude-sonnet-5-5`, a JSON answer checked against a schema) names it: a kebab-case
   slug, starting with the ticket key when the text names one; a slug whose folder exists gets
-  `-2`, `-3`, …. Paddock then makes the empty folder `~/.worktrees/<task-slug>/` and opens the
+  `-2`, `-3`, …. Paddock then makes the empty folder `~/.paddock/tasks/<task-slug>/` and opens the
   task's tab with a chat there whose first message is the text, so claude starts at once. Claude
-  decides per repo whether to make a worktree or work in the main checkout, and puts the repo in
-  the task folder either way (see the bridge's note below); the sidebar picks it up within
+  decides per repo whether to make a worktree or work in the main checkout, and links the repo
+  into the task folder either way (see the bridge's note below); the sidebar picks it up within
   seconds. If naming fails, the row shows why; clicking it reopens the modal with the text.
 - **Panes**: Herdr's keys, behind the `ctrl+b` prefix: `v` / `-` split right / down with a new
   shell, `h/j/k/l` (or arrows) move focus, `x` close the pane, `X` close the task's tab, `a` a new
@@ -65,8 +67,8 @@ included). Menus and the palette show each action's key on the right.
   (number, state, pipeline and the branch; the repo's name, "no MR" and the branch without one,
   "?" when `glab` or `gh` failed; a "main" tag on a link to a main checkout; a click opens it in
   the browser), its chats, latest activity first, and its terminals (an hc terminal belongs to the
-  task whose folder holds its working directory, or that links the main checkout it is in), then
-  terminals outside any task. A chat or bot is marked *waiting on me* while it
+  task whose folder holds its working directory, or that links the worktree or main checkout it
+  is in), then terminals outside any task. A chat or bot is marked *waiting on me* while it
   waits on a permission request or question, after an error, or once a turn has finished that
   the owner has not opened since; opening it clears the mark. Merge requests are looked up at
   start, when a task's folder gains or loses a repo, and every 2 minutes, through `glab` for GitLab remotes and `gh` for
@@ -139,14 +141,14 @@ One binary, three roles:
 
 | Module | What it does |
 |---|---|
-| `bridge.rs` | Runs claude in stream-json mode on pipes. Text hc pastes into the terminal becomes a user message; a pasted stream-json object (permission or question answer, message with images) goes to claude as is; Esc/ctrl+c interrupts. Appends claude's output to the session transcript (partial messages as small `delta` lines: text, thinking, tool input), prints a readable summary for `hc read`, and reports status to hc with OSC 7501 (`working`, `blocked:kind=permission`, `blocked:kind=question`, `done`, `idle`). Runs claude with `showThinkingSummaries` (otherwise thinking arrives empty), `--forward-subagent-text`, a note on `paddock split` in its system prompt (for a chat in a task folder, also one saying that each repo it works on goes in that folder, as a worktree or a symlink to the main checkout), `PADDOCK_SESSION` set and this binary's folder at the end of `PATH`. For a bot, restarts claude when the context passes 70%. |
+| `bridge.rs` | Runs claude in stream-json mode on pipes. Text hc pastes into the terminal becomes a user message; a pasted stream-json object (permission or question answer, message with images) goes to claude as is; Esc/ctrl+c interrupts. Appends claude's output to the session transcript (partial messages as small `delta` lines: text, thinking, tool input), prints a readable summary for `hc read`, and reports status to hc with OSC 7501 (`working`, `blocked:kind=permission`, `blocked:kind=question`, `done`, `idle`). Runs claude with `showThinkingSummaries` (otherwise thinking arrives empty), `--forward-subagent-text`, a note on `paddock split` in its system prompt (for a chat in a task folder, also one saying that each repo it works on gets a link there, to the worktree it made in `~/.worktrees/<task-slug>/` or to the main checkout), `PADDOCK_SESSION` set and this binary's folder at the end of `PATH`. For a bot, restarts claude when the context passes 70%. |
 | `hc.rs` | hc through its CLI: `hc run` starts a bridge (labels `app=paddock`, `session=<id>`, name `pd-<id8>` or `bot-<name>`), a pane's shell (`app=paddock`, removed when it exits) or a split's command, `hc send`, `hc interrupt`, `hc kill`, `hc ls`, and `hc events` to know when to refresh. Sessions are matched to terminals by name. |
 | `control.rs` | `paddock split` and the socket it reaches the window on: `$XDG_RUNTIME_DIR/paddock.sock`, else `run/paddock.sock` (mode 0700) in Paddock's state folder; `PADDOCK_SOCKET` overrides both, and bridges always get it. |
 | `attach.rs` | A terminal pane's stream: `hc connect` in framed mode, `terminal.attach` with 10 000 lines of history; output, size changes from hc, keys, replies and resizes. |
 | `terminal_view.rs` | A terminal pane: libghostty-vt (the `ghostty-vt` crate) parses the stream and keeps screen and scrollback; the view draws its cells in GPUI and encodes keys with ghostty's key encoder (kitty keyboard protocol included). |
 | `layout.rs` | Tabs (one per task, by folder) of panes split right or down, focus by direction, resize, close, move (swap, or beside another pane); saved as `layout.json`. A pane shows a chat, an hc terminal (by address, and whether it is an agent's split) or nothing; a terminal shows in one pane, and its pane closes when the program ends. |
 | `store.rs` | `$XDG_STATE_HOME/paddock/` (default `~/.local/state/paddock/`): `sessions.json` (every session, with its task folder, the turn last read and its composer choices), `layout.json` (tabs and panes), `sessions/<id>.jsonl` (transcripts), `sessions/<id>.first` (a first message the bridge reads once). |
-| `projects.rs` | The task folders and the main checkouts they link to, making a task's empty folder and removing a task. |
+| `projects.rs` | The task folders under `~/.paddock/tasks` and the checkouts they link to, making a task's empty folder and removing a task. |
 | `planner.rs` | Names a new task from its description with a one-shot `claude -p`. |
 | `forge.rs` | A task's repos' merge requests and pipelines, from `glab` or `gh`. |
 | `chat.rs` | Reads a transcript into chat items: messages, thinking, tool calls with results, images and a subagent's messages (by `parent_tool_use_id`), permission requests and questions with their answers or withdrawal, restarts, errors. |

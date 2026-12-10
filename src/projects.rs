@@ -1,5 +1,6 @@
-//! Tasks on disk. A task is the folder `~/.worktrees/<task-slug>/`; the chat working on it puts
-//! each repo it works on there, as a worktree or as a link to the repo's main checkout.
+//! Tasks on disk. A task is the folder `~/.paddock/tasks/<task-slug>/`, holding one link per repo
+//! it works on, named after the repo: to the worktree the chat made for it
+//! (`~/.worktrees/<task-slug>/<repo>`, by the owner's rules) or to the repo's main checkout.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -14,26 +15,32 @@ pub fn slug(name: &str) -> String {
     dashed.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-")
 }
 
-fn task_dir(slug: &str) -> PathBuf {
-    crate::store::home().join(".worktrees").join(slug)
+/// `~/.paddock/tasks`: every folder in it is a task.
+pub fn tasks_dir() -> PathBuf {
+    crate::store::home().join(".paddock/tasks")
+}
+
+/// Where the owner's rules put a task's worktrees: `~/.worktrees/<task-slug>`.
+fn worktrees_of(task: &Path) -> PathBuf {
+    crate::store::home().join(".worktrees").join(name(task))
 }
 
 /// Whether the task folder `slug` exists.
 pub fn taken(slug: &str) -> bool {
-    task_dir(slug).exists()
+    tasks_dir().join(slug).exists()
 }
 
 /// Creates the empty task folder `slug` and returns it.
 pub fn create_task(slug: &str) -> Result<PathBuf, String> {
-    let dir = task_dir(slug);
-    std::fs::create_dir_all(crate::store::home().join(".worktrees")).ok();
+    let dir = tasks_dir().join(slug);
+    std::fs::create_dir_all(tasks_dir()).ok();
     std::fs::create_dir(&dir).map_err(|e| format!("{}: {e}", crate::store::tilde(&dir)))?;
     Ok(dir)
 }
 
-/// Every task folder: the folders directly under `~/.worktrees`.
+/// Every task folder: the folders directly under `~/.paddock/tasks`.
 pub fn task_folders() -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = std::fs::read_dir(crate::store::home().join(".worktrees")).into_iter().flatten().flatten()
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(tasks_dir()).into_iter().flatten().flatten()
         .map(|e| e.path())
         .filter(|p| p.is_dir() && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')))
         .collect();
@@ -41,16 +48,21 @@ pub fn task_folders() -> Vec<PathBuf> {
     dirs
 }
 
-/// The main checkouts the task folders link to: each checkout's real path and the link to it
-/// (`~/.worktrees/<task-slug>/<repo>` → `~/dev/<repo>`).
+/// The checkouts the task folders link to: each one's real path and the link to it.
 pub fn links(folders: &[PathBuf]) -> Vec<(PathBuf, PathBuf)> {
     folders.iter().flat_map(|f| std::fs::read_dir(f).into_iter().flatten().flatten())
         .map(|e| e.path()).filter(|p| p.is_symlink() && p.join(".git").exists())
         .filter_map(|p| Some((std::fs::canonicalize(&p).ok()?, p))).collect()
 }
 
-/// `path` as the task folders see it: in a linked main checkout, the same place through the link,
-/// so it falls under the task that holds the checkout.
+/// Whether a task's repo is a link to a main checkout (whose `.git` is a folder) rather than to a
+/// worktree (whose `.git` is a file).
+pub fn is_main(repo: &Path) -> bool {
+    repo.is_symlink() && repo.join(".git").is_dir()
+}
+
+/// `path` as the task folders see it: in a linked checkout (`~/.worktrees/<task-slug>/<repo>` or
+/// `~/dev/<repo>`), the same place through the link, so it falls under the task that links it.
 pub fn through_links(path: &Path, links: &[(PathBuf, PathBuf)]) -> PathBuf {
     links.iter().find_map(|(real, link)| {
         let rest = path.strip_prefix(real).ok()?;
@@ -58,26 +70,44 @@ pub fn through_links(path: &Path, links: &[(PathBuf, PathBuf)]) -> PathBuf {
     }).unwrap_or_else(|| path.to_path_buf())
 }
 
-/// Removes a task: each worktree in its folder (`git worktree remove`, which refuses one with
-/// changes), then each link to a main checkout (the link only), then the folder. Branches stay.
-/// Stops at the first worktree that cannot go.
-pub fn remove_task(dir: &Path) -> Result<(), String> {
-    let entries: Vec<PathBuf> = std::fs::read_dir(dir).map_err(|e| e.to_string())?.flatten().map(|e| e.path()).collect();
-    for wt in entries.iter().filter(|p| !p.is_symlink() && p.join(".git").is_file()) {
-        let common = git(wt, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
-        let out = Command::new("git").arg("--git-dir").arg(common.trim()).args(["worktree", "remove"]).arg(wt)
+/// The worktrees a task's links point to that are the task's own: under `~/.worktrees/<task-slug>/`.
+pub fn own_worktrees(task: &Path) -> Vec<PathBuf> {
+    let root = std::fs::canonicalize(worktrees_of(task)).unwrap_or_else(|_| worktrees_of(task));
+    std::fs::read_dir(task).into_iter().flatten().flatten().map(|e| e.path())
+        .filter(|p| p.is_symlink() && p.join(".git").is_file())
+        .filter_map(|p| std::fs::canonicalize(p).ok()).filter(|t| t.starts_with(&root)).collect()
+}
+
+/// Removes a task (see `remove`), its worktrees being those under `~/.worktrees/<task-slug>/`.
+pub fn remove_task(task: &Path) -> Result<(), String> {
+    remove(task, &worktrees_of(task))
+}
+
+/// Removes the task folder `task`: the worktrees its links point to under `worktrees`
+/// (`git worktree remove`, which refuses one with changes; it stops at the first that cannot go),
+/// then `worktrees` if that leaves it empty, then the links, then the folder. Branches and main
+/// checkouts stay as they are.
+fn remove(task: &Path, worktrees: &Path) -> Result<(), String> {
+    let entries: Vec<PathBuf> = std::fs::read_dir(task).map_err(|e| e.to_string())?.flatten().map(|e| e.path()).collect();
+    let root = std::fs::canonicalize(worktrees).unwrap_or_else(|_| worktrees.to_path_buf());
+    for link in entries.iter().filter(|p| p.is_symlink() && p.join(".git").is_file()) {
+        let Ok(wt) = std::fs::canonicalize(link) else { continue };
+        if !wt.starts_with(&root) { continue }
+        let common = git(&wt, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
+        let out = Command::new("git").arg("--git-dir").arg(common.trim()).args(["worktree", "remove"]).arg(&wt)
             .output().map_err(|e| e.to_string())?;
         if !out.status.success() {
-            return Err(format!("{}: {}", self::name(wt), String::from_utf8_lossy(&out.stderr).trim()));
+            return Err(format!("{}: {}", self::name(link), String::from_utf8_lossy(&out.stderr).trim()));
         }
     }
+    std::fs::remove_dir(worktrees).ok();
     for link in entries.iter().filter(|p| p.is_symlink()) {
         std::fs::remove_file(link).map_err(|e| format!("{}: {e}", self::name(link)))?;
     }
-    std::fs::remove_dir(dir).map_err(|_| {
-        let left: Vec<String> = std::fs::read_dir(dir).into_iter().flatten().flatten()
+    std::fs::remove_dir(task).map_err(|_| {
+        let left: Vec<String> = std::fs::read_dir(task).into_iter().flatten().flatten()
             .map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-        format!("{} still holds {}", crate::store::tilde(dir), left.join(", "))
+        format!("{} still holds {}", crate::store::tilde(task), left.join(", "))
     })
 }
 
@@ -108,17 +138,25 @@ mod tests {
     }
 
     #[test]
-    fn removing_a_task_drops_its_links_but_not_the_checkouts() {
+    fn removing_a_task_removes_its_worktrees_and_links_but_not_main_checkouts() {
         let root = std::env::temp_dir().join(format!("paddock-remove-{}", std::process::id()));
-        let (checkout, task) = (root.join("dev/alpha"), root.join("wt/task"));
-        std::fs::create_dir_all(checkout.join(".git")).unwrap();
-        std::fs::write(checkout.join("work.txt"), "kept").unwrap();
+        let git = |dir: &Path, args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(dir).args(args)
+            .output().unwrap().status.success(), "git {args:?}");
+        let (main, wts, task) = (root.join("dev/alpha"), root.join("worktrees/t"), root.join("tasks/t"));
+        std::fs::create_dir_all(&main).unwrap();
+        git(&main, &["init", "-q", "-b", "main"]);
+        git(&main, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]);
+        std::fs::write(main.join("work.txt"), "kept").unwrap();
+        git(&main, &["worktree", "add", "-q", "-b", "fix/t", wts.join("alpha").to_str().unwrap()]);
         std::fs::create_dir_all(&task).unwrap();
-        std::os::unix::fs::symlink(&checkout, task.join("alpha")).unwrap();
-        assert_eq!(super::links(std::slice::from_ref(&task)), vec![(checkout.canonicalize().unwrap(), task.join("alpha"))]);
-        super::remove_task(&task).unwrap();
-        assert!(!task.exists());
-        assert_eq!(std::fs::read_to_string(checkout.join("work.txt")).unwrap(), "kept");
+        std::os::unix::fs::symlink(&main, task.join("main-alpha")).unwrap();
+        std::os::unix::fs::symlink(wts.join("alpha"), task.join("alpha")).unwrap();
+        assert!(super::is_main(&task.join("main-alpha")) && !super::is_main(&task.join("alpha")));
+        assert_eq!(super::links(std::slice::from_ref(&task)).len(), 2);
+        super::remove(&task, &wts).unwrap();
+        assert!(!task.exists() && !wts.exists());
+        assert_eq!(std::fs::read_to_string(main.join("work.txt")).unwrap(), "kept");
+        git(&main, &["rev-parse", "--verify", "-q", "refs/heads/fix/t"]);
         std::fs::remove_dir_all(&root).ok();
     }
 }

@@ -17,7 +17,7 @@ pub struct Session {
     /// The first message's first line; empty until one is sent.
     pub title: String,
     pub cwd: PathBuf,
-    /// The task folder (`~/.worktrees/<task-slug>/`) it belongs to; the task's key. A session
+    /// The task folder (`~/.paddock/tasks/<task-slug>/`) it belongs to; the task's key. A session
     /// started before tasks existed has none and belongs to its own folder (see `folder`).
     #[serde(default)]
     pub task: Option<PathBuf>,
