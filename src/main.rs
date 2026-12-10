@@ -8,6 +8,7 @@ mod chat;
 mod chat_view;
 mod hc;
 mod layout;
+mod paseo;
 mod probes;
 mod projects;
 mod status_bar;
