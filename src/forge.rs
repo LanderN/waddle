@@ -13,6 +13,8 @@ pub struct RepoStatus {
     /// The checked-out branch; none on a detached HEAD (a rebase, a bisect).
     pub branch: Option<String>,
     pub review: Review,
+    /// A link to the repo's main checkout rather than a worktree.
+    pub main: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -47,8 +49,8 @@ impl Pipeline {
     }
 }
 
-/// The repos of a task folder: its worktrees, or the folder itself when it is a repo (a session's
-/// folder from before tasks).
+/// The repos of a task folder: its worktrees and links to main checkouts, or the folder itself
+/// when it is a repo (a session's folder from before tasks).
 pub fn repos(task: &Path) -> Vec<PathBuf> {
     if task.join(".git").exists() { return vec![task.to_path_buf()] }
     let mut repos: Vec<PathBuf> = std::fs::read_dir(task).into_iter().flatten().flatten()
@@ -61,7 +63,7 @@ pub fn status(repo: &Path) -> RepoStatus {
     let branch = run(repo, "git", &["branch", "--show-current"]).ok()
         .map(|b| b.trim().to_string()).filter(|b| !b.is_empty());
     let review = review(repo, branch.as_deref());
-    RepoStatus { repo: crate::projects::name(repo), branch, review }
+    RepoStatus { repo: crate::projects::name(repo), branch, review, main: repo.is_symlink() }
 }
 
 /// A remote URL's host: `git@gitlab.com:a/b.git`, `ssh://git@host:22/a`, `https://github.com/a`.

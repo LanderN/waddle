@@ -21,7 +21,8 @@ and the command palette (Search, or `ctrl+shift+p` from anywhere, a text field o
 included). Menus and the palette show each action's key on the right.
 
 - **Tasks**: a task is one piece of work, often across several repos: the folder
-  `~/.worktrees/<task-slug>/` with a worktree of each repo (ADR-0002). Every folder directly under
+  `~/.worktrees/<task-slug>/` holding each repo it works on, as a worktree or as a link to the
+  repo's main checkout (`<repo>` → `~/dev/<repo>`). Every folder directly under
   `~/.worktrees` is a task for as long as it exists. Each task has one view, a tab, split into
   panes. Clicking a task in the sidebar (or *Open* in its menu) brings up its tab as it was; a task
   without one gets a tab showing its most recently active chat, or a new chat when it has none.
@@ -31,7 +32,8 @@ included). Menus and the palette show each action's key on the right.
   A tab with nothing in it closes once another opens. Chats started before tasks existed are
   listed under their own folder. *Remove task…* in a task's menu asks first, then archives its
   chats, closes its tab, and removes its worktrees (`git worktree remove`, which stops at one with
-  uncommitted changes) and its folder; branches stay.
+  uncommitted changes), its links (only the link: the main checkout stays as it is) and its
+  folder; branches stay.
 - **New task**: describe the task in words (Enter makes a new line; `Ctrl+Enter` or Create task
   creates it). The modal closes at once and a row in the sidebar shows the progress. First
   `claude -p` (`claude-sonnet-5-5`, JSON answers checked against a schema) plans it from the text
@@ -59,9 +61,10 @@ included). Menus and the palette show each action's key on the right.
   ctrl+shift+v pastes, the wheel scrolls back.
 - **Sidebar**: bots pinned at the top, then each task with one line per repo for its merge request
   (number, state, pipeline and the branch; the repo's name, "no MR" and the branch without one,
-  "?" when `glab` or `gh` failed; a click opens it in the browser), its chats, latest activity
-  first, and its terminals (an hc terminal belongs to the task whose folder holds its working
-  directory), then terminals outside any task. A chat or bot is marked *waiting on me* while it
+  "?" when `glab` or `gh` failed; a "main" tag on a link to a main checkout; a click opens it in
+  the browser), its chats, latest activity first, and its terminals (an hc terminal belongs to the
+  task whose folder holds its working directory, or that links the main checkout it is in), then
+  terminals outside any task. A chat or bot is marked *waiting on me* while it
   waits on a permission request or question, after an error, or once a turn has finished that
   the owner has not opened since; opening it clears the mark. Merge requests are looked up at
   start, when a task is made, and every 2 minutes, through `glab` for GitLab remotes and `gh` for
@@ -136,7 +139,7 @@ One binary, three roles:
 | `terminal_view.rs` | A terminal pane: libghostty-vt (the `ghostty-vt` crate) parses the stream and keeps screen and scrollback; the view draws its cells in GPUI and encodes keys with ghostty's key encoder (kitty keyboard protocol included). |
 | `layout.rs` | Tabs (one per task, by folder) of panes split right or down, focus by direction, resize, close; saved as `layout.json`. A pane shows a chat, an hc terminal (by address, and whether it is an agent's split) or nothing; a terminal shows in one pane, and its pane closes when the program ends. |
 | `store.rs` | `$XDG_STATE_HOME/paddock/` (default `~/.local/state/paddock/`): `sessions.json` (every session, with its task folder, the turn last read and its composer choices), `layout.json` (tabs and panes), `sessions/<id>.jsonl` (transcripts), `sessions/<id>.first` (a first message the bridge reads once). |
-| `projects.rs` | Repos under `PADDOCK_REPOS_DIR`, the task folders, making a task's worktrees (undone when one fails) and removing them. |
+| `projects.rs` | Repos under `PADDOCK_REPOS_DIR`, the task folders and the main checkouts they link to, making a task's worktrees (undone when one fails) and removing a task. |
 | `planner.rs` | Plans a new task from its description with a one-shot `claude -p`: its repos, branch type and name. |
 | `forge.rs` | A task's repos' merge requests and pipelines, from `glab` or `gh`. |
 | `chat.rs` | Reads a transcript into chat items: messages, thinking, tool calls with results, images and a subagent's messages (by `parent_tool_use_id`), permission requests and questions with their answers or withdrawal, restarts, errors. |

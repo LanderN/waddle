@@ -67,6 +67,8 @@ pub struct Paddock {
     reviews: HashMap<PathBuf, Vec<RepoStatus>>,
     /// The folders under `~/.worktrees`: each is a task.
     folders: Vec<PathBuf>,
+    /// The main checkouts the task folders link to (see `projects::links`).
+    links: Vec<(PathBuf, PathBuf)>,
     /// A task waiting for the owner to confirm its removal.
     removing: Option<PathBuf>,
     /// A border drag moved the layout, which is saved when the mouse comes up.
@@ -102,7 +104,7 @@ impl Paddock {
                 if dirty.swap(false, Ordering::Relaxed) || ticks % 40 == 0 {
                     let list = cx.background_executor().spawn(async { hc::list() }).await;
                     let ok = this.update_in(cx, |this, window, cx| {
-                        this.folders = crate::projects::task_folders();
+                        this.load_folders();
                         match list {
                             Ok(list) => { this.set_terminals(list); this.settle_panes(window, cx) }
                             Err(e) => this.error = Some(format!("hc: {e}")),
@@ -122,11 +124,12 @@ impl Paddock {
         let mut app = Paddock {
             sessions: store::load(), terminals: HashMap::new(), others: vec![], starting: HashMap::new(),
             layout: layout::load(), chats: HashMap::new(), terms: HashMap::new(),
-            new_task: None, picker: None, reviews: HashMap::new(), folders: crate::projects::task_folders(),
+            new_task: None, picker: None, reviews: HashMap::new(), folders: vec![], links: vec![],
             removing: None, dragged: false, pending: vec![], next_pending: 0,
             prefix: false, resizing: false, focus: cx.focus_handle(),
             bot_name, probes: Probes::default(), error: theme_error, placing: Task::ready(()), finished: vec![], dirty: news, _tasks: vec![refresh], _subs: vec![sub],
         };
+        app.load_folders();
         app._tasks.extend(crate::status_bar::start(cx));
         app._subs.push(cx.observe_window_bounds(window, |this, window, cx| {
             this.placing = cx.spawn_in(window, async move |this, cx| {
@@ -425,8 +428,16 @@ impl Paddock {
         })
     }
 
-    /// Matches hc's terminals to sessions by name; a live terminal wins over a finished one.
-    fn set_terminals(&mut self, list: Vec<Terminal>) {
+    fn load_folders(&mut self) {
+        self.folders = crate::projects::task_folders();
+        self.links = crate::projects::links(&self.folders);
+    }
+
+    /// Matches hc's terminals to sessions by name; a live terminal wins over a finished one. A cwd
+    /// in a linked main checkout becomes the same place through the link, so the terminal belongs
+    /// to the task that holds the checkout.
+    fn set_terminals(&mut self, mut list: Vec<Terminal>) {
+        for t in &mut list { t.cwd = crate::projects::through_links(&t.cwd, &self.links) }
         self.terminals.clear();
         for s in &self.sessions {
             let name = hc::terminal_name(s);
@@ -729,7 +740,7 @@ impl Paddock {
             let result = removed.await;
             this.update(cx, |this, cx| {
                 if let Err(e) = result { this.error = Some(format!("Remove task: {e}")) }
-                this.folders = crate::projects::task_folders();
+                this.load_folders();
                 cx.notify();
             }).ok();
         }).detach();

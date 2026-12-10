@@ -94,18 +94,38 @@ pub fn task_folders() -> Vec<PathBuf> {
     dirs
 }
 
+/// The main checkouts the task folders link to: each checkout's real path and the link to it
+/// (`~/.worktrees/<task-slug>/<repo>` → `~/dev/<repo>`).
+pub fn links(folders: &[PathBuf]) -> Vec<(PathBuf, PathBuf)> {
+    folders.iter().flat_map(|f| std::fs::read_dir(f).into_iter().flatten().flatten())
+        .map(|e| e.path()).filter(|p| p.is_symlink() && p.join(".git").exists())
+        .filter_map(|p| Some((std::fs::canonicalize(&p).ok()?, p))).collect()
+}
+
+/// `path` as the task folders see it: in a linked main checkout, the same place through the link,
+/// so it falls under the task that holds the checkout.
+pub fn through_links(path: &Path, links: &[(PathBuf, PathBuf)]) -> PathBuf {
+    links.iter().find_map(|(real, link)| {
+        let rest = path.strip_prefix(real).ok()?;
+        Some(if rest.as_os_str().is_empty() { link.clone() } else { link.join(rest) })
+    }).unwrap_or_else(|| path.to_path_buf())
+}
+
 /// Removes a task: each worktree in its folder (`git worktree remove`, which refuses one with
-/// changes), then the folder. Branches stay. Stops at the first worktree that cannot go.
+/// changes), then each link to a main checkout (the link only), then the folder. Branches stay.
+/// Stops at the first worktree that cannot go.
 pub fn remove_task(dir: &Path) -> Result<(), String> {
-    let worktrees = std::fs::read_dir(dir).map_err(|e| e.to_string())?.flatten().map(|e| e.path())
-        .filter(|p| p.join(".git").is_file());
-    for wt in worktrees {
-        let common = git(&wt, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
-        let out = Command::new("git").arg("--git-dir").arg(common.trim()).args(["worktree", "remove"]).arg(&wt)
+    let entries: Vec<PathBuf> = std::fs::read_dir(dir).map_err(|e| e.to_string())?.flatten().map(|e| e.path()).collect();
+    for wt in entries.iter().filter(|p| !p.is_symlink() && p.join(".git").is_file()) {
+        let common = git(wt, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
+        let out = Command::new("git").arg("--git-dir").arg(common.trim()).args(["worktree", "remove"]).arg(wt)
             .output().map_err(|e| e.to_string())?;
         if !out.status.success() {
-            return Err(format!("{}: {}", self::name(&wt), String::from_utf8_lossy(&out.stderr).trim()));
+            return Err(format!("{}: {}", self::name(wt), String::from_utf8_lossy(&out.stderr).trim()));
         }
+    }
+    for link in entries.iter().filter(|p| p.is_symlink()) {
+        std::fs::remove_file(link).map_err(|e| format!("{}: {e}", self::name(link)))?;
     }
     std::fs::remove_dir(dir).map_err(|_| {
         let left: Vec<String> = std::fs::read_dir(dir).into_iter().flatten().flatten()
@@ -125,8 +145,33 @@ fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::{Path, PathBuf};
+
     #[test]
     fn slugs_task_names() {
         assert_eq!(super::slug("  Fix the Core's boot!  "), "fix-the-core-s-boot");
+    }
+
+    #[test]
+    fn a_path_in_a_linked_checkout_is_seen_through_its_link() {
+        let links = vec![(PathBuf::from("/dev/alpha"), PathBuf::from("/wt/task/alpha"))];
+        assert_eq!(super::through_links(Path::new("/dev/alpha/src"), &links), Path::new("/wt/task/alpha/src"));
+        assert_eq!(super::through_links(Path::new("/dev/alpha"), &links).as_os_str(), "/wt/task/alpha");
+        assert_eq!(super::through_links(Path::new("/dev/alphabet"), &links), Path::new("/dev/alphabet"));
+    }
+
+    #[test]
+    fn removing_a_task_drops_its_links_but_not_the_checkouts() {
+        let root = std::env::temp_dir().join(format!("paddock-remove-{}", std::process::id()));
+        let (checkout, task) = (root.join("dev/alpha"), root.join("wt/task"));
+        std::fs::create_dir_all(checkout.join(".git")).unwrap();
+        std::fs::write(checkout.join("work.txt"), "kept").unwrap();
+        std::fs::create_dir_all(&task).unwrap();
+        std::os::unix::fs::symlink(&checkout, task.join("alpha")).unwrap();
+        assert_eq!(super::links(std::slice::from_ref(&task)), vec![(checkout.canonicalize().unwrap(), task.join("alpha"))]);
+        super::remove_task(&task).unwrap();
+        assert!(!task.exists());
+        assert_eq!(std::fs::read_to_string(checkout.join("work.txt")).unwrap(), "kept");
+        std::fs::remove_dir_all(&root).ok();
     }
 }

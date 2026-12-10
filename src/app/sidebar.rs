@@ -136,8 +136,8 @@ impl Paddock {
             .context_menu(move |menu, _, _| fill_menu(menu, &weak2, &items2))
     }
 
-    /// One line per repo of the task: its MR's number, state and pipeline, and its branch. A click
-    /// opens the MR.
+    /// One line per repo of the task: its MR's number, state and pipeline, its branch, and a "main"
+    /// tag on a link to a main checkout. A click opens the MR.
     fn review_lines(&self, task: &Path) -> Vec<AnyElement> {
         let Some(repos) = self.reviews.get(task) else { return vec![] };
         let several = repos.len() > 1;
@@ -177,7 +177,9 @@ impl Paddock {
                         .child(branch)
                 }
             };
-            line.into_any_element()
+            line.when(r.main, |d| d.child(div().flex_none().px_1().rounded(theme::RADIUS_SM).border_1()
+                .border_color(theme::divider()).text_size(theme::TEXT_TINY).text_color(theme::secondary()).child("main")))
+                .into_any_element()
         }).collect()
     }
 
