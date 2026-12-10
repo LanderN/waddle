@@ -10,7 +10,7 @@ use gpui_kit::component::Icon;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::Paddock;
+use super::{Closing, Paddock};
 use crate::actions::{self, Act};
 use crate::layout::Dir;
 use crate::theme;
@@ -89,8 +89,8 @@ struct Pick {
 enum PickRun { Act(Act), Theme(String) }
 
 impl Paddock {
-    /// The actions on a session: interrupt while it works, End or Resume, its hc address,
-    /// Archive (a chat) or MEMORY.md (a bot).
+    /// The actions on a session: interrupt while it works, End or Resume, its hc address, and a
+    /// bot's MEMORY.md. Closing a chat's pane archives it (see `Paddock::close`).
     pub(super) fn session_acts(&self, id: &str) -> Vec<Act> {
         let Some(s) = self.session(id) else { return vec![] };
         let mut acts = vec![];
@@ -99,7 +99,7 @@ impl Paddock {
         if self.live_or_starting(id) { acts.push(Act::End) }
         else if crate::store::transcript_path(id).exists() { acts.push(Act::Resume) }
         acts.push(Act::CopyAddress);
-        acts.push(if s.bot.is_some() { Act::OpenMemory } else { Act::Archive });
+        if s.bot.is_some() { acts.push(Act::OpenMemory) }
         acts
     }
 
@@ -131,7 +131,7 @@ impl Paddock {
             }
             Act::SplitRight => self.split_shell(Dir::Right, window, cx),
             Act::SplitDown => self.split_shell(Dir::Down, window, cx),
-            Act::ClosePane => self.close_pane(window, cx),
+            Act::ClosePane => self.close(Closing::Pane, false, window, cx),
             Act::ZoomPane => {
                 let focus = self.layout.tab().focus;
                 self.zoomed = if self.zoomed == Some(focus) { None } else { Some(focus) };
@@ -143,7 +143,7 @@ impl Paddock {
             Act::ResizeMode => self.resizing = true,
             Act::NextTab => self.step_task(1, None, window, cx),
             Act::PrevTab => self.step_task(-1, None, window, cx),
-            Act::CloseTab => self.close_tab(window, cx),
+            Act::CloseTab => self.close(Closing::Tab, false, window, cx),
             Act::AddAgent => if let Some(t) = task { { self.add_agent(t, window, cx); } },
             Act::AddTerminal => if let Some(t) = task { self.add_terminal(t, window, cx) },
             Act::RemoveTask => if let Some(t) = task {
@@ -169,7 +169,6 @@ impl Paddock {
             Act::CycleMode => if let Some(id) = session { self.cycle_mode(&id, cx) },
             Act::End => if let Some(id) = session { self.end(&id, cx) },
             Act::Resume => if let Some(id) = session { self.resume(&id, cx) },
-            Act::Archive => if let Some(id) = session { self.archive(&id, window, cx) },
         }
         cx.notify();
     }
@@ -256,24 +255,17 @@ impl Paddock {
             if links.is_empty() { "" } else { ", and main checkouts stay as they are" },
             if repos.is_empty() { "" } else { " A worktree with uncommitted changes stops it." });
         let confirm = task.clone();
-        let button = |id: &'static str, label: &'static str, bg: Hsla, fg: Hsla| div().id(id).h(theme::ROW).px(theme::ROW_PAD_X).rounded(theme::RADIUS)
-            .flex().items_center().cursor_pointer().bg(bg).text_color(fg).text_sm().hover(|s| s.opacity(0.9)).child(label);
-        let card = div().id("remove-task").w(theme::DIALOG).p(theme::CARD_PAD).flex().flex_col().gap(theme::SECTION_GAP).rounded(theme::RADIUS_XL).border_1()
-            .border_color(theme::divider()).bg(theme::surface())
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(theme::text())
-                .child(format!("Remove task {}?", super::sidebar::task_name(&task))))
-            .child(div().text_sm().text_color(theme::secondary()).child(what))
-            .child(div().pt(theme::ICON_GAP).flex().justify_end().gap(theme::ICON_GAP)
-                .child(button("cancel-remove", "Cancel", theme::selected(), theme::text())
-                    .on_click(cx.listener(|this, _, window, cx| { this.removing = None; this.sync(window, cx) })))
-                .child(button("confirm-remove", "Remove task", theme::error(), theme::pane())
-                    .on_click(cx.listener(move |this, _, window, cx| this.remove_task(confirm.clone(), window, cx)))));
-        Some(div().id("remove-scrim").absolute().inset_0().occlude().flex().items_center().justify_center()
-            .bg(theme::scrim())
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| { this.removing = None; this.sync(window, cx) }))
-            .child(card)
-            .into_any_element())
+        Some(dialog(format!("Remove task {}?", super::sidebar::task_name(&task)), what, "Remove task",
+            cx.listener(move |this, _, window, cx| this.remove_task(confirm.clone(), window, cx)),
+            cx.listener(|this, _: &(), window, cx| { this.removing = None; this.sync(window, cx) })))
+    }
+
+    /// Asks before closing a chat that is mid-turn (see `Paddock::close`).
+    pub(super) fn closing_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let what = self.closing?;
+        Some(dialog("Claude is still working. Close and stop it?".into(), String::new(), "Close",
+            cx.listener(move |this, _, window, cx| this.close(what, true, window, cx)),
+            cx.listener(|this, _: &(), window, cx| { this.closing = None; this.sync(window, cx) })))
     }
 
     /// The command palette or theme picker over the window, while open.
@@ -306,4 +298,27 @@ impl Paddock {
             .child(card)
             .into_any_element())
     }
+}
+
+/// A confirmation card over the window: a title, an optional text, Cancel and a red button.
+/// Enter and Escape answer it too (see `Paddock::command_key`).
+fn dialog(title: String, text: String, confirm: &'static str, on_confirm: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_cancel: impl Fn(&(), &mut Window, &mut App) + 'static) -> AnyElement {
+    let button = |id: &'static str, label: &'static str, bg: Hsla, fg: Hsla| div().id(id).h(theme::ROW).px(theme::ROW_PAD_X).rounded(theme::RADIUS)
+        .flex().items_center().cursor_pointer().bg(bg).text_color(fg).text_sm().hover(|s| s.opacity(0.9)).child(label);
+    let cancel = std::rc::Rc::new(on_cancel);
+    let cancel2 = cancel.clone();
+    let card = div().id("dialog").w(theme::DIALOG).p(theme::CARD_PAD).flex().flex_col().gap(theme::SECTION_GAP).rounded(theme::RADIUS_XL)
+        .border_1().border_color(theme::divider()).bg(theme::surface())
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(title))
+        .when(!text.is_empty(), |d| d.child(div().text_sm().text_color(theme::secondary()).child(text)))
+        .child(div().pt(theme::ICON_GAP).flex().justify_end().gap(theme::ICON_GAP)
+            .child(button("dialog-cancel", "Cancel", theme::selected(), theme::text()).on_click(move |_, window, cx| cancel2(&(), window, cx)))
+            .child(button("dialog-confirm", confirm, theme::error(), theme::pane()).on_click(on_confirm)));
+    div().id("dialog-scrim").absolute().inset_0().occlude().flex().items_center().justify_center()
+        .bg(theme::scrim())
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| cancel(&(), window, cx))
+        .child(card)
+        .into_any_element()
 }

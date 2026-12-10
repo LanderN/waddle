@@ -32,7 +32,6 @@ pub enum Act {
     CycleMode,
     End,
     Resume,
-    Archive,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,7 +83,6 @@ pub const ACTIONS: &[Action] = &[
     a(Act::CycleMode, "Next permission mode", Some(Chord("shift-tab"))),
     a(Act::End, "End session", None),
     a(Act::Resume, "Resume session", None),
-    a(Act::Archive, "Archive", None),
 ];
 
 pub fn action(act: Act) -> &'static Action {

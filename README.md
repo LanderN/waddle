@@ -81,8 +81,12 @@ included). Menus and the palette show each action's key on the right.
   then only their icons show, with the label in a tooltip. Thinking and tool calls are collapsed;
   click one to open it (an edit shows as a diff). Both stream while claude writes them. A
   subagent's steps and report sit inside its Agent call. The pane header shows the chat's folder
-  and context use; its menu holds End (kills the terminal), Resume, Copy hc address, and Archive
-  (or Open MEMORY.md for a bot).
+  and context use; its menu holds End (kills the terminal), Resume, Copy hc address, and Open
+  MEMORY.md for a bot. Closing a chat's pane (its × button, `ctrl+b x`, Close pane, or closing the
+  task's view) ends its claude and archives the chat; while claude is mid-turn it asks first, once
+  for all the chats being closed. A bot's chat is only ended, so opening the bot resumes it. A
+  task with archived chats ends in a collapsed "Archived (n)" row in the sidebar; opened, it lists
+  them, latest first, and clicking one unarchives it, resumes its claude and shows it.
 - **Permissions**: the choices and words of Claude Code's own prompt. Yes; "Yes, and don't ask
   again for …" when the request carries permission suggestions, labelled from them and applying
   all of them (the card also says where each is kept: this session or a settings file); No, which

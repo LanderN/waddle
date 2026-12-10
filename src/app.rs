@@ -84,6 +84,10 @@ pub struct Paddock {
     resizing: bool,
     /// The pane that fills its tab, while it is the tab's focused pane; not saved.
     zoomed: Option<u64>,
+    /// The tasks whose "Archived (n)" row is open in the sidebar; not saved.
+    show_archived: HashSet<PathBuf>,
+    /// A close waiting for the owner to confirm stopping a working chat (see `close`).
+    closing: Option<Closing>,
     /// Where a dragged pane would land: the pane under the mouse and the zone.
     drop_at: Option<(u64, layout::Drop)>,
     /// Each pane's width in rems (see `theme::width_probe`).
@@ -135,7 +139,7 @@ impl Paddock {
             layout: layout::load(), chats: HashMap::new(), terms: HashMap::new(),
             new_task: None, picker: None, reviews: HashMap::new(), looking: HashSet::new(), folders: vec![], links: vec![],
             removing: None, dragged: false, pending: vec![], next_pending: 0,
-            prefix: false, resizing: false, zoomed: None, drop_at: None, widths: Default::default(), focus: cx.focus_handle(),
+            prefix: false, resizing: false, zoomed: None, show_archived: HashSet::new(), closing: None, drop_at: None, widths: Default::default(), focus: cx.focus_handle(),
             bot_name, probes: Probes::default(), error: theme_error, placing: Task::ready(()), finished: vec![], dirty: news, _tasks: vec![refresh], _subs: vec![sub],
         };
         app.load_folders();
@@ -362,18 +366,27 @@ impl Paddock {
         }
     }
 
-    fn close_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let focused = self.layout.focused();
-        self.end_owned(&[focused], cx);
-        self.layout.close();
-        self.sync(window, cx);
-    }
-
-    fn close_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut panes = Vec::new();
-        self.layout.tab().root.panes(&mut panes);
+    /// Closes the focused pane, or with `Closing::Tab` the task's view: ends the shells the panes
+    /// started and retires the chats they show (see `retire`). When a chat is mid-turn it asks
+    /// first, once for all of them (see `closing_overlay`); `confirmed` is the answer.
+    pub(super) fn close(&mut self, what: Closing, confirmed: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let panes = match what {
+            Closing::Pane => vec![self.layout.focused()],
+            Closing::Tab => { let mut p = Vec::new(); self.layout.tab().root.panes(&mut p); p }
+        };
+        let chats: Vec<String> = panes.iter().filter_map(|p| match &p.1 { Content::Chat(id) => Some(id.clone()), _ => None }).collect();
+        if !confirmed && chats.iter().any(|id| self.word(id) == "working") {
+            self.closing = Some(what);
+            window.focus(&self.focus, cx);
+            return cx.notify();
+        }
+        self.closing = None;
         self.end_owned(&panes, cx);
-        self.layout.close_tab();
+        for id in chats { self.retire(&id, cx) }
+        match what {
+            Closing::Pane => self.layout.close(),
+            Closing::Tab => self.layout.close_tab(),
+        }
         self.sync(window, cx);
     }
 
@@ -386,6 +399,12 @@ impl Paddock {
             // Cancels a pane drag (see `panes`).
             cx.stop_active_drag(window);
             self.drop_at = None;
+        } else if let Some(what) = self.closing {
+            match k.key.as_str() {
+                "escape" => { self.closing = None; self.sync(window, cx) }
+                "enter" => self.close(what, true, window, cx),
+                _ => {}
+            }
         } else if let Some(task) = self.removing.clone() {
             match k.key.as_str() {
                 "escape" => { self.removing = None; self.sync(window, cx) }
@@ -658,10 +677,25 @@ impl Paddock {
         }
     }
 
-    fn archive(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Ends a chat's claude and archives the chat; a bot's chat is only ended, so opening the bot
+    /// resumes it.
+    fn retire(&mut self, id: &str, cx: &mut Context<Self>) {
         self.end(id, cx);
-        if let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) { s.archived = true }
+        if let Some(s) = self.sessions.iter_mut().find(|s| s.id == id && s.bot.is_none()) { s.archived = true }
         store::save(&self.sessions);
+    }
+
+    /// Brings an archived chat back: unarchives it, resumes its claude and shows it.
+    fn unarchive(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) { s.archived = false }
+        store::save(&self.sessions);
+        self.resume(id, cx);
+        self.select(id, window, cx);
+    }
+
+    /// Retires a chat (see `retire`) and empties the panes that show it.
+    fn archive(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.retire(id, cx);
         for (_, pane, content) in self.layout.all() {
             if content == Content::Chat(id.to_string()) { self.layout.set(pane, Content::Empty) }
         }
@@ -762,7 +796,7 @@ impl Paddock {
         for id in ids { self.archive(&id, window, cx) }
         if self.layout.tab().task.as_deref() == Some(&task) || self.layout.task_focus(&task).is_some() {
             self.layout.show_task(&task);
-            self.close_tab(window, cx);
+            self.close(Closing::Tab, true, window, cx);
         }
         self.reviews.remove(&task);
         let gone = task.clone();
@@ -778,6 +812,10 @@ impl Paddock {
         self.sync(window, cx);
     }
 }
+
+/// What `Paddock::close` closes: the focused pane, or the task's whole view.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Closing { Pane, Tab }
 
 /// What the composer's dropdowns set (see `Paddock::set_option`).
 #[derive(Clone, Copy, PartialEq)]

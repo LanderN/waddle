@@ -70,6 +70,7 @@ impl Paddock {
             for t in self.others.iter().filter(|t| home(t).as_ref() == Some(task)) {
                 list = list.child(self.terminal_row(t, Some(task.clone()), shown.as_deref(), cx));
             }
+            list = list.children(self.archived_rows(task, cx));
         }
         list = list.children(self.pending_rows(cx));
         let loose: Vec<&Terminal> = self.others.iter().filter(|t| home(t).is_none()).collect();
@@ -184,6 +185,40 @@ impl Paddock {
                 .border_color(theme::divider()).text_size(theme::TEXT_TINY).text_color(theme::secondary()).child("main")))
                 .into_any_element()
         }).collect()
+    }
+
+    /// A task's archived chats: a collapsed "Archived (n)" row, and once opened one faint row per
+    /// chat, latest first; opening one brings it back (see `Paddock::unarchive`).
+    fn archived_rows(&self, task: &Path, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut chats: Vec<&store::Session> = self.sessions.iter()
+            .filter(|s| s.archived && s.bot.is_none() && s.folder() == task).collect();
+        if chats.is_empty() { return vec![] }
+        chats.sort_by_key(|s| std::cmp::Reverse(super::activity(s)));
+        let open = self.show_archived.contains(task);
+        let key = task.to_path_buf();
+        let toggle = list_row(SharedString::from(format!("archived-{}", task.display())), false).h(theme::ROW).items_center()
+            .text_xs().text_color(theme::faint())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.show_archived.remove(&key) { this.show_archived.insert(key.clone()); }
+                cx.notify();
+            }))
+            .child(div().w(theme::ICON_XS).flex_none().child(if open { "▾" } else { "▸" }))
+            .child(format!("Archived ({})", chats.len()));
+        let mut rows = vec![toggle.into_any_element()];
+        if open {
+            rows.extend(chats.into_iter().map(|s| {
+                let id = s.id.clone();
+                let title = if s.title.is_empty() { "New chat".to_string() } else { s.title.clone() };
+                list_row(SharedString::from(format!("archived-chat-{}", s.id)), false).h(theme::ROW).items_center()
+                    .text_sm().text_color(theme::faint())
+                    .on_click(cx.listener(move |this, _, window, cx| this.unarchive(&id, window, cx)))
+                    .child(div().w(theme::ICON_XS).flex_none())
+                    .child(div().flex_1().min_w_0().truncate().child(title))
+                    .when_some(ago(&store::transcript_path(&s.id)), |d, a| d.child(div().flex_none().text_xs().child(a)))
+                    .into_any_element()
+            }));
+        }
+        rows
     }
 
     fn terminal_row(&self, t: &Terminal, task: Option<PathBuf>, shown: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
