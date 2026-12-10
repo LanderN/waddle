@@ -53,14 +53,20 @@ impl Terminal {
 }
 
 fn hc(args: &[&str]) -> Result<String, String> {
-    let out = Command::new("hc").args(args).stdin(Stdio::null()).output().map_err(|e| format!("hc: {e}"))?;
+    hc_kind(args).map_err(|(_, message)| message)
+}
+
+/// Like `hc`, with the error's kind (`not_found`, `usage`, …) beside its message; empty when hc
+/// gave none.
+fn hc_kind(args: &[&str]) -> Result<String, (String, String)> {
+    let out = Command::new("hc").args(args).stdin(Stdio::null()).output().map_err(|e| (String::new(), format!("hc: {e}")))?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
         let err = String::from_utf8_lossy(&out.stderr);
-        Err(serde_json::from_str::<serde_json::Value>(&err).ok()
-            .and_then(|v| v["error"]["message"].as_str().map(String::from))
-            .unwrap_or_else(|| err.trim().to_string()))
+        let v = serde_json::from_str::<serde_json::Value>(&err).unwrap_or_default();
+        let kind = v["error"]["kind"].as_str().unwrap_or_default().to_string();
+        Err((kind, v["error"]["message"].as_str().map(String::from).unwrap_or_else(|| err.trim().to_string())))
     }
 }
 
@@ -143,8 +149,14 @@ pub fn interrupt(address: &str) -> Result<(), String> {
     hc(&["interrupt", "--json", address]).map(|_| ())
 }
 
+/// Ends the terminal's program. A terminal hc no longer has counts as ended: a shell run with
+/// `--rm` is removed the moment it dies, so hc answers the kill with `not_found`.
 pub fn kill(address: &str) -> Result<(), String> {
-    hc(&["kill", "--json", address]).map(|_| ())
+    match hc_kind(&["kill", "--json", address]) {
+        Ok(_) => Ok(()),
+        Err((kind, _)) if kind == "not_found" => Ok(()),
+        Err((_, message)) => Err(message),
+    }
 }
 
 /// Calls `changed` whenever a terminal changes, until `changed` returns false.
