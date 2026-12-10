@@ -111,6 +111,8 @@ pub struct Transcript {
     pub model: Option<String>,
     /// The folder claude last started in.
     pub cwd: Option<PathBuf>,
+    /// The slash commands claude last listed: its own and the skills'.
+    pub commands: Vec<String>,
     /// The first earlier item the last `poll` changed (answered, withdrawn, given a result).
     pub touched: Option<usize>,
     /// The API message the last `Usage` item belongs to.
@@ -242,6 +244,8 @@ impl Transcript {
                     Some("init") => {
                         self.model = v["model"].as_str().map(String::from);
                         self.cwd = v["cwd"].as_str().map(PathBuf::from);
+                        self.commands = v["slash_commands"].as_array().into_iter().flatten()
+                            .filter_map(|c| c.as_str().map(String::from)).collect();
                     }
                     // Ties a subagent's id to its Agent call, for its hand-back report.
                     Some("task_started") => if let (Some(task), Some(tool)) = (v["task_id"].as_str(), v["tool_use_id"].as_str()) {

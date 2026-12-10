@@ -46,6 +46,8 @@ pub struct ChatView {
     picked: HashMap<(usize, usize), Vec<String>>,
     /// An open question's free-text answer, by item and question index.
     other: HashMap<(usize, usize), Entity<InputState>>,
+    /// The highlighted entry in the command menu (see `commands`).
+    pick: usize,
     /// Images pasted into the composer: mime type and bytes.
     attachments: Vec<(String, Vec<u8>)>,
     /// The pane's width in rems (see `theme::width_probe`).
@@ -67,7 +69,7 @@ impl ChatView {
             match ev {
                 InputEvent::PressEnter { shift: false, .. } => this.submit(window, cx),
                 // The send button, and an open permission card's Allow button, follow the text.
-                InputEvent::Change => cx.notify(),
+                InputEvent::Change => { this.pick = 0; cx.notify() }
                 _ => {}
             }
         });
@@ -118,7 +120,7 @@ impl ChatView {
         });
         input.update(cx, |s, cx| s.focus(window, cx));
         let mut view = ChatView { session, app, transcript, scroller, input, open: HashSet::new(), layout: Layout::default(),
-            open_runs: HashSet::new(), live: None, picked: HashMap::new(),
+            open_runs: HashSet::new(), live: None, picked: HashMap::new(), pick: 0,
             other: HashMap::new(), attachments: vec![], width: Default::default(),
             _poll: poll, _subscription: subscription };
         view.relayout();
@@ -159,6 +161,41 @@ impl ChatView {
             self.attachments.clear();
             self.input.update(cx, |s, cx| s.set_value("", window, cx));
         }
+    }
+
+    /// The command menu while the composer holds a bare `/word`: claude's commands that start
+    /// with the word, then those that contain it.
+    fn commands(&self, cx: &App) -> Vec<String> {
+        let text = self.input.read(cx).value();
+        let Some(word) = text.strip_prefix('/').filter(|w| !w.contains(char::is_whitespace)) else { return vec![] };
+        let all = &self.transcript.commands;
+        let starts = all.iter().filter(|c| c.starts_with(word));
+        let contains = all.iter().filter(|c| !c.starts_with(word) && c.contains(word));
+        starts.chain(contains).take(8).cloned().collect()
+    }
+
+    /// Puts `/command ` in the composer.
+    fn complete(&mut self, command: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |s, cx| s.set_value(format!("/{command} "), window, cx));
+    }
+
+    /// The command menu's keys: up and down move, Tab completes, Enter runs the command.
+    fn menu_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let commands = self.commands(cx);
+        if commands.is_empty() { return }
+        let pick = self.pick.min(commands.len() - 1);
+        match ev.keystroke.key.as_str() {
+            "up" => self.pick = pick.checked_sub(1).unwrap_or(commands.len() - 1),
+            "down" => self.pick = (pick + 1) % commands.len(),
+            "tab" => self.complete(&commands[pick], window, cx),
+            "enter" if !ev.keystroke.modifiers.shift => {
+                self.input.update(cx, |s, cx| s.set_value(format!("/{}", commands[pick]), window, cx));
+                self.submit(window, cx);
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
     }
 
     fn interrupt(&mut self, cx: &mut Context<Self>) {
@@ -544,6 +581,7 @@ impl Render for ChatView {
                     this.interrupt(cx);
                 }
             }))
+            .capture_key_down(cx.listener(Self::menu_key))
             // The text field binds shift-tab to outdent; take it before the field does.
             .capture_action(cx.listener(|this, _: &OutdentInline, _, cx| {
                 let id = this.session.clone();
@@ -630,8 +668,19 @@ impl ChatView {
             .hover(|s| s.opacity(0.9))
             .on_click(cx.listener(move |this, _, window, cx| if working { this.interrupt(cx) } else { this.submit(window, cx) }))
             .child(Icon::new(glyph).size(theme::ICON).text_color(if working || !empty { theme::pane() } else { theme::faint() }));
+        let commands = self.commands(cx);
+        let pick = self.pick.min(commands.len().saturating_sub(1));
+        let menu = (!commands.is_empty()).then(|| div().p(theme::TIGHT_GAP).rounded(theme::RADIUS).border_1().border_color(theme::divider())
+            .bg(theme::surface()).flex().flex_col()
+            .children(commands.into_iter().enumerate().map(|(i, c)| div().id(("command", i)).px(theme::ROW_PAD_X).py(theme::TIGHT_GAP)
+                .rounded(theme::RADIUS_SM).text_sm().font_family(theme::MONO).cursor_pointer()
+                .text_color(if i == pick { theme::text() } else { theme::secondary() })
+                .when(i == pick, |d| d.bg(theme::selected())).hover(|s| s.bg(theme::selected()))
+                .child(format!("/{c}"))
+                .on_click(cx.listener(move |this, _, window, cx| this.complete(&c, window, cx))))));
         div().px(theme::CONTENT_PAD).pb(theme::PANEL_PAD).pt(theme::TIGHT_GAP).flex().flex_col().gap(theme::TIGHT_GAP)
             .when_some(hint, |d, h| d.child(div().px(theme::TIGHT_GAP).text_xs().text_color(theme::warning()).child(h)))
+            .children(menu)
             .child(div().flex().flex_col().gap(theme::ICON_GAP).px(theme::PANEL_PAD).pt(theme::PANEL_PAD).pb(theme::ICON_GAP).rounded(theme::RADIUS_XL).border_1()
                 .border_color(theme::divider()).bg(theme::surface())
                 .when(!self.attachments.is_empty(), |d| d.child(div().flex().gap(theme::ICON_GAP).children(thumbs)))
