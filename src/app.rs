@@ -79,6 +79,8 @@ pub struct Paddock {
     pub probes: Probes,
     error: Option<String>,
     _tasks: Vec<Task<()>>,
+    /// Saves the window's place once a move or resize rests.
+    placing: Task<()>,
     _subs: Vec<Subscription>,
 }
 
@@ -118,9 +120,17 @@ impl Paddock {
             new_task: None, picker: None, reviews: HashMap::new(), folders: crate::projects::task_folders(),
             removing: None, dragged: false, pending: vec![], next_pending: 0,
             prefix: false, resizing: false, focus: cx.focus_handle(),
-            bot_name, probes: Probes::default(), error: theme_error, _tasks: vec![refresh], _subs: vec![sub],
+            bot_name, probes: Probes::default(), error: theme_error, placing: Task::ready(()), _tasks: vec![refresh], _subs: vec![sub],
         };
         app._tasks.extend(crate::status_bar::start(cx));
+        app._subs.push(cx.observe_window_bounds(window, |this, window, cx| {
+            this.placing = cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(Duration::from_millis(500)).await;
+                this.update_in(cx, |this, window, cx| {
+                    if let Err(e) = crate::placement::save(window) { this.error = Some(format!("settings: {e}")); cx.notify() }
+                }).ok();
+            });
+        }));
         // Agents' `paddock split`s.
         let (tx, rx) = async_channel::unbounded();
         if let Err(e) = crate::control::listen(tx) { app.error = Some(e) }

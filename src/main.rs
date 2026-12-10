@@ -10,6 +10,7 @@ mod chat_view;
 mod control;
 mod forge;
 mod hc;
+mod placement;
 mod layout;
 mod probes;
 mod projects;
@@ -62,7 +63,7 @@ fn main() {
     gpui_kit::application().with_assets(AppAssets).run(|cx| {
         gpui_kit::init(cx);
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1500.), px(940.)), cx))),
+            window_bounds: Some(placement::initial(cx)),
             titlebar: Some(TitlebarOptions { title: Some("Paddock".into()), ..Default::default() }),
             app_id: Some("paddock".into()),
             ..Default::default()

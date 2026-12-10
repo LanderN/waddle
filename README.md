@@ -98,6 +98,9 @@ included). Menus and the palette show each action's key on the right.
 - **Size**: Zoom in (`ctrl+=`), Zoom out (`ctrl+-`) and Reset zoom (`ctrl+0`), in the gear menu and
   the palette, scale the whole window, terminals included, in steps of 0.1. The scale is kept as
   `ui_scale` in `settings.json` (1.0 by default).
+- **Window**: it first opens at 80% of the display, centred, then where you left it (`window` in
+  `settings.json`), moved back onto the display if that changed. Wayland does not let a program
+  place its window, so there only the size comes back.
 - **Status bar**: chats waiting on you (as marked in the sidebar) and chats working, the `ctrl+b` or resize mode, Paddock's
   last error (click to dismiss), heavy builds (slots, RAM, queued), the MetroGnome timer, Claude
   plan usage (5-hour and weekly, with reset times) and the clock.
@@ -132,6 +135,7 @@ One binary, three roles:
 | `status_bar.rs`, `probes.rs` | The status bar and its polls: usage API (token passed to curl on stdin), `tracker.ts status`, heavy-build scopes. |
 | `bots.rs` | Bot folders and the template in `templates/bot/`. |
 | `theme.rs`, `themes/` | Themes: colour roles from JSON, the active one, and the gpui-component theme made from it; the UI scale and every size, in rems of the scaled base. |
+| `placement.rs` | Where the window opens, and saving where it is. |
 
 Messages go in through hc (`hc send`), so Paddock and other agents use the same path; output
 comes back through the transcript file, which also keeps a chat's history across bridge restarts.

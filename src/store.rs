@@ -57,7 +57,7 @@ pub fn config_dir() -> PathBuf {
     std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".config")).join("paddock")
 }
 
-/// `settings.json` in the config dir: the theme and `ui_scale`.
+/// `settings.json` in the config dir: the theme, `ui_scale` and the window's place.
 pub fn settings() -> serde_json::Value {
     std::fs::read_to_string(config_dir().join("settings.json")).ok().and_then(|s| serde_json::from_str(&s).ok())
         .filter(serde_json::Value::is_object).unwrap_or_else(|| serde_json::json!({}))
