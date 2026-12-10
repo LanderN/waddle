@@ -18,16 +18,18 @@ running. The first build fetches Ghostty and builds libghostty-vt with Zig 0.17 
 
 ## Use
 
-- **Tasks**: a tab is a task, one Paseo workspace. A task made in Paddock is the folder
-  `~/.worktrees/<task-slug>/` holding a worktree of each of its repos; any other workspace opens
-  as a tab too. Click a workspace in the sidebar to show its tab; its agents and terminals open in
-  that tab.
+- **Tasks**: a tab is a Paseo workspace. A workspace made in Paddock is a task: the folder
+  `~/.worktrees/<task-slug>/` holding a worktree of each of its repos. Workspaces made elsewhere,
+  and the bots', open as tabs too. Click a workspace in the sidebar to show its tab; its agents and
+  terminals open in that tab. Beside each workspace, "+ agent" opens a composer for a new agent's
+  first message and "+ terminal" a shell in the workspace's folder.
 - **New task**: a name, one or more repos (the git repos directly under `PADDOCK_REPOS_DIR`), a
   branch type (`feature`, `fix`, `refactor`, `perf`, `chore`, `tooling`) and an optional first
   message. It adds a worktree of each repo at `~/.worktrees/<task-slug>/<repo>` on the branch
   `<type>/<task-slug>`, branched off the remote's default branch (or `HEAD` without a remote),
   registers the task folder as a workspace and, with a first message, starts a Claude Code agent
-  there.
+  there. If the workspace cannot be made, the worktrees are removed and the form stays filled in; if
+  only the agent fails, the task's tab opens an agent composer holding the first message.
 - **Tabs and panes**: Herdr's keys, behind the `ctrl+b` prefix: `c` new tab, `v` / `-` split
   right / down with a new shell, `h/j/k/l` (or arrows) move focus, `x` close the pane, `X` close
   the tab, `n` / `p` / `1`–`9` switch tabs, `r` resize mode (`h/j/k/l` move the pane's borders,
@@ -35,7 +37,8 @@ running. The first build fetches Ghostty and builds libghostty-vt with Zig 0.17 
   the pane that shows it, else puts it in the focused pane of its task's tab (beside it when that
   pane is a terminal).
 - **Terminal panes**: a workspace's Paseo terminals, or a shell a pane started (Shell, `ctrl+b v`
-  or `-`) in the tab's workspace, in the folder of the focused chat or terminal, else the task's.
+  or `-`) in the tab's workspace, in the folder of the focused chat or terminal, else the
+  workspace's.
   Closing the pane ends a shell it started; other terminals keep running. Drag selects and copies;
   ctrl+shift+c copies, ctrl+shift+v pastes, the wheel scrolls back.
 - **Sidebar**: the Paseo Bots plugin's bots, pinned; then each workspace with its agents and

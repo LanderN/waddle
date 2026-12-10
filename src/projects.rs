@@ -31,6 +31,10 @@ pub fn slug(name: &str) -> String {
     dashed.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-")
 }
 
+fn task_dir(slug: &str) -> PathBuf {
+    crate::store::home().join(".worktrees").join(slug)
+}
+
 /// Creates the task folder with a worktree of each repo on branch `<kind>/<slug>`, branched off
 /// the repo's remote default branch, or `HEAD` without a remote. Returns the folder. When one
 /// worktree fails, the ones already made are removed again.
@@ -38,25 +42,32 @@ pub fn create_task(name: &str, repos: &[PathBuf], kind: &str) -> Result<PathBuf,
     let slug = slug(name);
     if slug.is_empty() { return Err("Name the task".into()) }
     if repos.is_empty() { return Err("Pick at least one repo".into()) }
-    let dir = crate::store::home().join(".worktrees").join(&slug);
+    let dir = task_dir(&slug);
     if dir.exists() { return Err(format!("{} already exists", dir.display())) }
     let branch = format!("{kind}/{slug}");
-    let mut made: Vec<(&PathBuf, PathBuf)> = vec![];
+    let mut made: Vec<PathBuf> = vec![];
     for repo in repos {
         let base = git(repo, &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
             .map(|b| b.trim().to_string()).unwrap_or_else(|_| "HEAD".into());
         let path = dir.join(self::name(repo));
         if let Err(e) = git(repo, &["worktree", "add", "-b", &branch, &path.to_string_lossy(), &base]) {
-            for (r, p) in &made {
-                git(r, &["worktree", "remove", "--force", &p.to_string_lossy()]).ok();
-                git(r, &["branch", "-D", &branch]).ok();
-            }
-            std::fs::remove_dir(&dir).ok();
+            remove_task(name, &made, kind);
             return Err(format!("{}: {e}", self::name(repo)));
         }
-        made.push((repo, path));
+        made.push(repo.clone());
     }
     Ok(dir)
+}
+
+/// Undoes `create_task`: removes each repo's worktree and branch, then the emptied folder.
+pub fn remove_task(name: &str, repos: &[PathBuf], kind: &str) {
+    let slug = slug(name);
+    let (dir, branch) = (task_dir(&slug), format!("{kind}/{slug}"));
+    for repo in repos {
+        git(repo, &["worktree", "remove", "--force", &dir.join(self::name(repo)).to_string_lossy()]).ok();
+        git(repo, &["branch", "-D", &branch]).ok();
+    }
+    std::fs::remove_dir(&dir).ok();
 }
 
 fn git(repo: &Path, args: &[&str]) -> Result<String, String> {

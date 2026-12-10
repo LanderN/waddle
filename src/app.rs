@@ -41,6 +41,16 @@ struct NewTask {
     _subs: Vec<Subscription>,
 }
 
+/// The first message of a new agent in a workspace, in its own pane.
+struct NewAgent {
+    pane: u64,
+    workspace: String,
+    message: Entity<TextareaState>,
+    /// The agent is on its way.
+    busy: bool,
+    _sub: Subscription,
+}
+
 pub struct Paddock {
     workspaces: Vec<Workspace>,
     agents: Vec<Agent>,
@@ -51,6 +61,7 @@ pub struct Paddock {
     chats: HashMap<String, Entity<ChatView>>,
     terms: HashMap<String, Entity<TerminalView>>,
     new_task: Option<NewTask>,
+    new_agent: Option<NewAgent>,
     /// ctrl+b was pressed: the next key is Paddock's.
     prefix: bool,
     /// Resize mode: h/j/k/l move the focused pane's borders until Esc.
@@ -65,7 +76,7 @@ impl Paddock {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut app = Paddock {
             workspaces: vec![], agents: vec![], terminals: HashMap::new(), directory: None,
-            layout: layout::load(), chats: HashMap::new(), terms: HashMap::new(), new_task: None,
+            layout: layout::load(), chats: HashMap::new(), terms: HashMap::new(), new_task: None, new_agent: None,
             prefix: false, resizing: false, focus: cx.focus_handle(),
             probes: Probes::default(), error: None, _tasks: vec![],
         };
@@ -190,6 +201,9 @@ impl Paddock {
         self.chats.retain(|id, _| panes.iter().any(|p| p.2 == Content::Chat(id.clone())));
         self.terms.retain(|t, _| panes.iter().any(|p| matches!(&p.2, Content::Terminal { id, .. } if id == t)));
         if !panes.iter().any(|p| p.2 == Content::NewTask) { self.new_task = None }
+        if !self.new_agent.as_ref().is_some_and(|f| panes.iter().any(|p| p.1 == f.pane && p.2 == Content::NewAgent)) {
+            self.new_agent = None
+        }
         match self.layout.focused().1 {
             Content::Chat(id) => if let Some(chat) = self.chats.get(&id).cloned() {
                 chat.update(cx, |c, cx| c.focus(window, cx))
@@ -199,6 +213,7 @@ impl Paddock {
                 window.focus(&handle, cx)
             },
             Content::NewTask => if let Some(form) = &self.new_task { form.name.update(cx, |s, cx| s.focus(window, cx)) },
+            Content::NewAgent => if let Some(form) = &self.new_agent { form.message.update(cx, |s, cx| s.focus(window, cx)) },
             Content::Empty => window.focus(&self.focus, cx),
         }
         layout::save(&self.layout);
@@ -231,22 +246,87 @@ impl Paddock {
         match self.layout.focused().1 {
             Content::Chat(id) => self.agent(&id).map(|a| a.cwd.clone()),
             Content::Terminal { id, .. } => self.terminal(&id).and_then(|(_, t)| t.cwd.clone()),
-            Content::NewTask | Content::Empty => None,
+            Content::NewTask | Content::NewAgent | Content::Empty => None,
         }
     }
 
+    fn folder(&self, workspace: &str) -> Option<String> {
+        self.workspace(workspace).and_then(|w| w.workspace_directory.clone())
+    }
+
     /// Splits the focused pane with a new shell in the tab's workspace: in the focused chat's or
-    /// terminal's folder, else the workspace's.
+    /// terminal's folder, else the workspace's. Every Paseo terminal belongs to a workspace.
     fn split_shell(&mut self, dir: Dir, window: &mut Window, cx: &mut Context<Self>) {
         let workspace = self.layout.tab().workspace.clone();
-        let folder = self.workspace(&workspace).and_then(|w| w.workspace_directory.clone());
-        let Some(cwd) = self.focused_folder().or(folder) else {
-            self.error = Some("Open a task first: a shell starts in the tab's workspace".into());
+        let Some(cwd) = self.focused_folder().or(self.folder(&workspace)).filter(|_| !workspace.is_empty()) else {
+            self.error = Some("A shell needs a workspace: open one from the sidebar".into());
             return cx.notify();
         };
         let pane = self.layout.split(dir, Content::Empty);
         self.sync(window, cx);
         self.start_shell(pane, workspace, cwd, window, cx);
+    }
+
+    /// A pane in the workspace's tab for something new: the focused one when it shows nothing,
+    /// else a new one beside it.
+    fn fresh_pane(&mut self, workspace: &str, content: Content) -> u64 {
+        self.layout.show_workspace(workspace);
+        match self.layout.focused() {
+            (pane, Content::Empty) => { self.layout.set(pane, content); pane }
+            _ => self.layout.split(Dir::Right, content),
+        }
+    }
+
+    /// A shell in the workspace's folder, in its tab.
+    fn add_terminal(&mut self, workspace: String, window: &mut Window, cx: &mut Context<Self>) {
+        let cwd = self.folder(&workspace).unwrap_or_else(|| store::home().to_string_lossy().into_owned());
+        let pane = self.fresh_pane(&workspace, Content::Empty);
+        self.sync(window, cx);
+        self.start_shell(pane, workspace, cwd, window, cx);
+    }
+
+    /// A composer for a new agent's first message, in the workspace's tab.
+    fn add_agent(&mut self, workspace: String, message: String, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(old) = self.new_agent.take() { self.layout.set(old.pane, Content::Empty) }
+        let pane = self.fresh_pane(&workspace, Content::NewAgent);
+        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(4, 16)
+            .placeholder("First message to Claude Code  (Enter starts the agent)").submit_on_enter(true));
+        input.update(cx, |s, cx| s.set_value(message, window, cx));
+        let sub = cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { shift: false, .. } = ev { this.start_agent(window, cx) }
+        });
+        self.new_agent = Some(NewAgent { pane, workspace, message: input, busy: false, _sub: sub });
+        self.sync(window, cx);
+    }
+
+    /// Starts the composer's agent; its chat takes the composer's pane. On failure the message
+    /// stays for another try.
+    fn start_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = &self.new_agent else { return };
+        let text = form.message.read(cx).value().trim().to_string();
+        if form.busy || text.is_empty() { return }
+        let (pane, workspace) = (form.pane, form.workspace.clone());
+        let Some(cwd) = self.folder(&workspace) else {
+            self.error = Some("The workspace has no folder".into());
+            return cx.notify();
+        };
+        if let Some(form) = &mut self.new_agent { form.busy = true }
+        cx.notify();
+        let task = cx.background_executor().spawn(async move { paseo::create_agent(&workspace, &cwd, &text) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            this.update_in(cx, |this, window, cx| match result {
+                Ok(agent) => {
+                    this.layout.set(pane, Content::Chat(agent));
+                    this.sync(window, cx);
+                }
+                Err(e) => {
+                    this.error = Some(format!("agent: {e}"));
+                    if let Some(form) = &mut this.new_agent { form.busy = false }
+                    cx.notify();
+                }
+            }).ok();
+        }).detach();
     }
 
     /// Starts a Paseo terminal in `workspace` at `cwd` and shows it in `pane`, which owns it.
@@ -374,7 +454,9 @@ impl Paddock {
     }
 
     /// Creates the task: its worktrees, its workspace and, with a first message, its agent. The
-    /// form's tab becomes the task's.
+    /// form's tab becomes the task's. When the workspace fails the worktrees are removed again, so
+    /// the form can be sent again; when only the agent fails, the task's tab offers its first
+    /// message in an agent composer.
     fn start_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = &mut self.new_task else { return };
         if form.busy { return }
@@ -386,9 +468,9 @@ impl Paddock {
         let task = cx.background_executor().spawn(async move {
             let dir = projects::create_task(&name, &repos, kind)?;
             let path = dir.to_string_lossy().into_owned();
-            let workspace = paseo::create_workspace(&name, &path)?;
-            let agent = if message.is_empty() { None } else {
-                Some(paseo::create_agent(&workspace, &path, &message).map_err(|e| format!("agent: {e}"))?)
+            let workspace = paseo::create_workspace(&name, &path).inspect_err(|_| projects::remove_task(&name, &repos, kind))?;
+            let agent = if message.is_empty() { Ok(None) } else {
+                paseo::create_agent(&workspace, &path, &message).map(Some).map_err(|e| (e, message))
             };
             Ok::<_, String>((workspace, agent))
         });
@@ -400,8 +482,17 @@ impl Paddock {
                     (Ok((workspace, agent)), Some(pane)) => {
                         this.layout.focus(pane);
                         this.layout.set_workspace(&workspace);
-                        this.layout.set(pane, agent.map(Content::Chat).unwrap_or(Content::Empty));
-                        this.sync(window, cx);
+                        match agent {
+                            Ok(agent) => {
+                                this.layout.set(pane, agent.map(Content::Chat).unwrap_or(Content::Empty));
+                                this.sync(window, cx);
+                            }
+                            Err((e, message)) => {
+                                this.error = Some(format!("agent: {e}"));
+                                this.layout.set(pane, Content::Empty);
+                                this.add_agent(workspace, message, window, cx);
+                            }
+                        }
                     }
                     (Ok(_), None) => {}
                     (Err(e), _) => {
@@ -499,13 +590,18 @@ impl Paddock {
         list = list.child(section("Workspaces"));
         let tab = self.layout.tab().workspace.clone();
         for w in &self.workspaces {
-            let id = w.id.clone();
-            list = list.child(div().id(SharedString::from(format!("workspace-{}", w.id))).mx_1().mt_2().px_2().py(px(3.))
-                .rounded(px(3.)).cursor_pointer().truncate().text_xs().font_weight(FontWeight::SEMIBOLD)
-                .text_color(if tab == w.id { theme::ink() } else { theme::muted() })
-                .hover(|s| s.bg(theme::surface()))
-                .child(w.name.clone().unwrap_or_else(|| w.id.clone()))
-                .on_click(cx.listener(move |this, _, window, cx| this.open_workspace(&id, window, cx))));
+            let (id, for_agent, for_terminal) = (w.id.clone(), w.id.clone(), w.id.clone());
+            list = list.child(div().mx_1().mt_2().flex().items_center()
+                .child(div().id(SharedString::from(format!("workspace-{}", w.id))).flex_1().min_w_0().px_2().py(px(3.))
+                    .rounded(px(3.)).cursor_pointer().truncate().text_xs().font_weight(FontWeight::SEMIBOLD)
+                    .text_color(if tab == w.id { theme::ink() } else { theme::muted() })
+                    .hover(|s| s.bg(theme::surface()))
+                    .child(w.name.clone().unwrap_or_else(|| w.id.clone()))
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_workspace(&id, window, cx))))
+                .child(link(SharedString::from(format!("add-agent-{}", w.id)), "+ agent",
+                    cx.listener(move |this, _, window, cx| this.add_agent(for_agent.clone(), String::new(), window, cx))))
+                .child(link(SharedString::from(format!("add-terminal-{}", w.id)), "+ terminal",
+                    cx.listener(move |this, _, window, cx| this.add_terminal(for_terminal.clone(), window, cx)))));
             for a in self.agents.iter().filter(|a| a.workspace_id.as_deref() == Some(w.id.as_str()) && a.archived_at.is_none()) {
                 let (workspace, content) = (w.id.clone(), Content::Chat(a.id.clone()));
                 let sub = if a.waiting() { "waiting on me".to_string() } else { format!("agent · {}", a.status) };
@@ -577,6 +673,7 @@ impl Paddock {
                 self.terminal(id).map(|(_, t)| t.name.clone()).unwrap_or_else(|| id.clone())
             }
             Content::NewTask => "New task".into(),
+            Content::NewAgent => "New agent".into(),
             Content::Empty => "Empty".into(),
         }
     }
@@ -607,7 +704,7 @@ impl Paddock {
                 Some(format!("{}  ·  {}{}", self.title(content, cx), cwd.unwrap_or_default(),
                     if ended { "  ·  ended (ctrl+b x closes)" } else { "" }))
             }
-            Content::NewTask | Content::Empty => None,
+            Content::NewTask | Content::NewAgent | Content::Empty => None,
         };
         let body: AnyElement = match content {
             Content::Chat(agent) => match self.chats.get(agent) {
@@ -619,6 +716,7 @@ impl Paddock {
                 None => div().into_any_element(),
             },
             Content::NewTask => self.new_task_form(cx).into_any_element(),
+            Content::NewAgent => self.new_agent_form(cx).into_any_element(),
             Content::Empty => div().size_full().flex().flex_col().gap_1().items_center().justify_center()
                 .text_sm().text_color(theme::dim())
                 .child("Pick a task, chat or terminal in the sidebar, or start a New task")
@@ -697,6 +795,21 @@ impl Paddock {
                 .when(form.busy, |d| d.child(div().text_sm().text_color(theme::dim()).child("Creating…"))))
     }
 
+    fn new_agent_form(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(form) = &self.new_agent else { return div() };
+        let name = self.workspace(&form.workspace).and_then(|w| w.name.clone()).unwrap_or_default();
+        div().size_full().p_4().flex().flex_col().gap_3().max_w(px(760.))
+            .child(label("New agent"))
+            .child(div().text_xs().text_color(theme::dim()).child(name))
+            .child(Textarea::new(&form.message))
+            .child(div().flex().gap_3().items_center()
+                .child(pill("start-agent", "Start agent", theme::accent(), {
+                    let e = cx.entity().downgrade();
+                    move |window, cx| { e.update(cx, |this, cx| this.start_agent(window, cx)).ok(); }
+                }))
+                .when(form.busy, |d| d.child(div().text_sm().text_color(theme::dim()).child("Starting…"))))
+    }
+
     fn details(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let card = div().w(px(340.)).flex_none().flex().flex_col().gap_2();
         let Some(id) = self.details_agent() else { return card };
@@ -733,6 +846,14 @@ fn fact(name: &'static str, value: String) -> impl IntoElement {
     div().flex().gap_2().text_sm()
         .child(div().w(px(70.)).flex_none().text_color(theme::dim()).child(name))
         .child(div().min_w_0().truncate().text_color(theme::ink()).child(value))
+}
+
+/// A small action beside a sidebar heading.
+fn link(id: impl Into<ElementId>, text: &'static str, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> impl IntoElement {
+    div().id(id).flex_none().px_1().rounded(px(3.)).cursor_pointer().text_xs().text_color(theme::dim())
+        .hover(|s| s.bg(theme::surface()).text_color(theme::accent()))
+        .on_click(on_click)
+        .child(text)
 }
 
 /// A sidebar row: status dot, title, and a dim second line (amber while it waits on the owner).

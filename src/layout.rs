@@ -14,6 +14,8 @@ pub enum Content {
     Terminal { id: String, owned: bool },
     /// The new-task form; saved as `Empty`.
     NewTask,
+    /// The first message of a new agent in the tab's workspace; saved as `Empty`.
+    NewAgent,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -319,7 +321,7 @@ pub fn load() -> Layout {
 pub fn save(layout: &Layout) {
     let mut layout = layout.clone();
     for (_, pane, content) in layout.all() {
-        if content == Content::NewTask { layout.set(pane, Content::Empty) }
+        if matches!(content, Content::NewTask | Content::NewAgent) { layout.set(pane, Content::Empty) }
     }
     let path = path();
     let tmp = path.with_extension("json.tmp");
