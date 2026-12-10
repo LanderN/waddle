@@ -1,12 +1,15 @@
 //! The window: Herdr's "pro" layout, its main area a multiplexer of chat and terminal panes.
 //!
-//! ┌ sidebar card ┐┌ tabs ─────────────────────────────────────────┐
-//! │ brand        ││┌ pane ──────┐┌ pane ──────┐┌ details ───┐     │
-//! │ tasks        │││ chat       ││ terminal   ││ focused    │     │
-//! │ their agents │││            ││            ││ chat's     │     │
-//! │ and terminals│││            ││            ││ agent      │     │
-//! └──────────────┘└┴────────────┘└────────────┘└────────────┘     │
-//! status bar ──────────────────────────────────────────────────────
+//! ┌ sidebar card ┐┌ pane ──────┐┌ pane ──────┐
+//! │ brand        ││ chat       ││ terminal   │
+//! │ tasks        ││            ││            │
+//! │ their agents ││            ││            │
+//! │ and terminals││            ││            │
+//! └──────────────┘└────────────┘└────────────┘
+//! status bar ─────────────────────────────────
+//!
+//! The main area shows the active tab; the sidebar highlights its workspace, and `ctrl+b`
+//! `n`/`p`/`1`–`9` switch tabs.
 //!
 //! Workspaces, agents and terminals come from the Paseo daemon (`paseo`), kept current by one
 //! directory connection. A tab is a workspace (ADR-0001); the ones Paddock creates are tasks. Its
@@ -169,16 +172,6 @@ impl Paddock {
             Content::Chat(id) => Some(id),
             _ => None,
         }
-    }
-
-    /// The agent the details column shows: the focused chat's, else the tab's first chat's, so
-    /// the column stays put while focus moves between panes.
-    fn details_agent(&self) -> Option<String> {
-        self.selected().or_else(|| {
-            let mut panes = Vec::new();
-            self.layout.tab().root.panes(&mut panes);
-            panes.into_iter().find_map(|(_, c)| match c { Content::Chat(id) => Some(id), _ => None })
-        })
     }
 
     /// After the layout changed: makes the views its panes show (and drops the rest), focuses the
@@ -564,12 +557,9 @@ impl Render for Paddock {
             .capture_key_down(cx.listener(Self::command_key))
             .child(div().flex_1().min_h_0().flex()
                 .child(self.sidebar(cx))
-                .child(div().flex_1().min_w_0().flex().flex_col()
-                    .child(self.tabs(cx))
-                    .child(div().flex_1().min_h_0().flex().p_2().gap_2()
-                        .child(div().flex_1().min_w_0().flex().child(self.node(&root, focused, window, cx)))
-                        .when(self.details_agent().is_some(), |d| d.child(self.details(cx))))))
-            .child(self.status_bar(cx))
+                .child(div().flex_1().min_w_0().min_h_0().flex().py_2().pr_2().pl_1()
+                    .child(self.node(&root, focused, window, cx))))
+            .child({ let alerts = self.alerts(cx); self.status_bar(alerts) })
     }
 }
 
@@ -634,32 +624,15 @@ impl Paddock {
                 .child(list))
     }
 
-    fn tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut bar = div().h(px(40.)).flex_none().px_2().pt_2().flex().items_center().gap_2();
-        for (i, tab) in self.layout.tabs.iter().enumerate() {
-            let mut panes = Vec::new();
-            tab.root.panes(&mut panes);
-            let focused = panes.iter().find(|p| p.0 == tab.focus).map(|p| p.1.clone()).unwrap_or(Content::Empty);
-            let name = match self.workspace(&tab.workspace).and_then(|w| w.name.clone()) {
-                Some(name) => name,
-                None => self.title(&focused, cx),
-            };
-            let on = i == self.layout.active;
-            bar = bar.child(div().id(("tab", i)).h(px(28.)).px_3().flex().items_center().gap_2().rounded(px(3.))
-                .cursor_pointer().max_w(px(320.)).border_1()
-                .when(on, |d| d.bg(theme::background()).border_color(theme::border()))
-                .when(!on, |d| d.border_color(theme::canvas()).hover(|s| s.bg(theme::surface())))
-                .on_click(cx.listener(move |this, _, window, cx| { this.layout.goto_tab(i); this.sync(window, cx) }))
-                .child(div().text_xs().text_color(theme::dim()).child((i + 1).to_string()))
-                .child(div().truncate().text_sm().font_weight(FontWeight::MEDIUM)
-                    .text_color(if on { theme::ink() } else { theme::muted() })
-                    .child(name)));
-        }
+    /// What the status bar shows of Paddock's own state: the prefix or resize mode, and the last
+    /// error (a click dismisses it).
+    fn alerts(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mode = if self.resizing { Some("RESIZE  h/j/k/l, Esc") } else if self.prefix { Some("ctrl+b") } else { None };
-        bar.when_some(mode, |d, m| d.child(div().px_2().rounded_sm().bg(theme::amber()).text_xs()
+        div().flex().items_center().gap_2().min_w_0()
+            .when_some(mode, |d, m| d.child(div().flex_none().px_2().rounded_sm().bg(theme::amber()).text_xs()
                 .text_color(theme::background()).font_weight(FontWeight::SEMIBOLD).child(m)))
-            .when_some(self.error.clone(), |d, e| d.child(div().id("error").flex_1().min_w_0().truncate()
-                .text_sm().text_color(theme::red()).cursor_pointer().child(e)
+            .when_some(self.error.clone(), |d, e| d.child(div().id("error").min_w_0().truncate()
+                .text_color(theme::red()).cursor_pointer().child(e)
                 .on_click(cx.listener(|this, _, _, cx| { this.error = None; cx.notify() }))))
     }
 
@@ -697,7 +670,11 @@ impl Paddock {
 
     fn pane(&self, id: u64, content: &Content, focused: bool, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let header = match content {
-            Content::Chat(agent) => self.agent(agent).map(|a| store::tilde(Path::new(&a.cwd))),
+            Content::Chat(agent) => self.agent(agent).map(|a| {
+                let context = self.chats.get(agent).and_then(|c| c.read(cx).context())
+                    .map(|(used, window)| format!("  ·  context {}k of {}k", used / 1000, window / 1000));
+                format!("{}{}", store::tilde(Path::new(&a.cwd)), context.unwrap_or_default())
+            }),
             Content::Terminal { id: t, .. } => {
                 let ended = self.terms.get(t).is_some_and(|v| v.read(cx).closed);
                 let cwd = self.terminal(t).and_then(|(_, info)| info.cwd.clone()).map(|c| store::tilde(Path::new(&c)));
@@ -809,28 +786,6 @@ impl Paddock {
                 }))
                 .when(form.busy, |d| d.child(div().text_sm().text_color(theme::dim()).child("Starting…"))))
     }
-
-    fn details(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let card = div().w(px(340.)).flex_none().flex().flex_col().gap_2();
-        let Some(id) = self.details_agent() else { return card };
-        let mut facts = div().p_3().flex().flex_col().gap_2().rounded(px(4.)).bg(theme::background())
-            .border_1().border_color(theme::border())
-            .child(label("Agent"));
-        if let Some(a) = self.agent(&id) {
-            let w = a.workspace_id.as_deref().and_then(|w| self.workspaces.iter().find(|x| x.id == w));
-            facts = facts.child(fact("Title", a.title.clone().unwrap_or_default()))
-                .child(fact("Workspace", w.and_then(|w| w.name.clone()).unwrap_or_default()))
-                .child(fact("Folder", store::tilde(Path::new(&a.cwd))))
-                .child(div().flex().gap_2().items_center().text_sm()
-                    .child(div().size(px(7.)).rounded_full().bg(theme::status(word(a))))
-                    .child(div().text_color(theme::muted()).child(if a.waiting() { "waiting on me".into() } else { a.status.clone() })));
-        }
-        if let Some((used, window)) = self.chats.get(&id).and_then(|c| c.read(cx).context()) {
-            facts = facts.child(fact("Context", format!("{}k of {}k ({:.0}%)", used / 1000, window / 1000,
-                used as f64 * 100.0 / window as f64)));
-        }
-        card.child(facts)
-    }
 }
 
 fn section(title: &'static str) -> impl IntoElement {
@@ -840,12 +795,6 @@ fn section(title: &'static str) -> impl IntoElement {
 
 fn label(title: &'static str) -> impl IntoElement {
     div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme::dim()).child(title.to_uppercase())
-}
-
-fn fact(name: &'static str, value: String) -> impl IntoElement {
-    div().flex().gap_2().text_sm()
-        .child(div().w(px(70.)).flex_none().text_color(theme::dim()).child(name))
-        .child(div().min_w_0().truncate().text_color(theme::ink()).child(value))
 }
 
 /// A small action beside a sidebar heading.

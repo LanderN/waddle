@@ -52,7 +52,8 @@ pub fn start(cx: &mut Context<Paddock>) -> Vec<Task<()>> {
 }
 
 impl Paddock {
-    pub fn status_bar(&self, _cx: &mut Context<Self>) -> impl IntoElement {
+    /// `alerts`: Paddock's own mode and error, after the agent counts.
+    pub fn status_bar(&self, alerts: impl IntoElement) -> impl IntoElement {
         let now = probes::now();
         let (waiting, running) = self.counts();
         let (dot, line) = match (waiting, running) {
@@ -68,7 +69,8 @@ impl Paddock {
             .border_t_1().border_color(theme::border()).text_size(px(13.)).text_color(theme::muted())
             .child(div().flex_1().min_w_0().flex().items_center().gap_2().px_1()
                 .child(div().flex_none().size(px(7.)).rounded_full().bg(dot))
-                .child(div().truncate().text_color(theme::ink()).child(line)))
+                .child(div().flex_none().text_color(theme::ink()).child(line))
+                .child(alerts))
             .when_some(heavy_chip(&p.heavy), |d, c| d.child(c))
             .when_some(timer_chip(&p.timer, now), |d, c| d.child(c))
             .when_some(p.usage.as_ref(), |d, u| {

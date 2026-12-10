@@ -30,7 +30,8 @@ running. The first build fetches Ghostty and builds libghostty-vt with Zig 0.17 
   registers the task folder as a workspace and, with a first message, starts a Claude Code agent
   there. If the workspace cannot be made, the worktrees are removed and the form stays filled in; if
   only the agent fails, the task's tab opens an agent composer holding the first message.
-- **Tabs and panes**: Herdr's keys, behind the `ctrl+b` prefix: `c` new tab, `v` / `-` split
+- **Tabs and panes**: the main area shows one tab; there is no tab bar, the sidebar highlights the
+  shown tab's workspace. Herdr's keys, behind the `ctrl+b` prefix: `c` new tab, `v` / `-` split
   right / down with a new shell, `h/j/k/l` (or arrows) move focus, `x` close the pane, `X` close
   the tab, `n` / `p` / `1`–`9` switch tabs, `r` resize mode (`h/j/k/l` move the pane's borders,
   Esc ends it). Clicking a pane focuses it. Opening a chat or terminal from the sidebar focuses
@@ -58,12 +59,12 @@ running. The first build fetches Ghostty and builds libghostty-vt with Zig 0.17 
 - **Questions** (AskUserQuestion): option buttons per question (several for a multi-select one)
   and a free-text answer; Send answers or Skip. A message typed while a question is open is the
   free-text answer to the first unanswered question; the answers go once each question has one.
-- **Details** (right, while the tab has a chat): the focused chat's agent, else the tab's first
-  chat's: title, workspace, folder, status, context use.
 - **Reconnecting**: when the daemon goes away, the sidebar, chats and terminals reconnect on their
   own once it is back (starting it with `paseo daemon start` if needed); a chat reloads its
   history and a terminal its screen.
-- **Status bar**: agents waiting on you and agents working (of those the sidebar lists), heavy builds (slots, RAM, queued), the
+- **Pane headers**: a chat's folder and context use; a terminal's title and folder.
+- **Status bar**: agents waiting on you and agents working (of those the sidebar lists), the
+  `ctrl+b` or resize mode, Paddock's last error (click to dismiss), heavy builds (slots, RAM, queued), the
   MetroGnome timer, Claude plan usage (5-hour and weekly, with reset times) and the clock.
 
 ## Architecture
@@ -79,7 +80,7 @@ protocol. What each chat item comes from in that protocol, and what it lacks:
 | `chat_view.rs` | One chat: messages (markdown), thinking, tool calls, diffs, images, permission and question cards, composer. |
 | `terminal_view.rs` | A terminal pane: libghostty-vt (the `ghostty-vt` crate) parses the stream and keeps screen and scrollback; the view draws its cells in GPUI and encodes keys with ghostty's key encoder (kitty keyboard protocol included). |
 | `layout.rs` | Tabs (one per workspace, by id) of panes split right or down, focus by direction, resize, close; saved as `layout.json`. A pane shows a chat, a terminal, the new-task form or nothing. |
-| `app.rs` | The window: Herdr's "pro" layout (sidebar card, tabs, panes, details column, status bar), the prefix keys, the sidebar and the new-task form. |
+| `app.rs` | The window: Herdr's "pro" layout (sidebar card, panes, status bar), the prefix keys, the sidebar and the new-task form. |
 | `projects.rs` | The repos under `PADDOCK_REPOS_DIR` and a task's worktrees. |
 | `store.rs` | `$XDG_STATE_HOME/paddock/` (default `~/.local/state/paddock/`), which holds `layout.json`. |
 | `status_bar.rs`, `probes.rs` | The status bar and its polls: usage API (token passed to curl on stdin), `tracker.ts status`, heavy-build scopes. |
