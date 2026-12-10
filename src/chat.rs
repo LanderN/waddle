@@ -233,8 +233,9 @@ impl Transcript {
                 self.context = None;
                 self.items.push(Item::Compacted { trigger: m["trigger"].as_str().map(String::from), pre_tokens: m["pre_tokens"].as_u64() });
             }
-            // A running estimate during extended thinking, several per second.
-            Some("system") if v["subtype"] == "thinking_tokens" => {}
+            // A running estimate during extended thinking, several per second, and a note at each
+            // API request.
+            Some("system") if v["subtype"] == "thinking_tokens" || v["subtype"] == "status" => {}
             Some("system") => {
                 match v["subtype"].as_str() {
                     Some("init") => {
@@ -650,7 +651,7 @@ mod tests {
         assert_eq!(t.items.len(), 5);
     }
 
-    /// Every kind of line becomes an item, except thinking_tokens estimates.
+    /// Every kind of line becomes an item, except thinking_tokens and status lines.
     #[test]
     fn every_line_kind_yields_an_item() {
         let mut t = Transcript::default();
@@ -668,6 +669,7 @@ mod tests {
                 "cacheCreationInputTokens": 13}, "b": {"inputTokens": 1, "outputTokens": 1}}}),
             json!({"type": "something_new", "x": 1}),
             json!({"type": "system", "subtype": "thinking_tokens", "estimated_tokens": 49, "estimated_tokens_delta": 4}),
+            json!({"type": "system", "subtype": "status", "status": "requesting"}),
         ];
         for l in &lines { t.add(l) }
         assert!(matches!(&t.items[0], Item::Compacted { trigger: Some(tr), pre_tokens: Some(52000) } if tr == "manual"));
