@@ -16,7 +16,8 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, RwLock};
 
 use gpui_kit::component::{Theme as ComponentTheme, ThemeMode};
-use gpui_kit::{App, BoxShadow, Hsla, Pixels, Rems, point, px, rgb};
+use gpui_kit::prelude::*;
+use gpui_kit::{App, BoxShadow, EntityId, Hsla, IntoElement, Pixels, Rems, canvas, point, px, rgb};
 use serde_json::Value;
 
 pub const FONT: &str = "Inter";
@@ -252,6 +253,19 @@ pub fn c(hex: u32) -> Hsla {
     rgb(hex).into()
 }
 
+/// An invisible layer over its parent (which must be `relative`) that keeps the parent's width,
+/// in rems, in `width`, and re-renders `view` when it changes: for a layout that changes with the
+/// room it has, such as the composer's toolbar.
+pub fn width_probe(width: std::rc::Rc<std::cell::Cell<f32>>, view: EntityId) -> impl IntoElement {
+    canvas(move |bounds, window, cx| {
+        let w = bounds.size.width / window.rem_size();
+        if (width.get() - w).abs() > 0.1 {
+            width.set(w);
+            cx.notify(view);
+        }
+    }, |_, _, _, _| {}).absolute().size_full()
+}
+
 /// The window's rem at scale 1.0; the sizes below are written in pixels at that scale.
 const REM: f32 = 16.;
 
@@ -272,6 +286,46 @@ pub const TEXT_ROW: Rems = r(15.);
 pub const TEXT_NOTE: Rems = r(12.5);
 /// Key caps and badge letters.
 pub const TEXT_TINY: Rems = r(11.5);
+
+/// The spacing scale. Every padding, gap and margin in the views is one of the roles below, each
+/// a step of this scale.
+const SP_HALF: Rems = r(2.);
+const SP_1: Rems = r(4.);
+const SP_2: Rems = r(8.);
+const SP_3: Rems = r(12.);
+const SP_4: Rems = r(16.);
+const SP_6: Rems = r(24.);
+
+/// A list row's vertical padding, when it has a subline.
+pub const ROW_PAD_Y: Rems = SP_2;
+/// A list row's horizontal padding.
+pub const ROW_PAD_X: Rems = SP_3;
+/// A menu row's own horizontal padding: gpui-kit's menu items add 8 px, which makes `ROW_PAD_X`.
+pub const MENU_ROW_PAD_X: Rems = SP_1;
+/// Between list rows (gpui-kit's menus use the same).
+pub const ROW_GAP: Rems = SP_HALF;
+/// Between a row's title and its subline.
+pub const SUBLINE_GAP: Rems = SP_1;
+/// Inside a list: the sidebar, a menu (gpui-kit's), the palette.
+pub const LIST_PAD: Rems = SP_1;
+/// Inside panels, bars and overlays: pane headers, the status bar, the composer, a field.
+pub const PANEL_PAD: Rems = SP_3;
+/// A chat's sides: its messages and composer.
+pub const CONTENT_PAD: Rems = SP_4;
+/// Where an opened thinking block or tool call shows its body: under its name.
+pub const NEST: Rems = SP_6;
+/// Inside dialogs and modal cards.
+pub const CARD_PAD: Rems = SP_6;
+/// Between sections: the sidebar's Bots, Tasks and Terminals and its tasks; a card's blocks.
+pub const SECTION_GAP: Rems = SP_4;
+/// Around and between panes; a border's drag area.
+pub const PANE_GAP: Rems = SP_2;
+/// At least between a row's label and its key hint.
+pub const HINT_GAP: Rems = SP_6;
+/// Between an icon and its text, and between the items of a toolbar.
+pub const ICON_GAP: Rems = SP_2;
+/// Between closely related small things: a chip's icon and label, key caps, inline items.
+pub const TIGHT_GAP: Rems = SP_1;
 
 /// One line of a row: an MR line, a chat's title line.
 pub const LINE: Rems = r(23.);
@@ -297,8 +351,9 @@ pub const RADIUS_LG: Rems = r(9.);
 pub const RADIUS_XL: Rems = r(12.);
 
 pub const SIDEBAR: Rems = r(310.);
-/// Where an MR line starts: under the task's name.
-pub const INDENT: Rems = r(41.);
+/// Where an MR line starts, under the task's name: `ROW_PAD_X`, the badge (`ICON_LG`) and
+/// `ICON_GAP`.
+pub const INDENT: Rems = r(12. + 18. + 8.);
 /// A confirmation card.
 pub const DIALOG: Rems = r(500.);
 /// The New task card and the pickers.
@@ -310,6 +365,8 @@ pub const LIST: Rems = r(410.);
 pub const LIST_SM: Rems = r(275.);
 pub const IMAGE: Rems = r(550.);
 pub const THUMB: Rems = r(64.);
+/// Below this width the composer's dropdowns show only their icons.
+pub const COMPOSER_LABELS: Rems = r(400.);
 /// A text field that would otherwise stretch.
 pub const FIELD_MAX: Rems = r(480.);
 /// The status bar's usage meters.

@@ -65,9 +65,9 @@ impl Paddock {
         let sep = || div().flex_none().w(px(1.)).h(theme::ICON_SM).bg(theme::divider());
         let p = &self.probes;
         let (wday, hour, min) = probes::local(now);
-        div().h(theme::BAR).flex_none().px_2().flex().items_center().gap_2().bg(theme::sidebar())
+        div().h(theme::BAR).flex_none().px(theme::PANEL_PAD).flex().items_center().gap(theme::ICON_GAP).overflow_hidden().bg(theme::sidebar())
             .border_t_1().border_color(theme::divider()).text_size(theme::TEXT_ROW).text_color(theme::secondary())
-            .child(div().flex_1().min_w_0().flex().items_center().gap_2().px_1()
+            .child(div().flex_1().min_w_0().flex().items_center().gap(theme::ICON_GAP)
                 .child(div().flex_none().size(theme::DOT).rounded_full().bg(dot))
                 .child(div().flex_none().text_color(theme::text()).child(line))
                 .child(alerts))
@@ -81,7 +81,7 @@ impl Paddock {
                     .child(meter("WK", u.week.percent, DAYS[wd as usize].to_uppercase()))
             })
             .child(sep())
-            .child(div().flex_none().px_1().text_color(theme::secondary())
+            .child(div().flex_none().text_color(theme::secondary())
                 .child(format!("{} {hour:02}:{min:02}", DAYS[wday as usize])))
     }
 }
@@ -90,7 +90,7 @@ fn heavy_chip(h: &Heavy) -> Option<impl IntoElement + use<>> {
     if h.builds.is_empty() && h.waiting == 0 { return None }
     let total: u64 = h.builds.iter().map(|b| b.1).sum();
     let full = h.builds.len() >= h.slots;
-    Some(div().flex_none().h(theme::CHIP).px_2().flex().items_center().gap_1().rounded_sm()
+    Some(div().flex_none().h(theme::CHIP).px(theme::ICON_GAP).flex().items_center().gap(theme::TIGHT_GAP).rounded(theme::RADIUS_SM)
         .child(div().text_color(if full { theme::error() } else { theme::warning() }).child("⚒"))
         .child(div().text_color(theme::text()).child(format!("{}/{}", h.builds.len(), h.slots)))
         .when(!h.builds.is_empty(), |d| d.child(div().text_color(theme::faint()).child(probes::gb(total))))
@@ -99,13 +99,13 @@ fn heavy_chip(h: &Heavy) -> Option<impl IntoElement + use<>> {
 
 fn timer_chip(timer: &Option<Option<Timer>>, now: i64) -> Option<impl IntoElement + use<>> {
     let timer = timer.as_ref()?;
-    let chip = div().flex_none().h(theme::CHIP).px_2().flex().items_center().gap_2().rounded_sm();
+    let chip = div().min_w_0().h(theme::CHIP).px(theme::ICON_GAP).flex().items_center().gap(theme::ICON_GAP).rounded(theme::RADIUS_SM);
     Some(match timer {
         None => chip.child(div().text_color(theme::error()).child("No timer")),
         Some(t) => {
             let mins = (now - t.since).max(0) / 60;
-            chip.child(div().text_color(theme::text()).child(t.label.clone()))
-                .child(div().child(format!("{}:{:02}", mins / 60, mins % 60)))
+            chip.child(div().min_w_0().truncate().text_color(theme::text()).child(t.label.clone()))
+                .child(div().flex_none().child(format!("{}:{:02}", mins / 60, mins % 60)))
         }
     })
 }
@@ -113,7 +113,7 @@ fn timer_chip(timer: &Option<Option<Timer>>, now: i64) -> Option<impl IntoElemen
 fn meter(label: &'static str, percent: f64, reset: String) -> impl IntoElement {
     let used = (percent / 100.0).clamp(0.0, 1.0) as f32;
     let color = if used >= 0.9 { theme::error() } else if used >= 0.75 { theme::warning() } else { theme::secondary() };
-    div().flex_none().flex().items_center().gap_1p5().px_1().text_color(theme::faint())
+    div().flex_none().flex().items_center().gap(theme::TIGHT_GAP).text_color(theme::faint())
         .child(label)
         .child(div().w(theme::METER).h(theme::METER_H).rounded_full().bg(theme::selected()).flex()
             .child(div().h_full().rounded_full().bg(color).w(relative(used))))

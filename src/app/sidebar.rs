@@ -12,7 +12,7 @@ use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::commands::{MenuItems, fill_menu};
+use super::commands::{MenuItems, fill_menu, hint, list_row};
 use super::{Paddock, Target};
 use crate::actions::{self, Act};
 use crate::forge::{Pipeline, Review, State};
@@ -24,8 +24,8 @@ impl Paddock {
     pub(super) fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let selected = self.selected();
         let shown = match self.layout.focused().1 { Content::Terminal { address, .. } => Some(address), _ => None };
-        let mut list = div().id("sidebar-list").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().pb_2()
-            .child(section("Bots"));
+        let mut list = div().id("sidebar-list").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(theme::ROW_GAP)
+            .p(theme::LIST_PAD).child(section("Bots"));
         for name in bots::list() {
             let session = self.sessions.iter().rev().find(|s| s.bot.as_deref() == Some(&name) && !s.archived);
             let word = session.map(|s| self.word(&s.id).to_string()).unwrap_or_else(|| "ended".into());
@@ -40,15 +40,18 @@ impl Paddock {
                 waiting.then(|| "waiting on me".to_string()), items, cx,
                 move |this, window, cx| this.open_bot(&n, window, cx)));
         }
-        list = list.child(div().px_2().py_1().child(Input::new(&self.bot_name).small()));
+        list = list.child(div().px(theme::LIST_PAD).child(Input::new(&self.bot_name).small()));
 
         // Each terminal goes under the task whose folder holds it (the deepest), else under Terminals.
         let tasks = self.tasks();
         let home = |t: &Terminal| tasks.iter().filter(|f| t.cwd.starts_with(f)).max_by_key(|f| f.components().count()).cloned();
         if !tasks.is_empty() || !self.pending.is_empty() { list = list.child(section("Tasks")) }
-        for task in &tasks {
-            list = list.child(self.task_heading(task, cx));
-            list = list.children(self.review_lines(task));
+        for (i, task) in tasks.iter().enumerate() {
+            list = list.child(self.task_heading(task, i > 0, cx));
+            let lines = self.review_lines(task);
+            if !lines.is_empty() {
+                list = list.child(div().flex().flex_col().pt(theme::SUBLINE_GAP).pb(theme::TIGHT_GAP).children(lines));
+            }
             let mut chats: Vec<&store::Session> = self.sessions.iter()
                 .filter(|s| !s.archived && s.bot.is_none() && s.folder() == task).collect();
             chats.sort_by_key(|s| std::cmp::Reverse(super::activity(s)));
@@ -75,12 +78,12 @@ impl Paddock {
             list = list.child(self.terminal_row(t, None, shown.as_deref(), cx));
         }
 
-        let top = div().flex().flex_col().p_1p5().gap_px().border_b_1().border_color(theme::divider())
+        let top = div().flex().flex_col().p(theme::LIST_PAD).gap(theme::ROW_GAP).border_b_1().border_color(theme::divider())
             .child(self.top_row("new-task", IconName::Plus, Act::NewTask, cx))
             .child(self.top_row("search", IconName::Search, Act::Palette, cx))
             .child(self.top_row("shell", IconName::SquareTerminal, Act::SplitRight, cx));
         let weak = cx.entity().downgrade();
-        let bottom = div().h(theme::FOOT).flex_none().px_2().flex().items_center().border_t_1().border_color(theme::divider())
+        let bottom = div().h(theme::FOOT).flex_none().px(theme::LIST_PAD).flex().items_center().border_t_1().border_color(theme::divider())
             .child(Button::new("settings").ghost().small().icon(IconName::Settings).dropdown_menu(move |menu, _, _| {
                 let items: MenuItems = vec![Some((Act::Themes, Target::Focused)), None, Some((Act::ZoomIn, Target::Focused)),
                     Some((Act::ZoomOut, Target::Focused)), Some((Act::ZoomReset, Target::Focused))];
@@ -96,16 +99,17 @@ impl Paddock {
     fn top_row(&self, id: &'static str, icon: IconName, act: Act, cx: &mut Context<Self>) -> impl IntoElement {
         let a = actions::action(act);
         let label = if act == Act::SplitRight { "Shell" } else if act == Act::Palette { "Search" } else { a.label };
-        div().id(id).h(theme::ROW).px_2().rounded(theme::RADIUS).flex().items_center().gap_2().cursor_pointer()
-            .text_sm().text_color(theme::secondary()).hover(|s| s.bg(theme::selected()).text_color(theme::text()))
+        list_row(id, false).h(theme::ROW).items_center()
+            .text_sm().text_color(theme::secondary())
             .on_click(cx.listener(move |this, _, window, cx| this.run(act, Target::Focused, window, cx)))
             .child(Icon::new(icon).size(theme::ICON))
             .child(div().flex_1().child(label))
-            .when_some(a.key.map(actions::hint), |d, h| d.child(div().text_xs().text_color(theme::faint()).child(h)))
+            .when_some(a.key.map(actions::hint), |d, h| d.child(hint(h)))
     }
 
     /// A task's heading: a letter badge and its name; on hover "+ agent", "+ terminal" and its menu.
-    fn task_heading(&self, task: &Path, cx: &mut Context<Self>) -> impl IntoElement {
+    /// `apart`: a task above it, which `SECTION_GAP` keeps apart.
+    fn task_heading(&self, task: &Path, apart: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let key = task.to_string_lossy().to_string();
         let name = task_name(task);
         let on = self.layout.tab().task.as_deref() == Some(task);
@@ -117,8 +121,7 @@ impl Paddock {
         let colour = badge_colour(&name);
         let weak = cx.entity().downgrade();
         let (weak2, items2) = (weak.clone(), items.clone());
-        div().id(group.clone()).group(group.clone()).relative().mx_1p5().mt_3().h(theme::BAR).px_1p5().rounded(theme::RADIUS).flex().items_center().gap_2()
-            .cursor_pointer().hover(|s| s.bg(theme::selected()))
+        list_row(group.clone(), false).group(group.clone()).relative().when(apart, |d| d.mt(theme::SECTION_GAP)).h(theme::ROW).items_center()
             .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Open, Target::Task(show.clone()), window, cx)))
             .child(div().size(theme::ICON_LG).flex_none().rounded(theme::RADIUS_SM).bg(colour.opacity(0.22)).flex().items_center().justify_center()
                 .text_size(theme::TEXT_TINY).font_weight(FontWeight::BOLD).text_color(colour)
@@ -126,7 +129,7 @@ impl Paddock {
             .child(div().flex_1().min_w_0().truncate().text_sm().font_weight(FontWeight::MEDIUM)
                 .text_color(if on { theme::text() } else { theme::secondary() }).child(name))
             // Over the name's end while hovered, so the name keeps the room.
-            .child(div().absolute().right_1().h_full().flex().items_center().pl_2().rounded(theme::RADIUS).bg(theme::selected())
+            .child(div().absolute().right(theme::TIGHT_GAP).h_full().flex().items_center().pl(theme::ICON_GAP).rounded(theme::RADIUS).bg(theme::selected())
                 .invisible().group_hover(group.clone(), |s| s.visible())
                 .child(link(SharedString::from(format!("add-agent-{key}")), "+ agent",
                     cx.listener(move |this, _, window, cx| { cx.stop_propagation(); this.add_agent(agent.clone(), window, cx); })))
@@ -145,8 +148,8 @@ impl Paddock {
             let repo = div().min_w_0().truncate().text_color(theme::secondary()).child(r.repo.clone());
             let branch = div().flex_1().min_w_0().truncate().text_color(theme::faint())
                 .child(r.branch.clone().unwrap_or_else(|| "detached HEAD".into()));
-            let mut line = div().id(SharedString::from(format!("mr-{}-{i}", task.display()))).ml(theme::INDENT).mr_3().h(theme::LINE).flex_none()
-                .flex().items_center().gap_1().overflow_hidden().text_xs().text_color(theme::faint());
+            let mut line = div().id(SharedString::from(format!("mr-{}-{i}", task.display()))).ml(theme::INDENT).mr(theme::ROW_PAD_X)
+                .h(theme::LINE).flex_none().flex().items_center().gap(theme::TIGHT_GAP).overflow_hidden().text_xs().text_color(theme::faint());
             line = match &r.review {
                 Review::NoRemote => line.child(repo).child(branch),
                 Review::Unknown => line.when(several, |d| d.child(repo)).child("?").child(branch),
@@ -171,13 +174,13 @@ impl Paddock {
                                 Pipeline::Failed => (IconName::CircleX, theme::error()),
                                 Pipeline::Canceled => (IconName::CircleSlash, theme::faint()),
                             };
-                            d.child("·").child(div().flex_none().flex().items_center().gap_1().text_color(colour)
+                            d.child("·").child(div().flex_none().flex().items_center().gap(theme::TIGHT_GAP).text_color(colour)
                                 .child(Icon::new(icon).size(theme::ICON_SM)).child(p.label()))
                         })
                         .child(branch)
                 }
             };
-            line.when(r.main, |d| d.child(div().flex_none().px_1().rounded(theme::RADIUS_SM).border_1()
+            line.when(r.main, |d| d.child(div().flex_none().px(theme::TIGHT_GAP).rounded(theme::RADIUS_SM).border_1()
                 .border_color(theme::divider()).text_size(theme::TEXT_TINY).text_color(theme::secondary()).child("main")))
                 .into_any_element()
         }).collect()
@@ -210,12 +213,11 @@ impl Paddock {
         let group = SharedString::from(id.clone());
         let weak = cx.entity().downgrade();
         let (weak2, items2) = (weak.clone(), items.clone());
-        div().id(group.clone()).group(group.clone()).mx_1p5().pl_2().pr_1().py_2().rounded(theme::RADIUS).flex().gap_2().items_start()
-            .cursor_pointer().when(on, |d| d.bg(theme::selected())).hover(|s| s.bg(theme::selected()))
+        list_row(group.clone(), on).group(group.clone()).py(theme::ROW_PAD_Y).items_start()
             .on_click(cx.listener(move |this, _, window, cx| click(this, window, cx)))
             .child(div().flex_none().w(theme::ICON_XS).h(theme::LINE).flex().items_center().justify_center().child(dot))
-            .child(div().flex_1().min_w_0().flex().flex_col()
-                .child(div().h(theme::LINE).flex().items_center().gap_2()
+            .child(div().flex_1().min_w_0().flex().flex_col().gap(theme::SUBLINE_GAP)
+                .child(div().h(theme::LINE).flex().items_center().gap(theme::ICON_GAP)
                     .child(div().flex_1().min_w_0().truncate().text_sm().when(waiting, |d| d.font_weight(FontWeight::SEMIBOLD))
                         .text_color(if on || waiting { theme::text() } else { theme::secondary() }).child(title.to_string()))
                     .when_some(right, |d, r| d.child(div().flex_none().text_xs().text_color(theme::faint()).child(r))))
@@ -261,12 +263,12 @@ pub(super) fn task_name(task: &Path) -> String {
 }
 
 fn section(title: &'static str) -> impl IntoElement {
-    div().px_3().pt_4().pb_1().text_xs().font_weight(FontWeight::MEDIUM).text_color(theme::faint()).child(title)
+    div().px(theme::ROW_PAD_X).pt(theme::SECTION_GAP).pb(theme::TIGHT_GAP).text_xs().font_weight(FontWeight::MEDIUM).text_color(theme::faint()).child(title)
 }
 
 /// A small action beside a task's name.
 fn link(id: impl Into<ElementId>, text: &'static str, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> impl IntoElement {
-    div().id(id).flex_none().px_1().rounded(theme::RADIUS_SM).cursor_pointer().text_xs().text_color(theme::faint())
+    div().id(id).flex_none().px(theme::TIGHT_GAP).rounded(theme::RADIUS_SM).cursor_pointer().text_xs().text_color(theme::faint())
         .hover(|s| s.bg(theme::surface()).text_color(theme::text()))
         .on_click(on_click)
         .child(text)

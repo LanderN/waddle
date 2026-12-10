@@ -40,6 +40,8 @@ pub struct ChatView {
     other: HashMap<(usize, usize), Entity<InputState>>,
     /// Images pasted into the composer: mime type and bytes.
     attachments: Vec<(String, Vec<u8>)>,
+    /// The pane's width in rems (see `theme::width_probe`).
+    width: std::rc::Rc<std::cell::Cell<f32>>,
     _poll: Task<()>,
     _subscription: Subscription,
 }
@@ -80,7 +82,7 @@ impl ChatView {
         });
         input.update(cx, |s, cx| s.focus(window, cx));
         ChatView { session, app, transcript, scroller, input, open: HashSet::new(), picked: HashMap::new(),
-            other: HashMap::new(), attachments: vec![],
+            other: HashMap::new(), attachments: vec![], width: Default::default(),
             _poll: poll, _subscription: subscription }
     }
 
@@ -256,17 +258,17 @@ impl ChatView {
     /// The last row: the block claude is writing, or a marker while it works.
     fn partial_row(&self, ix: usize, working: bool) -> AnyElement {
         let p = &self.transcript.partial;
-        let row = div().px_4().pb_3();
+        let row = div().px(theme::CONTENT_PAD).pb(theme::PANEL_PAD);
         if p.text.is_empty() && !matches!(p.kind, PartialKind::Tool(_)) {
             return row.when(working, |d| d.child(div().text_color(theme::info()).text_sm().child("working…")))
                 .into_any_element();
         }
         match &p.kind {
             PartialKind::Text => row.child(TextView::markdown(("partial", ix), p.text.clone()).selectable(true)),
-            PartialKind::Thinking => row.child(div().text_sm().text_color(theme::faint()).flex().flex_col().gap_1()
+            PartialKind::Thinking => row.child(div().text_sm().text_color(theme::faint()).flex().flex_col().gap(theme::TIGHT_GAP)
                 .child(div().text_color(theme::secondary()).child("Thinking…"))
                 .child(div().italic().child(tail(&p.text, 400)))),
-            PartialKind::Tool(name) => row.child(div().flex().gap_2().items_center().text_sm()
+            PartialKind::Tool(name) => row.child(div().flex().gap(theme::ICON_GAP).items_center().text_sm()
                 .child(div().text_color(theme::faint()).child("▸"))
                 .child(div().flex_none().text_color(theme::secondary()).font_weight(FontWeight::MEDIUM).child(name.clone()))
                 .child(div().min_w_0().truncate().font_family(theme::MONO).text_xs().text_color(theme::faint())
@@ -278,34 +280,34 @@ impl ChatView {
         let Some(item) = self.transcript.items.get(ix) else { return self.partial_row(ix, working) };
         let entity = cx.entity().downgrade();
         match item {
-            Item::User { text, images } => div().px_4().py_2().flex().justify_end().child(
-                div().max_w(relative(0.85)).px_3().py_2().rounded_md().bg(theme::bubble()).flex().flex_col().gap_2()
+            Item::User { text, images } => div().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).flex().justify_end().child(
+                div().max_w(relative(0.85)).px(theme::PANEL_PAD).py(theme::ICON_GAP).rounded(theme::RADIUS).bg(theme::bubble()).flex().flex_col().gap(theme::ICON_GAP)
                     .children(images.iter().map(|i| image_el(i.clone())))
                     .when(!text.is_empty(), |d| d.child(TextView::markdown(("user", ix), text.clone()).selectable(true))))
                 .into_any_element(),
-            Item::Assistant { text } => div().px_4().py_2()
+            Item::Assistant { text } => div().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y)
                 .child(TextView::markdown(("assistant", ix), text.clone()).selectable(true))
                 .into_any_element(),
             Item::Thinking { text } => {
                 let open = self.open.contains(&ix);
-                div().px_4().py_0p5().flex().flex_col()
-                    .child(div().id(("thinking", ix)).flex().gap_2().items_center().text_sm().cursor_pointer()
-                        .rounded_sm().px_1().hover(|s| s.bg(theme::surface()))
+                div().px(theme::CONTENT_PAD).py(theme::ROW_GAP).flex().flex_col()
+                    .child(div().id(("thinking", ix)).flex().gap(theme::ICON_GAP).items_center().text_sm().cursor_pointer()
+                        .rounded(theme::RADIUS_SM).px(theme::TIGHT_GAP).hover(|s| s.bg(theme::surface()))
                         .on_click(move |_, _, cx| { entity.update(cx, |this, cx| this.toggle(ix, cx)).ok(); })
                         .child(div().text_color(theme::faint()).child(if open { "▾" } else { "▸" }))
                         .child(div().flex_none().text_color(theme::secondary()).child("Thinking"))
                         .when(!open, |d| d.child(div().min_w_0().truncate().italic().text_color(theme::faint())
                             .child(text.lines().next().unwrap_or("").to_string()))))
-                    .when(open, |d| d.child(div().ml_5().my_1().text_sm().italic().text_color(theme::faint())
+                    .when(open, |d| d.child(div().ml(theme::NEST).my(theme::TIGHT_GAP).text_sm().italic().text_color(theme::faint())
                         .child(text.clone())))
                     .into_any_element()
             }
             Item::Tool(tool) => {
                 let open = self.open.contains(&ix);
                 let steps = tool.children.iter().filter(|c| matches!(c, Item::Tool(_))).count();
-                div().px_4().py_0p5().flex().flex_col()
-                    .child(div().id(("tool", ix)).flex().gap_2().items_center().text_sm().cursor_pointer()
-                        .rounded_sm().px_1().hover(|s| s.bg(theme::surface()))
+                div().px(theme::CONTENT_PAD).py(theme::ROW_GAP).flex().flex_col()
+                    .child(div().id(("tool", ix)).flex().gap(theme::ICON_GAP).items_center().text_sm().cursor_pointer()
+                        .rounded(theme::RADIUS_SM).px(theme::TIGHT_GAP).hover(|s| s.bg(theme::surface()))
                         .on_click(move |_, _, cx| { entity.update(cx, |this, cx| this.toggle(ix, cx)).ok(); })
                         .child(div().text_color(mark(tool)).child(if open { "▾" } else { "▸" }))
                         .child(div().flex_none().text_color(theme::secondary()).font_weight(FontWeight::MEDIUM).child(tool.name.clone()))
@@ -313,7 +315,7 @@ impl ChatView {
                         .when(steps > 0, |d| d.child(div().flex_none().text_xs().text_color(theme::faint())
                             .child(format!("· {steps} tool call{}", if steps == 1 { "" } else { "s" })))))
                     .when(open, |d| d.child(tool_body(tool, ix)))
-                    .children(tool.images.iter().map(|i| div().pl_5().pt_1().child(image_el(i.clone()))))
+                    .children(tool.images.iter().map(|i| div().pl(theme::NEST).pt(theme::TIGHT_GAP).child(image_el(i.clone()))))
                     .into_any_element()
             }
             // A request claude withdrew needs nothing from the owner any more.
@@ -331,18 +333,18 @@ impl ChatView {
                             e.update(cx, |this, cx| this.answer(&rid, &inp, allow, always, window, cx)).ok();
                         }
                     };
-                    div().flex().flex_wrap().gap_2().items_center()
+                    div().flex().flex_wrap().gap(theme::ICON_GAP).items_center()
                         .child(button(("allow", ix), if noted { "Yes, and tell Claude what to do next".into() } else { "Yes".into() },
                             theme::primary(), mk(true, false)))
                         .when_some(rules.as_ref(), |d, r| d.child(button(("always", ix), always_label(r), theme::surface(), mk(true, true))))
                         .child(button(("deny", ix), "No".into(), theme::surface(), mk(false, false)))
                 };
-                div().px_4().py_2().child(div().p_3().rounded_md().border_1()
+                div().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).child(div().p(theme::PANEL_PAD).rounded(theme::RADIUS).border_1()
                     .border_color(if pending { theme::warning() } else { theme::divider() })
-                    .flex().flex_col().gap_2()
+                    .flex().flex_col().gap(theme::ICON_GAP)
                     .child(div().text_sm().text_color(theme::warning()).child(format!("{tool} wants permission")))
                     .child(div().text_xs().text_color(theme::faint()).child(tool_summary(tool, input)))
-                    .child(div().p_2().rounded_sm().bg(theme::sidebar()).max_h(theme::LIST).overflow_hidden()
+                    .child(div().p(theme::ICON_GAP).rounded(theme::RADIUS_SM).bg(theme::sidebar()).max_h(theme::LIST).overflow_hidden()
                         .child(tool_input(tool, input)))
                     .child(match answer {
                         Answer::Pending => buttons(&entity),
@@ -361,27 +363,27 @@ impl ChatView {
                             v => v.as_str().unwrap_or("").to_string() };
                         format!("{q}  →  {a}")
                     }).collect();
-                    return div().px_4().py_2().child(div().p_3().rounded_md().border_1().border_color(theme::divider())
-                        .flex().flex_col().gap_1().text_sm()
+                    return div().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).child(div().p(theme::PANEL_PAD).rounded(theme::RADIUS).border_1().border_color(theme::divider())
+                        .flex().flex_col().gap(theme::TIGHT_GAP).text_sm()
                         .child(div().text_color(theme::faint()).child(if *answer == Answer::Denied { "Question skipped" } else { "Answered" }))
                         .children(lines.into_iter().map(|l| div().text_color(theme::secondary()).child(l))))
                         .into_any_element();
                 }
                 let (rid, inp) = (request_id.clone(), input.clone());
-                let mut card = div().p_3().rounded_md().border_1().border_color(theme::warning()).flex().flex_col().gap_3();
+                let mut card = div().p(theme::PANEL_PAD).rounded(theme::RADIUS).border_1().border_color(theme::warning()).flex().flex_col().gap(theme::PANEL_PAD);
                 for (qi, q) in input["questions"].as_array().into_iter().flatten().enumerate() {
                     let multi = q["multiSelect"] == true;
                     let picked = self.picked.get(&(ix, qi)).cloned().unwrap_or_default();
                     let other = self.other.entry((ix, qi)).or_insert_with(|| {
                         cx.new(|cx| InputState::new(window, cx).placeholder("Other answer"))
                     }).clone();
-                    let mut options = div().flex().flex_wrap().gap_2();
+                    let mut options = div().flex().flex_wrap().gap(theme::ICON_GAP);
                     for (oi, o) in q["options"].as_array().into_iter().flatten().enumerate() {
                         let label = str_of(&o["label"]);
                         let on = picked.contains(&label);
                         let e = entity.clone();
                         let l = label.clone();
-                        options = options.child(div().id(("option", ix * 1000 + qi * 100 + oi)).px_3().py_1().rounded_sm()
+                        options = options.child(div().id(("option", ix * 1000 + qi * 100 + oi)).px(theme::ROW_PAD_X).py(theme::TIGHT_GAP).rounded(theme::RADIUS_SM)
                             .flex().flex_col().cursor_pointer().border_1()
                             .border_color(if on { theme::secondary() } else { theme::divider() })
                             .bg(if on { theme::selected() } else { theme::sidebar() })
@@ -397,8 +399,8 @@ impl ChatView {
                             .when(o["description"].as_str().is_some_and(|d| d != label), |d| d.child(
                                 div().text_xs().text_color(theme::faint()).child(str_of(&o["description"])))));
                     }
-                    card = card.child(div().flex().flex_col().gap_2()
-                        .child(div().flex().gap_2().items_center()
+                    card = card.child(div().flex().flex_col().gap(theme::ICON_GAP)
+                        .child(div().flex().gap(theme::ICON_GAP).items_center()
                             .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme::warning())
                                 .child(str_of(&q["header"]).to_uppercase()))
                             .when(multi, |d| d.child(div().text_xs().text_color(theme::faint()).child("pick any"))))
@@ -408,19 +410,19 @@ impl ChatView {
                 }
                 let (e1, e2) = (entity.clone(), entity);
                 let (rid2, inp2) = (rid.clone(), inp.clone());
-                card = card.child(div().flex().gap_2()
+                card = card.child(div().flex().gap(theme::ICON_GAP)
                     .child(pill(("send-answers", ix), "Send answers", theme::primary(), move |_, cx| {
                         e1.update(cx, |this, cx| this.answer_questions(ix, &rid, &inp, cx)).ok();
                     }))
                     .child(pill(("skip", ix), "Skip", theme::surface(), move |w, cx| {
                         e2.update(cx, |this, cx| this.answer(&rid2, &inp2, false, None, w, cx)).ok();
                     })));
-                div().px_4().py_2().child(card).into_any_element()
+                div().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).child(card).into_any_element()
             }
-            Item::Restarted => div().px_4().py_3().text_sm().text_color(theme::faint()).flex().justify_center()
+            Item::Restarted => div().px(theme::CONTENT_PAD).py(theme::PANEL_PAD).text_sm().text_color(theme::faint()).flex().justify_center()
                 .child("── context restarted with MEMORY.md ──").into_any_element(),
-            Item::Info(text) => div().px_4().py_2().text_sm().text_color(theme::faint()).child(text.clone()).into_any_element(),
-            Item::Notice(text) => div().px_4().py_1().text_sm().text_color(theme::error()).child(text.clone()).into_any_element(),
+            Item::Info(text) => div().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).text_sm().text_color(theme::faint()).child(text.clone()).into_any_element(),
+            Item::Notice(text) => div().px(theme::CONTENT_PAD).py(theme::TIGHT_GAP).text_sm().text_color(theme::error()).child(text.clone()).into_any_element(),
         }
     }
 }
@@ -429,7 +431,8 @@ impl Render for ChatView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let working = self.app.upgrade().map(|a| a.read(cx).word(&self.session) == "working").unwrap_or(false);
         let entity = cx.entity().downgrade();
-        div().size_full().flex().flex_col().min_h_0()
+        div().relative().size_full().flex().flex_col().min_h_0()
+            .child(theme::width_probe(self.width.clone(), cx.entity_id()))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
                 if crate::actions::chord(&crate::actions::stroke(&ev.keystroke)) == Some(crate::actions::Act::Interrupt) {
                     this.interrupt(cx);
@@ -454,8 +457,10 @@ impl ChatView {
     /// The composer, after Paseo's: one card with the images, the text, and a toolbar to attach
     /// images, see the model, and send or stop.
     /// The model, effort and permission-mode dropdowns: what the session runs with, changed on
-    /// the running claude (see `Paddock::set_option`).
+    /// the running claude (see `Paddock::set_option`). They shrink with the pane: their labels
+    /// truncate, then below `theme::COMPOSER_LABELS` only the icons show, the label in a tooltip.
     fn options(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let icons_only = self.width.get() < theme::COMPOSER_LABELS.0;
         let Some(app) = self.app.upgrade() else { return vec![] };
         let Some(s) = app.read(cx).session(&self.session).cloned() else { return vec![] };
         let label = |list: &[(Option<&str>, &'static str)], value: &Option<String>| {
@@ -472,7 +477,10 @@ impl ChatView {
             .into_iter().map(|(option, id, icon, text, list, current)| {
                 let list: Vec<(Option<String>, &'static str)> = list.iter().map(|(v, l)| (v.map(String::from), *l)).collect();
                 let (app, session) = (self.app.clone(), self.session.clone());
-                Button::new(id).ghost().small().icon(icon).label(text).dropdown_caret(true)
+                let button = Button::new(id).ghost().small().icon(icon);
+                let button = if icons_only { button.tooltip(text) } else { button.label(text).dropdown_caret(true) };
+                // A Button never shrinks; capped at a box that does, its label truncates.
+                let button = button.max_w(relative(1.))
                     .dropdown_menu(move |mut menu, _, _| {
                         for (value, text) in &list {
                             let (app, session, value) = (app.clone(), session.clone(), value.clone());
@@ -481,8 +489,8 @@ impl ChatView {
                             }));
                         }
                         menu
-                    })
-                    .into_any_element()
+                    });
+                div().min_w_0().flex_shrink(1.).child(button).into_any_element()
             }).collect()
     }
 
@@ -502,7 +510,7 @@ impl ChatView {
             };
             div().relative().size(theme::THUMB).rounded(theme::RADIUS).overflow_hidden().border_1().border_color(theme::divider())
                 .child(img(Arc::new(Image::from_bytes(format, bytes.clone()))).size_full().object_fit(ObjectFit::Cover))
-                .child(div().id(("remove-image", i)).absolute().top_0p5().right_0p5().size(theme::ICON_LG).rounded_full()
+                .child(div().id(("remove-image", i)).absolute().top(theme::TIGHT_GAP).right(theme::TIGHT_GAP).size(theme::ICON_LG).rounded_full()
                     .bg(theme::scrim()).flex().items_center().justify_center().cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| { this.attachments.remove(i); cx.notify() }))
                     .child(Icon::new(IconName::Close).size(theme::ICON_XS).text_color(theme::text())))
@@ -513,21 +521,21 @@ impl ChatView {
             .hover(|s| s.opacity(0.9))
             .on_click(cx.listener(move |this, _, window, cx| if working { this.interrupt(cx) } else { this.submit(window, cx) }))
             .child(Icon::new(glyph).size(theme::ICON).text_color(if working || !empty { theme::pane() } else { theme::faint() }));
-        div().px_3().pb_3().pt_1().flex().flex_col().gap_1()
-            .when_some(hint, |d, h| d.child(div().px_1().text_xs().text_color(theme::warning()).child(h)))
-            .child(div().flex().flex_col().gap_2().px_3().pt_3().pb_2().rounded(theme::RADIUS_XL).border_1()
+        div().px(theme::CONTENT_PAD).pb(theme::PANEL_PAD).pt(theme::TIGHT_GAP).flex().flex_col().gap(theme::TIGHT_GAP)
+            .when_some(hint, |d, h| d.child(div().px(theme::TIGHT_GAP).text_xs().text_color(theme::warning()).child(h)))
+            .child(div().flex().flex_col().gap(theme::ICON_GAP).px(theme::PANEL_PAD).pt(theme::PANEL_PAD).pb(theme::ICON_GAP).rounded(theme::RADIUS_XL).border_1()
                 .border_color(theme::divider()).bg(theme::surface())
-                .when(!self.attachments.is_empty(), |d| d.child(div().flex().gap_2().children(thumbs)))
+                .when(!self.attachments.is_empty(), |d| d.child(div().flex().gap(theme::ICON_GAP).children(thumbs)))
                 .child(Textarea::new(&self.input).appearance(false).on_paste(move |item, _, cx| {
                     paste_entity.update(cx, |this, cx| { let took = this.paste(item); cx.notify(); took }).unwrap_or(false)
                 }))
-                .child(div().h(theme::BAR).flex().items_center().gap_2()
-                    .child(div().id("attach").size(theme::CHIP).rounded(theme::RADIUS).flex().items_center().justify_center()
+                .child(div().h(theme::BAR).min_w_0().overflow_hidden().flex().items_center().gap(theme::TIGHT_GAP)
+                    .child(div().id("attach").flex_none().size(theme::CHIP).rounded(theme::RADIUS).flex().items_center().justify_center()
                         .cursor_pointer().hover(|s| s.bg(theme::selected()))
                         .on_click(cx.listener(|this, _, _, cx| this.pick_images(cx)))
                         .child(Icon::new(IconName::Plus).size(theme::ICON).text_color(theme::secondary())))
                     .children(self.options(cx))
-                    .child(div().flex_1())
+                    .child(div().flex_1().min_w(theme::TIGHT_GAP))
                     .child(action)))
     }
 }
@@ -545,7 +553,7 @@ fn tool_input(name: &str, input: &Value) -> Div {
         "Write" => vec![(String::new(), str_of(&input["content"]))],
         _ => vec![],
     };
-    let mut body = div().flex().flex_col().gap_1();
+    let mut body = div().flex().flex_col().gap(theme::TIGHT_GAP);
     if edits.is_empty() {
         let text = match name {
             "Bash" => str_of(&input["command"]),
@@ -572,13 +580,13 @@ fn mark(tool: &Tool) -> Hsla {
 
 /// An expanded tool call: its input, a subagent's work, and its output.
 fn tool_body(tool: &Tool, ix: usize) -> impl IntoElement {
-    let mut body = div().ml_5().my_1().p_2().rounded_sm().bg(theme::sidebar()).flex().flex_col().gap_1()
+    let mut body = div().ml(theme::NEST).my(theme::TIGHT_GAP).p(theme::ICON_GAP).rounded(theme::RADIUS_SM).bg(theme::sidebar()).flex().flex_col().gap(theme::TIGHT_GAP)
         .child(div().max_h(theme::LIST_SM).overflow_hidden().child(tool_input(&tool.name, &tool.input)));
     if !tool.children.is_empty() {
-        let mut steps = div().my_1().pl_3().border_l_1().border_color(theme::divider()).flex().flex_col().gap_1();
+        let mut steps = div().my(theme::TIGHT_GAP).pl(theme::PANEL_PAD).border_l_1().border_color(theme::divider()).flex().flex_col().gap(theme::TIGHT_GAP);
         for (ci, child) in tool.children.iter().enumerate() {
             steps = steps.child(match child {
-                Item::Tool(t) => div().flex().gap_2().items_center().text_sm()
+                Item::Tool(t) => div().flex().gap(theme::ICON_GAP).items_center().text_sm()
                     .child(div().size(theme::DOT).rounded_full().bg(mark(t)))
                     .child(div().flex_none().text_color(theme::secondary()).child(t.name.clone()))
                     .child(div().min_w_0().truncate().text_color(theme::faint()).child(tool_summary(&t.name, &t.input))),
@@ -679,7 +687,7 @@ fn image_el(image: Arc<Image>) -> impl IntoElement {
 /// A text button whose label may wrap.
 fn button(id: impl Into<ElementId>, label: SharedString, bg: Hsla, on_click: impl Fn(&mut Window, &mut App) + 'static) -> Stateful<Div> {
     let fg = if bg == theme::primary() { theme::pane() } else { theme::text() };
-    div().id(id).min_h(theme::CHIP).px_3().py_1().flex().items_center().rounded_sm()
+    div().id(id).min_h(theme::CHIP).px(theme::ROW_PAD_X).py(theme::TIGHT_GAP).flex().items_center().rounded(theme::RADIUS_SM)
         .bg(bg).text_color(fg).text_sm().font_weight(FontWeight::MEDIUM).cursor_pointer()
         .hover(|s| s.opacity(0.85))
         .on_click(move |_, window, cx| on_click(window, cx))
@@ -689,7 +697,7 @@ fn button(id: impl Into<ElementId>, label: SharedString, bg: Hsla, on_click: imp
 /// A small text button.
 pub fn pill(id: impl Into<ElementId>, label: &'static str, bg: Hsla, on_click: impl Fn(&mut Window, &mut App) + 'static) -> Stateful<Div> {
     let fg = if bg == theme::primary() { theme::pane() } else { theme::text() };
-    div().id(id).flex_none().h(theme::CHIP).px_3().flex().items_center().justify_center().rounded_sm()
+    div().id(id).flex_none().h(theme::CHIP).px(theme::ROW_PAD_X).flex().items_center().justify_center().rounded(theme::RADIUS_SM)
         .bg(bg).text_color(fg).text_sm().font_weight(FontWeight::MEDIUM).cursor_pointer()
         .hover(|s| s.opacity(0.85))
         .on_click(move |_, window, cx| on_click(window, cx))

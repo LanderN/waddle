@@ -40,7 +40,7 @@ impl Render for Paddock {
             }))
             .child(div().flex_1().min_h_0().flex()
                 .child(self.sidebar(cx))
-                .child(div().flex_1().min_w_0().min_h_0().flex().p_1p5()
+                .child(div().flex_1().min_w_0().min_h_0().flex().p(theme::PANE_GAP)
                     .child(self.node(&root, focused, vec![], cx))))
             .child({ let alerts = self.alerts(cx); self.status_bar(alerts) })
             .children(overlay)
@@ -52,8 +52,8 @@ impl Paddock {
     /// error (a click dismisses it).
     fn alerts(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mode = if self.resizing { Some("RESIZE  h/j/k/l, any other key ends") } else if self.prefix { Some("ctrl+b") } else { None };
-        div().flex().items_center().gap_2().min_w_0()
-            .when_some(mode, |d, m| d.child(div().flex_none().px_2().rounded_sm().bg(theme::warning()).text_xs()
+        div().flex().items_center().gap(theme::ICON_GAP).min_w_0()
+            .when_some(mode, |d, m| d.child(div().flex_none().px(theme::ICON_GAP).rounded(theme::RADIUS_SM).bg(theme::warning()).text_xs()
                 .text_color(theme::pane()).font_weight(FontWeight::SEMIBOLD).child(m)))
             .when_some(self.error.clone(), |d, e| d.child(div().id("error").min_w_0().truncate()
                 .text_color(theme::error()).cursor_pointer().child(e)
@@ -82,7 +82,10 @@ impl Paddock {
         let dir = *dir;
         let key = path.iter().map(|&s| if s { '1' } else { '0' }).collect::<String>();
         let border = div().id(SharedString::from(format!("border-{key}"))).flex_none()
-            .map(|d| match dir { Dir::Right => d.w_1p5().h_full().cursor_col_resize(), Dir::Down => d.h_1p5().w_full().cursor_row_resize() })
+            .map(|d| match dir {
+                Dir::Right => d.w(theme::PANE_GAP).h_full().cursor_col_resize(),
+                Dir::Down => d.h(theme::PANE_GAP).w_full().cursor_row_resize(),
+            })
             .on_drag(Border(path.clone()), |_, _, _, cx| cx.new(|_| Nothing));
         let mine = path.clone();
         let container = div().id(SharedString::from(format!("split-{key}"))).size_full().flex()
@@ -138,10 +141,10 @@ impl Paddock {
                 None => div().into_any_element(),
             },
             Content::Terminal { address, .. } => match self.terms.get(address) {
-                Some(t) => div().size_full().p_1().child(t.clone()).into_any_element(),
+                Some(t) => div().size_full().p(theme::TIGHT_GAP).child(t.clone()).into_any_element(),
                 None => div().into_any_element(),
             },
-            Content::Empty => div().size_full().flex().flex_col().gap_1().items_center().justify_center()
+            Content::Empty => div().size_full().flex().flex_col().gap(theme::TIGHT_GAP).items_center().justify_center()
                 .text_sm().text_color(theme::faint())
                 .child("Pick a task, chat or terminal in the sidebar, or start a New task")
                 .child("The ⋯ menu and right-click hold every action; ctrl+shift+p searches them")
@@ -150,7 +153,7 @@ impl Paddock {
         let items = self.pane_menu(id, content);
         let weak = cx.entity().downgrade();
         let (items2, weak2) = (items.clone(), weak.clone());
-        let header = div().id(("header", id as usize)).h(theme::ROW).flex_none().pl_3().pr_1().flex().items_center().gap_2()
+        let header = div().id(("header", id as usize)).h(theme::ROW).flex_none().pl(theme::PANEL_PAD).pr(theme::TIGHT_GAP).flex().items_center().gap(theme::ICON_GAP)
             .border_b_1().border_color(theme::divider()).text_sm().text_color(theme::faint())
             .child(div().flex_1().min_w_0().truncate().child(self.header_text(content, cx)))
             .child(Button::new(("pane-menu", id as usize)).ghost().xsmall().icon(IconName::Ellipsis)

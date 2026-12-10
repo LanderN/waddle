@@ -70,7 +70,8 @@ included). Menus and the palette show each action's key on the right.
   (Claude Code's aliases), effort and permission mode, and Shift+Tab steps through the modes in
   Claude Code's order; a change reaches the running claude at once (`set_model`,
   `apply_flag_settings` with `effortLevel`, `set_permission_mode`; effort counts from claude's
-  next call to the model) and is kept for its next start. Thinking and tool calls are collapsed;
+  next call to the model) and is kept for its next start. In a narrow pane their labels truncate,
+  then only their icons show, with the label in a tooltip. Thinking and tool calls are collapsed;
   click one to open it (an edit shows as a diff). Both stream while claude writes them. A
   subagent's steps and report sit inside its Agent call. The pane header shows the chat's folder
   and context use; its menu holds End (kills the terminal), Resume, Copy hc address, and Archive
@@ -143,7 +144,7 @@ One binary, three roles:
 | `chat_view.rs` | One chat: messages (markdown), thinking, tool calls, diffs, images, permission and question cards, composer. |
 | `status_bar.rs`, `probes.rs` | The status bar and its polls: usage API (token passed to curl on stdin), `tracker.ts status`, heavy-build scopes. |
 | `bots.rs` | Bot folders and the template in `templates/bot/`. |
-| `theme.rs`, `themes/` | Themes: colour roles from JSON, the active one, and the gpui-component theme made from it; the UI scale and every size, in rems of the scaled base. |
+| `theme.rs`, `themes/` | Themes: colour roles from JSON, the active one, and the gpui-component theme made from it; the UI scale and every size, in rems of the scaled base: one spacing scale (2–24 px) and the roles every view uses (row padding, gaps, panel and card padding). |
 | `placement.rs` | Where the window opens, and saving where it is. |
 
 Messages go in through hc (`hc send`), so Paddock and other agents use the same path; output

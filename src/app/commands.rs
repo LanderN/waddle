@@ -46,11 +46,25 @@ pub fn fill_menu(mut menu: PopupMenu, app: &WeakEntity<Paddock>, items: &MenuIte
     menu
 }
 
-/// A menu or palette row: the label, and the key right-aligned and muted.
-fn item_row(label: impl Into<SharedString>, hint: Option<String>) -> Div {
-    div().w_full().flex().items_center().justify_between().gap_6()
-        .child(div().text_color(theme::text()).child(label.into()))
-        .when_some(hint, |d, h| d.child(div().flex_none().text_xs().text_color(theme::faint()).child(h)))
+/// A menu's row content: the label, and the key right-aligned (see `hint`). The menu item around
+/// it is gpui-kit's, with the same hover and selected background as `list_row`.
+fn item_row(label: impl Into<SharedString>, key: Option<String>) -> Div {
+    div().w_full().h(theme::ROW).px(theme::MENU_ROW_PAD_X).flex().items_center().justify_between().gap(theme::HINT_GAP)
+        .child(div().min_w_0().truncate().text_color(theme::text()).child(label.into()))
+        .when_some(key, |d, h| d.child(hint(h)))
+}
+
+/// The row every list shares (sidebar, palette, theme picker; menus match it): its padding,
+/// rounding, and the selected and hovered background. Rows never shrink, so a scrolling list
+/// keeps their height.
+pub(super) fn list_row(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
+    div().id(id).flex_none().px(theme::ROW_PAD_X).rounded(theme::RADIUS).flex().gap(theme::ICON_GAP).cursor_pointer()
+        .when(on, |d| d.bg(theme::selected())).hover(|s| s.bg(theme::selected()))
+}
+
+/// A key as a row shows it: right-aligned, muted.
+pub(super) fn hint(key: impl Into<SharedString>) -> Div {
+    div().flex_none().text_size(theme::TEXT_NOTE).text_color(theme::faint()).child(key.into())
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -238,15 +252,15 @@ impl Paddock {
             if links.is_empty() { "" } else { ", and main checkouts stay as they are" },
             if repos.is_empty() { "" } else { " A worktree with uncommitted changes stops it." });
         let confirm = task.clone();
-        let button = |id: &'static str, label: &'static str, bg: Hsla, fg: Hsla| div().id(id).h(theme::ROW).px_3().rounded(theme::RADIUS)
+        let button = |id: &'static str, label: &'static str, bg: Hsla, fg: Hsla| div().id(id).h(theme::ROW).px(theme::ROW_PAD_X).rounded(theme::RADIUS)
             .flex().items_center().cursor_pointer().bg(bg).text_color(fg).text_sm().hover(|s| s.opacity(0.9)).child(label);
-        let card = div().id("remove-task").w(theme::DIALOG).p_5().flex().flex_col().gap_3().rounded(theme::RADIUS_XL).border_1()
+        let card = div().id("remove-task").w(theme::DIALOG).p(theme::CARD_PAD).flex().flex_col().gap(theme::SECTION_GAP).rounded(theme::RADIUS_XL).border_1()
             .border_color(theme::divider()).bg(theme::surface())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(theme::text())
                 .child(format!("Remove task {}?", super::sidebar::task_name(&task))))
             .child(div().text_sm().text_color(theme::secondary()).child(what))
-            .child(div().pt_2().flex().justify_end().gap_2()
+            .child(div().pt(theme::ICON_GAP).flex().justify_end().gap(theme::ICON_GAP)
                 .child(button("cancel-remove", "Cancel", theme::selected(), theme::text())
                     .on_click(cx.listener(|this, _, window, cx| { this.removing = None; this.sync(window, cx) })))
                 .child(button("confirm-remove", "Remove task", theme::error(), theme::pane())
@@ -262,23 +276,23 @@ impl Paddock {
     pub(super) fn picker_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = self.picker.as_ref()?;
         let current = theme::active().name.clone();
-        let mut list = div().id("picks").max_h(theme::LIST).overflow_y_scroll().flex().flex_col().p_1();
+        let mut list = div().id("picks").max_h(theme::LIST).overflow_y_scroll().flex().flex_col().gap(theme::ROW_GAP).p(theme::LIST_PAD);
         for (i, pick) in self.picks(cx).into_iter().enumerate() {
             let on = i == p.selected;
             let check = matches!(&pick.run, PickRun::Theme(n) if *n == current);
-            list = list.child(div().id(("pick", i)).h(theme::ROW).px_3().rounded(theme::RADIUS).flex().items_center().gap_2()
-                .cursor_pointer().text_sm().when(on, |d| d.bg(theme::selected())).hover(|s| s.bg(theme::selected()))
+            list = list.child(list_row(("pick", i), on).h(theme::ROW).items_center().text_sm()
                 .on_click(cx.listener(move |this, _, window, cx| this.pick(Some(i), window, cx)))
                 .when(p.kind == PickerKind::Themes, |d| d.child(div().w(theme::ICON).flex_none()
                     .when(check, |d| d.child(Icon::new(IconName::Check).size(theme::ICON).text_color(theme::text())))))
-                .child(item_row(pick.label, pick.hint)));
+                .child(div().flex_1().min_w_0().truncate().text_color(theme::text()).child(pick.label))
+                .when_some(pick.hint, |d, h| d.child(hint(h))));
         }
         let card = div().id("picker").w(theme::MODAL).mt(theme::MODAL_TOP).flex().flex_col().rounded(theme::RADIUS_XL).border_1()
             .border_color(theme::divider()).bg(theme::surface()).overflow_hidden()
             .shadow(theme::shadow())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .capture_key_down(cx.listener(Self::picker_key))
-            .child(div().p_2().border_b_1().border_color(theme::divider())
+            .child(div().px(theme::PANEL_PAD).py(theme::ICON_GAP).border_b_1().border_color(theme::divider())
                 .child(Input::new(&p.query).appearance(false)
                     .prefix(Icon::new(IconName::Search).size(theme::ICON).text_color(theme::faint()))))
             .child(list);
