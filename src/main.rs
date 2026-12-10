@@ -20,13 +20,16 @@ mod status_bar;
 mod store;
 mod terminal_view;
 mod theme;
+mod tool_view;
 
 use gpui_kit::*;
 
 gpui_kit::assets::icon_assets!(ExtraIcons, [GitPullRequest, GitPullRequestDraft, GitPullRequestClosed, GitMerge, CircleSlash,
-    Sparkles, Brain, ShieldCheck, Columns2, Rows2, Maximize2, Minimize2]);
+    Sparkles, Brain, ShieldCheck, Columns2, Rows2, Maximize2, Minimize2, FilePen, FilePlus, FolderSearch, ListTodo,
+    Wrench, Pencil]);
 
-/// gpui-kit's icons and the few more the sidebar's merge requests, the composer and the pane headers use.
+/// gpui-kit's icons and the few more the sidebar's merge requests, the composer, the pane headers and the
+/// chat's tool calls use.
 struct AppAssets;
 
 impl AssetSource for AppAssets {

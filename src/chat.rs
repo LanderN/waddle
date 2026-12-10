@@ -109,6 +109,8 @@ pub struct Transcript {
     last_used: u64,
     /// The model claude last started with.
     pub model: Option<String>,
+    /// The folder claude last started in.
+    pub cwd: Option<PathBuf>,
     /// The first earlier item the last `poll` changed (answered, withdrawn, given a result).
     pub touched: Option<usize>,
     /// The API message the last `Usage` item belongs to.
@@ -237,7 +239,10 @@ impl Transcript {
             Some("system") if v["subtype"] == "thinking_tokens" => {}
             Some("system") => {
                 match v["subtype"].as_str() {
-                    Some("init") => self.model = v["model"].as_str().map(String::from),
+                    Some("init") => {
+                        self.model = v["model"].as_str().map(String::from);
+                        self.cwd = v["cwd"].as_str().map(PathBuf::from);
+                    }
                     // Ties a subagent's id to its Agent call, for its hand-back report.
                     Some("task_started") => if let (Some(task), Some(tool)) = (v["task_id"].as_str(), v["tool_use_id"].as_str()) {
                         self.tasks.insert(task.into(), tool.into());
