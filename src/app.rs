@@ -122,8 +122,8 @@ impl Paddock {
             }
             DirectoryUpdate::Agents(list) => self.agents = list,
             DirectoryUpdate::Agent(a) => match self.agents.iter_mut().find(|x| x.id == a.id) {
-                Some(x) => *x = a,
-                None => self.agents.push(a),
+                Some(x) => *x = *a,
+                None => self.agents.push(*a),
             },
             DirectoryUpdate::AgentGone(id) => self.agents.retain(|a| a.id != id),
             DirectoryUpdate::Terminals { workspace, terminals } => { self.terminals.insert(workspace, terminals); }
@@ -408,6 +408,20 @@ impl Paddock {
         }).detach();
     }
 
+    /// The Bots plugin's bots: each bot's latest agent that is not archived.
+    fn bots(&self) -> Vec<&Agent> {
+        let mut bots: Vec<&Agent> = vec![];
+        for a in self.agents.iter().filter(|a| a.archived_at.is_none()) {
+            let Some(bot) = a.bot() else { continue };
+            match bots.iter_mut().find(|b| b.bot() == Some(bot)) {
+                Some(b) => if a.updated_at > b.updated_at { *b = a },
+                None => bots.push(a),
+            }
+        }
+        bots.sort_by_key(|a| a.title.clone().unwrap_or_default().to_lowercase());
+        bots
+    }
+
     /// Agents waiting on the owner and agents working, for the status bar.
     pub fn counts(&self) -> (usize, usize) {
         self.agents.iter().filter(|a| a.archived_at.is_none()).fold((0, 0), |(w, r), a| match word(a) {
@@ -462,8 +476,17 @@ impl Paddock {
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let chat = self.selected().unwrap_or_default();
         let shown = match self.layout.focused().1 { Content::Terminal { id, .. } => Some(id), _ => None };
-        let mut list = div().id("sidebar").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().pb_2()
-            .child(section("Workspaces"));
+        let mut list = div().id("sidebar").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().pb_2();
+        let bots = self.bots();
+        if !bots.is_empty() { list = list.child(section("Bots")) }
+        for a in bots {
+            let (workspace, content) = (a.workspace_id.clone(), Content::Chat(a.id.clone()));
+            let sub = if a.waiting() { "waiting on me".to_string() } else { format!("bot · {}", a.status) };
+            list = list.child(row(SharedString::from(format!("bot-{}", a.id)), chat == a.id, word(a), a.waiting(),
+                a.title.as_deref().unwrap_or("bot"), &sub,
+                cx.listener(move |this, _, window, cx| this.open(workspace.as_deref(), content.clone(), window, cx))));
+        }
+        list = list.child(section("Workspaces"));
         let tab = self.layout.tab().workspace.clone();
         for w in &self.workspaces {
             let id = w.id.clone();

@@ -231,12 +231,21 @@ pub struct Agent {
     pub last_usage: Option<Usage>,
     #[serde(default)]
     pub archived_at: Option<String>,
+    /// ISO 8601, so it sorts as text.
+    #[serde(default)]
+    pub updated_at: String,
     /// Plugins' keys on the agent (Paseo's `EntityMetadata`).
     #[serde(default)]
     pub metadata: Value,
 }
 
 impl Agent {
+    /// The Paseo Bots plugin's bot this agent is the chat of: the plugin marks each bot's agent
+    /// with its bot id under this metadata key.
+    pub fn bot(&self) -> Option<&str> {
+        self.metadata["personal-assistants.bot-id"].as_str()
+    }
+
     /// Waiting on the owner: a permission request or question is open.
     pub fn waiting(&self) -> bool {
         !self.pending_permissions.is_empty()
@@ -264,7 +273,7 @@ pub enum DirectoryUpdate {
     Workspace(Workspace),
     WorkspaceGone(String),
     Agents(Vec<Agent>),
-    Agent(Agent),
+    Agent(Box<Agent>),
     AgentGone(String),
     Terminals { workspace: String, terminals: Vec<TerminalInfo> },
 }
@@ -301,7 +310,7 @@ pub fn parse_directory(message: &Value) -> Option<DirectoryUpdate> {
             p["entries"].as_array().into_iter().flatten().map(|e| e["agent"].clone()).collect()))),
         "workspace_update" if kind == Some("upsert") => DirectoryUpdate::Workspace(Workspace::deserialize(&p["workspace"]).ok()?),
         "workspace_update" if kind == Some("remove") => DirectoryUpdate::WorkspaceGone(p["id"].as_str()?.to_string()),
-        "agent_update" if kind == Some("upsert") => DirectoryUpdate::Agent(Agent::deserialize(&p["agent"]).ok()?),
+        "agent_update" if kind == Some("upsert") => DirectoryUpdate::Agent(Box::new(Agent::deserialize(&p["agent"]).ok()?)),
         "agent_update" if kind == Some("remove") => DirectoryUpdate::AgentGone(p["agentId"].as_str()?.to_string()),
         "terminals_changed" => DirectoryUpdate::Terminals {
             workspace: p["workspaceId"].as_str()?.to_string(),
