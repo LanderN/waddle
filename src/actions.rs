@@ -1,0 +1,133 @@
+//! Every action the owner can take, defined once with its label and key. The keymap
+//! (`Paddock::command_key`), the menus, the command palette and their key hints all read this
+//! table; `Paddock::run` carries an action out.
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Act {
+    NewTask,
+    Palette,
+    Themes,
+    SplitRight,
+    SplitDown,
+    ClosePane,
+    FocusLeft,
+    FocusRight,
+    FocusUp,
+    FocusDown,
+    ResizeMode,
+    NextTab,
+    PrevTab,
+    CloseTab,
+    AddAgent,
+    AddTerminal,
+    RemoveTask,
+    Open,
+    CopyAddress,
+    OpenMemory,
+    Interrupt,
+    End,
+    Resume,
+    Archive,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    /// `ctrl+b`, then this key (`shift-x` for X).
+    Prefix(&'static str),
+    /// One keystroke, e.g. `ctrl-shift-p`.
+    Chord(&'static str),
+}
+
+pub struct Action {
+    pub act: Act,
+    pub label: &'static str,
+    pub key: Option<Key>,
+}
+
+const fn a(act: Act, label: &'static str, key: Option<Key>) -> Action {
+    Action { act, label, key }
+}
+
+use Key::{Chord, Prefix};
+
+pub const ACTIONS: &[Action] = &[
+    a(Act::NewTask, "New task", None),
+    a(Act::Palette, "Command palette", Some(Chord("ctrl-shift-p"))),
+    a(Act::Themes, "Theme…", Some(Prefix("t"))),
+    a(Act::SplitRight, "Split right with a shell", Some(Prefix("v"))),
+    a(Act::SplitDown, "Split down with a shell", Some(Prefix("-"))),
+    a(Act::ClosePane, "Close pane", Some(Prefix("x"))),
+    a(Act::FocusLeft, "Focus left", Some(Prefix("h"))),
+    a(Act::FocusRight, "Focus right", Some(Prefix("l"))),
+    a(Act::FocusUp, "Focus up", Some(Prefix("k"))),
+    a(Act::FocusDown, "Focus down", Some(Prefix("j"))),
+    a(Act::ResizeMode, "Resize mode", Some(Prefix("r"))),
+    a(Act::NextTab, "Next task", Some(Prefix("n"))),
+    a(Act::PrevTab, "Previous task", Some(Prefix("p"))),
+    a(Act::CloseTab, "Close task view", Some(Prefix("shift-x"))),
+    a(Act::AddAgent, "New chat", Some(Prefix("a"))),
+    a(Act::AddTerminal, "New terminal", None),
+    a(Act::RemoveTask, "Remove task…", None),
+    a(Act::Open, "Open", None),
+    a(Act::CopyAddress, "Copy hc address", None),
+    a(Act::OpenMemory, "Open MEMORY.md", None),
+    a(Act::Interrupt, "Interrupt", Some(Chord("escape"))),
+    a(Act::End, "End session", None),
+    a(Act::Resume, "Resume session", None),
+    a(Act::Archive, "Archive", None),
+];
+
+pub fn action(act: Act) -> &'static Action {
+    ACTIONS.iter().find(|a| a.act == act).expect("every Act is in ACTIONS")
+}
+
+/// The action a key after ctrl+b runs; arrows move focus like h/j/k/l.
+pub fn after_prefix(key: &str, shift: bool) -> Option<Act> {
+    let key = match key { "left" => "h", "right" => "l", "up" => "k", "down" => "j", k => k };
+    let name = if shift { format!("shift-{key}") } else { key.to_string() };
+    ACTIONS.iter().find(|a| matches!(a.key, Some(Prefix(k)) if k == name)).map(|a| a.act)
+}
+
+/// The action a single keystroke runs, e.g. "ctrl-shift-p".
+pub fn chord(stroke: &str) -> Option<Act> {
+    ACTIONS.iter().find(|a| matches!(a.key, Some(Chord(k)) if k == stroke)).map(|a| a.act)
+}
+
+/// A keystroke as the table writes it: `ctrl-shift-p`, `escape`.
+pub fn stroke(k: &gpui_kit::Keystroke) -> String {
+    let m = k.modifiers;
+    let mut s = String::new();
+    if m.control { s += "ctrl-" }
+    if m.alt { s += "alt-" }
+    if m.shift { s += "shift-" }
+    s + &k.key.to_lowercase()
+}
+
+/// A key as menus show it: `⌃B V`, `⌃B ⇧X`, `⌃⇧P`, `Esc`.
+pub fn hint(key: Key) -> String {
+    let stroke = |mut s: &str| {
+        let mut out = String::new();
+        for (prefix, symbol) in [("ctrl-", "⌃"), ("alt-", "⌥"), ("shift-", "⇧")] {
+            if let Some(rest) = s.strip_prefix(prefix) { out += symbol; s = rest }
+        }
+        out + &if s == "escape" { "Esc".to_string() } else { s.to_uppercase() }
+    };
+    match key {
+        Prefix(k) => format!("⌃B {}", stroke(k)),
+        Chord(k) => stroke(k),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_and_hints_come_from_one_table() {
+        assert_eq!(after_prefix("right", false), Some(Act::FocusRight));
+        assert_eq!(after_prefix("x", true), Some(Act::CloseTab));
+        assert_eq!(chord("ctrl-shift-p"), Some(Act::Palette));
+        assert_eq!(hint(action(Act::CloseTab).key.unwrap()), "⌃B ⇧X");
+        assert_eq!(hint(action(Act::Palette).key.unwrap()), "⌃⇧P");
+    }
+}

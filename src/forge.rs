@@ -153,7 +153,7 @@ fn run(dir: &Path, program: &str, args: &[&str]) -> Result<String, String> {
     else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
 }
 
-/// Opens a URL in the browser.
+/// Opens a URL or file with `xdg-open`.
 pub fn open(url: &str) {
     if let Ok(mut child) = Command::new("xdg-open").arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
         std::thread::spawn(move || child.wait());

@@ -1,11 +1,14 @@
 //! Paddock: a native app for running coding agents on herdr-core (hc). See README.md.
 
+mod actions;
 mod app;
 mod attach;
 mod bots;
 mod bridge;
 mod chat;
 mod chat_view;
+mod control;
+mod forge;
 mod hc;
 mod layout;
 mod probes;
@@ -17,8 +20,33 @@ mod theme;
 
 use gpui_kit::*;
 
+gpui_kit::assets::icon_assets!(ExtraIcons, [GitPullRequest, GitPullRequestDraft, GitPullRequestClosed, GitMerge, CircleSlash]);
+
+/// gpui-kit's icons and the few more the sidebar's merge requests use.
+struct AppAssets;
+
+impl AssetSource for AppAssets {
+    fn load(&self, path: &str) -> Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        match ExtraIcons.load(path)? {
+            Some(bytes) => Ok(Some(bytes)),
+            None => gpui_kit::assets::Assets.load(path),
+        }
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        let mut paths = gpui_kit::assets::Assets.list(path)?;
+        paths.extend(ExtraIcons.list(path)?);
+        paths.sort();
+        paths.dedup();
+        Ok(paths)
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("split") {
+        std::process::exit(control::split(&args[2..]));
+    }
     if args.get(1).map(String::as_str) == Some("bridge") {
         let flag = |name: &str| args.iter().any(|a| a == name);
         let session = args.iter().position(|a| a == "--session").and_then(|i| args.get(i + 1)).cloned()
@@ -26,9 +54,8 @@ fn main() {
         bridge::run(bridge::Args { session, resume: flag("--resume"), bot: flag("--bot") });
     }
 
-    gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(|cx| {
+    gpui_kit::application().with_assets(AppAssets).run(|cx| {
         gpui_kit::init(cx);
-        theme::install(cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1500.), px(940.)), cx))),
             titlebar: Some(TitlebarOptions { title: Some("Paddock".into()), ..Default::default() }),

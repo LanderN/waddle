@@ -52,23 +52,25 @@ pub fn start(cx: &mut Context<Paddock>) -> Vec<Task<()>> {
 }
 
 impl Paddock {
-    pub fn status_bar(&self, _cx: &mut Context<Self>) -> impl IntoElement {
+    /// `alerts`: Paddock's own mode and error, after the counts.
+    pub fn status_bar(&self, alerts: impl IntoElement) -> impl IntoElement {
         let now = probes::now();
         let (waiting, running) = self.counts();
         let (dot, line) = match (waiting, running) {
-            (0, 0) => (theme::idle(), "No agents running".to_string()),
-            (0, r) => (theme::accent(), format!("{r} working")),
-            (w, 0) => (theme::amber(), format!("{w} need you")),
-            (w, r) => (theme::amber(), format!("{w} need you · {r} working")),
+            (0, 0) => (theme::faint(), "No agents running".to_string()),
+            (0, r) => (theme::info(), format!("{r} working")),
+            (w, 0) => (theme::warning(), format!("{w} need you")),
+            (w, r) => (theme::warning(), format!("{w} need you · {r} working")),
         };
-        let sep = || div().flex_none().w(px(1.)).h(px(12.)).bg(theme::border());
+        let sep = || div().flex_none().w(px(1.)).h(px(12.)).bg(theme::divider());
         let p = &self.probes;
         let (wday, hour, min) = probes::local(now);
-        div().h(px(28.)).flex_none().px_2().flex().items_center().gap_2().bg(theme::canvas())
-            .border_t_1().border_color(theme::border()).text_size(px(13.)).text_color(theme::muted())
+        div().h(px(28.)).flex_none().px_2().flex().items_center().gap_2().bg(theme::sidebar())
+            .border_t_1().border_color(theme::divider()).text_size(px(13.)).text_color(theme::secondary())
             .child(div().flex_1().min_w_0().flex().items_center().gap_2().px_1()
                 .child(div().flex_none().size(px(7.)).rounded_full().bg(dot))
-                .child(div().truncate().text_color(theme::ink()).child(line)))
+                .child(div().flex_none().text_color(theme::text()).child(line))
+                .child(alerts))
             .when_some(heavy_chip(&p.heavy), |d, c| d.child(c))
             .when_some(timer_chip(&p.timer, now), |d, c| d.child(c))
             .when_some(p.usage.as_ref(), |d, u| {
@@ -79,7 +81,7 @@ impl Paddock {
                     .child(meter("WK", u.week.percent, DAYS[wd as usize].to_uppercase()))
             })
             .child(sep())
-            .child(div().flex_none().px_1().text_color(theme::muted())
+            .child(div().flex_none().px_1().text_color(theme::secondary())
                 .child(format!("{} {hour:02}:{min:02}", DAYS[wday as usize])))
     }
 }
@@ -89,20 +91,20 @@ fn heavy_chip(h: &Heavy) -> Option<impl IntoElement + use<>> {
     let total: u64 = h.builds.iter().map(|b| b.1).sum();
     let full = h.builds.len() >= h.slots;
     Some(div().flex_none().h(px(22.)).px_2().flex().items_center().gap_1().rounded_sm()
-        .child(div().text_color(if full { theme::red() } else { theme::amber() }).child("⚒"))
-        .child(div().text_color(theme::ink()).child(format!("{}/{}", h.builds.len(), h.slots)))
-        .when(!h.builds.is_empty(), |d| d.child(div().text_color(theme::dim()).child(probes::gb(total))))
-        .when(h.waiting > 0, |d| d.child(div().text_color(theme::amber()).child(format!("+{}", h.waiting)))))
+        .child(div().text_color(if full { theme::error() } else { theme::warning() }).child("⚒"))
+        .child(div().text_color(theme::text()).child(format!("{}/{}", h.builds.len(), h.slots)))
+        .when(!h.builds.is_empty(), |d| d.child(div().text_color(theme::faint()).child(probes::gb(total))))
+        .when(h.waiting > 0, |d| d.child(div().text_color(theme::warning()).child(format!("+{}", h.waiting)))))
 }
 
 fn timer_chip(timer: &Option<Option<Timer>>, now: i64) -> Option<impl IntoElement + use<>> {
     let timer = timer.as_ref()?;
     let chip = div().flex_none().h(px(22.)).px_2().flex().items_center().gap_2().rounded_sm();
     Some(match timer {
-        None => chip.child(div().text_color(theme::red()).child("No timer")),
+        None => chip.child(div().text_color(theme::error()).child("No timer")),
         Some(t) => {
             let mins = (now - t.since).max(0) / 60;
-            chip.child(div().text_color(theme::ink()).child(t.label.clone()))
+            chip.child(div().text_color(theme::text()).child(t.label.clone()))
                 .child(div().child(format!("{}:{:02}", mins / 60, mins % 60)))
         }
     })
@@ -110,11 +112,11 @@ fn timer_chip(timer: &Option<Option<Timer>>, now: i64) -> Option<impl IntoElemen
 
 fn meter(label: &'static str, percent: f64, reset: String) -> impl IntoElement {
     let used = (percent / 100.0).clamp(0.0, 1.0) as f32;
-    let color = if used >= 0.9 { theme::red() } else if used >= 0.75 { theme::amber() } else { theme::accent() };
-    div().flex_none().flex().items_center().gap(px(6.)).px_1().text_color(theme::dim())
+    let color = if used >= 0.9 { theme::error() } else if used >= 0.75 { theme::warning() } else { theme::secondary() };
+    div().flex_none().flex().items_center().gap(px(6.)).px_1().text_color(theme::faint())
         .child(label)
-        .child(div().w(px(40.)).h(px(4.)).rounded_full().bg(theme::hover()).flex()
+        .child(div().w(px(40.)).h(px(4.)).rounded_full().bg(theme::selected()).flex()
             .child(div().h_full().rounded_full().bg(color).w(relative(used))))
-        .child(div().text_color(theme::muted()).child(format!("{percent:.0}%")))
+        .child(div().text_color(theme::secondary()).child(format!("{percent:.0}%")))
         .child(reset)
 }

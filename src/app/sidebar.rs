@@ -1,0 +1,272 @@
+//! The sidebar, after Paseo's: actions on top, pinned bots, then each task with its merge requests,
+//! chats and terminals, terminals outside any task, and the theme button at the bottom. Every row
+//! has a right-click menu and a "⋯" that shows on hover.
+
+use std::path::{Path, PathBuf};
+
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::Input;
+use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{Icon, Sizable};
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+use super::commands::{MenuItems, fill_menu};
+use super::{Paddock, Target};
+use crate::actions::{self, Act};
+use crate::forge::{Pipeline, Review, State};
+use crate::hc::Terminal;
+use crate::layout::Content;
+use crate::{bots, forge, store, theme};
+
+impl Paddock {
+    pub(super) fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let selected = self.selected();
+        let shown = match self.layout.focused().1 { Content::Terminal { address, .. } => Some(address), _ => None };
+        let mut list = div().id("sidebar-list").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().pb_2()
+            .child(section("Bots"));
+        for name in bots::list() {
+            let session = self.sessions.iter().rev().find(|s| s.bot.as_deref() == Some(&name) && !s.archived);
+            let word = session.map(|s| self.word(&s.id).to_string()).unwrap_or_else(|| "ended".into());
+            let on = session.is_some_and(|s| selected.as_deref() == Some(&s.id));
+            let mut items: MenuItems = vec![Some((Act::Open, Target::Bot(name.clone())))];
+            if let Some(s) = session {
+                items.extend(self.session_acts(&s.id).into_iter().map(|a| Some((a, Target::Bot(name.clone())))));
+            }
+            let waiting = session.is_some_and(|s| self.waiting(s));
+            let n = name.clone();
+            list = list.child(self.row(format!("bot-{name}"), on, &word, waiting, &name, None,
+                waiting.then(|| "waiting on me".to_string()), items, cx,
+                move |this, window, cx| this.open_bot(&n, window, cx)));
+        }
+        list = list.child(div().px_2().py_1().child(Input::new(&self.bot_name).small()));
+
+        // Each terminal goes under the task whose folder holds it (the deepest), else under Terminals.
+        let tasks = self.tasks();
+        let home = |t: &Terminal| tasks.iter().filter(|f| t.cwd.starts_with(f)).max_by_key(|f| f.components().count()).cloned();
+        if !tasks.is_empty() || !self.pending.is_empty() { list = list.child(section("Tasks")) }
+        for task in &tasks {
+            list = list.child(self.task_heading(task, cx));
+            list = list.children(self.review_lines(task));
+            let mut chats: Vec<&store::Session> = self.sessions.iter()
+                .filter(|s| !s.archived && s.bot.is_none() && s.folder() == task).collect();
+            chats.sort_by_key(|s| std::cmp::Reverse(super::activity(s)));
+            for s in chats {
+                let word = self.word(&s.id);
+                let waiting = self.waiting(s);
+                let title = if s.title.is_empty() { "New chat" } else { &s.title };
+                let place = s.cwd.strip_prefix(task).ok().map(|p| p.to_string_lossy().to_string()).filter(|p| !p.is_empty());
+                let note = if waiting { Some("waiting on me".to_string()) } else { place };
+                let mut items: MenuItems = vec![Some((Act::Open, Target::Session(s.id.clone())))];
+                items.extend(self.session_acts(&s.id).into_iter().map(|a| Some((a, Target::Session(s.id.clone())))));
+                let id = s.id.clone();
+                list = list.child(self.row(format!("chat-{}", s.id), selected.as_deref() == Some(&s.id), word, waiting, title,
+                    ago(&store::transcript_path(&s.id)), note, items, cx, move |this, window, cx| this.select(&id, window, cx)));
+            }
+            for t in self.others.iter().filter(|t| home(t).as_ref() == Some(task)) {
+                list = list.child(self.terminal_row(t, Some(task.clone()), shown.as_deref(), cx));
+            }
+        }
+        list = list.children(self.pending_rows(cx));
+        let loose: Vec<&Terminal> = self.others.iter().filter(|t| home(t).is_none()).collect();
+        if !loose.is_empty() { list = list.child(section("Terminals")) }
+        for t in loose {
+            list = list.child(self.terminal_row(t, None, shown.as_deref(), cx));
+        }
+
+        let top = div().flex().flex_col().p_1p5().gap_px().border_b_1().border_color(theme::divider())
+            .child(self.top_row("new-task", IconName::Plus, Act::NewTask, cx))
+            .child(self.top_row("search", IconName::Search, Act::Palette, cx))
+            .child(self.top_row("shell", IconName::SquareTerminal, Act::SplitRight, cx));
+        let bottom = div().h(px(40.)).flex_none().px_2().flex().items_center().border_t_1().border_color(theme::divider())
+            .child(Button::new("themes").ghost().small().icon(IconName::Settings).tooltip(theme_tooltip())
+                .on_click(cx.listener(|this, _, window, cx| this.run(Act::Themes, Target::Focused, window, cx))));
+        div().w(px(272.)).flex_none().flex().flex_col().bg(theme::sidebar()).border_r_1().border_color(theme::divider())
+            .child(top)
+            .child(list)
+            .child(bottom)
+    }
+
+    /// An action at the top of the sidebar, with its key.
+    fn top_row(&self, id: &'static str, icon: IconName, act: Act, cx: &mut Context<Self>) -> impl IntoElement {
+        let a = actions::action(act);
+        let label = if act == Act::SplitRight { "Shell" } else if act == Act::Palette { "Search" } else { a.label };
+        div().id(id).h(px(30.)).px_2().rounded(px(6.)).flex().items_center().gap_2().cursor_pointer()
+            .text_sm().text_color(theme::secondary()).hover(|s| s.bg(theme::selected()).text_color(theme::text()))
+            .on_click(cx.listener(move |this, _, window, cx| this.run(act, Target::Focused, window, cx)))
+            .child(Icon::new(icon).size(px(15.)))
+            .child(div().flex_1().child(label))
+            .when_some(a.key.map(actions::hint), |d, h| d.child(div().text_xs().text_color(theme::faint()).child(h)))
+    }
+
+    /// A task's heading: a letter badge and its name; on hover "+ agent", "+ terminal" and its menu.
+    fn task_heading(&self, task: &Path, cx: &mut Context<Self>) -> impl IntoElement {
+        let key = task.to_string_lossy().to_string();
+        let name = task_name(task);
+        let on = self.layout.tab().task.as_deref() == Some(task);
+        let mut items: MenuItems = [Act::Open, Act::AddAgent, Act::AddTerminal].into_iter()
+            .map(|a| Some((a, Target::Task(task.to_path_buf())))).collect();
+        items.extend([None, Some((Act::RemoveTask, Target::Task(task.to_path_buf())))]);
+        let (show, agent, terminal) = (task.to_path_buf(), task.to_path_buf(), task.to_path_buf());
+        let group = SharedString::from(format!("task-{key}"));
+        let colour = badge_colour(&name);
+        let weak = cx.entity().downgrade();
+        let (weak2, items2) = (weak.clone(), items.clone());
+        div().id(group.clone()).group(group.clone()).relative().mx_1p5().mt_3().h(px(28.)).px_1p5().rounded(px(6.)).flex().items_center().gap_2()
+            .cursor_pointer().hover(|s| s.bg(theme::selected()))
+            .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Open, Target::Task(show.clone()), window, cx)))
+            .child(div().size(px(16.)).flex_none().rounded(px(4.)).bg(colour.opacity(0.22)).flex().items_center().justify_center()
+                .text_size(px(10.)).font_weight(FontWeight::BOLD).text_color(colour)
+                .child(name.chars().next().unwrap_or('?').to_uppercase().to_string()))
+            .child(div().flex_1().min_w_0().truncate().text_sm().font_weight(FontWeight::MEDIUM)
+                .text_color(if on { theme::text() } else { theme::secondary() }).child(name))
+            // Over the name's end while hovered, so the name keeps the room.
+            .child(div().absolute().right_1().h_full().flex().items_center().pl_2().rounded(px(6.)).bg(theme::selected())
+                .invisible().group_hover(group.clone(), |s| s.visible())
+                .child(link(SharedString::from(format!("add-agent-{key}")), "+ agent",
+                    cx.listener(move |this, _, window, cx| { cx.stop_propagation(); this.add_agent(agent.clone(), window, cx) })))
+                .child(link(SharedString::from(format!("add-terminal-{key}")), "+ terminal",
+                    cx.listener(move |this, _, window, cx| { cx.stop_propagation(); this.add_terminal(terminal.clone(), window, cx) })))
+                .child(more(&group, format!("task-menu-{key}"), weak, items)))
+            .context_menu(move |menu, _, _| fill_menu(menu, &weak2, &items2))
+    }
+
+    /// One line per repo of the task: its MR's number, state and pipeline, and its branch. A click
+    /// opens the MR.
+    fn review_lines(&self, task: &Path) -> Vec<AnyElement> {
+        let Some(repos) = self.reviews.get(task) else { return vec![] };
+        let several = repos.len() > 1;
+        repos.iter().enumerate().map(|(i, r)| {
+            let repo = div().min_w_0().truncate().text_color(theme::secondary()).child(r.repo.clone());
+            let branch = div().flex_1().min_w_0().truncate().text_color(theme::faint())
+                .child(r.branch.clone().unwrap_or_else(|| "detached HEAD".into()));
+            let mut line = div().id(SharedString::from(format!("mr-{}-{i}", task.display()))).ml(px(36.)).mr_3().h(px(20.)).flex_none()
+                .flex().items_center().gap_1().overflow_hidden().text_xs().text_color(theme::faint());
+            line = match &r.review {
+                Review::NoRemote => line.child(repo).child(branch),
+                Review::Unknown => line.when(several, |d| d.child(repo)).child("?").child(branch),
+                Review::None => line.child(repo).child("no MR").child(branch),
+                Review::Mr { number, state, pipeline, url } => {
+                    let icon = match state {
+                        State::Draft => IconName::GitPullRequestDraft,
+                        State::Open => IconName::GitPullRequest,
+                        State::Merged => IconName::GitMerge,
+                        State::Closed => IconName::GitPullRequestClosed,
+                    };
+                    let url = url.clone();
+                    line.cursor_pointer().hover(|s| s.text_color(theme::secondary()))
+                        .on_click(move |_, _, _| forge::open(&url))
+                        .when(several, |d| d.child(repo))
+                        .child(Icon::new(icon).size(px(12.)))
+                        .child(div().flex_none().text_color(theme::secondary()).child(format!("{number} {}", state.label())))
+                        .when_some(*pipeline, |d, p| {
+                            let (icon, colour) = match p {
+                                Pipeline::Passed => (IconName::CircleCheck, theme::success()),
+                                Pipeline::Running => (IconName::LoaderCircle, theme::warning()),
+                                Pipeline::Failed => (IconName::CircleX, theme::error()),
+                                Pipeline::Canceled => (IconName::CircleSlash, theme::faint()),
+                            };
+                            d.child("·").child(div().flex_none().flex().items_center().gap_1().text_color(colour)
+                                .child(Icon::new(icon).size(px(12.))).child(p.label()))
+                        })
+                        .child(branch)
+                }
+            };
+            line.into_any_element()
+        }).collect()
+    }
+
+    fn terminal_row(&self, t: &Terminal, task: Option<PathBuf>, shown: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
+        let title = t.name.clone().unwrap_or_else(|| t.agent.clone());
+        let place = match &task {
+            Some(task) => t.cwd.strip_prefix(task).map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
+            None => store::tilde(&t.cwd),
+        };
+        let target = Target::Terminal(t.address.clone(), task);
+        let open = target.clone();
+        self.row(format!("term-{}", t.address), shown == Some(t.address.as_str()), t.word(), false, &title, Some(t.address.clone()),
+            (!place.is_empty()).then_some(place), vec![Some((Act::Open, target))], cx,
+            move |this, window, cx| this.run(Act::Open, open.clone(), window, cx))
+    }
+
+    /// A row: status dot, title and a muted note on the right (a time, an address), an optional
+    /// second line (amber while it waits on the owner, see `Paddock::waiting`), its menu on hover
+    /// and right-click.
+    #[allow(clippy::too_many_arguments)]
+    fn row(&self, id: String, on: bool, word: &str, waiting: bool, title: &str, right: Option<String>, note: Option<String>,
+        items: MenuItems, cx: &mut Context<Self>, click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> AnyElement {
+        let dot = if matches!(word, "ended" | "idle" | "new") {
+            div().size(px(7.)).rounded_full().border_1().border_color(theme::faint())
+        } else {
+            div().size(px(7.)).rounded_full().bg(theme::status(word))
+        };
+        let group = SharedString::from(id.clone());
+        let weak = cx.entity().downgrade();
+        let (weak2, items2) = (weak.clone(), items.clone());
+        div().id(group.clone()).group(group.clone()).mx_1p5().pl_2().pr_1().py(px(6.)).rounded(px(6.)).flex().gap_2().items_start()
+            .cursor_pointer().when(on, |d| d.bg(theme::selected())).hover(|s| s.bg(theme::selected()))
+            .on_click(cx.listener(move |this, _, window, cx| click(this, window, cx)))
+            .child(div().flex_none().w(px(10.)).h(px(20.)).flex().items_center().justify_center().child(dot))
+            .child(div().flex_1().min_w_0().flex().flex_col()
+                .child(div().h(px(20.)).flex().items_center().gap_2()
+                    .child(div().flex_1().min_w_0().truncate().text_sm().when(waiting, |d| d.font_weight(FontWeight::SEMIBOLD))
+                        .text_color(if on || waiting { theme::text() } else { theme::secondary() }).child(title.to_string()))
+                    .when_some(right, |d, r| d.child(div().flex_none().text_xs().text_color(theme::faint()).child(r))))
+                .when_some(note, |d, n| d.child(div().truncate().text_xs()
+                    .text_color(if waiting { theme::warning() } else { theme::faint() }).child(n))))
+            .child(more(&group, format!("{id}-menu"), weak, items))
+            .context_menu(move |menu, _, _| fill_menu(menu, &weak2, &items2))
+            .into_any_element()
+    }
+}
+
+/// The "⋯" of a sidebar row: shown while the row is hovered.
+fn more(group: &SharedString, id: String, app: WeakEntity<Paddock>, items: MenuItems) -> impl IntoElement {
+    div().flex_none().invisible().group_hover(group.clone(), |s| s.visible())
+        .child(Button::new(SharedString::from(id)).ghost().xsmall().icon(IconName::Ellipsis)
+            .dropdown_menu(move |menu, _, _| fill_menu(menu, &app, &items)))
+}
+
+fn theme_tooltip() -> String {
+    let a = actions::action(Act::Themes);
+    format!("{}  {}", a.label, a.key.map(actions::hint).unwrap_or_default())
+}
+
+/// How long ago a file changed: `now`, `5m`, `3h`, `2d`.
+fn ago(path: &Path) -> Option<String> {
+    let secs = std::fs::metadata(path).and_then(|m| m.modified()).ok()?.elapsed().ok()?.as_secs();
+    Some(match secs {
+        0..60 => "now".into(),
+        60..3600 => format!("{}m", secs / 60),
+        3600..86400 => format!("{}h", secs / 3600),
+        _ => format!("{}d", secs / 86400),
+    })
+}
+
+/// A task badge's colour, the same for the same name.
+fn badge_colour(name: &str) -> Hsla {
+    let colours = [theme::info(), theme::success(), theme::warning(), theme::error(), theme::ok()];
+    colours[name.bytes().map(usize::from).sum::<usize>() % colours.len()]
+}
+
+/// A task's name: a task folder's name, or the folder of a session from before tasks.
+pub(super) fn task_name(task: &Path) -> String {
+    if task.parent() == Some(&store::home().join(".worktrees")) {
+        crate::projects::name(task)
+    } else {
+        store::tilde(task)
+    }
+}
+
+fn section(title: &'static str) -> impl IntoElement {
+    div().px_3().pt_4().pb_1().text_xs().font_weight(FontWeight::MEDIUM).text_color(theme::faint()).child(title)
+}
+
+/// A small action beside a task's name.
+fn link(id: impl Into<ElementId>, text: &'static str, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> impl IntoElement {
+    div().id(id).flex_none().px_1().rounded(px(4.)).cursor_pointer().text_xs().text_color(theme::faint())
+        .hover(|s| s.bg(theme::surface()).text_color(theme::text()))
+        .on_click(on_click)
+        .child(text)
+}

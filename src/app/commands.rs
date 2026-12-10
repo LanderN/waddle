@@ -1,0 +1,281 @@
+//! Carrying out actions (`actions`) on what they target, the menus that list them with their key
+//! hints, and the picker overlay: the command palette and the theme picker.
+
+use std::path::PathBuf;
+
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::Icon;
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+use super::Paddock;
+use crate::actions::{self, Act};
+use crate::layout::Dir;
+use crate::theme;
+
+/// What an action applies to.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Target {
+    /// The focused pane, and the chat or task it shows.
+    Focused,
+    /// A pane, which takes the focus first.
+    Pane(u64),
+    Session(String),
+    /// A bot by name, which may not have a session yet.
+    Bot(String),
+    Task(PathBuf),
+    /// A terminal, and the task it belongs to.
+    Terminal(String, Option<PathBuf>),
+}
+
+/// A menu: actions on targets, `None` for a separator.
+pub type MenuItems = Vec<Option<(Act, Target)>>;
+
+/// Fills a gpui-component menu with the items, each with its key hint on the right.
+pub fn fill_menu(mut menu: PopupMenu, app: &WeakEntity<Paddock>, items: &MenuItems) -> PopupMenu {
+    for item in items {
+        let Some((act, target)) = item else { menu = menu.separator(); continue };
+        let (act, target, app) = (*act, target.clone(), app.clone());
+        let action = actions::action(act);
+        let hint = action.key.map(actions::hint);
+        menu = menu.item(PopupMenuItem::element(move |_, _| item_row(action.label, hint.clone()))
+            .on_click(move |_, window, cx| { app.update(cx, |this, cx| this.run(act, target.clone(), window, cx)).ok(); }));
+    }
+    menu
+}
+
+/// A menu or palette row: the label, and the key right-aligned and muted.
+fn item_row(label: impl Into<SharedString>, hint: Option<String>) -> Div {
+    div().w_full().flex().items_center().justify_between().gap_6()
+        .child(div().text_color(theme::text()).child(label.into()))
+        .when_some(hint, |d, h| d.child(div().flex_none().text_xs().text_color(theme::faint()).child(h)))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum PickerKind { Palette, Themes }
+
+pub struct Picker {
+    kind: PickerKind,
+    query: Entity<InputState>,
+    selected: usize,
+    _sub: Subscription,
+}
+
+/// One row of the picker.
+#[derive(Clone)]
+struct Pick {
+    label: String,
+    hint: Option<String>,
+    run: PickRun,
+}
+
+#[derive(Clone)]
+enum PickRun { Act(Act), Theme(String) }
+
+impl Paddock {
+    /// The actions on a session: interrupt while it works, End or Resume, its hc address,
+    /// Archive (a chat) or MEMORY.md (a bot).
+    pub(super) fn session_acts(&self, id: &str) -> Vec<Act> {
+        let Some(s) = self.session(id) else { return vec![] };
+        let mut acts = vec![];
+        if self.word(id) == "working" { acts.push(Act::Interrupt) }
+        if self.live_or_starting(id) { acts.push(Act::End) }
+        else if crate::store::transcript_path(id).exists() { acts.push(Act::Resume) }
+        acts.push(Act::CopyAddress);
+        acts.push(if s.bot.is_some() { Act::OpenMemory } else { Act::Archive });
+        acts
+    }
+
+    /// Runs an action on its target.
+    pub fn run(&mut self, act: Act, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+        if let Target::Pane(id) = target
+            && self.layout.tab().focus != id {
+                self.layout.focus(id);
+                self.sync(window, cx);
+            }
+        let session = match &target {
+            Target::Session(id) => Some(id.clone()),
+            Target::Bot(name) => self.sessions.iter().rev().find(|s| s.bot.as_deref() == Some(name) && !s.archived).map(|s| s.id.clone()),
+            Target::Focused | Target::Pane(_) => self.selected(),
+            _ => None,
+        };
+        let task = match &target { Target::Task(t) => Some(t.clone()), _ => self.tab_task() };
+        let focus = |this: &mut Self, dx: f32, dy: f32, window: &mut Window, cx: &mut Context<Self>| {
+            this.layout.focus_toward(dx, dy);
+            this.sync(window, cx);
+        };
+        match act {
+            Act::NewTask => self.new_task(window, cx),
+            Act::Palette => self.toggle_picker(PickerKind::Palette, window, cx),
+            Act::Themes => self.toggle_picker(PickerKind::Themes, window, cx),
+            Act::SplitRight => self.split_shell(Dir::Right, window, cx),
+            Act::SplitDown => self.split_shell(Dir::Down, window, cx),
+            Act::ClosePane => self.close_pane(window, cx),
+            Act::FocusLeft => focus(self, -1., 0., window, cx),
+            Act::FocusRight => focus(self, 1., 0., window, cx),
+            Act::FocusUp => focus(self, 0., -1., window, cx),
+            Act::FocusDown => focus(self, 0., 1., window, cx),
+            Act::ResizeMode => self.resizing = true,
+            Act::NextTab => self.step_task(1, None, window, cx),
+            Act::PrevTab => self.step_task(-1, None, window, cx),
+            Act::CloseTab => self.close_tab(window, cx),
+            Act::AddAgent => if let Some(t) = task { self.add_agent(t, window, cx) },
+            Act::AddTerminal => if let Some(t) = task { self.add_terminal(t, window, cx) },
+            Act::RemoveTask => if let Some(t) = task {
+                // The window takes the keys: Enter removes, Esc cancels (see `command_key`).
+                self.removing = Some(t);
+                window.focus(&self.focus, cx);
+            },
+            Act::CopyAddress => if let Some(s) = session.as_deref().and_then(|id| self.session(id)) {
+                cx.write_to_clipboard(ClipboardItem::new_string(crate::hc::terminal_name(s)));
+            },
+            Act::OpenMemory => if let Some(s) = session.as_deref().and_then(|id| self.session(id)) {
+                crate::forge::open(&s.cwd.join("MEMORY.md").to_string_lossy());
+            },
+            Act::Open => match target {
+                Target::Session(id) => self.select(&id, window, cx),
+                Target::Bot(name) => self.open_bot(&name, window, cx),
+                Target::Task(t) => { self.layout.show_task(&t); self.sync(window, cx) }
+                Target::Terminal(address, task) =>
+                    self.open(task.as_deref(), crate::layout::Content::Terminal { address, owned: false }, window, cx),
+                Target::Focused | Target::Pane(_) => {}
+            },
+            Act::Interrupt => if let Some(id) = session { self.interrupt(&id, cx) },
+            Act::End => if let Some(id) = session { self.end(&id, cx) },
+            Act::Resume => if let Some(id) = session { self.resume(&id, cx) },
+            Act::Archive => if let Some(id) = session { self.archive(&id, window, cx) },
+        }
+        cx.notify();
+    }
+
+    fn toggle_picker(&mut self, kind: PickerKind, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picker.take().is_some_and(|p| p.kind == kind) { return self.sync(window, cx) }
+        let query = cx.new(|cx| InputState::new(window, cx)
+            .placeholder(if kind == PickerKind::Palette { "Search actions" } else { "Search themes" }));
+        let sub = cx.subscribe_in(&query, window, |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
+            InputEvent::Change => { if let Some(p) = &mut this.picker { p.selected = 0 } cx.notify() }
+            InputEvent::PressEnter { .. } => this.pick(None, window, cx),
+            _ => {}
+        });
+        query.update(cx, |s, cx| s.focus(window, cx));
+        let selected = if kind == PickerKind::Themes {
+            theme::names().iter().position(|n| *n == theme::active().name).unwrap_or(0)
+        } else { 0 };
+        self.picker = Some(Picker { kind, query, selected, _sub: sub });
+        cx.notify();
+    }
+
+    /// The palette's actions: those of the whole window, the focused pane's, and its task's and
+    /// chat's.
+    fn palette_items(&self) -> Vec<Pick> {
+        let mut acts = vec![Act::NewTask, Act::Themes, Act::SplitRight, Act::SplitDown, Act::ClosePane,
+            Act::FocusLeft, Act::FocusRight, Act::FocusUp, Act::FocusDown, Act::ResizeMode,
+            Act::NextTab, Act::PrevTab, Act::CloseTab];
+        if self.tab_task().is_some() { acts.extend([Act::AddAgent, Act::AddTerminal, Act::RemoveTask]) }
+        if let Some(id) = self.selected() { acts.extend(self.session_acts(&id)) }
+        acts.into_iter().map(|act| {
+            let a = actions::action(act);
+            Pick { label: a.label.into(), hint: a.key.map(actions::hint), run: PickRun::Act(act) }
+        }).collect()
+    }
+
+    fn picks(&self, cx: &App) -> Vec<Pick> {
+        let Some(p) = &self.picker else { return vec![] };
+        let query = p.query.read(cx).value().to_lowercase();
+        let all = match p.kind {
+            PickerKind::Palette => self.palette_items(),
+            PickerKind::Themes => theme::names().into_iter()
+                .map(|n| Pick { label: n.clone(), hint: None, run: PickRun::Theme(n) }).collect(),
+        };
+        all.into_iter().filter(|i| i.label.to_lowercase().contains(&query)).collect()
+    }
+
+    /// Runs the picked row (`None`: the selected one) and closes the picker.
+    fn pick(&mut self, index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let picks = self.picks(cx);
+        let Some(p) = self.picker.take() else { return };
+        self.sync(window, cx);
+        let Some(pick) = picks.get(index.unwrap_or(p.selected)).cloned() else { return };
+        match pick.run {
+            PickRun::Act(act) => self.run(act, super::Target::Focused, window, cx),
+            PickRun::Theme(name) => if let Err(e) = theme::choose(&name, cx) { self.error = Some(e) },
+        }
+        cx.notify();
+    }
+
+    fn picker_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let count = self.picks(cx).len();
+        let Some(p) = &mut self.picker else { return };
+        match ev.keystroke.key.as_str() {
+            "escape" => { self.picker = None; self.sync(window, cx) }
+            "down" => p.selected = (p.selected + 1).min(count.saturating_sub(1)),
+            "up" => p.selected = p.selected.saturating_sub(1),
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// Asks before removing a task (see `remove_task`).
+    pub(super) fn removing_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let task = self.removing.clone()?;
+        let chats = self.sessions.iter().filter(|s| !s.archived && s.folder() == task).count();
+        let repos = crate::forge::repos(&task).len();
+        let what = format!("Removes the {repos} worktree{} in {} and the folder, and archives its {chats} chat{}. \
+            Branches stay. A worktree with uncommitted changes stops it.",
+            if repos == 1 { "" } else { "s" }, crate::store::tilde(&task), if chats == 1 { "" } else { "s" });
+        let confirm = task.clone();
+        let button = |id: &'static str, label: &'static str, bg: Hsla, fg: Hsla| div().id(id).h(px(30.)).px_3().rounded(px(6.))
+            .flex().items_center().cursor_pointer().bg(bg).text_color(fg).text_sm().hover(|s| s.opacity(0.9)).child(label);
+        let card = div().id("remove-task").w(px(440.)).p_5().flex().flex_col().gap_3().rounded(px(10.)).border_1()
+            .border_color(theme::divider()).bg(theme::surface())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(theme::text())
+                .child(format!("Remove task {}?", super::sidebar::task_name(&task))))
+            .child(div().text_sm().text_color(theme::secondary()).child(what))
+            .child(div().pt_2().flex().justify_end().gap_2()
+                .child(button("cancel-remove", "Cancel", theme::selected(), theme::text())
+                    .on_click(cx.listener(|this, _, window, cx| { this.removing = None; this.sync(window, cx) })))
+                .child(button("confirm-remove", "Remove task", theme::error(), theme::pane())
+                    .on_click(cx.listener(move |this, _, window, cx| this.remove_task(confirm.clone(), window, cx)))));
+        Some(div().id("remove-scrim").absolute().inset_0().occlude().flex().items_center().justify_center()
+            .bg(theme::scrim())
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| { this.removing = None; this.sync(window, cx) }))
+            .child(card)
+            .into_any_element())
+    }
+
+    /// The command palette or theme picker over the window, while open.
+    pub(super) fn picker_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let p = self.picker.as_ref()?;
+        let current = theme::active().name.clone();
+        let mut list = div().id("picks").max_h(px(360.)).overflow_y_scroll().flex().flex_col().p_1();
+        for (i, pick) in self.picks(cx).into_iter().enumerate() {
+            let on = i == p.selected;
+            let check = matches!(&pick.run, PickRun::Theme(n) if *n == current);
+            list = list.child(div().id(("pick", i)).h(px(34.)).px_3().rounded(px(6.)).flex().items_center().gap_2()
+                .cursor_pointer().text_sm().when(on, |d| d.bg(theme::selected())).hover(|s| s.bg(theme::selected()))
+                .on_click(cx.listener(move |this, _, window, cx| this.pick(Some(i), window, cx)))
+                .when(p.kind == PickerKind::Themes, |d| d.child(div().w(px(14.)).flex_none()
+                    .when(check, |d| d.child(Icon::new(IconName::Check).size(px(14.)).text_color(theme::text())))))
+                .child(item_row(pick.label, pick.hint)));
+        }
+        let card = div().id("picker").w(px(520.)).mt(px(96.)).flex().flex_col().rounded(px(10.)).border_1()
+            .border_color(theme::divider()).bg(theme::surface()).overflow_hidden()
+            .shadow(vec![BoxShadow { color: theme::scrim(), offset: point(px(0.), px(24.)), blur_radius: px(72.),
+                spread_radius: px(0.), inset: false }])
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .capture_key_down(cx.listener(Self::picker_key))
+            .child(div().p_2().border_b_1().border_color(theme::divider())
+                .child(Input::new(&p.query).appearance(false)
+                    .prefix(Icon::new(IconName::Search).size(px(14.)).text_color(theme::faint()))))
+            .child(list);
+        Some(div().id("picker-scrim").absolute().inset_0().occlude().flex().flex_col().items_center()
+            .bg(theme::scrim())
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| { this.picker = None; this.sync(window, cx) }))
+            .child(card)
+            .into_any_element())
+    }
+}

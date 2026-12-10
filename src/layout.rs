@@ -244,15 +244,6 @@ impl Layout {
         self.tab_mut().task = Some(task.to_path_buf());
     }
 
-    pub fn goto_tab(&mut self, i: usize) {
-        if i < self.tabs.len() { self.active = i }
-    }
-
-    pub fn step_tab(&mut self, by: isize) {
-        let n = self.tabs.len() as isize;
-        self.active = (self.active as isize + by).rem_euclid(n) as usize;
-    }
-
     /// Focuses the nearest pane to the left (-1, 0), right (1, 0), up (0, -1) or down (0, 1).
     pub fn focus_toward(&mut self, dx: f32, dy: f32) {
         let mut rects = Vec::new();

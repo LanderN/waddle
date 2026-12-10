@@ -1,0 +1,180 @@
+//! The window's layout and the main area: the active tab's panes, their headers and menus, and
+//! the borders between them, which a drag moves.
+
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::Sizable;
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+use super::{Paddock, Target};
+use crate::layout::{Content, Dir, Node};
+use crate::{store, theme};
+
+/// A pane border being dragged: the path of its split in the tab (see `Layout::set_ratio`).
+#[derive(Clone)]
+struct Border(Vec<bool>);
+
+/// What a dragged border shows under the mouse: nothing.
+struct Nothing;
+
+impl Render for Nothing {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+impl Render for Paddock {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let root = self.layout.tab().root.clone();
+        let focused = self.layout.tab().focus;
+        let overlay = self.new_task_modal(cx).or_else(|| self.picker_overlay(cx)).or_else(|| self.removing_overlay(cx));
+        div().relative().size_full().flex().flex_col().bg(theme::sidebar()).text_color(theme::text())
+            .font_family(theme::FONT).text_size(px(14.))
+            .track_focus(&self.focus)
+            .capture_key_down(cx.listener(Self::command_key))
+            // A border drag ends with the mouse coming up anywhere.
+            .capture_any_mouse_up(cx.listener(|this, _, _, _| {
+                if std::mem::take(&mut this.dragged) { crate::layout::save(&this.layout) }
+            }))
+            .child(div().flex_1().min_h_0().flex()
+                .child(self.sidebar(cx))
+                .child(div().flex_1().min_w_0().min_h_0().flex().p_1p5()
+                    .child(self.node(&root, focused, vec![], cx))))
+            .child({ let alerts = self.alerts(cx); self.status_bar(alerts) })
+            .children(overlay)
+    }
+}
+
+impl Paddock {
+    /// What the status bar shows of Paddock's own state: the prefix or resize mode, and the last
+    /// error (a click dismisses it).
+    fn alerts(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mode = if self.resizing { Some("RESIZE  h/j/k/l, any other key ends") } else if self.prefix { Some("ctrl+b") } else { None };
+        div().flex().items_center().gap_2().min_w_0()
+            .when_some(mode, |d, m| d.child(div().flex_none().px_2().rounded_sm().bg(theme::warning()).text_xs()
+                .text_color(theme::pane()).font_weight(FontWeight::SEMIBOLD).child(m)))
+            .when_some(self.error.clone(), |d, e| d.child(div().id("error").min_w_0().truncate()
+                .text_color(theme::error()).cursor_pointer().child(e)
+                .on_click(cx.listener(|this, _, _, cx| { this.error = None; cx.notify() }))))
+    }
+
+    /// A terminal pane's name: its title, else its name or program.
+    fn terminal_title(&self, address: &str, cx: &App) -> String {
+        let title = self.terms.get(address).map(|t| t.read(cx).title.clone()).unwrap_or_default();
+        if !title.is_empty() { return title }
+        self.others.iter().find(|t| t.address == address)
+            .map(|t| t.name.clone().unwrap_or_else(|| t.agent.clone())).unwrap_or_else(|| address.to_string())
+    }
+
+    /// A split's two sides with a border between them; dragging the border moves it.
+    fn node(&self, node: &Node, focused: u64, path: Vec<bool>, cx: &mut Context<Self>) -> AnyElement {
+        let Node::Split { dir, ratio, first, second } = node else {
+            let Node::Pane { id, content } = node else { unreachable!() };
+            return self.pane(*id, content, *id == focused, cx).into_any_element();
+        };
+        let mut a_path = path.clone();
+        a_path.push(false);
+        let mut b_path = path.clone();
+        b_path.push(true);
+        let (a, b) = (self.node(first, focused, a_path, cx), self.node(second, focused, b_path, cx));
+        let dir = *dir;
+        let key = path.iter().map(|&s| if s { '1' } else { '0' }).collect::<String>();
+        let border = div().id(SharedString::from(format!("border-{key}"))).flex_none()
+            .map(|d| match dir { Dir::Right => d.w(px(6.)).h_full().cursor_col_resize(), Dir::Down => d.h(px(6.)).w_full().cursor_row_resize() })
+            .on_drag(Border(path.clone()), |_, _, _, cx| cx.new(|_| Nothing));
+        let mine = path.clone();
+        let container = div().id(SharedString::from(format!("split-{key}"))).size_full().flex()
+            .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<Border>, _, cx| {
+                if e.drag(cx).0 != mine { return }
+                let b = e.bounds;
+                let ratio = match dir {
+                    Dir::Right => (e.event.position.x - b.left()) / b.size.width,
+                    Dir::Down => (e.event.position.y - b.top()) / b.size.height,
+                };
+                this.layout.set_ratio(&mine, ratio);
+                this.dragged = true;
+                cx.notify();
+            }));
+        match dir {
+            Dir::Right => container.flex_row()
+                .child(div().h_full().w(relative(*ratio)).flex_none().child(a))
+                .child(border)
+                .child(div().h_full().flex_1().min_w_0().child(b)),
+            Dir::Down => container.flex_col()
+                .child(div().w_full().h(relative(*ratio)).flex_none().child(a))
+                .child(border)
+                .child(div().w_full().flex_1().min_h_0().child(b)),
+        }.into_any_element()
+    }
+
+    /// A pane's header text: a chat's folder and context use, a terminal's title.
+    fn header_text(&self, content: &Content, cx: &App) -> String {
+        match content {
+            Content::Chat(id) => {
+                let Some(s) = self.session(id) else { return String::new() };
+                let context = self.chats.get(id).and_then(|c| c.read(cx).context())
+                    .map(|(used, window)| format!("  ·  context {}k of {}k ({:.0}%)", used / 1000, window / 1000,
+                        used as f64 * 100.0 / window as f64));
+                format!("{}{}", store::tilde(&s.cwd), context.unwrap_or_default())
+            }
+            Content::Terminal { address, .. } => {
+                let ended = self.terms.get(address).is_some_and(|t| t.read(cx).closed);
+                format!("{}  ·  {address}{}", self.terminal_title(address, cx), if ended { "  ·  ended" } else { "" })
+            }
+            Content::Empty => "Empty".into(),
+        }
+    }
+
+    fn pane(&self, id: u64, content: &Content, focused: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let body: AnyElement = match content {
+            Content::Chat(sid) => match self.chats.get(sid) {
+                Some(chat) => chat.clone().into_any_element(),
+                None => div().into_any_element(),
+            },
+            Content::Terminal { address, .. } => match self.terms.get(address) {
+                Some(t) => div().size_full().p_1().child(t.clone()).into_any_element(),
+                None => div().into_any_element(),
+            },
+            Content::Empty => div().size_full().flex().flex_col().gap_1().items_center().justify_center()
+                .text_sm().text_color(theme::faint())
+                .child("Pick a task, chat or terminal in the sidebar, or start a New task")
+                .child("The ⋯ menu and right-click hold every action; ctrl+shift+p searches them")
+                .into_any_element(),
+        };
+        let items = self.pane_menu(id, content);
+        let weak = cx.entity().downgrade();
+        let (items2, weak2) = (items.clone(), weak.clone());
+        let header = div().id(("header", id as usize)).h(px(32.)).flex_none().pl_3().pr_1().flex().items_center().gap_2()
+            .border_b_1().border_color(theme::divider()).text_xs().text_color(theme::faint())
+            .child(div().flex_1().min_w_0().truncate().child(self.header_text(content, cx)))
+            .child(Button::new(("pane-menu", id as usize)).ghost().xsmall().icon(IconName::Ellipsis)
+                .dropdown_menu(move |menu, _, _| super::commands::fill_menu(menu, &weak, &items)))
+            .context_menu(move |menu, _, _| super::commands::fill_menu(menu, &weak2, &items2));
+        div().id(("pane", id as usize)).size_full().flex().flex_col().rounded(px(6.)).bg(theme::pane())
+            .border_1().border_color(if focused { theme::faint() } else { theme::divider() }).overflow_hidden()
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
+                if this.layout.tab().focus != id {
+                    this.layout.focus(id);
+                    this.sync(window, cx);
+                }
+            }))
+            .child(header)
+            .child(div().flex_1().min_h_0().child(body))
+    }
+
+    /// A pane's menu: the pane's own actions, then its chat's.
+    fn pane_menu(&self, pane: u64, content: &Content) -> Vec<Option<(crate::actions::Act, Target)>> {
+        use crate::actions::Act::*;
+        let t = Target::Pane(pane);
+        let mut items: Vec<Option<_>> = [SplitRight, SplitDown, ClosePane].into_iter().map(|a| Some((a, t.clone()))).collect();
+        items.push(None);
+        items.extend([FocusLeft, FocusRight, FocusUp, FocusDown, ResizeMode].into_iter().map(|a| Some((a, t.clone()))));
+        if let Content::Chat(id) = content {
+            items.push(None);
+            items.extend(self.session_acts(id).into_iter().map(|a| Some((a, t.clone()))));
+        }
+        items
+    }
+}
