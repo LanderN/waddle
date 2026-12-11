@@ -75,7 +75,6 @@ impl Paddock {
     pub fn status_bar(&self, alerts: impl IntoElement, width: f32, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = probes::now();
         let (counts, all) = self.counts();
-        let sep = || div().flex_none().w(px(1.)).h(theme::ICON_SM).bg(theme::divider());
         let p = &self.probes;
         let (wday, hour, min) = probes::local(now);
         let w = |text: &str| theme::text_width(text, theme::TEXT_ROW, window);
@@ -111,9 +110,9 @@ impl Paddock {
                 .child(alerts))
             .children(heavy)
             .children(timer)
-            .when_some(session, |d, (label, percent, reset)| d.child(sep()).child(meter(label, percent, reset)))
+            .when_some(session, |d, (label, percent, reset)| d.child(theme::separator()).child(meter(label, percent, reset)))
             .when_some(week, |d, (label, percent, reset)| d.child(meter(label, percent, reset)))
-            .when(shown > 0, |d| d.child(sep()).child(div().flex_none().text_color(theme::secondary()).child(clock)))
+            .when(shown > 0, |d| d.child(theme::separator()).child(div().flex_none().text_color(theme::secondary()).child(clock)))
     }
 }
 
@@ -255,8 +254,7 @@ fn meter(label: &'static str, percent: f64, reset: String) -> impl IntoElement {
     let color = if used >= 0.9 { theme::error() } else if used >= 0.75 { theme::warning() } else { theme::secondary() };
     div().flex_none().flex().items_center().gap(theme::TIGHT_GAP).text_color(theme::faint())
         .child(label)
-        .child(div().w(theme::METER).h(theme::METER_H).rounded_full().bg(theme::selected()).flex()
-            .child(div().h_full().rounded_full().bg(color).w(relative(used))))
+        .child(theme::meter(used, color))
         .child(div().text_color(theme::secondary()).child(format!("{percent:.0}%")))
         .child(reset)
 }

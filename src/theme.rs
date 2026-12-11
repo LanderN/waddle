@@ -305,11 +305,23 @@ pub fn c(hex: u32) -> Hsla {
     rgb(hex).into()
 }
 
-/// The width of one line of `text` in Inter at `size`, in rems: for a layout that decides what
-/// fits before it is laid out.
+/// A meter's track and fill, `fraction` full in `colour`.
+pub fn meter(fraction: f32, colour: Hsla) -> gpui_kit::Div {
+    gpui_kit::div().flex_none().w(METER).h(METER_H).rounded_full().bg(selected()).flex()
+        .child(gpui_kit::div().h_full().rounded_full().bg(colour).w(gpui_kit::relative(fraction.clamp(0., 1.))))
+}
+
+/// The thin rule between a bar's items: the status bar, a chat's status line.
+pub fn separator() -> gpui_kit::Div {
+    gpui_kit::div().flex_none().w(px(1.)).h(ICON_SM).bg(divider())
+}
+
+/// The width of one line of `text` in Inter at `size`, in rems, rounded up to the whole pixel
+/// layout gives it: for a layout that decides what fits before it is laid out.
 pub fn text_width(text: &str, size: Rems, window: &gpui_kit::Window) -> f32 {
     let run = gpui_kit::TextRun { len: text.len(), font: gpui_kit::font(FONT), color: Hsla::default(), background_color: None, underline: None, strikethrough: None };
-    window.text_system().shape_line(text.to_string().into(), size.to_pixels(window.rem_size()), &[run], None).width / window.rem_size()
+    let width = window.text_system().shape_line(text.to_string().into(), size.to_pixels(window.rem_size()), &[run], None).width;
+    px(f32::from(width).ceil()) / window.rem_size()
 }
 
 /// An invisible layer over its parent (which must be `relative`) that keeps the parent's width,
@@ -469,7 +481,7 @@ pub const HEADER_BUTTONS: Rems = r(260.);
 pub const COMPOSER_LABELS: Rems = r(480.);
 /// A text field that would otherwise stretch.
 pub const FIELD_MAX: Rems = r(480.);
-/// The status bar's usage meters.
+/// A meter: the status bar's plan usage, a chat's context (see `meter`).
 pub const METER: Rems = r(46.);
 pub const METER_H: Rems = r(4.5);
 
