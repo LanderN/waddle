@@ -883,7 +883,7 @@ impl Paddock {
         }
     }
 
-    fn resume(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub fn resume(&mut self, id: &str, cx: &mut Context<Self>) {
         if !self.listed || self.live_or_starting(id) { return }
         let Some(resume) = self.session(id).map(|s| self.has_transcript(s)) else { return };
         self.start(id, None, resume, cx).ok();

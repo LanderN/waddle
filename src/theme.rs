@@ -192,10 +192,11 @@ pub fn set_scale(scale: f32, cx: &mut App) -> Result<(), String> {
 }
 
 /// A chat's or terminal's state as its indicator shows it, after herdr's default view: a filled
-/// dot while it works, needs the owner or has a finished turn not yet opened, and a ring when idle,
-/// ended or new.
+/// dot while it works, needs the owner or has a finished turn not yet opened, a ring when idle,
+/// and a faint ring when its claude isn't running (ended, or new and not started). Least urgent
+/// last; Ended is never counted or notified, like Idle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Status { Blocked, Done, Working, Idle }
+pub enum Status { Blocked, Done, Working, Idle, Ended }
 
 impl Status {
     /// Most urgent first: the status bar's order.
@@ -208,6 +209,7 @@ impl Status {
             "working" => Status::Working,
             "blocked" | "error" => Status::Blocked,
             "done" => Status::Done,
+            "ended" | "new" => Status::Ended,
             _ => Status::Idle,
         }
     }
@@ -218,6 +220,7 @@ impl Status {
             Status::Done => "done",
             Status::Working => "working",
             Status::Idle => "idle",
+            Status::Ended => "ended",
         }
     }
 
@@ -227,6 +230,7 @@ impl Status {
             Status::Done => info(),
             Status::Working => warning(),
             Status::Idle => success(),
+            Status::Ended => faint(),
         }
     }
 
@@ -243,7 +247,7 @@ impl Status {
     pub fn dot(self) -> gpui_kit::Div {
         let dot = gpui_kit::div().flex_none().size(DOT).rounded_full();
         match self {
-            Status::Idle => dot.border_1().border_color(self.colour()),
+            Status::Idle | Status::Ended => dot.border_1().border_color(self.colour()),
             _ => dot.bg(self.colour()),
         }
     }
@@ -419,6 +423,8 @@ pub const THUMB: Rems = r(64.);
 /// A bot's tile in the sidebar, and its avatar.
 pub const BOT_TILE: Rems = r(64.);
 pub const AVATAR: Rems = r(28.);
+/// A bot tile's avatar and name while the bot's claude isn't running.
+pub const ENDED_OPACITY: f32 = 0.45;
 /// The New bot popover.
 pub const POPOVER: Rems = r(240.);
 
@@ -466,5 +472,7 @@ mod tests {
         assert_eq!(super::Status::most_urgent([Working, Blocked, Done]), Blocked);
         assert_eq!(super::Status::most_urgent([Idle, Working]), Working);
         assert_eq!(super::Status::most_urgent([]), Idle);
+        assert_eq!(super::Status::most_urgent([Ended, Working]), Working);
+        assert_eq!(super::Status::most_urgent([Ended]), Idle);
     }
 }

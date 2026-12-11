@@ -49,5 +49,7 @@ mod tests {
         assert_eq!(event(Idle, Done, false), None);
         assert_eq!(event(Working, Idle, false), None);
         assert_eq!(event(Idle, Working, false), None);
+        assert_eq!(event(Working, Ended, false), None);
+        assert_eq!(event(Ended, Blocked, false), Some("needs attention"));
     }
 }

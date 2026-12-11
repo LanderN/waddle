@@ -196,8 +196,9 @@ impl Paddock {
             .child(div().pt(theme::SECTION_GAP).child(popover))
     }
 
-    /// A bot as a tile: its avatar (its status dot on the corner unless idle, see `theme::Status`) and
-    /// its name; a click opens it, right-click and "⋯" give its menu.
+    /// A bot as a tile: its avatar (its status dot on the corner unless idle or ended, see
+    /// `theme::Status`) and its name, both dimmed while its claude isn't running; a click opens it,
+    /// right-click and "⋯" give its menu.
     fn bot_tile(&self, name: String, selected: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
         let session = self.sessions.iter().rev().find(|s| s.bot.as_deref() == Some(&name) && !s.archived);
         let on = session.is_some_and(|s| selected == Some(s.id.as_str()));
@@ -206,7 +207,8 @@ impl Paddock {
             items.extend(self.session_acts(&s.id).into_iter().map(|a| Some((a, Target::Bot(name.clone())))));
         }
         items.extend([None, Some((Act::RemoveBot, Target::Bot(name.clone())))]);
-        let dot = session.map(|s| self.status(s)).filter(|s| *s != theme::Status::Idle);
+        let dot = session.map(|s| self.status(s)).filter(|s| !matches!(s, theme::Status::Idle | theme::Status::Ended));
+        let dim = if session.is_some_and(|s| self.live_or_starting(&s.id)) { 1. } else { theme::ENDED_OPACITY };
         let colour = theme::name_colour(&name);
         let avatar = div().relative().size(theme::AVATAR).rounded(theme::RADIUS).bg(colour).flex().items_center().justify_center()
             .text_sm().font_weight(FontWeight::BOLD).text_color(gpui_kit::white())
@@ -221,8 +223,8 @@ impl Paddock {
             .rounded(theme::RADIUS).flex().flex_col().items_center().gap(theme::TIGHT_GAP).cursor_pointer()
             .when(on, |d| d.bg(theme::selected())).hover(|s| s.bg(theme::selected()))
             .on_click(cx.listener(move |this, _, window, cx| this.open_bot(&n, window, cx)))
-            .child(avatar)
-            .child(div().w_full().text_center().truncate().text_xs()
+            .child(avatar.opacity(dim))
+            .child(div().w_full().text_center().truncate().text_xs().opacity(dim)
                 .text_color(if on { theme::text() } else { theme::secondary() }).child(name))
             .child(div().absolute().top_0().right_0().child(more(&group, format!("bot-{}-menu", group), weak, items)))
             .context_menu(move |menu, _, _| fill_menu(menu, &weak2, &items2))

@@ -85,7 +85,7 @@ included). Menus and the palette show each action's key on the right.
   hides it. In a window too narrow for it beside a readable chat it is hidden, and opening it
   shows it over the panes until a click outside, Esc, or opening something from it; in a wider
   window, whether it shows is kept as `sidebar` in `settings.json`. It lists bots pinned at the top as tiles (an avatar in a colour from the name, its status dot
-  on it unless idle, its name under it), then each task with one line per repo for its merge request
+  on it unless idle or ended, its name under it; both dimmed while the bot's claude isn't running), then each task with one line per repo for its merge request
   (number, state, pipeline and the branch; the repo's name, "no MR" and the branch without one,
   "?" when `glab` or `gh` failed; a "main" tag on a link to a main checkout; a click opens it in
   the browser), its chats, latest activity first, and its terminals (an hc terminal belongs to the
@@ -93,8 +93,8 @@ included). Menus and the palette show each action's key on the right.
   is in), then terminals outside any task. Each chat, bot and terminal has a status dot, after
   Herdr's: filled in the warning colour while it works, in the error colour while it needs the
   owner (a permission request or question, or an error), in the info colour once a turn has
-  finished that the owner has not opened since, and a ring in the success colour when idle, ended
-  or new. A task's heading has the dot of its most urgent chat or terminal, as Herdr's workspaces
+  finished that the owner has not opened since, a ring in the success colour when idle, and a ring
+  in the faint colour while its claude isn't running (ended, or new and not started). A task's heading has the dot of its most urgent chat or terminal, as Herdr's workspaces
   do: needs the owner, then done, then working, else the idle ring. A chat that needs the owner or is done has its title in bold; opening it makes it idle, but only while the Paddock window is active, and the open chat turns idle when the window becomes active again.
   A done terminal turns idle the same way when its pane is focused; Paddock remembers that
   across restarts until its next turn. Merge requests are looked up at
@@ -109,7 +109,9 @@ included). Menus and the palette show each action's key on the right.
   and moves into the chat where claude takes it in. A message that cannot be sent stays in the
   composer and the status bar says why.
   After a turn the empty composer shows claude's suggested next message as its placeholder; Tab
-  or the right arrow puts it in the composer, and it goes when the next turn starts. Pasting an
+  or the right arrow puts it in the composer, and it goes when the next turn starts. While a chat's
+  claude isn't running, the chat ends in a faint "Session ended" line with a Resume button and
+  the composer's placeholder is "Send to resume" (a subagent's view shows neither). Pasting an
   image, or picking one with "+", attaches it. The composer's dropdowns pick the model
   (Claude Code's aliases), effort and permission mode, and Shift+Tab steps through the modes in
   Claude Code's order; a change reaches the running claude at once (`set_model`,

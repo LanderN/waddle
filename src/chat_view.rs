@@ -56,6 +56,8 @@ pub struct ChatView {
 
 /// The composer's placeholder when claude suggests nothing.
 const PLACEHOLDER: &str = "Message Claude";
+/// The composer's placeholder while the chat is ended (see `ChatView::ended`).
+const RESUME_PLACEHOLDER: &str = "Send to resume";
 
 impl ChatView {
     /// `transcript` is where its bridge writes (see `Paddock::transcript_of`); none until known.
@@ -161,6 +163,12 @@ impl ChatView {
         theme::Status::of(self.app.upgrade().map_or("", |a| a.read(cx).word(&self.session)))
     }
 
+    /// Whether the chat has a conversation and its claude isn't running: it shows "Session ended"
+    /// and sending resumes it. Never in a subagent's view.
+    fn ended(&self, cx: &App) -> bool {
+        self.agent.is_none() && !self.transcript.items.is_empty() && self.status(cx) == theme::Status::Ended
+    }
+
     /// Sends the composer's message. With `queue`, while claude works, the bridge holds it until
     /// the turn ends (see `bridge::release`); a slash command, or a bridge that cannot hold it
     /// (`bridge_queues`), sends it at once.
@@ -222,7 +230,7 @@ impl ChatView {
     /// Tab, or right arrow, in the empty composer takes claude's suggestion (its placeholder).
     fn accept_suggestion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(suggestion) = self.transcript.suggestion.clone() else { return };
-        if !self.input.read(cx).value().is_empty() { return }
+        if !self.input.read(cx).value().is_empty() || self.ended(cx) { return }
         self.input.update(cx, |s, cx| s.insert(suggestion, window, cx));
         cx.stop_propagation();
     }
@@ -594,7 +602,8 @@ impl Render for ChatView {
             Some(_) => self.agent_running(),
             None => status == theme::Status::Working,
         };
-        let placeholder = self.transcript.suggestion.as_deref().unwrap_or(PLACEHOLDER);
+        let ended = self.ended(cx);
+        let placeholder = if ended { RESUME_PLACEHOLDER } else { self.transcript.suggestion.as_deref().unwrap_or(PLACEHOLDER) };
         if self.agent.is_none() && self.input.read(cx).presentation().placeholder().as_ref() != placeholder {
             let placeholder = placeholder.to_string();
             self.input.update(cx, |s, cx| s.set_placeholder(placeholder, window, cx));
@@ -627,6 +636,7 @@ impl Render for ChatView {
                 // Each item spaces itself (see `row`), from the theme's roles.
                 .with_row_style(StyleRefinement::default().p_0())
                 .size_full()))
+            .when(ended, |d| d.child(self.ended_line(cx)))
             .when(self.agent.is_none(), |d| d.children(self.subagents(status)).children(self.background()).child(self.composer(working, cx)))
     }
 }
@@ -714,6 +724,17 @@ impl ChatView {
                 Tooltip::element(move |_, _| div().flex().flex_col().children(lines.iter().cloned())).build(window, cx)
             });
         Some(div().px(theme::CONTENT_PAD).pt(theme::TIGHT_GAP).flex().child(pill))
+    }
+
+    /// Under the transcript of an ended chat: "Session ended" and a Resume button.
+    fn ended_line(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div().px(theme::CONTENT_PAD).pt(theme::TIGHT_GAP).flex().items_center().justify_center().gap(theme::ICON_GAP)
+            .text_xs().text_color(theme::faint())
+            .child("Session ended")
+            .child(Button::new("resume").ghost().xsmall().label("Resume").on_click(cx.listener(|this, _, _, cx| {
+                let id = this.session.clone();
+                this.app.update(cx, |app, cx| app.resume(&id, cx)).ok();
+            })))
     }
 
     fn composer(&self, working: bool, cx: &mut Context<Self>) -> impl IntoElement {
