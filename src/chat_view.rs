@@ -1,6 +1,6 @@
 //! One session's chat: the transcript as messages, collapsed thinking and tool calls (a
 //! subagent's work inside its Agent call), diffs and images, permission requests and questions,
-//! and the composer.
+//! and the composer. A subagent's view shows its conversation the same way, read-only.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -30,6 +30,8 @@ const REJECTED_NOTE: &str = "Note: The user's next message may contain a correct
 
 pub struct ChatView {
     pub session: String,
+    /// For a subagent's view: its Agent call's id (see `Transcript::view`).
+    agent: Option<String>,
     app: WeakEntity<Paddock>,
     transcript: Transcript,
     scroller: Entity<MessageScrollerState>,
@@ -58,9 +60,11 @@ pub struct ChatView {
 
 impl ChatView {
     /// `transcript` is where its bridge writes (see `Paddock::transcript_of`); none until known.
-    pub fn new(session: String, transcript: Option<std::path::PathBuf>, app: WeakEntity<Paddock>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// With `agent`, the view of that subagent.
+    pub fn new(session: String, agent: Option<String>, transcript: Option<std::path::PathBuf>, app: WeakEntity<Paddock>,
+        window: &mut Window, cx: &mut Context<Self>) -> Self {
         let transcript = Transcript::open(transcript);
-        let rows = transcript.items.len() + 1;
+        let rows = transcript.view(agent.as_deref()).len() + 1;
         let scroller = cx.new(|cx| MessageScrollerState::new(rows, cx));
         let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 12)
             .placeholder("Message Claude")
@@ -94,15 +98,19 @@ impl ChatView {
                 }
             };
             let alive = this.update(cx, |this, cx| {
-                let before = this.transcript.items.len();
+                let items = this.transcript.view(this.agent.as_deref());
+                let before = items.len();
+                // In a subagent's view only its running calls change in place.
+                let running = items.iter().position(|i| matches!(i, Item::Tool(t) if t.result.is_none()));
                 let changed = match &fetched {
                     Some(lines) => this.transcript.add_lines(lines),
                     None => this.transcript.poll(),
                 };
                 if changed {
-                    let after = this.transcript.items.len();
+                    let after = this.transcript.view(this.agent.as_deref()).len();
+                    let touched = if this.agent.is_some() { running } else { this.transcript.touched };
                     // The last row holds the streaming text and the working marker.
-                    let mut from = this.transcript.touched.unwrap_or(before).min(before.saturating_sub(1));
+                    let mut from = touched.unwrap_or(before).min(before.saturating_sub(1));
                     let was_live = this.live;
                     this.relayout();
                     // A run that formed, grew or closed redraws from its first item.
@@ -119,7 +127,7 @@ impl ChatView {
             if alive.is_err() { break }
         });
         input.update(cx, |s, cx| s.focus(window, cx));
-        let mut view = ChatView { session, app, transcript, scroller, input, open: HashSet::new(), layout: Layout::default(),
+        let mut view = ChatView { session, agent, app, transcript, scroller, input, open: HashSet::new(), layout: Layout::default(),
             open_runs: HashSet::new(), live: None, picked: HashMap::new(), pick: 0,
             other: HashMap::new(), attachments: vec![], width: Default::default(),
             _poll: poll, _subscription: subscription };
@@ -128,8 +136,20 @@ impl ChatView {
     }
 
     fn relayout(&mut self) {
-        self.layout = Layout::of(&self.transcript.items);
-        self.live = self.layout.live(&self.transcript.items);
+        let items = self.transcript.view(self.agent.as_deref());
+        self.layout = Layout::of(items);
+        self.live = self.layout.live(items);
+    }
+
+    /// A subagent view's title: its Agent call's description.
+    pub fn title(&self) -> Option<String> {
+        let tool = self.transcript.subagent(self.agent.as_deref()?)?;
+        Some(tool_summary(&tool.name, &tool.input))
+    }
+
+    /// Whether the subagent this view shows is running.
+    fn agent_running(&self) -> bool {
+        self.agent.as_deref().and_then(|a| self.transcript.subagent(a)).is_some_and(|t| t.result.is_none())
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
@@ -330,7 +350,17 @@ impl ChatView {
         }).detach();
     }
 
-    fn toggle(&mut self, ix: usize, cx: &mut Context<Self>) {
+    /// Opens or closes an item. A subagent's call in the chat opens its view instead (see
+    /// `Paddock::open_subagent`).
+    fn toggle(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.agent.is_none()
+            && let Some(Item::Tool(t)) = self.transcript.items.get(ix)
+            && tool_view::is_agent(t) {
+                let (app, session, tool) = (self.app.clone(), self.session.clone(), t.id.clone());
+                // Opening it updates every view, this one included.
+                window.defer(cx, move |window, cx| { app.update(cx, |app, cx| app.open_subagent(&session, &tool, window, cx)).ok(); });
+                return;
+            }
         if !self.open.remove(&ix) { self.open.insert(ix); }
         self.scroller.update(cx, |s, cx| { s.remeasure_items(ix..ix + 1, cx); });
         cx.notify();
@@ -350,7 +380,7 @@ impl ChatView {
         let item = open.then(|| div().pl(theme::NEST).child(self.item_row(ix, working, window, cx)));
         if ix != start { return item.map_or_else(|| div().into_any_element(), |i| i.into_any_element()) }
         let end = self.layout.run_end[&start];
-        let tools = self.transcript.items[start..=end].iter().filter_map(|i| if let Item::Tool(t) = i { Some(t) } else { None });
+        let tools = self.transcript.view(self.agent.as_deref())[start..=end].iter().filter_map(|i| if let Item::Tool(t) = i { Some(t) } else { None });
         let running = tools.clone().any(|t| t.result.is_none());
         let label = tool_view::run_label(tools);
         let entity = cx.entity().downgrade();
@@ -371,7 +401,8 @@ impl ChatView {
     fn partial_row(&self, ix: usize, working: bool) -> AnyElement {
         let p = &self.transcript.partial;
         let row = div().px(theme::CONTENT_PAD).pb(theme::PANEL_PAD);
-        if p.text.is_empty() && !matches!(p.kind, PartialKind::Tool(_)) {
+        // What claude writes is the chat's own, not a subagent's.
+        if self.agent.is_some() || p.text.is_empty() && !matches!(p.kind, PartialKind::Tool(_)) {
             return row.when(working, |d| d.child(div().text_color(theme::info()).text_sm().child("working…")))
                 .into_any_element();
         }
@@ -389,7 +420,7 @@ impl ChatView {
     }
 
     fn item_row(&mut self, ix: usize, working: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let Some(item) = self.transcript.items.get(ix) else { return self.partial_row(ix, working) };
+        let Some(item) = self.transcript.view(self.agent.as_deref()).get(ix) else { return self.partial_row(ix, working) };
         let entity = cx.entity().downgrade();
         match item {
             Item::User { text, images } => {
@@ -400,9 +431,9 @@ impl ChatView {
                         .when(!text.is_empty(), |d| d.child(TextView::markdown(("user", ix), text.clone()).selectable(true))))
                     .when(!text.is_empty(), |d| d.child(message_actions()
                         .child(action(("copy", ix), IconName::Copy, "Copy", move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))))
-                        .child(action(("edit", ix), IconName::Pencil, "Edit", move |window, cx| {
+                        .when(self.agent.is_none(), |d| d.child(action(("edit", ix), IconName::Pencil, "Edit", move |window, cx| {
                             entity.update(cx, |this, cx| this.input.update(cx, |s, cx| { s.set_value(edit.clone(), window, cx); s.focus(window, cx) })).ok();
-                        }))))
+                        })))))
                     .into_any_element()
             }
             Item::Assistant { text } => {
@@ -427,7 +458,7 @@ impl ChatView {
                 div().px(theme::CONTENT_PAD).py(theme::ROW_GAP).flex().flex_col()
                     .child(tool_header(tool, ix, entity, self.transcript.cwd.as_deref()))
                     .when_some(tool.progress.clone(), |d, p| d.child(div().ml(theme::NEST).text_xs().text_color(theme::faint()).truncate().child(p)))
-                    .when(open, |d| d.child(tool_body(tool, ix)))
+                    .when(open, |d| d.child(tool_body(tool)))
                     .children(tool.images.iter().map(|i| div().pl(theme::NEST).pt(theme::TIGHT_GAP).child(image_el(i.clone()))))
                     .into_any_element()
             }
@@ -555,7 +586,7 @@ impl ChatView {
                 div().px(theme::CONTENT_PAD).py(theme::ROW_GAP).flex().flex_col()
                     .child(div().id(("folded", ix)).flex().gap(theme::ICON_GAP).items_center().text_xs().text_color(theme::faint())
                         .cursor_pointer().rounded(theme::RADIUS_SM).px(theme::TIGHT_GAP).hover(|s| s.bg(theme::surface()))
-                        .on_click(move |_, _, cx| { entity.update(cx, |this, cx| this.toggle(ix, cx)).ok(); })
+                        .on_click(move |_, window, cx| { entity.update(cx, |this, cx| this.toggle(ix, window, cx)).ok(); })
                         .child(div().child(if open { "▾" } else { "▸" }))
                         .child(div().min_w_0().truncate().child(label.clone())))
                     .when(open, |d| d.child(div().ml(theme::NEST).my(theme::TIGHT_GAP).p(theme::ICON_GAP).rounded(theme::RADIUS_SM)
@@ -568,11 +599,16 @@ impl ChatView {
 
 impl Render for ChatView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let working = self.app.upgrade().map(|a| a.read(cx).word(&self.session) == "working").unwrap_or(false);
+        let working = match self.agent {
+            Some(_) => self.agent_running(),
+            None => self.app.upgrade().map(|a| a.read(cx).word(&self.session) == "working").unwrap_or(false),
+        };
         let entity = cx.entity().downgrade();
-        div().relative().size_full().flex().flex_col().min_h_0()
-            .child(theme::width_probe(self.width.clone(), cx.entity_id()))
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+        let chat = div().relative().size_full().flex().flex_col().min_h_0()
+            .child(theme::width_probe(self.width.clone(), cx.entity_id()));
+        // A subagent's view is read-only: no composer and none of its keys.
+        let chat = if self.agent.is_some() { chat } else {
+            chat.on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
                 if crate::actions::chord(&crate::actions::stroke(&ev.keystroke)) == Some(crate::actions::Act::Interrupt) {
                     this.interrupt(cx);
                 }
@@ -584,7 +620,8 @@ impl Render for ChatView {
                 this.app.update(cx, |app, cx| app.cycle_mode(&id, cx)).ok();
                 cx.stop_propagation();
             }))
-            .child(div().flex_1().min_h_0().child(
+        };
+        chat.child(div().flex_1().min_h_0().child(
                 MessageScroller::new("messages", self.scroller.clone(), move |ix, _window, cx| {
                     entity.update(cx, |this, cx| this.row(ix, working, _window, cx))
                         .unwrap_or_else(|_| div().into_any_element())
@@ -592,7 +629,7 @@ impl Render for ChatView {
                 // Each item spaces itself (see `row`), from the theme's roles.
                 .with_row_style(StyleRefinement::default().p_0())
                 .size_full()))
-            .child(self.composer(working, cx))
+            .when(self.agent.is_none(), |d| d.child(self.composer(working, cx)))
     }
 }
 
@@ -748,7 +785,7 @@ fn header_row(id: (&'static str, usize), entity: WeakEntity<ChatView>, ix: usize
     subject: Option<String>, argument: Option<String>, mono: bool) -> Stateful<Div> {
     div().id(id).flex().gap(theme::ICON_GAP).items_center().text_sm().cursor_pointer()
         .rounded(theme::RADIUS_SM).px(theme::TIGHT_GAP).hover(|s| s.bg(theme::surface()))
-        .on_click(move |_, _, cx| { entity.update(cx, |this, cx| this.toggle(ix, cx)).ok(); })
+        .on_click(move |_, window, cx| { entity.update(cx, |this, cx| this.toggle(ix, window, cx)).ok(); })
         .child(div().flex_none().w(theme::ICON).flex().justify_center().child(glyph))
         .child(div().flex_none().text_color(theme::secondary()).font_weight(FontWeight::MEDIUM).child(verb))
         .when_some(subject, |d, s| d.child(div().flex_none().text_color(theme::secondary()).child(s)))
@@ -812,33 +849,15 @@ fn mark(tool: &Tool) -> Hsla {
     }
 }
 
-/// An expanded tool call: its input, a subagent's work, and its output.
-fn tool_body(tool: &Tool, ix: usize) -> impl IntoElement {
+/// An expanded tool call: its input and its output. A subagent's work shows in its own view
+/// (see `ChatView::toggle`).
+fn tool_body(tool: &Tool) -> impl IntoElement {
     let mut body = div().ml(theme::NEST).my(theme::TIGHT_GAP).p(theme::ICON_GAP).rounded(theme::RADIUS_SM).bg(theme::sidebar()).flex().flex_col().gap(theme::TIGHT_GAP)
         .child(div().max_h(theme::LIST_SM).overflow_hidden().child(tool_input(&tool.name, &tool.input)));
-    if !tool.children.is_empty() {
-        let mut steps = div().my(theme::TIGHT_GAP).pl(theme::PANEL_PAD).border_l_1().border_color(theme::divider()).flex().flex_col().gap(theme::TIGHT_GAP);
-        for (ci, child) in tool.children.iter().enumerate() {
-            steps = steps.child(match child {
-                Item::Tool(t) => div().flex().gap(theme::ICON_GAP).items_center().text_sm()
-                    .child(div().size(theme::DOT).rounded_full().bg(mark(t)))
-                    .child(div().flex_none().text_color(theme::secondary()).child(t.name.clone()))
-                    .child(div().min_w_0().truncate().text_color(theme::faint()).child(tool_summary(&t.name, &t.input))),
-                Item::Thinking { text } => div().text_sm().italic().text_color(theme::faint()).child(text.clone()),
-                Item::Assistant { text } => div().text_sm()
-                    .child(TextView::markdown(("sub", ix * 1000 + ci), text.clone()).selectable(true)),
-                Item::Folded { label, .. } => div().text_xs().text_color(theme::faint()).child(label.clone()),
-                _ => div(),
-            });
-        }
-        body = body.child(steps);
+    if let Some(out) = tool.result.as_ref().filter(|o| !o.is_empty()) {
+        body = body.child(div().h(px(1.)).bg(theme::divider()))
+            .child(mono(clip(out, 40), if tool.is_error { theme::error() } else { theme::faint() }));
     }
-    // A subagent's report is already its last step.
-    if let Some(out) = &tool.result
-        && !out.is_empty() && tool.children.is_empty() {
-            body = body.child(div().h(px(1.)).bg(theme::divider()))
-                .child(mono(clip(out, 40), if tool.is_error { theme::error() } else { theme::faint() }));
-        }
     body
 }
 

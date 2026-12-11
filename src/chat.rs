@@ -49,12 +49,14 @@ pub enum Answer {
 }
 
 pub struct Tool {
+    /// claude's `tool_use` id.
+    pub id: String,
     pub name: String,
     pub input: Value,
     pub result: Option<String>,
     pub is_error: bool,
     pub images: Vec<Arc<Image>>,
-    /// A subagent's own messages, for an Agent/Task call.
+    /// A subagent's own messages, for an Agent/Task call: its prompt, then what it wrote and ran.
     pub children: Vec<Item>,
     /// What a running subagent is doing, from its latest `task_progress`; none once it finished.
     pub progress: Option<String>,
@@ -347,11 +349,19 @@ impl Transcript {
                 }
                 // A subagent's report arrives on its own (see add_user).
                 Some("tool_use") if parent.is_some() && block["name"] == "SubagentHandback" => continue,
-                Some("tool_use") => Item::Tool(Tool {
-                    name: block["name"].as_str().unwrap_or("?").into(),
-                    input: block["input"].clone(),
-                    result: None, is_error: false, images: vec![], children: vec![], progress: None,
-                }),
+                Some("tool_use") => {
+                    let mut t = Tool {
+                        id: block["id"].as_str().unwrap_or("").into(),
+                        name: block["name"].as_str().unwrap_or("?").into(),
+                        input: block["input"].clone(),
+                        result: None, is_error: false, images: vec![], children: vec![], progress: None,
+                    };
+                    // A subagent's conversation opens with its prompt.
+                    if crate::tool_view::is_agent(&t) && let Some(prompt) = t.input["prompt"].as_str() {
+                        t.children.push(Item::User { text: prompt.into(), images: vec![] });
+                    }
+                    Item::Tool(t)
+                }
                 // redacted_thinking, server tool blocks, anything new.
                 kind => Item::Folded {
                     label: kind.unwrap_or("block").into(),
@@ -375,6 +385,20 @@ impl Transcript {
             };
             if is_tool { self.tools.insert(id, place); }
         }
+    }
+
+    /// The items a view shows: the chat's, or with `agent` (an Agent call's id) that subagent's.
+    pub fn view(&self, agent: Option<&str>) -> &[Item] {
+        match agent {
+            None => &self.items,
+            Some(id) => self.subagent(id).map_or(&[], |t| &t.children),
+        }
+    }
+
+    /// The chat's Agent call with this id (not one inside a subagent).
+    pub fn subagent(&self, id: &str) -> Option<&Tool> {
+        let &(i, None) = self.tools.get(id)? else { return None };
+        match &self.items[i] { Item::Tool(t) => Some(t), _ => None }
     }
 
     fn touch(&mut self, i: usize) {
@@ -411,10 +435,14 @@ impl Transcript {
             self.items.push(Item::Folded { label: format!("Hidden message · {kind}"), body });
             return;
         }
-        let in_subagent = !v["parent_tool_use_id"].is_null();
+        let subagent = v["parent_tool_use_id"].as_str();
+        let in_subagent = subagent.is_some();
         let content = &v["message"]["content"];
         if let Some(text) = content.as_str() {
-            if !in_subagent { self.push_user(text.into(), vec![]) }
+            match subagent {
+                Some(p) => self.push_child(p, Item::User { text: text.into(), images: vec![] }),
+                None => self.push_user(text.into(), vec![]),
+            }
             return;
         }
         let (mut text, mut images) = (String::new(), vec![]);
@@ -440,6 +468,8 @@ impl Transcript {
                         },
                         _ => {}
                     }
+                    // A subagent that failed ends its conversation with why.
+                    if tool.is_error && crate::tool_view::is_agent(tool) { tool.children.push(Item::Notice(out.clone())) }
                     tool.result = Some(out);
                 }
                 Some(kind) if !in_subagent =>
@@ -447,8 +477,11 @@ impl Transcript {
                 _ => {}
             }
         }
-        // The subagent's prompt is already in its Agent call's input.
-        if in_subagent { return }
+        // A subagent's prompt, or a message sent to it.
+        if let Some(p) = subagent {
+            if !text.is_empty() || !images.is_empty() { self.push_child(p, Item::User { text, images }) }
+            return;
+        }
         if text.starts_with("[Request interrupted") {
             self.items.push(Item::Notice("Interrupted".into()));
         } else if let Some(info) = text.strip_prefix("[paddock] ") {
@@ -456,6 +489,17 @@ impl Transcript {
         } else if !text.is_empty() || !images.is_empty() {
             self.push_user(text, images);
         }
+    }
+
+    /// An item under the subagent call `parent`. claude forwards some subagents' prompts, which
+    /// their call's input already gave.
+    fn push_child(&mut self, parent: &str, item: Item) {
+        let Some(t) = self.tool_mut(parent) else { return };
+        let prompt = match (&item, t.children.as_slice()) {
+            (Item::User { text, .. }, [Item::User { text: first, .. }]) => text == first,
+            _ => false,
+        };
+        if !prompt { t.children.push(item) }
     }
 
     /// The owner's message. A command shows as typed: a skill's replay (`<command-name>`) as
@@ -588,8 +632,10 @@ mod tests {
         let lines = [
             json!({"type": "assistant", "parent_tool_use_id": null, "message": {"content": [
                 {"type": "thinking", "thinking": "Plan it."},
-                {"type": "tool_use", "id": "agent1", "name": "Agent", "input": {"description": "count"}}]}}),
+                {"type": "tool_use", "id": "agent1", "name": "Agent", "input": {"description": "count", "prompt": "Count the files."}}]}}),
             json!({"type": "system", "subtype": "task_started", "task_id": "task1", "tool_use_id": "agent1"}),
+            json!({"type": "user", "parent_tool_use_id": "agent1", "message": {"content": [
+                {"type": "text", "text": "Count the files."}]}}),
             json!({"type": "system", "subtype": "task_progress", "task_id": "task1", "tool_use_id": "agent1",
                 "description": "Running ls", "last_tool_name": "Bash"}),
             json!({"type": "system", "subtype": "task_progress", "task_id": "other", "tool_use_id": "unknown",
@@ -611,8 +657,11 @@ mod tests {
         for l in &lines { t.add(l) }
         assert!(matches!(&t.items[0], Item::Thinking { text } if text == "Plan it."));
         let Item::Tool(agent) = &t.items[1] else { panic!("Agent call") };
-        assert!(matches!(&agent.children[0], Item::Tool(b) if b.result.as_deref() == Some("a\nb")));
-        assert!(matches!(&agent.children[1], Item::Assistant { text } if text == "2 entries"));
+        assert!(matches!(&agent.children[0], Item::User { text, .. } if text == "Count the files."));
+        assert!(matches!(&agent.children[1], Item::Tool(b) if b.result.as_deref() == Some("a\nb")));
+        assert!(matches!(&agent.children[2], Item::Assistant { text } if text == "2 entries"));
+        assert_eq!(t.view(Some("agent1")).len(), 3);
+        assert!(t.view(Some("bash1")).is_empty());
         assert_eq!(agent.progress.as_deref(), Some("Running ls"));
         assert!(matches!(&t.items[2], Item::Question { answer: Answer::Allowed, answers, .. } if answers["Colour?"] == "Blue"));
         assert!(matches!(&t.items[3], Item::Permission { answer: Answer::Withdrawn, .. }));
@@ -622,6 +671,11 @@ mod tests {
         let Item::Tool(agent) = &t.items[1] else { panic!("Agent call") };
         assert!(agent.progress.is_none());
         assert_eq!(t.items.len(), 4);
+        t.add(&json!({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "agent2", "name": "Agent", "input": {"prompt": "Go."}}]}}));
+        t.add(&json!({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "agent2", "is_error": true, "content": "No such agent type"}]}}));
+        assert!(matches!(t.view(Some("agent2")), [Item::User { .. }, Item::Notice(n)] if n == "No such agent type"));
         assert_eq!(model_label("claude-opus-5-5[1m]"), "Opus 5.5");
     }
 

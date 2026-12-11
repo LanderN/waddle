@@ -60,6 +60,8 @@ pub struct Paddock {
     starting: HashMap<String, Instant>,
     layout: Layout,
     chats: HashMap<String, Entity<ChatView>>,
+    /// Subagent views, by session and Agent call id.
+    agents: HashMap<(String, String), Entity<ChatView>>,
     terms: HashMap<String, Entity<TerminalView>>,
     new_task: Option<new_task::NewTask>,
     /// The command palette or theme picker, while open.
@@ -151,7 +153,7 @@ impl Paddock {
         let theme_error = theme::install(cx);
         let mut app = Paddock {
             sessions: store::load(), terminals: HashMap::new(), others: vec![], starting: HashMap::new(),
-            layout: layout::load(), chats: HashMap::new(), terms: HashMap::new(),
+            layout: layout::load(), chats: HashMap::new(), agents: HashMap::new(), terms: HashMap::new(),
             new_task: None, picker: None, reviews: HashMap::new(), looking: HashSet::new(), listings: HashMap::new(), folders: vec![], links: vec![],
             removing: None, dragged: false, pending: vec![], next_pending: 0,
             prefix: false, resizing: false, zoomed: None, show_archived: HashSet::new(), closing: None, drop_at: None, widths: Default::default(), focus: cx.focus_handle(),
@@ -216,7 +218,13 @@ impl Paddock {
                 Content::Chat(id) if !self.chats.contains_key(id) => {
                     let (id, weak) = (id.clone(), weak.clone());
                     let transcript = self.transcript_of(&id);
-                    self.chats.insert(id.clone(), cx.new(|cx| ChatView::new(id, transcript, weak, window, cx)));
+                    self.chats.insert(id.clone(), cx.new(|cx| ChatView::new(id, None, transcript, weak, window, cx)));
+                }
+                Content::Subagent { session, tool } if !self.agents.contains_key(&(session.clone(), tool.clone())) => {
+                    let (key, weak) = ((session.clone(), tool.clone()), weak.clone());
+                    let transcript = self.transcript_of(session);
+                    let view = cx.new(|cx| ChatView::new(session.clone(), Some(tool.clone()), transcript, weak, window, cx));
+                    self.agents.insert(key, view);
                 }
                 Content::Terminal { address, .. } if !self.terms.contains_key(address) => {
                     let view = cx.new(|cx| TerminalView::new(address.clone(), cx));
@@ -228,6 +236,8 @@ impl Paddock {
             }
         }
         self.chats.retain(|id, _| panes.iter().any(|p| p.2 == Content::Chat(id.clone())));
+        self.agents.retain(|(session, tool), _| panes.iter()
+            .any(|p| matches!(&p.2, Content::Subagent { session: s, tool: t } if s == session && t == tool)));
         self.terms.retain(|a, _| panes.iter().any(|p| matches!(&p.2, Content::Terminal { address, .. } if address == a)));
         let before = self.sessions.len();
         let chats = &self.chats;
@@ -249,7 +259,8 @@ impl Paddock {
                 let handle = t.read(cx).focus.clone();
                 window.focus(&handle, cx)
             },
-            Content::Empty => window.focus(&self.focus, cx),
+            // A subagent's view takes no keys of its own.
+            Content::Subagent { .. } | Content::Empty => window.focus(&self.focus, cx),
         }
     }
 
@@ -274,7 +285,7 @@ impl Paddock {
     /// The folder of the focused pane's chat or terminal.
     fn focused_folder(&self) -> Option<PathBuf> {
         match self.layout.focused().1 {
-            Content::Chat(id) => self.session(&id).map(|s| s.cwd.clone()),
+            Content::Chat(id) | Content::Subagent { session: id, .. } => self.session(&id).map(|s| s.cwd.clone()),
             Content::Terminal { address, .. } => self.others.iter().chain(self.terminals.values())
                 .find(|t| t.address == address).map(|t| t.cwd.clone()),
             Content::Empty => None,
@@ -350,6 +361,18 @@ impl Paddock {
         };
         let dir = if split.down { Dir::Down } else { Dir::Right };
         self.layout.split_beside(pane, dir, Content::Terminal { address: split.address, owned: true, split: true });
+        self.sync(window, cx);
+    }
+
+    /// Shows a subagent's conversation right of its chat's pane (else of the focused pane) and
+    /// focuses it; a pane already showing it gets the focus instead.
+    pub fn open_subagent(&mut self, session: &str, tool: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let content = Content::Subagent { session: session.into(), tool: tool.into() };
+        let pane = self.layout.showing(&content).unwrap_or_else(|| {
+            let chat = self.layout.showing(&Content::Chat(session.into())).unwrap_or(self.layout.tab().focus);
+            self.layout.split_beside(chat, Dir::Right, content)
+        });
+        self.layout.focus(pane);
         self.sync(window, cx);
     }
 
@@ -785,11 +808,13 @@ impl Paddock {
         self.select(id, window, cx);
     }
 
-    /// Retires a chat (see `retire`) and empties the panes that show it.
+    /// Retires a chat (see `retire`) and empties the panes that show it or its subagents.
     fn archive(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.retire(id, cx);
         for (_, pane, content) in self.layout.all() {
-            if content == Content::Chat(id.to_string()) { self.layout.set(pane, Content::Empty) }
+            if matches!(&content, Content::Chat(s) | Content::Subagent { session: s, .. } if s == id) {
+                self.layout.set(pane, Content::Empty)
+            }
         }
         self.sync(window, cx);
     }

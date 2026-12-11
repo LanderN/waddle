@@ -88,9 +88,12 @@ included). Menus and the palette show each action's key on the right.
   `apply_flag_settings` with `effortLevel`, `set_permission_mode`; effort counts from claude's
   next call to the model) and is kept for its next start. In a narrow pane their labels truncate,
   then only their icons show, with the label in a tooltip. Thinking and tool calls are collapsed;
-  click one to open it (an edit shows as a diff). Both stream while claude writes them. A
-  subagent's steps and report sit inside its Agent call; while it runs, the call shows its
-  latest progress in a faint line. The chat shows everything claude prints,
+  click one to open it (an edit shows as a diff). Both stream while claude writes them. While a
+  subagent runs, its Agent call shows its latest progress in a faint line. Clicking the call
+  opens the subagent's conversation in a pane right of the chat (or focuses the pane already
+  showing it): its prompt, messages, tool calls and results and its report (or why it failed),
+  as the chat shows them and updating while it runs, under a header with its description. It
+  has no composer; close it like any pane. The chat shows everything claude prints,
   in faint text: a divider where the context was compacted (trigger, tokens before), the files
   each turn changed, each API message's tokens under it, a line for every other system event, and collapsed
   items, opening to their content, for hidden (meta or synthetic) messages, content blocks and
@@ -162,15 +165,15 @@ One binary, three roles:
 | `control.rs` | `paddock split` and the socket it reaches the window on: `$XDG_RUNTIME_DIR/paddock.sock`, else `run/paddock.sock` (mode 0700) in Paddock's state folder; `PADDOCK_SOCKET` overrides both, and bridges here always get it. A bridge on another machine gets `PADDOCK_RELAY`, and its splits go through the hc document `paddock-splits` on that machine instead. |
 | `attach.rs` | A terminal pane's stream: `hc connect` in framed mode, `terminal.attach` with 10 000 lines of history; output, size changes from hc, keys, replies and resizes. |
 | `terminal_view.rs` | A terminal pane: libghostty-vt (the `ghostty-vt` crate) parses the stream and keeps screen and scrollback; the view draws its cells in GPUI and encodes keys with ghostty's key encoder (kitty keyboard protocol included). |
-| `layout.rs` | Tabs (one per task, by folder) of panes split right or down, focus by direction, resize, close, move (swap, or beside another pane); saved as `layout.json`. A pane shows a chat, an hc terminal (by address, and whether it is an agent's split) or nothing; a terminal shows in one pane, and its pane closes when the program ends. |
+| `layout.rs` | Tabs (one per task, by folder) of panes split right or down, focus by direction, resize, close, move (swap, or beside another pane); saved as `layout.json`. A pane shows a chat, a subagent's conversation (session and Agent call id), an hc terminal (by address, and whether it is an agent's split) or nothing; a terminal shows in one pane, and its pane closes when the program ends. |
 | `store.rs` | `$XDG_STATE_HOME/paddock/` (default `~/.local/state/paddock/`): `sessions.json` (every session, with its task folder, the turn last read and its composer choices), `layout.json` (tabs and panes), `sessions/<id>.jsonl` (transcripts), `sessions/<id>.first` (a first message the bridge reads once). |
 | `projects.rs` | The task folders under `~/.paddock/tasks` and the checkouts they link to, making a task's empty folder and removing a task. |
 | `planner.rs` | Names a new task from its description with a one-shot `claude -p`. |
 | `forge.rs` | A task's repos' merge requests and pipelines, from `glab` or `gh`. |
-| `chat.rs` | Reads a transcript into chat items: messages, thinking, tool calls with results, images and a subagent's messages (by `parent_tool_use_id`), permission requests and questions with their answers or withdrawal, slash commands as typed, `/clear`, restarts, errors, compaction, system events, and anything else as a collapsed item. |
+| `chat.rs` | Reads a transcript into chat items: messages, thinking, tool calls with results, images and a subagent's prompt and messages (by `parent_tool_use_id`, under its Agent call; `view` gives a subagent's view its items), permission requests and questions with their answers or withdrawal, slash commands as typed, `/clear`, restarts, errors, compaction, system events, and anything else as a collapsed item. |
 | `actions.rs` | Every action with its label and key: the keymap, menus, palette and hints read it. |
 | `app.rs`, `app/` | The window: tasks, sessions and their terminals, sending (through hc when the terminal is live, else by starting or resuming the session with the message), and placing agent splits. `sidebar.rs`, `panes.rs` (panes, headers, border drags), `commands.rs` (running actions, menus, the palette and theme picker), `new_task.rs` (the New task modal and pending rows). |
-| `chat_view.rs` | One chat: messages (markdown) with Copy and Edit, thinking, tool calls, runs of tool calls folded into one line, each turn's changed files, diffs, images, permission and question cards, composer with a menu of claude's slash commands. |
+| `chat_view.rs` | One chat, or read-only a subagent's: messages (markdown) with Copy and Edit, thinking, tool calls, runs of tool calls folded into one line, each turn's changed files, diffs, images, permission and question cards, composer with a menu of claude's slash commands. |
 | `tool_view.rs` | How tool calls read in the chat, after tcode's: a verb and argument per call, which items fold into runs and the line counting them, and the files each turn changed. |
 | `status_bar.rs`, `probes.rs` | The status bar and its polls: usage API (token passed to curl on stdin), `tracker.ts status`, heavy-build scopes. |
 | `bots.rs` | Bot folders and the template in `templates/bot/`. |

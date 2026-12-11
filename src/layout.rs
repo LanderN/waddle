@@ -12,6 +12,8 @@ pub enum Content {
     Empty,
     /// A Paddock session's chat.
     Chat(String),
+    /// A subagent's conversation, read-only: the session and its Agent call's id.
+    Subagent { session: String, tool: String },
     /// An hc terminal by address. `owned`: this pane started it, and closing the pane ends it.
     /// `split`: an agent's `paddock split`, which stays after its command exits (see
     /// `Layout::close_terminal`).

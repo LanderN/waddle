@@ -130,7 +130,8 @@ impl Paddock {
         }.into_any_element()
     }
 
-    /// A pane's header text: a chat's folder and context use, a terminal's title.
+    /// A pane's header text: a chat's folder and context use, a subagent's description, a
+    /// terminal's title.
     fn header_text(&self, content: &Content, cx: &App) -> String {
         match content {
             Content::Chat(id) => {
@@ -140,6 +141,8 @@ impl Paddock {
                         used as f64 * 100.0 / window as f64));
                 format!("{}{}", store::tilde(&s.cwd), context.unwrap_or_default())
             }
+            Content::Subagent { session, tool } => self.agents.get(&(session.clone(), tool.clone()))
+                .and_then(|v| v.read(cx).title()).unwrap_or_else(|| "Subagent".into()),
             Content::Terminal { address, .. } => {
                 let end = self.terms.get(address).filter(|t| t.read(cx).closed)
                     .map(|_| match self.finished.iter().find(|t| &t.address == address).and_then(|t| t.exit_code) {
@@ -156,6 +159,10 @@ impl Paddock {
         let body: AnyElement = match content {
             Content::Chat(sid) => match self.chats.get(sid) {
                 Some(chat) => chat.clone().into_any_element(),
+                None => div().into_any_element(),
+            },
+            Content::Subagent { session, tool } => match self.agents.get(&(session.clone(), tool.clone())) {
+                Some(view) => view.clone().into_any_element(),
                 None => div().into_any_element(),
             },
             Content::Terminal { address, .. } => match self.terms.get(address) {
