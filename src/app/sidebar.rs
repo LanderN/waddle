@@ -37,14 +37,17 @@ impl Paddock {
         let home = |t: &Terminal| tasks.iter().filter(|f| t.cwd.starts_with(f)).max_by_key(|f| f.components().count()).cloned();
         if !tasks.is_empty() || !self.pending.is_empty() { list = list.child(section("Tasks")) }
         for (i, task) in tasks.iter().enumerate() {
-            list = list.child(self.task_heading(task, i > 0, cx));
+            let mut chats: Vec<&store::Session> = self.sessions.iter()
+                .filter(|s| !s.archived && s.bot.is_none() && s.folder() == task).collect();
+            chats.sort_by_key(|s| std::cmp::Reverse(super::activity(s)));
+            let terminals: Vec<&Terminal> = self.others.iter().filter(|t| home(t).as_ref() == Some(task)).collect();
+            let status = theme::Status::most_urgent(chats.iter().map(|s| self.status(s))
+                .chain(terminals.iter().map(|t| theme::Status::of(t.word()))));
+            list = list.child(self.task_heading(task, status, i > 0, cx));
             let lines = self.review_lines(task);
             if !lines.is_empty() {
                 list = list.child(div().flex().flex_col().pt(theme::SUBLINE_GAP).pb(theme::TIGHT_GAP).children(lines));
             }
-            let mut chats: Vec<&store::Session> = self.sessions.iter()
-                .filter(|s| !s.archived && s.bot.is_none() && s.folder() == task).collect();
-            chats.sort_by_key(|s| std::cmp::Reverse(super::activity(s)));
             for s in chats {
                 let status = self.status(s);
                 let title = if s.title.is_empty() { "New chat" } else { &s.title };
@@ -55,7 +58,7 @@ impl Paddock {
                 list = list.child(self.row(format!("chat-{}", s.id), selected.as_deref() == Some(&s.id), status, title,
                     ago(&store::transcript_path(&s.id)), place, items, cx, move |this, window, cx| this.select(&id, window, cx)));
             }
-            for t in self.others.iter().filter(|t| home(t).as_ref() == Some(task)) {
+            for t in terminals {
                 list = list.child(self.terminal_row(t, Some(task.clone()), shown.as_deref(), cx));
             }
             list = list.children(self.archived_rows(task, cx));
@@ -97,9 +100,10 @@ impl Paddock {
             .when_some(a.key.map(actions::hint), |d, h| d.child(hint(h)))
     }
 
-    /// A task's heading: a letter badge and its name; on hover "+ agent", "+ terminal" and its menu.
+    /// A task's heading: a letter badge, the status dot of its most urgent chat or terminal (see
+    /// `theme::Status::most_urgent`) and its name; on hover "+ agent", "+ terminal" and its menu.
     /// `apart`: a task above it, which `SECTION_GAP` keeps apart.
-    fn task_heading(&self, task: &Path, apart: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn task_heading(&self, task: &Path, status: theme::Status, apart: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let key = task.to_string_lossy().to_string();
         let name = task_name(task);
         let on = self.layout.tab().task.as_deref() == Some(task);
@@ -116,6 +120,7 @@ impl Paddock {
             .child(div().size(theme::ICON_LG).flex_none().rounded(theme::RADIUS_SM).bg(colour.opacity(0.22)).flex().items_center().justify_center()
                 .text_size(theme::TEXT_TINY).font_weight(FontWeight::BOLD).text_color(colour)
                 .child(name.chars().next().unwrap_or('?').to_uppercase().to_string()))
+            .child(status.dot())
             .child(div().flex_1().min_w_0().truncate().text_sm().font_weight(FontWeight::MEDIUM)
                 .text_color(if on { theme::text() } else { theme::secondary() }).child(name))
             .when_some(crate::machine::split(task).0, |d, m| d.child(tag(m.to_string())))

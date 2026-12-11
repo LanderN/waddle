@@ -91,7 +91,8 @@ included). Menus and the palette show each action's key on the right.
   Herdr's: filled in the warning colour while it works, in the error colour while it needs the
   owner (a permission request or question, or an error), in the info colour once a turn has
   finished that the owner has not opened since, and a ring in the success colour when idle, ended
-  or new. A chat that needs the owner or is done has its title in bold; opening it makes it idle, but only while the Paddock window is active, and the open chat turns idle when the window becomes active again.
+  or new. A task's heading has the dot of its most urgent chat or terminal, as Herdr's workspaces
+  do: needs the owner, then done, then working, else the idle ring. A chat that needs the owner or is done has its title in bold; opening it makes it idle, but only while the Paddock window is active, and the open chat turns idle when the window becomes active again.
   A terminal has no "opened" mark, so it stays done until its next turn. Merge requests are looked up at
   start, when a task's folder gains or loses a repo, and every 2 minutes, through `glab` for GitLab remotes and `gh` for
   GitHub ones (picked by the remote's host); a detached HEAD has none.

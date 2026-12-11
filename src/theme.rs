@@ -230,6 +230,13 @@ impl Status {
         }
     }
 
+    /// The most urgent of several by `URGENT`, idle when none is: a task's state from its chats'
+    /// and terminals', as herdr shows a workspace's most urgent agent state.
+    pub fn most_urgent(all: impl IntoIterator<Item = Status>) -> Status {
+        let all: Vec<Status> = all.into_iter().collect();
+        Status::URGENT.into_iter().find(|u| all.contains(u)).unwrap_or(Status::Idle)
+    }
+
     /// Whether the owner has something to look at.
     pub fn wants_owner(self) -> bool { matches!(self, Status::Blocked | Status::Done) }
 
@@ -447,5 +454,14 @@ mod tests {
         assert_eq!(t.colors.text, super::DEFAULT.colors.text);
         assert_eq!(t.colors.text, super::c(0xeeeeed));
         assert!(t.terminal.is_none());
+    }
+
+    #[test]
+    fn a_task_shows_its_most_urgent_state() {
+        use super::Status::*;
+        assert_eq!(super::Status::most_urgent([Idle, Working, Done]), Done);
+        assert_eq!(super::Status::most_urgent([Working, Blocked, Done]), Blocked);
+        assert_eq!(super::Status::most_urgent([Idle, Working]), Working);
+        assert_eq!(super::Status::most_urgent([]), Idle);
     }
 }
