@@ -82,6 +82,8 @@ pub struct Paddock {
     links: Vec<(PathBuf, PathBuf)>,
     /// A task waiting for the owner to confirm its removal.
     removing: Option<PathBuf>,
+    /// A bot waiting for the owner to confirm its removal.
+    removing_bot: Option<String>,
     /// A border drag moved the layout, which is saved when the mouse comes up.
     dragged: bool,
     /// Tasks being made, shown in the sidebar.
@@ -165,7 +167,7 @@ impl Paddock {
             sessions: store::load(), terminals: HashMap::new(), others: vec![], starting: HashMap::new(), last: HashMap::new(), clicked,
             layout: layout::load(), chats: HashMap::new(), agents: HashMap::new(), terms: HashMap::new(),
             new_task: None, picker: None, reviews: HashMap::new(), looking: HashSet::new(), listings: HashMap::new(), folders: vec![], links: vec![],
-            removing: None, dragged: false, pending: vec![], next_pending: 0,
+            removing: None, removing_bot: None, dragged: false, pending: vec![], next_pending: 0,
             prefix: false, resizing: false, zoomed: None, show_archived: HashSet::new(), closing: None, drop_at: None, widths: Default::default(), focus: cx.focus_handle(),
             bot_name, bot_open: false, bot_error: None, probes: Probes::default(), error: theme_error, placing: Task::ready(()), finished: vec![], dirty: news, _tasks: vec![refresh], _subs: vec![sub],
         };
@@ -227,7 +229,7 @@ impl Paddock {
 
     /// An overlay (New task, the palette or theme picker, a confirmation) holds the keyboard.
     fn overlay(&self) -> bool {
-        self.new_task.is_some() || self.picker.is_some() || self.removing.is_some()
+        self.new_task.is_some() || self.picker.is_some() || self.removing.is_some() || self.removing_bot.is_some()
     }
 
     /// After the layout changed: makes the views its panes show (and drops the rest), forgets
@@ -480,6 +482,12 @@ impl Paddock {
             match k.key.as_str() {
                 "escape" => { self.removing = None; self.sync(window, cx) }
                 "enter" => self.remove_task(task, window, cx),
+                _ => {}
+            }
+        } else if let Some(name) = self.removing_bot.clone() {
+            match k.key.as_str() {
+                "escape" => { self.removing_bot = None; self.sync(window, cx) }
+                "enter" => self.remove_bot(name, window, cx),
                 _ => {}
             }
         } else if self.new_task.is_some() {
@@ -888,6 +896,40 @@ impl Paddock {
             }
         };
         self.select(&id, window, cx);
+    }
+
+    /// Removes a bot once the owner confirmed: ends its claude, moves its folder to the trash (see
+    /// `bots::remove`), then archives its chats and empties the panes that show them. A failure
+    /// leaves the folder and the chats.
+    fn remove_bot(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.removing_bot = None;
+        let ids: Vec<String> = self.sessions.iter().filter(|s| s.bot.as_deref() == Some(&name) && !s.archived).map(|s| s.id.clone()).collect();
+        let live: Vec<String> = ids.iter().filter_map(|id| self.terminals.get(id).filter(|t| t.live()).map(|t| t.address.clone())).collect();
+        let gone = name.clone();
+        let removed = cx.background_executor().spawn(async move {
+            for address in live { hc::kill(&address).ok(); }
+            bots::remove(&gone)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = removed.await;
+            this.update_in(cx, |this, window, cx| {
+                match result {
+                    Err(e) => this.error = Some(format!("Remove bot {name}: {e}")),
+                    Ok(()) => {
+                        for s in this.sessions.iter_mut().filter(|s| ids.contains(&s.id)) { s.archived = true }
+                        store::save(&this.sessions);
+                        for (_, pane, content) in this.layout.all() {
+                            if matches!(&content, Content::Chat(s) | Content::Subagent { session: s, .. } if ids.contains(s)) {
+                                this.layout.set(pane, Content::Empty)
+                            }
+                        }
+                    }
+                }
+                this.sync(window, cx);
+                cx.notify();
+            }).ok();
+        }).detach();
+        self.sync(window, cx);
     }
 
     fn create_bot(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -151,6 +151,11 @@ impl Paddock {
                 self.removing = Some(t);
                 window.focus(&self.focus, cx);
             },
+            Act::RemoveBot => if let Target::Bot(name) = target {
+                // The window takes the keys: Enter removes, Esc cancels (see `command_key`).
+                self.removing_bot = Some(name);
+                window.focus(&self.focus, cx);
+            },
             Act::OpenMemory => if let Some(s) = session.as_deref().and_then(|id| self.session(id)) {
                 crate::forge::open(&s.cwd.join("MEMORY.md").to_string_lossy());
             },
@@ -258,6 +263,15 @@ impl Paddock {
         Some(dialog(format!("Remove task {}?", super::sidebar::task_name(&task)), what, "Remove task",
             cx.listener(move |this, _, window, cx| this.remove_task(confirm.clone(), window, cx)),
             cx.listener(|this, _: &(), window, cx| { this.removing = None; this.sync(window, cx) })))
+    }
+
+    /// Asks before removing a bot (see `remove_bot`).
+    pub(super) fn removing_bot_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let name = self.removing_bot.clone()?;
+        let confirm = name.clone();
+        Some(dialog(format!("Remove bot {name}?"), "Its folder with SOUL.md and MEMORY.md moves to the trash and its chat ends.".into(), "Remove",
+            cx.listener(move |this, _, window, cx| this.remove_bot(confirm.clone(), window, cx)),
+            cx.listener(|this, _: &(), window, cx| { this.removing_bot = None; this.sync(window, cx) })))
     }
 
     /// Asks before closing a chat that is mid-turn (see `Paddock::close`).

@@ -229,6 +229,8 @@ them). Its claude runs in that folder. When a turn ends with the context above 7
 the bridge asks the bot to update `MEMORY.md`, then starts a fresh claude in the same terminal.
 The "+" beside *Bots* (or *New bot…* in the palette) asks for a name and creates one from the
 template.
+*Remove bot…* in a bot's menu asks first, then ends its claude, moves the folder to the trash
+(`gio trash`, else `trash`) and archives its chats. If the trash fails the folder stays.
 
 ### Extending
 

@@ -200,6 +200,7 @@ impl Paddock {
         if let Some(s) = session {
             items.extend(self.session_acts(&s.id).into_iter().map(|a| Some((a, Target::Bot(name.clone())))));
         }
+        items.extend([None, Some((Act::RemoveBot, Target::Bot(name.clone())))]);
         let dot = session.map(|s| self.status(s)).filter(|s| *s != theme::Status::Idle);
         let colour = theme::name_colour(&name);
         let avatar = div().relative().size(theme::AVATAR).rounded(theme::RADIUS).bg(colour).flex().items_center().justify_center()
