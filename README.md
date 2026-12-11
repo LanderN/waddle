@@ -119,7 +119,8 @@ included). Menus and the palette show each action's key on the right.
   Claude Code's order; a change reaches the running claude at once (`set_model`,
   `apply_flag_settings` with `effortLevel`, `set_permission_mode`; effort counts from claude's
   next call to the model) and is kept for its next start. In a narrow pane their labels truncate,
-  then only their icons show, with the label in a tooltip. Thinking and tool calls are collapsed;
+  then only their icons show, with the label in a tooltip. In a narrow pane a subagent's row
+  truncates what it does, then drops its time and tokens, then truncates its type. Thinking and tool calls are collapsed;
   click one to open it (an edit shows as a diff, highlighted by the file's language, with line numbers and context when claude reports them). Both stream while claude writes them. While claude works and writes nothing, the chat ends in a
   spinner and a pulsing "Working", in the working colour. While a
   subagent runs, its Agent call shows its latest progress in a faint line, and a panel above the
@@ -147,7 +148,9 @@ included). Menus and the palette show each action's key on the right.
   and how long claude has run ("up 0:02", hours and minutes). The cache lives from the main
   chat's last API request (claude's `requesting` status or its turn's result) for 5 minutes or
   an hour, as the cache claude last wrote says (`ephemeral_5m_input_tokens` or
-  `ephemeral_1h_input_tokens` in its usage); 5 minutes until it writes one. The pane header shows
+  `ephemeral_1h_input_tokens` in its usage); 5 minutes until it writes one. In a narrow pane the
+  row drops how long claude has run, then the cache, then the context bar (the percentage stays),
+  before the folder truncates. The pane header shows
   the chat's title as the sidebar does (a bot's name); its menu holds End (kills the terminal), Resume, and Open
   MEMORY.md for a bot. Closing a chat's pane (its × button, `ctrl+b x`, Close pane, or closing the
   task's view) ends its claude and archives the chat; while claude is mid-turn it asks first, once

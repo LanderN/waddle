@@ -637,7 +637,7 @@ impl Render for ChatView {
                 .with_row_style(StyleRefinement::default().p_0())
                 .size_full()))
             .when(ended, |d| d.child(self.ended_line(cx)))
-            .when(self.agent.is_none(), |d| d.children(self.subagents(status)).children(self.background()).child(self.composer(working, cx)))
+            .when(self.agent.is_none(), |d| d.children(self.subagents(status)).children(self.background()).child(self.composer(working, window, cx)))
     }
 }
 
@@ -684,7 +684,8 @@ impl ChatView {
 
     /// While subagents run, as in Claude Code: a row for the chat itself in its state's colour,
     /// then one per subagent with its type, what it does, its time and its tokens. A click opens
-    /// its view.
+    /// its view. In a narrow pane what it does truncates, then its time and tokens wrap onto a
+    /// line the row hides, then its type truncates.
     fn subagents(&self, status: theme::Status) -> Option<Div> {
         let running = self.transcript.running();
         if running.is_empty() { return None }
@@ -701,24 +702,25 @@ impl ChatView {
             row(Spinner::new().color(theme::Status::Working.colour()).into_any_element())
                 .id(("subagent", i)).cursor_pointer().rounded(theme::RADIUS_SM).hover(|s| s.bg(theme::surface()))
                 .on_click(move |_, window, cx| { app.update(cx, |app, cx| app.open_subagent(&session, &id, window, cx)).ok(); })
-                .child(div().flex_none().font_weight(FontWeight::MEDIUM).text_color(theme::secondary()).child(run.kind.clone()))
-                .child(div().flex_1().min_w_0().truncate().text_color(theme::faint()).child(activity))
-                .child(div().flex_none().text_xs().text_color(theme::faint()).child(stats.join(" · ")))
+                .child(div().flex_1().min_w_0().h(theme::LINE).line_height(theme::LINE).overflow_hidden().flex().flex_wrap().gap_x(theme::ICON_GAP)
+                    .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).text_color(theme::secondary()).child(run.kind.clone()))
+                    .child(div().flex_1().min_w_0().truncate().text_color(theme::faint()).child(activity))
+                    .child(div().flex_none().text_xs().text_color(theme::faint()).child(stats.join(" · "))))
         });
         Some(div().px(theme::CONTENT_PAD).pt(theme::TIGHT_GAP).flex().flex_col().gap(theme::TIGHT_GAP).child(main).children(rows))
     }
 
     /// While shell commands run in the background, as in Claude Code: a pill counting them, its
-    /// tooltip listing what each does.
+    /// tooltip listing what each does. In a narrow pane its text truncates.
     fn background(&self) -> Option<Div> {
         let lines: Vec<String> = self.transcript.background().into_iter().map(String::from).collect();
         if lines.is_empty() { return None }
         let label = match lines.len() { 1 => "1 background task".to_string(), n => format!("{n} background tasks") };
-        let pill = div().id("background").flex_none().h(theme::LINE).px(theme::ROW_PAD_X).flex().items_center()
+        let pill = div().id("background").min_w_0().h(theme::LINE).px(theme::ROW_PAD_X).flex().items_center()
             .gap(theme::ICON_GAP).rounded_full().border_1().border_color(theme::divider()).bg(theme::surface())
             .text_xs().text_color(theme::secondary())
             .child(div().flex_none().size(theme::DOT).rounded_full().bg(theme::info()))
-            .child(label)
+            .child(div().min_w_0().truncate().child(label))
             .tooltip(move |window, cx| {
                 let lines = lines.clone();
                 Tooltip::element(move |_, _| div().flex().flex_col().children(lines.iter().cloned())).build(window, cx)
@@ -737,7 +739,7 @@ impl ChatView {
             })))
     }
 
-    fn composer(&self, working: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn composer(&self, working: bool, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let paste_entity = cx.entity().downgrade();
         let cwd = self.transcript.cwd.as_deref().map(crate::store::tilde).or_else(|| self.app.upgrade()
             .and_then(|app| app.read(cx).session(&self.session).map(|s| crate::store::tilde(&s.cwd)))).unwrap_or_default();
@@ -782,7 +784,8 @@ impl ChatView {
                     .children(self.options(cx))
                     .child(div().flex_1().min_w(theme::TIGHT_GAP))
                     .child(action)))
-            .child(crate::status_line::row(&self.transcript, cwd, crate::probes::now()))
+            .child(crate::status_line::row(&self.transcript, cwd, crate::probes::now(),
+                self.width.get() - 2. * (theme::CONTENT_PAD.0 + theme::TIGHT_GAP.0), window))
     }
 }
 

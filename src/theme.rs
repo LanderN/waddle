@@ -443,7 +443,7 @@ pub const GRIP_H: Rems = r(4.);
 /// Below this width a pane header's buttons fold into its "⋯" menu.
 pub const HEADER_BUTTONS: Rems = r(260.);
 /// Below this width the composer's dropdowns show only their icons.
-pub const COMPOSER_LABELS: Rems = r(400.);
+pub const COMPOSER_LABELS: Rems = r(480.);
 /// A text field that would otherwise stretch.
 pub const FIELD_MAX: Rems = r(480.);
 /// The status bar's usage meters.
