@@ -101,8 +101,7 @@ included). Menus and the palette show each action's key on the right.
   as the chat shows them and updating while it runs, under a header with its description. It
   has no composer; close it like any pane. A finished task's notification shows nothing when
   its call is in the chat, else its summary as a faint line. The chat shows everything claude prints,
-  in faint text: a divider where the context was compacted (trigger, tokens before), the files
-  each turn changed, each API message's tokens under it, a line for every other system event, and collapsed
+  in faint text: a divider where the context was compacted (trigger, tokens before), each API message's tokens under it, a line for every other system event, and collapsed
   items, opening to their content, for hidden (meta or synthetic) messages, content blocks and
   line types Paddock doesn't render, and system lines too long for one. The pane header shows the
   chat's folder and context use; its menu holds End (kills the terminal), Resume, Copy hc address, and Open
@@ -182,8 +181,8 @@ One binary, three roles:
 | `chat.rs` | Reads a transcript into chat items: messages, thinking, tool calls with results, images and a subagent's prompt and messages (by `parent_tool_use_id`, under its Agent call; `view` gives a subagent's view its items), permission requests and questions with their answers or withdrawal, slash commands as typed, `/clear`, restarts, errors, compaction, system events, and anything else as a collapsed item. |
 | `actions.rs` | Every action with its label and key: the keymap, menus, palette and hints read it. |
 | `app.rs`, `app/` | The window: tasks, sessions and their terminals, sending (through hc when the terminal is live, else by starting or resuming the session with the message), and placing agent splits. `sidebar.rs`, `panes.rs` (panes, headers, border drags), `commands.rs` (running actions, menus, the palette and theme picker), `new_task.rs` (the New task modal and pending rows). |
-| `chat_view.rs` | One chat, or read-only a subagent's: messages (markdown) with Copy and Edit, thinking, tool calls, runs of tool calls folded into one line, each turn's changed files, diffs, images, permission and question cards, composer with a menu of claude's slash commands. |
-| `tool_view.rs` | How tool calls read in the chat, after tcode's: a verb and argument per call, which items fold into runs and the line counting them, and the files each turn changed. |
+| `chat_view.rs` | One chat, or read-only a subagent's: messages (markdown) with Copy and Edit, thinking, tool calls, runs of tool calls folded into one line, diffs, images, permission and question cards, composer with a menu of claude's slash commands. |
+| `tool_view.rs` | How tool calls read in the chat, after tcode's: a verb and argument per call, which items fold into runs and the line counting them. |
 | `status_bar.rs`, `probes.rs` | The status bar and its polls: usage API (token passed to curl on stdin), `tracker.ts status`, the issue title from `metrognome.ts list-issues`, heavy-build scopes. |
 | `bots.rs` | Bot folders and the template in `templates/bot/`. |
 | `theme.rs`, `themes/` | Themes: colour roles from JSON, the active one, and the gpui-component theme made from it; the UI scale and every size, in rems of the scaled base: one spacing scale (2–24 px) and the roles every view uses (row padding, gaps, panel and card padding). |

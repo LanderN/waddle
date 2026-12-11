@@ -28,7 +28,7 @@ pub enum Item {
     Cleared,
     /// claude compacted the context: what started it (`manual`, `auto`) and the tokens before.
     Compacted { trigger: Option<String>, pre_tokens: Option<u64> },
-    /// The end of a turn; the files it changed hang off it.
+    /// The end of a turn; it ends a run of tool calls, so that run is not live.
     Turn,
     /// One of claude's own events in a line: a system event.
     Note(String),

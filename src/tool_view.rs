@@ -110,8 +110,6 @@ pub struct Layout {
     pub run_of: Vec<Option<usize>>,
     /// Each run's last item, by its first.
     pub run_end: HashMap<usize, usize>,
-    /// The files each turn changed, by its `Turn` item: path, lines added and removed.
-    pub changed: HashMap<usize, Vec<(String, usize, usize)>>,
 }
 
 impl Layout {
@@ -135,25 +133,6 @@ impl Layout {
             if count >= 2 {
                 for slot in &mut l.run_of[start..=end] { *slot = Some(start) }
                 l.run_end.insert(start, end);
-            }
-        }
-        let mut turn: HashMap<String, (usize, usize)> = HashMap::new();
-        let mut order = vec![];
-        for (ix, item) in items.iter().enumerate() {
-            match item {
-                Item::Tool(t) if t.result.is_some() && !t.is_error => if let Some((path, a, r)) = edit_stats(t) {
-                    let e = turn.entry(path.to_string()).or_insert_with(|| { order.push(path.to_string()); (0, 0) });
-                    e.0 += a;
-                    e.1 += r;
-                },
-                Item::Turn => {
-                    if !order.is_empty() {
-                        let files = order.drain(..).map(|p| { let (a, r) = turn[&p]; (p, a, r) }).collect();
-                        l.changed.insert(ix, files);
-                    }
-                    turn.clear();
-                }
-                _ => {}
             }
         }
         l
@@ -206,7 +185,6 @@ mod tests {
         assert_eq!((l.run_of[0], l.run_of[8], l.run_of[9]), (None, None, None));
         let tools: Vec<&Tool> = items[1..8].iter().filter_map(|i| if let Item::Tool(t) = i { Some(t) } else { None }).collect();
         assert_eq!(run_label(tools), "1 tool call · 1 edit · 2 commands · 1 read · 1 running · 1 failed");
-        assert_eq!(l.changed[&10], vec![("/w/src/a.rs".to_string(), 6, 4)]);
         assert_eq!(l.live(&items), None);
         assert_eq!(Layout::of(&items[..8]).live(&items[..8]), Some(1));
         assert_eq!(short_path("/w/src/a.rs", Some(Path::new("/w"))), "src/a.rs");

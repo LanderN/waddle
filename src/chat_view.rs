@@ -567,11 +567,7 @@ impl ChatView {
                 divider(text).into_any_element()
             }
             Item::Cleared => divider("Conversation cleared".into()).into_any_element(),
-            Item::Turn => match self.layout.changed.get(&ix) {
-                Some(files) => div().px(theme::CONTENT_PAD).pb(theme::ROW_PAD_Y)
-                    .child(changed_files(files, self.transcript.cwd.as_deref())).into_any_element(),
-                None => div().into_any_element(),
-            },
+            Item::Turn => div().into_any_element(),
             Item::Note(text) => div().px(theme::CONTENT_PAD).py(theme::ROW_GAP).text_xs().text_color(theme::faint())
                 .child(text.clone()).into_any_element(),
             Item::Folded { label, body } => {
@@ -831,19 +827,6 @@ fn tool_header(tool: &Tool, ix: usize, entity: WeakEntity<ChatView>, cwd: Option
         .when_some(stats, |d, (_, added, removed)| d.child(line_counts(added, removed)))
         .when(steps > 0, |d| d.child(div().flex_none().text_xs().text_color(theme::faint())
             .child(format!("· {steps} tool call{}", if steps == 1 { "" } else { "s" }))))
-}
-
-/// The files a turn changed, each with its lines added and removed, after tcode's card.
-fn changed_files(files: &[(String, usize, usize)], cwd: Option<&std::path::Path>) -> Div {
-    let (added, removed) = files.iter().fold((0, 0), |(a, r), f| (a + f.1, r + f.2));
-    div().p(theme::ICON_GAP).rounded(theme::RADIUS).border_1().border_color(theme::divider()).flex().flex_col().gap(theme::TIGHT_GAP)
-        .child(div().flex().gap(theme::ICON_GAP).items_center().px(theme::TIGHT_GAP).text_xs().text_color(theme::faint())
-            .child(format!("CHANGED FILES ({})", files.len()))
-            .child(line_counts(added, removed)))
-        .children(files.iter().map(|(path, a, r)| div().flex().gap(theme::ICON_GAP).items_center().px(theme::TIGHT_GAP).text_sm()
-            .child(Icon::new(IconName::FileText).size(theme::ICON_XS).text_color(theme::faint()))
-            .child(div().flex_1().min_w_0().truncate().text_color(theme::secondary()).child(tool_view::short_path(path, cwd)))
-            .child(line_counts(*a, *r))))
 }
 
 /// Lines added and removed: "+3 −1".
