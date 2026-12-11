@@ -14,7 +14,8 @@ fetches Ghostty and builds libghostty-vt with Zig 0.17 (`zig` on `PATH`). Sessio
 keep running in hc when Paddock closes; reopen Paddock to get them back in the same panes.
 
 `scripts/install-desktop.sh [binary]` installs the icon and a launcher entry for the current user, pointing at
-`target/debug/paddock` unless given another binary.
+`target/debug/paddock` unless given another binary. The entry starts Paddock with the `PATH` of the shell that ran
+the script, so rerun it after changing `PATH`.
 
 While developing, `scripts/dev.sh` rebuilds (through `heavy-build`) on every change to the source,
 themes or templates and, when the build succeeds, replaces the window of this checkout's build with

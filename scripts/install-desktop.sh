@@ -10,8 +10,22 @@ data=${XDG_DATA_HOME:-$HOME/.local/share}
 mkdir -p "$data/icons/hicolor/scalable/apps" "$data/applications"
 install -m 644 "$root/assets/paddock.svg" "$data/icons/hicolor/scalable/apps/paddock.svg"
 
-# Quote the path for the Exec key; escape what sed treats specially in the replacement.
-exec_line=\"$bin\"
+# Plasma starts apps with the session's systemd PATH, which lacks the user's bin dirs (~/.local/bin),
+# so Paddock would not find hc, claude, glab or gh. Start it with the PATH of the shell running this script.
+# Quote an Exec argument per the desktop-entry spec: backslash-escape \ " ` $ inside double quotes,
+# double every backslash again for the key's string escaping, and write % as %%.
+quote_arg() {
+	local a=$1
+	a=${a//\\/\\\\}
+	a=${a//\"/\\\"}
+	a=${a//\`/\\\`}
+	a=${a//\$/\\\$}
+	a=${a//\\/\\\\}
+	a=${a//%/%%}
+	printf '"%s"' "$a"
+}
+exec_line="env $(quote_arg "PATH=$PATH") $(quote_arg "$bin")"
+# Escape what sed treats specially in the replacement.
 exec_line=${exec_line//\\/\\\\}
 exec_line=${exec_line//&/\\&}
 exec_line=${exec_line//|/\\|}
