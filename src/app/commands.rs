@@ -2,6 +2,7 @@
 //! hints, and the picker overlay: the command palette and the theme picker.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
@@ -280,6 +281,28 @@ impl Paddock {
         Some(dialog("Claude is still working. Close and stop it?".into(), String::new(), "Close",
             cx.listener(move |this, _, window, cx| this.close(what, true, window, cx)),
             cx.listener(|this, _: &(), window, cx| { this.closing = None; this.sync(window, cx) })))
+    }
+
+    /// Shows an image from a chat over the window (see `image_overlay`).
+    pub fn show_image(&mut self, image: Arc<Image>, window: &mut Window, cx: &mut Context<Self>) {
+        self.image = Some(image);
+        self.sync(window, cx);
+    }
+
+    /// The image opened from a chat, as large as the window allows. A click anywhere but on the
+    /// image, the close button, or Esc closes it.
+    pub(super) fn image_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let image = self.image.clone()?;
+        let close = cx.listener(|this, _, window, cx| { this.image = None; this.sync(window, cx) });
+        Some(div().id("image-scrim").absolute().inset_0().occlude().p(theme::CARD_PAD).flex().items_center().justify_center()
+            .bg(theme::scrim())
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| { this.image = None; this.sync(window, cx) }))
+            .child(img(image).size_full().object_fit(ObjectFit::Contain)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
+            .child(div().id("image-close").absolute().top(theme::PANEL_PAD).right(theme::PANEL_PAD).p(theme::ICON_GAP).rounded(theme::RADIUS)
+                .cursor_pointer().bg(theme::selected()).hover(|s| s.opacity(0.9)).on_click(close)
+                .child(Icon::new(IconName::Close).size(theme::ICON).text_color(theme::text())))
+            .into_any_element())
     }
 
     /// The command palette or theme picker over the window, while open.

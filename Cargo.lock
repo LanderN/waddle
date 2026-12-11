@@ -5098,6 +5098,7 @@ dependencies = [
  "base64 0.22.1",
  "ghostty-vt",
  "gpui-kit",
+ "image",
  "libc",
  "serde",
  "serde_json",

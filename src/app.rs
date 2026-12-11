@@ -102,6 +102,8 @@ pub struct Paddock {
     show_archived: HashSet<PathBuf>,
     /// A close waiting for the owner to confirm stopping a working chat (see `close`).
     closing: Option<Closing>,
+    /// The image shown large over the window (see `show_image`); not saved.
+    image: Option<Arc<Image>>,
     /// Where a dragged pane would land: the pane under the mouse and the zone.
     drop_at: Option<(u64, layout::Drop)>,
     /// Each pane's width in rems (see `theme::width_probe`).
@@ -171,7 +173,7 @@ impl Paddock {
             layout: layout::load(), chats: HashMap::new(), agents: HashMap::new(), terms: HashMap::new(),
             new_task: None, picker: None, reviews: HashMap::new(), looking: HashSet::new(), listings: HashMap::new(), folders: vec![], links: vec![],
             removing: None, removing_bot: None, dragged: false, pending: vec![], next_pending: 0,
-            prefix: false, resizing: false, zoomed: None, show_archived: HashSet::new(), closing: None, drop_at: None, widths: Default::default(), focus: cx.focus_handle(),
+            prefix: false, resizing: false, zoomed: None, show_archived: HashSet::new(), closing: None, image: None, drop_at: None, widths: Default::default(), focus: cx.focus_handle(),
             bot_name, bot_open: false, bot_error: None, probes: Probes::default(), error: theme_error, placing: Task::ready(()), finished: vec![], dirty: news, _tasks: vec![refresh], _subs: vec![sub],
         };
         app.load_folders();
@@ -481,6 +483,8 @@ impl Paddock {
             self.drop_at = None;
         } else if self.bot_open && k.key == "escape" {
             self.adding_bot(false, window, cx);
+        } else if self.image.is_some() {
+            if k.key == "escape" { self.image = None; self.sync(window, cx) }
         } else if let Some(what) = self.closing {
             match k.key.as_str() {
                 "escape" => { self.closing = None; self.sync(window, cx) }

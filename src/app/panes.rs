@@ -39,7 +39,7 @@ impl Render for Paddock {
             false => self.layout.tab().root.clone(),
         };
         let overlay = self.new_task_modal(cx).or_else(|| self.picker_overlay(cx)).or_else(|| self.removing_overlay(cx)).or_else(|| self.removing_bot_overlay(cx))
-            .or_else(|| self.closing_overlay(cx));
+            .or_else(|| self.closing_overlay(cx)).or_else(|| self.image_overlay(cx));
         div().relative().size_full().flex().flex_col().bg(theme::sidebar()).text_color(theme::text())
             .font_family(theme::FONT).text_size(theme::TEXT)
             .track_focus(&self.focus)

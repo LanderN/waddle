@@ -364,10 +364,18 @@ impl ChatView {
 
     /// The last row: what claude is writing, then the messages on their way to it. A tool call
     /// being written shows as its verb.
-    fn partial_row(&self, ix: usize, working: bool) -> AnyElement {
+    /// The room an image has in this pane, in rems: `share` of the message column, less `inset`.
+    fn image_room(&self, share: f32, inset: f32) -> Rems {
+        match self.width.get() {
+            0. => rems(f32::MAX),
+            w => rems(((w - 2. * theme::CONTENT_PAD.0) * share - inset).max(1.)),
+        }
+    }
+
+    fn partial_row(&self, ix: usize, working: bool, rem: Pixels) -> AnyElement {
         let outbox = self.agent.is_none().then_some(&self.transcript.outbox).into_iter().flatten();
         div().flex().flex_col().child(self.streaming(ix, working))
-            .children(outbox.enumerate().map(|(i, o)| outgoing(o, i)))
+            .children(outbox.enumerate().map(|(i, o)| outgoing(o, i, self.app.clone(), self.image_room(BUBBLE, 2. * theme::PANEL_PAD.0), rem)))
             .into_any_element()
     }
 
@@ -403,14 +411,14 @@ impl ChatView {
     }
 
     fn item_row(&mut self, ix: usize, working: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let Some(item) = self.transcript.view(self.agent.as_deref()).get(ix) else { return self.partial_row(ix, working) };
+        let Some(item) = self.transcript.view(self.agent.as_deref()).get(ix) else { return self.partial_row(ix, working, window.rem_size()) };
         let entity = cx.entity().downgrade();
         match item {
             Item::User { text, images } => {
                 let (copy, edit) = (text.clone(), text.clone());
                 div().group("message").px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).flex().flex_col().items_end().child(
-                    div().max_w(relative(0.85)).px(theme::PANEL_PAD).py(theme::ICON_GAP).rounded(theme::RADIUS).bg(theme::bubble()).flex().flex_col().gap(theme::ICON_GAP)
-                        .children(images.iter().map(|i| image_el(i.clone())))
+                    div().max_w(relative(BUBBLE)).px(theme::PANEL_PAD).py(theme::ICON_GAP).rounded(theme::RADIUS).bg(theme::bubble()).flex().flex_col().gap(theme::ICON_GAP)
+                        .children(images.iter().map(|i| image_el(i.clone(), self.app.clone(), self.image_room(BUBBLE, 2. * theme::PANEL_PAD.0), window.rem_size())))
                         .when(!text.is_empty(), |d| d.child(TextView::markdown(("user", ix), text.clone()).selectable(true))))
                     .when(!text.is_empty(), |d| d.child(message_actions()
                         .child(action(("copy", ix), IconName::Copy, "Copy", move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))))
@@ -443,7 +451,7 @@ impl ChatView {
                     .when_some(tool.run.as_ref().and_then(|r| r.activity.clone()), |d, p| d.child(div().ml(theme::NEST).text_xs().text_color(theme::faint()).truncate().child(p)))
                     .when_some(tool.denied.clone(), |d, why| d.child(div().ml(theme::NEST).text_xs().text_color(theme::error()).truncate().child(format!("Denied: {why}"))))
                     .when(open, |d| d.child(tool_body(tool, ix, cx)))
-                    .children(tool.images.iter().map(|i| div().pl(theme::NEST).pt(theme::TIGHT_GAP).child(image_el(i.clone()))))
+                    .children(tool.images.iter().map(|i| div().pl(theme::NEST).pt(theme::TIGHT_GAP).child(image_el(i.clone(), self.app.clone(), self.image_room(1., theme::NEST.0), window.rem_size()))))
                     .into_any_element()
             }
             // A request claude withdrew needs nothing from the owner any more.
@@ -739,11 +747,11 @@ impl ChatView {
 
 /// A message on its way to claude: the owner's bubble, faint, with "Pending" until claude takes it
 /// in or "Queued" until the turn ends.
-fn outgoing(o: &Outgoing, i: usize) -> Div {
+fn outgoing(o: &Outgoing, i: usize, app: WeakEntity<Paddock>, room: Rems, rem: Pixels) -> Div {
     div().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).flex().flex_col().items_end().gap(theme::TIGHT_GAP)
-        .child(div().max_w(relative(0.85)).px(theme::PANEL_PAD).py(theme::ICON_GAP).rounded(theme::RADIUS).bg(theme::bubble()).opacity(0.6)
+        .child(div().max_w(relative(BUBBLE)).px(theme::PANEL_PAD).py(theme::ICON_GAP).rounded(theme::RADIUS).bg(theme::bubble()).opacity(0.6)
             .flex().flex_col().gap(theme::ICON_GAP)
-            .children(o.images.iter().map(|i| image_el(i.clone())))
+            .children(o.images.iter().map(|i| image_el(i.clone(), app.clone(), room, rem)))
             .when(!o.text.is_empty(), |d| d.child(TextView::markdown(("outgoing", i), o.text.clone()).selectable(true))))
         .child(div().text_xs().text_color(theme::faint()).child(if o.queued { "Queued" } else { "Pending" }))
 }
@@ -964,8 +972,27 @@ fn clip(text: &str, lines: usize) -> String {
     out
 }
 
-fn image_el(image: Arc<Image>) -> impl IntoElement {
-    img(image).max_w(theme::IMAGE).max_h(theme::LIST).object_fit(ObjectFit::Contain)
+/// A user bubble's share of the message column (see `item_row`).
+const BUBBLE: f32 = 0.85;
+
+/// An image at its own size, scaled down to fit `room` and the caps, keeping its aspect ratio
+/// (an `img` keeps its own height when only its width is capped); a click opens it large (see
+/// `Paddock::show_image`).
+fn image_el(image: Arc<Image>, app: WeakEntity<Paddock>, room: Rems, rem: Pixels) -> impl IntoElement {
+    let big = image.clone();
+    let size = image::ImageReader::new(std::io::Cursor::new(&image.bytes)).with_guessed_format().ok()
+        .and_then(|r| r.into_dimensions().ok()).filter(|&(w, h)| w > 0 && h > 0);
+    let el = match size {
+        Some((w, h)) => {
+            let (w, h) = (w as f32 / f32::from(rem), h as f32 / f32::from(rem));
+            let scale = (room.0 / w).min(theme::IMAGE.0 / w).min(theme::LIST.0 / h).min(1.);
+            img(image).w(rems(w * scale)).h(rems(h * scale))
+        }
+        None => img(image).max_w(theme::IMAGE).max_h(theme::LIST),
+    };
+    div().id(("image", big.id() as usize)).cursor_pointer()
+        .on_click(move |_, window, cx| { app.update(cx, |app, cx| app.show_image(big.clone(), window, cx)).ok(); })
+        .child(el.object_fit(ObjectFit::Contain))
 }
 
 /// A text button whose label may wrap.
