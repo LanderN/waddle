@@ -75,6 +75,8 @@ pub fn run(args: Args) -> ! {
     let fresh_id = (!args.resume || resume_id.is_none()).then(|| args.session.clone());
     let mut generation = 0;
     let mut claude = Claude::start(&args, resume_id.as_deref(), fresh_id.as_deref(), generation, tx.clone());
+    // Marks where claude started and ended, for the chat's running subagents.
+    writeln!(log, "{}", json!({"type": "paddock", "event": "started"})).ok();
     status("idle");
 
     if let Ok(text) = std::fs::read_to_string(&first) {
@@ -160,6 +162,7 @@ pub fn run(args: Args) -> ! {
                 }
             }
             Event::Exited(_) => {
+                writeln!(log, "{}", json!({"type": "paddock", "event": "exited"})).ok();
                 status("idle");
                 print!("\x1b[?2004l");
                 drop(_raw);

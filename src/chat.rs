@@ -359,8 +359,11 @@ impl Transcript {
             }
             Some("paddock") if v["event"] == "restarted" => {
                 self.context = None;
+                self.end_runs();
                 self.items.push(Item::Restarted);
             }
+            // The bridge started or lost claude: no subagent of an earlier claude runs any more.
+            Some("paddock") if v["event"] == "started" || v["event"] == "exited" => self.end_runs(),
             Some(kind) => self.fold(kind, v),
             None => self.fold("line", v),
         }
@@ -469,6 +472,14 @@ impl Transcript {
             .filter_map(|t| Some((t, t.run.as_ref()?))).collect();
         running.sort_by_key(|(t, r)| (r.started, t.id.clone()));
         running
+    }
+
+    /// Marks every subagent finished, for a claude that ended without saying so.
+    fn end_runs(&mut self) {
+        let tools: Vec<String> = self.tasks.values().cloned().collect();
+        for id in tools {
+            if let Some(t) = self.tool_mut(&id) { t.run = None }
+        }
     }
 
     fn touch(&mut self, i: usize) {
@@ -770,6 +781,17 @@ mod tests {
         assert_eq!(t.running().len(), 1);
         t.add(&json!({"type": "system", "subtype": "task_updated", "task_id": "task2", "patch": {"status": "killed"}}));
         assert!(t.running().is_empty());
+        // A restart, or claude's end or start, ends every subagent the earlier claude left running.
+        let start = |task: &str, tool: &str| json!({"type": "system", "subtype": "task_started", "task_id": task, "tool_use_id": tool, "task_type": "local_agent"});
+        for (event, shown) in [("restarted", 1), ("started", 0), ("exited", 0)] {
+            t.add(&start("task1", "agent1"));
+            t.add(&start("task2", "agent2"));
+            assert_eq!(t.running().len(), 2);
+            let before = t.items.len();
+            t.add(&json!({"type": "paddock", "event": event}));
+            assert!(t.running().is_empty());
+            assert_eq!(t.items.len(), before + shown);
+        }
         assert_eq!(model_label("claude-opus-5-5[1m]"), "Opus 5.5");
     }
 

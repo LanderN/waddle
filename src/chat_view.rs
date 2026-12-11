@@ -679,10 +679,10 @@ impl ChatView {
 
     /// While subagents run, as in Claude Code: a row for the chat itself in its state's colour,
     /// then one per subagent with its type, what it does, its time and its tokens. A click opens
-    /// its view. Hidden once claude is gone, which may have left a subagent unfinished.
+    /// its view.
     fn subagents(&self, status: theme::Status) -> Option<Div> {
         let running = self.transcript.running();
-        if running.is_empty() || status == theme::Status::Idle { return None }
+        if running.is_empty() { return None }
         let now = (crate::store::now_ms() / 1000) as i64;
         let row = |glyph: AnyElement| div().flex().items_center().gap(theme::ICON_GAP).px(theme::TIGHT_GAP).text_sm()
             .child(div().flex_none().w(theme::ICON).flex().justify_center().child(glyph));
