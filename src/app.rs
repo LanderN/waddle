@@ -58,6 +58,10 @@ pub struct Paddock {
     dirty: Arc<AtomicBool>,
     /// Sessions whose bridge was just started and has no live terminal in `terminals` yet.
     starting: HashMap<String, Instant>,
+    /// Each session's status at the last listing, to notify on its changes (see `notify`).
+    last: HashMap<String, theme::Status>,
+    /// Sessions whose notification the owner clicked.
+    clicked: async_channel::Sender<String>,
     layout: Layout,
     chats: HashMap<String, Entity<ChatView>>,
     /// Subagent views, by session and Agent call id.
@@ -136,7 +140,11 @@ impl Paddock {
                         this.load_folders();
                         this.review_new_repos(cx);
                         match list {
-                            Ok(list) => { this.set_terminals(list); this.settle_panes(window, cx) }
+                            Ok(list) => {
+                                this.set_terminals(list);
+                                this.notify_changes(window.is_window_active());
+                                this.settle_panes(window, cx)
+                            }
                             Err(e) => this.error = Some(format!("hc: {e}")),
                         }
                         cx.notify();
@@ -151,8 +159,9 @@ impl Paddock {
             if let InputEvent::PressEnter { .. } = ev { this.create_bot(window, cx) }
         });
         let theme_error = theme::install(cx);
+        let (clicked, clicks) = async_channel::unbounded::<String>();
         let mut app = Paddock {
-            sessions: store::load(), terminals: HashMap::new(), others: vec![], starting: HashMap::new(),
+            sessions: store::load(), terminals: HashMap::new(), others: vec![], starting: HashMap::new(), last: HashMap::new(), clicked,
             layout: layout::load(), chats: HashMap::new(), agents: HashMap::new(), terms: HashMap::new(),
             new_task: None, picker: None, reviews: HashMap::new(), looking: HashSet::new(), listings: HashMap::new(), folders: vec![], links: vec![],
             removing: None, dragged: false, pending: vec![], next_pending: 0,
@@ -173,6 +182,15 @@ impl Paddock {
         app._tasks.push(cx.spawn_in(window, async move |this, cx| {
             while let Ok(split) = rx.recv().await {
                 if this.update_in(cx, |this, window, cx| this.place_split(split, window, cx)).is_err() { break }
+            }
+        }));
+        app._tasks.push(cx.spawn_in(window, async move |this, cx| {
+            while let Ok(id) = clicks.recv().await {
+                let shown = this.update_in(cx, |this, window, cx| {
+                    window.activate_window();
+                    if this.session(&id).is_some() { this.select(&id, window, cx) }
+                });
+                if shown.is_err() { break }
             }
         }));
         // Merge requests: at start, then every 2 minutes (and for a task once it is made).
@@ -617,6 +635,22 @@ impl Paddock {
         self.starting.retain(|id, at| !terminals.get(id).is_some_and(|t| t.live()) && at.elapsed().as_secs() < 30);
         // A turn that ends while its chat is open is read at once.
         self.mark_seen();
+    }
+
+    /// Notifies on each listed session's status change while the owner is not looking at it (see
+    /// `notify::event`). A session's first listing only records its status.
+    fn notify_changes(&mut self, active: bool) {
+        let on = crate::notify::enabled();
+        let selected = self.selected();
+        for s in self.sessions.iter().filter(|s| !s.archived) {
+            let new = theme::Status::of(self.word(&s.id));
+            let Some(old) = self.last.insert(s.id.clone(), new) else { continue };
+            let looking = active && selected.as_deref() == Some(s.id.as_str());
+            if let Some(body) = crate::notify::event(old, new, looking).filter(|_| on) {
+                let (clicked, id) = (self.clicked.clone(), s.id.clone());
+                crate::notify::send(s.title.clone(), body, move || { clicked.send_blocking(id).ok(); });
+            }
+        }
     }
 
     /// Closes the panes whose terminal's program ended, once its stream ended and hc no longer

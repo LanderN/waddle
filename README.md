@@ -137,6 +137,13 @@ included). Menus and the palette show each action's key on the right.
   gone, an exited one closes. From a shell that is not a chat's, the split goes beside the focused
   pane. Without a running Paddock the terminal still starts, and the sidebar lists it under its
   task once Paddock opens.
+- **Notifications**: as Herdr's, a desktop notification (`notify-send`, app "Paddock") when a
+  chat or bot starts needing the owner ("needs attention") or finishes a turn from working or
+  needing the owner ("finished"), unless its pane is the focused one in the active Paddock
+  window. Its title is the chat's title or the bot's name. One per change; none at start.
+  Clicking it shows the chat and asks for the window (on Wayland KDE marks the window as
+  wanting attention rather than raising it). `"notifications": false` in
+  `~/.config/paddock/settings.json` turns them off.
 - **Themes**: *Theme…* in the gear menu at the bottom of the sidebar (or `ctrl+b t`) picks one; it
   applies at once and is kept as `theme` in `~/.config/paddock/settings.json`. Paseo Dark (the default) and
   Catppuccin Mocha are built in; a JSON file in `~/.config/paddock/themes/<name>.json` adds one
@@ -189,6 +196,7 @@ One binary, three roles:
 | `tool_view.rs` | How tool calls read in the chat, after tcode's: a verb and argument per call, which items fold into runs and the line summing them up (files named up to two per kind, else counted; edits with their added and removed lines). |
 | `status_bar.rs`, `probes.rs` | The status bar and its polls: usage API (token passed to curl on stdin), `tracker.ts status`, the issue title from `metrognome.ts list-issues`, heavy-build scopes. |
 | `bots.rs` | Bot folders and the template in `templates/bot/`. |
+| `notify.rs` | Desktop notifications on a session's status changes, through `notify-send`. |
 | `theme.rs`, `themes/` | Themes: colour roles from JSON, the active one, and the gpui-component theme made from it; the UI scale and every size, in rems of the scaled base: one spacing scale (2–24 px) and the roles every view uses (row padding, gaps, panel and card padding). |
 | `placement.rs` | Where the window opens, and saving where it is. |
 

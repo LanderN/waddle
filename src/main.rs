@@ -14,6 +14,7 @@ mod planner;
 mod placement;
 mod layout;
 mod machine;
+mod notify;
 mod probes;
 mod projects;
 mod status_bar;
