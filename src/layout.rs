@@ -330,7 +330,7 @@ impl Layout {
     }
 
     /// Opens a tab; a blank one closes.
-    fn new_tab(&mut self) {
+    pub fn new_tab(&mut self) {
         let id = self.next_id;
         self.next_id += 1;
         self.tabs.retain(|t| !t.blank());
@@ -476,6 +476,10 @@ mod tests {
         l.new_tab();
         l.new_tab();
         assert_eq!((l.tabs.len(), l.active), (2, 1));
+        // A tab of its own has no task and stays when a task opens.
+        l.set(l.tab().focus, Content::Terminal { address: "s".into(), owned: true, split: false });
+        l.show_task(Path::new("/w3"));
+        assert_eq!((l.tabs.len(), l.active, l.tabs[1].task.clone()), (3, 2, None));
     }
 
     #[test]

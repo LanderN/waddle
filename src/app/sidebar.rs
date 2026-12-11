@@ -73,7 +73,7 @@ impl Paddock {
         let top = div().flex().flex_col().p(theme::LIST_PAD).gap(theme::ROW_GAP).border_b_1().border_color(theme::divider())
             .child(self.top_row("new-task", IconName::Plus, Act::NewTask, cx))
             .child(self.top_row("search", IconName::Search, Act::Palette, cx))
-            .child(self.top_row("shell", IconName::SquareTerminal, Act::SplitRight, cx));
+            .child(self.top_row("shell", IconName::SquareTerminal, Act::ShellTab, cx));
         let weak = cx.entity().downgrade();
         let bottom = div().h(theme::FOOT).flex_none().px(theme::LIST_PAD).flex().items_center().border_t_1().border_color(theme::divider())
             .child(Button::new("settings").ghost().small().icon(IconName::Settings).dropdown_menu(move |menu, _, _| {
@@ -90,7 +90,7 @@ impl Paddock {
     /// An action at the top of the sidebar, with its key.
     fn top_row(&self, id: &'static str, icon: IconName, act: Act, cx: &mut Context<Self>) -> impl IntoElement {
         let a = actions::action(act);
-        let label = if act == Act::SplitRight { "Shell" } else if act == Act::Palette { "Search" } else { a.label };
+        let label = if act == Act::ShellTab { "Shell" } else if act == Act::Palette { "Search" } else { a.label };
         list_row(id, false).h(theme::ROW).items_center()
             .text_sm().text_color(theme::secondary())
             .on_click(cx.listener(move |this, _, window, cx| this.run(act, Target::Focused, window, cx)))

@@ -30,7 +30,9 @@ included). Menus and the palette show each action's key on the right.
   `ctrl+b` `n` / `p` step through the tasks in the sidebar's order and `1`–`9` pick one by its
   place there. "+ agent" opens a new chat and
   "+ terminal" a shell, in the task folder, or in one of its repos when the focused pane is there.
-  A tab with nothing in it closes once another opens. Chats started before tasks existed are
+  The sidebar's *Shell* button opens a tab of its own, with no task, holding a shell in `~`; it is
+  listed under Terminals, and closing the tab ends the shell. `ctrl+b` `n` / `p` and `1`–`9` skip
+  such tabs. A tab with nothing in it closes once another opens. Chats started before tasks existed are
   listed under their own folder. *Remove task…* in a task's menu asks first, then archives its
   chats, closes its tab, and removes the worktrees its links point to under
   `~/.worktrees/<task-slug>/` (`git worktree remove`, which stops at one with uncommitted changes)

@@ -131,6 +131,7 @@ impl Paddock {
                 if let Err(e) = theme::set_scale(scale, cx) { self.error = Some(format!("settings: {e}")) }
             }
             Act::SplitRight => self.split_shell(Dir::Right, window, cx),
+            Act::ShellTab => self.shell_tab(window, cx),
             Act::SplitDown => self.split_shell(Dir::Down, window, cx),
             Act::ClosePane => self.close(Closing::Pane, false, window, cx),
             Act::ZoomPane => {
@@ -194,7 +195,7 @@ impl Paddock {
     /// The palette's actions: those of the whole window, the focused pane's, and its task's and
     /// chat's.
     fn palette_items(&self) -> Vec<Pick> {
-        let mut acts = vec![Act::NewTask, Act::NewBot, Act::Themes, Act::ZoomIn, Act::ZoomOut, Act::ZoomReset, Act::SplitRight, Act::SplitDown, Act::ClosePane, Act::ZoomPane,
+        let mut acts = vec![Act::NewTask, Act::NewBot, Act::Themes, Act::ZoomIn, Act::ZoomOut, Act::ZoomReset, Act::ShellTab, Act::SplitRight, Act::SplitDown, Act::ClosePane, Act::ZoomPane,
             Act::FocusLeft, Act::FocusRight, Act::FocusUp, Act::FocusDown, Act::ResizeMode,
             Act::NextTab, Act::PrevTab, Act::CloseTab];
         if self.tab_task().is_some() { acts.extend([Act::AddAgent, Act::AddTerminal, Act::RemoveTask]) }

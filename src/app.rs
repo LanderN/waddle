@@ -309,6 +309,14 @@ impl Paddock {
         self.start_shell(pane, cwd, window, cx);
     }
 
+    /// A new tab of its own, with no task, holding a shell in `~`.
+    fn shell_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.layout.new_tab();
+        let pane = self.layout.tab().focus;
+        self.sync(window, cx);
+        self.start_shell(pane, store::home(), window, cx);
+    }
+
     /// A shell in the task, in its tab.
     fn add_terminal(&mut self, task: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let cwd = self.cwd_in(&task);
