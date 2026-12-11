@@ -158,6 +158,7 @@ impl Paddock {
                             Ok(list) => {
                                 let active = window.is_window_active();
                                 this.set_terminals(list, active);
+                                this.name_chats(cx);
                                 this.notify_changes(active);
                                 this.settle_panes(window, cx)
                             }
@@ -719,6 +720,41 @@ impl Paddock {
                 let (clicked, id) = (self.clicked.clone(), s.id.clone());
                 crate::notify::send(s.title.clone(), body, move || { clicked.send_blocking(id).ok(); });
             }
+        }
+    }
+
+    /// Asks claude, off the UI thread, for the title of each chat whose turn just ended and that
+    /// has none from it yet (see `titles`); once per chat, as `titled` keeps. Bots keep their
+    /// name. A failure leaves the first message's line. Runs before `notify_changes` records the
+    /// new statuses.
+    fn name_chats(&mut self, cx: &mut Context<Self>) {
+        let ended: Vec<String> = self.sessions.iter()
+            .filter(|s| !s.titled && s.bot.is_none() && !s.title.is_empty())
+            .filter(|s| self.last.get(&s.id).is_some_and(|old| *old != theme::Status::Done)
+                && theme::Status::of(self.word(&s.id)) == theme::Status::Done)
+            .map(|s| s.id.clone()).collect();
+        for id in ended {
+            let Some(path) = self.transcript_of(&id) else { continue };
+            let s = self.sessions.iter_mut().find(|s| s.id == id).expect("listed above");
+            s.titled = true;
+            let in_task = s.task.is_some();
+            store::save(&self.sessions);
+            let title = cx.background_executor().spawn(async move {
+                let transcript = match machine::split(&path) {
+                    (Some(m), path) => crate::chat::fetch(m, path, 0),
+                    (None, path) => std::fs::read(path).unwrap_or_default(),
+                };
+                crate::titles::generate(&transcript, in_task)
+            });
+            cx.spawn(async move |this, cx| {
+                let Ok(title) = title.await else { return };
+                this.update(cx, |this, cx| {
+                    let Some(s) = this.sessions.iter_mut().find(|s| s.id == id) else { return };
+                    s.title = title;
+                    store::save(&this.sessions);
+                    cx.notify();
+                }).ok();
+            }).detach();
         }
     }
 

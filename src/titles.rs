@@ -1,0 +1,76 @@
+//! Names a chat once its first turn has ended: a one-shot `claude -p` (see `planner::ask`) reads
+//! the first message and claude's first reply and answers with a short title.
+
+use serde_json::{Value, json};
+
+const MODEL: &str = "claude-haiku-5-5";
+const SYSTEM: &str = "You title a chat with a coding agent from its first exchange. Answer only through the JSON schema.";
+/// Characters of the message and of the reply the prompt quotes.
+const CAP: usize = 2000;
+
+/// A title for the chat whose transcript (the JSONL its bridge writes) is `transcript`; none
+/// before its first turn has a result.
+pub fn generate(transcript: &[u8], in_task: bool) -> Result<String, String> {
+    let (message, reply) = first_exchange(transcript).ok_or("the first turn has not ended")?;
+    let task = if in_task { " The chat belongs to a task named after its repo or ticket: leave that name out." } else { "" };
+    let prompt = format!("First message:\n{message}\n\nThe agent's reply:\n{reply}\n\nGive the chat a short title, 3 to 7 \
+        words in sentence case without a trailing period or quotes, naming what it is about.{task}");
+    let schema = json!({
+        "type": "object", "additionalProperties": false, "required": ["title"],
+        "properties": {"title": {"type": "string", "description": "3 to 7 words, sentence case"}},
+    });
+    let answer = crate::planner::ask(MODEL, SYSTEM, &prompt, &schema)?;
+    let title = answer["title"].as_str().unwrap_or_default().trim().trim_matches(['"', '\'']).trim_end_matches('.').trim();
+    if title.is_empty() { return Err(format!("the answer has no title: {answer}")) }
+    Ok(title.to_string())
+}
+
+/// The first message's text and the first turn's result, each trimmed and cut to `CAP`
+/// characters; none until that result is in the transcript.
+fn first_exchange(transcript: &[u8]) -> Option<(String, String)> {
+    let mut message = None;
+    for line in transcript.split(|&b| b == b'\n') {
+        let Ok(v) = serde_json::from_slice::<Value>(line) else { continue };
+        match v["type"].as_str() {
+            Some("user") if message.is_none() && v["parent_tool_use_id"].is_null() => message = text_of(&v["message"]["content"]),
+            Some("result") => return Some((message?, cap(v["result"].as_str()?)?)),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// A message's text: the content itself, or its text blocks joined; none without text.
+fn text_of(content: &Value) -> Option<String> {
+    let text = match content {
+        Value::String(s) => s.clone(),
+        blocks => blocks.as_array()?.iter().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n"),
+    };
+    cap(&text)
+}
+
+fn cap(text: &str) -> Option<String> {
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.chars().take(CAP).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_exchange_is_the_first_message_and_result() {
+        let long = "x".repeat(3000);
+        let lines = [
+            json!({"type": "user", "parent_tool_use_id": null, "message": {"content": [{"type": "text", "text": "  Fix the build "}]}}),
+            json!({"type": "user", "parent_tool_use_id": "agent1", "message": {"content": "A subagent's prompt"}}),
+            json!({"type": "assistant", "parent_tool_use_id": null, "message": {"content": [{"type": "text", "text": "Done."}]}}),
+        ];
+        let mut transcript: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        assert_eq!(first_exchange(transcript.as_bytes()), None);
+        transcript += &format!("{}\n", json!({"type": "result", "result": long}));
+        let (message, reply) = first_exchange(transcript.as_bytes()).unwrap();
+        assert_eq!(message, "Fix the build");
+        assert_eq!(reply.len(), CAP);
+    }
+}

@@ -14,8 +14,12 @@ use serde::{Deserialize, Serialize};
 pub struct Session {
     /// Paddock's id; also claude's session id when it started.
     pub id: String,
-    /// The first message's first line; empty until one is sent.
+    /// The first message's first line; empty until one is sent. Once the first turn ends, claude's
+    /// title for the chat (see `titles`).
     pub title: String,
+    /// Whether claude was asked for its title, which it is once.
+    #[serde(default)]
+    pub titled: bool,
     /// Where its claude runs; `<machine>:<path>` on another machine (see `machine`).
     pub cwd: PathBuf,
     /// The task folder (`~/.paddock/tasks/<task-slug>/`) it belongs to; the task's key. A session

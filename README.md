@@ -152,7 +152,10 @@ included). Menus and the palette show each action's key on the right.
   an hour, as the cache claude last wrote says (`ephemeral_5m_input_tokens` or
   `ephemeral_1h_input_tokens` in its usage); 5 minutes until it writes one. In a narrow pane the
   row drops how long claude has run, then the cache, then the context bar (the percentage stays),
-  before the folder truncates. The pane header shows
+  before the folder truncates. A chat's title is its first message's first line until its first
+  turn ends; then `claude -p` (`claude-haiku-5-5`, a JSON answer checked against a schema) titles it
+  once from the first message and claude's reply, in a few words, leaving out the task's name. A bot
+  keeps its name. The pane header shows
   the chat's title as the sidebar does (a bot's name); its menu holds End (kills the terminal), Resume, and Open
   MEMORY.md for a bot. Closing a chat's pane (its × button, `ctrl+b x`, Close pane, or closing the
   task's view) ends its claude and archives the chat; while claude is mid-turn it asks first, once
@@ -230,9 +233,10 @@ One binary, three roles:
 | `attach.rs` | A terminal pane's stream: `hc connect` in framed mode, `terminal.attach` with 10 000 lines of history; output, size changes from hc, keys, replies and resizes. |
 | `terminal_view.rs` | A terminal pane: libghostty-vt (the `ghostty-vt` crate) parses the stream and keeps screen and scrollback; the view draws its cells in GPUI and encodes keys with ghostty's key encoder (kitty keyboard protocol included). |
 | `layout.rs` | Tabs (one per task, by folder) of panes split right or down, focus by direction, resize, close, move (swap, or beside another pane); saved as `layout.json`. A pane shows a chat, a subagent's conversation (session and Agent call id), an hc terminal (by address, and whether it is an agent's split) or nothing; a terminal shows in one pane, and its pane closes when the program ends. |
-| `store.rs` | `$XDG_STATE_HOME/paddock/` (default `~/.local/state/paddock/`): `sessions.json` (every session, with its task folder, the turn last read and its composer choices), `layout.json` (tabs and panes, and the turn last read of each terminal that is not a chat), `sessions/<id>.jsonl` (transcripts), `sessions/<id>.first` (a first message the bridge reads once). |
+| `store.rs` | `$XDG_STATE_HOME/paddock/` (default `~/.local/state/paddock/`): `sessions.json` (every session, with its title and whether claude titled it, its task folder, the turn last read and its composer choices), `layout.json` (tabs and panes, and the turn last read of each terminal that is not a chat), `sessions/<id>.jsonl` (transcripts), `sessions/<id>.first` (a first message the bridge reads once). |
 | `projects.rs` | The task folders under `~/.paddock/tasks` and the checkouts they link to, making a task's empty folder and removing a task. |
-| `planner.rs` | Names a new task from its description with a one-shot `claude -p`. |
+| `planner.rs` | Names a new task from its description with a one-shot `claude -p`, the call `titles.rs` makes too. |
+| `titles.rs` | Titles a chat from its first message and claude's first reply, once that turn ends. |
 | `forge.rs` | A task's repos' merge requests and pipelines, from `glab` or `gh`. |
 | `chat.rs` | Reads a transcript into chat items: messages, thinking, tool calls with results, images and a subagent's prompt and messages (by `parent_tool_use_id`, under its Agent call; `view` gives a subagent's view its items), permission requests and questions with their answers or withdrawal, messages sent or queued and not yet taken in (until claude replays them), slash commands as typed, the running subagents and background shell commands (from `task_*` events), `/clear`, restarts, errors, compaction, system events, and anything else as a collapsed item; keeps claude's latest prompt suggestion until the next turn starts or claude starts, exits or restarts. |
 | `actions.rs` | Every action with its label and key: the keymap, menus, palette and hints read it. |

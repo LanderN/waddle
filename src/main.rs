@@ -23,6 +23,7 @@ mod status_line;
 mod store;
 mod terminal_view;
 mod theme;
+mod titles;
 mod tool_view;
 
 use gpui_kit::*;
