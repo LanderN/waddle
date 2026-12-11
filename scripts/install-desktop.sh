@@ -29,7 +29,14 @@ exec_line="env $(quote_arg "PATH=$PATH") $(quote_arg "$bin")"
 exec_line=${exec_line//\\/\\\\}
 exec_line=${exec_line//&/\\&}
 exec_line=${exec_line//|/\\|}
-sed "s|@EXEC@|$exec_line|" "$root/assets/paddock.desktop" >"$data/applications/paddock.desktop"
+# A running Plasma caches an icon-name miss from before the icon existed, so Icon= gets the absolute path.
+# Icon is a plain string value: only backslashes need doubling.
+icon_line=${data}/icons/hicolor/scalable/apps/paddock.svg
+icon_line=${icon_line//\\/\\\\}
+icon_line=${icon_line//\\/\\\\}
+icon_line=${icon_line//&/\\&}
+icon_line=${icon_line//|/\\|}
+sed -e "s|@EXEC@|$exec_line|" -e "s|@ICON@|$icon_line|" "$root/assets/paddock.desktop" >"$data/applications/paddock.desktop"
 
 update-desktop-database "$data/applications" 2>/dev/null || true
 gtk-update-icon-cache -f -t "$data/icons/hicolor" 2>/dev/null || true
