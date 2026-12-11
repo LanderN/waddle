@@ -35,7 +35,8 @@ reload() {
     kill -KILL "$pid" 2>/dev/null || true
   done
   # Its own session, so stopping the watcher (ctrl+c) leaves the window open.
-  (cd "$root" && setsid -f "$bin")
+  # hc passes on its own environment, which may carry another run's XDG_STATE_HOME: the window must read the real state dir.
+  (cd "$root" && env -u XDG_STATE_HOME setsid -f "$bin")
   echo "dev: window restarted" >&2
 }
 
