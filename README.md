@@ -218,7 +218,9 @@ included). Menus and the palette show each action's key on the right.
   urgent first and in its colour, or "All idle"; the `ctrl+b` or resize mode, Paddock's
   last error (click to dismiss), heavy builds (slots, RAM, queued; hover lists each build with its RAM), the MetroGnome timer (click for
   the issue title, elapsed time and links to Linear and MetroGnome), Claude
-  plan usage (5-hour and weekly, with reset times) and the clock.
+  plan usage (5-hour and weekly, with reset times) and the clock. When the window is too narrow
+  for all of it, weekly usage hides first, then 5-hour usage, heavy builds, the timer and the
+  clock; the counts stay.
 
 Other agents reach a session through hc like any terminal: `hc send pd-<id8> "…"` (`<machine>/pd-<id8>`
 on another machine),

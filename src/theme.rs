@@ -305,6 +305,13 @@ pub fn c(hex: u32) -> Hsla {
     rgb(hex).into()
 }
 
+/// The width of one line of `text` in Inter at `size`, in rems: for a layout that decides what
+/// fits before it is laid out.
+pub fn text_width(text: &str, size: Rems, window: &gpui_kit::Window) -> f32 {
+    let run = gpui_kit::TextRun { len: text.len(), font: gpui_kit::font(FONT), color: Hsla::default(), background_color: None, underline: None, strikethrough: None };
+    window.text_system().shape_line(text.to_string().into(), size.to_pixels(window.rem_size()), &[run], None).width / window.rem_size()
+}
+
 /// An invisible layer over its parent (which must be `relative`) that keeps the parent's width,
 /// in rems, in `width`, and re-renders `view` when it changes: for a layout that changes with the
 /// room it has, such as the composer's toolbar.

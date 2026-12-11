@@ -68,31 +68,68 @@ pub fn start(cx: &mut Context<Paddock>) -> Vec<Task<()>> {
 }
 
 impl Paddock {
-    /// `alerts`: Paddock's own mode and error, after the counts.
-    pub fn status_bar(&self, alerts: impl IntoElement) -> impl IntoElement {
+    /// `alerts`: Paddock's own mode and error, after the counts. In a window `width` rems wide the
+    /// right side keeps what fits after the counts, dropping the least important first: weekly
+    /// usage, 5-hour usage, heavy builds, the timer, the clock. The counts stay; the error
+    /// truncates.
+    pub fn status_bar(&self, alerts: impl IntoElement, width: f32, window: &Window) -> impl IntoElement {
         let now = probes::now();
         let (counts, all) = self.counts();
         let sep = || div().flex_none().w(px(1.)).h(theme::ICON_SM).bg(theme::divider());
         let p = &self.probes;
         let (wday, hour, min) = probes::local(now);
+        let w = |text: &str| theme::text_width(text, theme::TEXT_ROW, window);
+        let clock = format!("{} {hour:02}:{min:02}", DAYS[wday as usize]);
+        let heavy = heavy_chip(&p.heavy, &w);
+        let timer = timer_chip(&p.timer, now, &w);
+        let usage = p.usage.as_ref().map(|u| {
+            let (_, sh, sm) = probes::local(u.session.resets_at);
+            let (wd, _, _) = probes::local(u.week.resets_at);
+            (("5H", u.session.percent, format!("{sh:02}:{sm:02}")), ("WK", u.week.percent, DAYS[wd as usize].to_uppercase()))
+        });
+        // Each item's width with the gap before it, most important first; the 5-hour meter
+        // carries the divider in front of the usage.
+        let gap = theme::ICON_GAP.0;
+        let divider = px(1.) / window.rem_size() + gap;
+        let meter_w = |(label, percent, reset): &(&str, f64, String)| {
+            gap + w(label) + w(&format!("{percent:.0}%")) + w(reset) + theme::METER.0 + 3. * theme::TIGHT_GAP.0
+        };
+        let mut wanted = vec![gap + divider + w(&clock)];
+        wanted.extend(timer.as_ref().map(|(_, t)| gap + t));
+        wanted.extend(heavy.as_ref().map(|(_, h)| gap + h));
+        if let Some((session, week)) = &usage { wanted.extend([divider + meter_w(session), meter_w(week)]) }
+        let shown = fit(width - 2. * theme::PANEL_PAD.0 - counts_width(counts, &w), &wanted);
+        let mut rank = 1..;
+        let mut next = || rank.next().is_some_and(|i| i < shown);
+        let timer = timer.filter(|_| next()).map(|(t, _)| t);
+        let heavy = heavy.filter(|_| next()).map(|(h, _)| h);
+        let (session, week) = match usage { Some((s, wk)) => (next().then_some(s), next().then_some(wk)), None => (None, None) };
         div().h(theme::BAR).flex_none().px(theme::PANEL_PAD).flex().items_center().gap(theme::ICON_GAP).overflow_hidden().bg(theme::sidebar())
             .border_t_1().border_color(theme::divider()).text_size(theme::TEXT_ROW).text_color(theme::secondary())
-            .child(div().flex_1().min_w_0().flex().items_center().gap(theme::ICON_GAP)
+            .child(div().flex_1().min_w_0().overflow_hidden().flex().items_center().gap(theme::ICON_GAP)
                 .children(status_counts(counts, all > 0))
                 .child(alerts))
-            .when_some(heavy_chip(&p.heavy), |d, c| d.child(c))
-            .when_some(timer_chip(&p.timer, now), |d, c| d.child(c))
-            .when_some(p.usage.as_ref(), |d, u| {
-                let (_, sh, sm) = probes::local(u.session.resets_at);
-                let (wd, _, _) = probes::local(u.week.resets_at);
-                d.child(sep())
-                    .child(meter("5H", u.session.percent, format!("{sh:02}:{sm:02}")))
-                    .child(meter("WK", u.week.percent, DAYS[wd as usize].to_uppercase()))
-            })
-            .child(sep())
-            .child(div().flex_none().text_color(theme::secondary())
-                .child(format!("{} {hour:02}:{min:02}", DAYS[wday as usize])))
+            .children(heavy)
+            .children(timer)
+            .when_some(session, |d, (label, percent, reset)| d.child(sep()).child(meter(label, percent, reset)))
+            .when_some(week, |d, (label, percent, reset)| d.child(meter(label, percent, reset)))
+            .when(shown > 0, |d| d.child(sep()).child(div().flex_none().text_color(theme::secondary()).child(clock)))
     }
+}
+
+/// How many of the items `wanted` (widths, most important first) show in `room`: the most that
+/// fit, dropping from the end.
+fn fit(room: f32, wanted: &[f32]) -> usize {
+    let mut used = 0.;
+    wanted.iter().take_while(|w| { used += *w; used <= room }).count()
+}
+
+/// The width `status_counts` takes, with `w` measuring a text.
+fn counts_width(counts: [usize; 3], w: &dyn Fn(&str) -> f32) -> f32 {
+    let shown: Vec<(theme::Status, usize)> = theme::Status::URGENT.into_iter().zip(counts).filter(|(_, n)| *n > 0).collect();
+    if shown.is_empty() { return w("No agents") }
+    let between = shown.len().saturating_sub(1) as f32 * (2. * theme::ICON_GAP.0 + w("·"));
+    between + shown.iter().map(|(status, n)| theme::DOT.0 + theme::TIGHT_GAP.0 + w(&format!("{n} {}", status.label()))).sum::<f32>()
 }
 
 /// The sessions in each urgent status, most urgent first and coloured, after herdr's: "1 need you ·
@@ -115,12 +152,17 @@ fn status_counts(counts: [usize; 3], any: bool) -> Vec<AnyElement> {
     out
 }
 
-fn heavy_chip(h: &Heavy) -> Option<impl IntoElement + use<>> {
+/// The heavy builds chip and its width, with `w` measuring a text.
+fn heavy_chip(h: &Heavy, w: &dyn Fn(&str) -> f32) -> Option<(impl IntoElement + use<>, f32)> {
     if h.builds.is_empty() && h.waiting == 0 { return None }
     let total: u64 = h.builds.iter().map(|b| b.1).sum();
     let full = h.builds.len() >= h.slots;
     let lines = probes::heavy_lines(h);
-    Some(div().id("heavy-chip").flex_none().h(theme::CHIP).px(theme::ICON_GAP).flex().items_center().gap(theme::TIGHT_GAP).rounded(theme::RADIUS_SM)
+    let texts = ["⚒".to_string(), format!("{}/{}", h.builds.len(), h.slots)].into_iter()
+        .chain((!h.builds.is_empty()).then(|| probes::gb(total)))
+        .chain((h.waiting > 0).then(|| format!("+{}", h.waiting)));
+    let width = texts.map(|t| w(&t) + theme::TIGHT_GAP.0).sum::<f32>() - theme::TIGHT_GAP.0 + 2. * theme::ICON_GAP.0;
+    let chip = div().id("heavy-chip").flex_none().h(theme::CHIP).px(theme::ICON_GAP).flex().items_center().gap(theme::TIGHT_GAP).rounded(theme::RADIUS_SM)
         .child(div().text_color(if full { theme::error() } else { theme::warning() }).child("⚒"))
         .child(div().text_color(theme::text()).child(format!("{}/{}", h.builds.len(), h.slots)))
         .when(!h.builds.is_empty(), |d| d.child(div().text_color(theme::faint()).child(probes::gb(total))))
@@ -128,20 +170,24 @@ fn heavy_chip(h: &Heavy) -> Option<impl IntoElement + use<>> {
         .tooltip(move |window, cx| {
             let lines = lines.clone();
             Tooltip::element(move |_, _| div().flex().flex_col().children(lines.iter().cloned())).build(window, cx)
-        }))
+        });
+    Some((chip, width))
 }
 
-fn timer_chip(timer: &Option<Option<Timer>>, now: i64) -> Option<impl IntoElement + use<>> {
+/// The MetroGnome timer chip and its width, with `w` measuring a text.
+fn timer_chip(timer: &Option<Option<Timer>>, now: i64, w: &dyn Fn(&str) -> f32) -> Option<(AnyElement, f32)> {
     let timer = timer.as_ref()?;
+    let pad = 2. * theme::ICON_GAP.0;
     let chip = Button::new("timer-chip").ghost().xsmall().h(theme::CHIP).px(theme::ICON_GAP)
         .text_size(theme::TEXT_ROW).text_color(theme::secondary());
     Some(match timer {
-        None => div().child(chip.child(div().text_color(theme::error()).child("No timer"))).into_any_element(),
+        None => (div().child(chip.child(div().text_color(theme::error()).child("No timer"))).into_any_element(), pad + w("No timer")),
         Some(t) => {
+            let width = pad + w(&t.label) + theme::TIGHT_GAP.0 + w(&probes::hm(now - t.since));
             let trigger = chip.child(div().min_w_0().truncate().text_color(theme::text()).child(t.label.clone()))
                 .child(div().flex_none().child(probes::hm(now - t.since)));
             let t = t.clone();
-            Popover::new("timer-popover").trigger(trigger).content(move |_, _, _| timer_details(&t)).into_any_element()
+            (Popover::new("timer-popover").trigger(trigger).content(move |_, _, _| timer_details(&t)).into_any_element(), width)
         }
     })
 }
@@ -165,4 +211,16 @@ fn meter(label: &'static str, percent: f64, reset: String) -> impl IntoElement {
             .child(div().h_full().rounded_full().bg(color).w(relative(used))))
         .child(div().text_color(theme::secondary()).child(format!("{percent:.0}%")))
         .child(reset)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fit;
+
+    #[test]
+    fn keeps_the_most_important_items_that_fit() {
+        assert_eq!(fit(10., &[4., 3., 2.]), 3);
+        assert_eq!(fit(8., &[4., 3., 2.]), 2);
+        assert_eq!(fit(3., &[4., 1.]), 0);
+    }
 }

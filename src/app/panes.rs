@@ -67,7 +67,7 @@ impl Render for Paddock {
                 .child(div().flex_1().min_w_0().min_h_0().flex().p(theme::PANE_GAP)
                     .child(self.node(&root, focused, !alone, vec![], cx)))
                 .children(over))
-            .child({ let alerts = self.alerts(cx); self.status_bar(alerts) })
+            .child({ let alerts = self.alerts(cx); self.status_bar(alerts, width, window) })
             .children(overlay)
     }
 }
