@@ -146,7 +146,7 @@ impl Layout {
                     e.0 += a;
                     e.1 += r;
                 },
-                Item::Turn(_) => {
+                Item::Turn => {
                     if !order.is_empty() {
                         let files = order.drain(..).map(|p| { let (a, r) = turn[&p]; (p, a, r) }).collect();
                         l.changed.insert(ix, files);
@@ -179,7 +179,6 @@ pub fn short_path(path: &str, cwd: Option<&Path>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chat::TurnStats;
     use serde_json::json;
 
     fn tool(name: &str, input: serde_json::Value, result: Option<&str>, is_error: bool) -> Item {
@@ -200,7 +199,7 @@ mod tests {
             tool("mcp__hc__read", json!({}), None, false),
             Item::Assistant { text: "Done.".into() },
             tool("Read", json!({"file_path": "/w/b"}), Some(""), false),
-            Item::Turn(TurnStats::default()),
+            Item::Turn,
         ];
         let l = Layout::of(&items);
         assert_eq!(l.run_of[1..8], [Some(1); 7]);

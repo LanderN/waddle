@@ -542,20 +542,11 @@ impl ChatView {
                 divider(text).into_any_element()
             }
             Item::Cleared => divider("Conversation cleared".into()).into_any_element(),
-            Item::Turn(t) => {
-                let secs = |ms: u64| format!("{:.1}s", ms as f64 / 1000.);
-                let mut parts = vec![];
-                if let Some(ms) = t.duration_ms { parts.push(secs(ms)) }
-                if let Some(ms) = t.api_ms { parts.push(format!("API {}", secs(ms))) }
-                if let Some(c) = t.cost_usd { parts.push(format!("${c:.4}")) }
-                if let Some(n) = t.turns { parts.push(format!("{n} turn{}", if n == 1 { "" } else { "s" })) }
-                let tk = crate::chat::tokens;
-                parts.push(format!("in {} · out {} · cache read {} · cache write {}", tk(t.input), tk(t.output), tk(t.cache_read), tk(t.cache_write)));
-                div().px(theme::CONTENT_PAD).pb(theme::ROW_PAD_Y).flex().flex_col().gap(theme::ICON_GAP)
-                    .when_some(self.layout.changed.get(&ix), |d, files| d.child(changed_files(files, self.transcript.cwd.as_deref())))
-                    .child(div().text_xs().text_color(theme::faint()).child(parts.join(" · ")))
-                    .into_any_element()
-            }
+            Item::Turn => match self.layout.changed.get(&ix) {
+                Some(files) => div().px(theme::CONTENT_PAD).pb(theme::ROW_PAD_Y)
+                    .child(changed_files(files, self.transcript.cwd.as_deref())).into_any_element(),
+                None => div().into_any_element(),
+            },
             Item::Note(text) => div().px(theme::CONTENT_PAD).py(theme::ROW_GAP).text_xs().text_color(theme::faint())
                 .child(text.clone()).into_any_element(),
             Item::Folded { label, body } => {

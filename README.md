@@ -90,9 +90,8 @@ included). Menus and the palette show each action's key on the right.
   then only their icons show, with the label in a tooltip. Thinking and tool calls are collapsed;
   click one to open it (an edit shows as a diff). Both stream while claude writes them. A
   subagent's steps and report sit inside its Agent call. The chat shows everything claude prints,
-  in faint text: a divider where the context was compacted (trigger, tokens before), a footer
-  under each turn (duration, API duration, cost, turns, input/output/cache tokens), each API
-  message's tokens under it, a line for every other system event and rate limit, and collapsed
+  in faint text: a divider where the context was compacted (trigger, tokens before), the files
+  each turn changed, each API message's tokens under it, a line for every system event, and collapsed
   items, opening to their content, for hidden (meta or synthetic) messages, content blocks and
   line types Paddock doesn't render, and system lines too long for one. The pane header shows the
   chat's folder and context use; its menu holds End (kills the terminal), Resume, Copy hc address, and Open
@@ -167,7 +166,7 @@ One binary, three roles:
 | `projects.rs` | The task folders under `~/.paddock/tasks` and the checkouts they link to, making a task's empty folder and removing a task. |
 | `planner.rs` | Names a new task from its description with a one-shot `claude -p`. |
 | `forge.rs` | A task's repos' merge requests and pipelines, from `glab` or `gh`. |
-| `chat.rs` | Reads a transcript into chat items: messages, thinking, tool calls with results, images and a subagent's messages (by `parent_tool_use_id`), permission requests and questions with their answers or withdrawal, slash commands as typed, `/clear`, restarts, errors, compaction, turn usage, system and rate-limit events, and anything else as a collapsed item. |
+| `chat.rs` | Reads a transcript into chat items: messages, thinking, tool calls with results, images and a subagent's messages (by `parent_tool_use_id`), permission requests and questions with their answers or withdrawal, slash commands as typed, `/clear`, restarts, errors, compaction, system events, and anything else as a collapsed item. |
 | `actions.rs` | Every action with its label and key: the keymap, menus, palette and hints read it. |
 | `app.rs`, `app/` | The window: tasks, sessions and their terminals, sending (through hc when the terminal is live, else by starting or resuming the session with the message), and placing agent splits. `sidebar.rs`, `panes.rs` (panes, headers, border drags), `commands.rs` (running actions, menus, the palette and theme picker), `new_task.rs` (the New task modal and pending rows). |
 | `chat_view.rs` | One chat: messages (markdown) with Copy and Edit, thinking, tool calls, runs of tool calls folded into one line, each turn's changed files, diffs, images, permission and question cards, composer with a menu of claude's slash commands. |

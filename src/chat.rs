@@ -28,26 +28,13 @@ pub enum Item {
     Cleared,
     /// claude compacted the context: what started it (`manual`, `auto`) and the tokens before.
     Compacted { trigger: Option<String>, pre_tokens: Option<u64> },
-    /// The end of a turn: its `result` line's figures (see `TurnStats`).
-    Turn(TurnStats),
-    /// One of claude's own events in a line: a system event, a rate limit.
+    /// The end of a turn; the files it changed hang off it.
+    Turn,
+    /// One of claude's own events in a line: a system event.
     Note(String),
     /// Something shown collapsed under a label, opening to `body`: a content block or line type
     /// Paddock doesn't render, a hidden message.
     Folded { label: String, body: String },
-}
-
-/// A turn's figures from its `result` line; tokens summed over `modelUsage`'s models.
-#[derive(Default)]
-pub struct TurnStats {
-    pub duration_ms: Option<u64>,
-    pub api_ms: Option<u64>,
-    pub cost_usd: Option<f64>,
-    pub turns: Option<u64>,
-    pub input: u64,
-    pub output: u64,
-    pub cache_read: u64,
-    pub cache_write: u64,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -257,16 +244,8 @@ impl Transcript {
                 // Too much for one line: folded.
                 if text.chars().count() > 160 { self.fold(subtype, v) } else { self.items.push(Item::Note(text)) }
             }
-            Some("rate_limit_event") => {
-                let info = &v["rate_limit_info"];
-                let mut text = format!("rate limit: {}", info["status"].as_str().unwrap_or("?"));
-                if let Some(kind) = info["rateLimitType"].as_str() { text += &format!(" ({kind})") }
-                if let Some(at) = info["resetsAt"].as_i64() {
-                    let (_, h, m) = crate::probes::local(at);
-                    text += &format!(", resets {h:02}:{m:02}");
-                }
-                self.items.push(Item::Note(text));
-            }
+            // Quota status, not shown.
+            Some("rate_limit_event") => {}
             Some("result") => {
                 self.partial = Partial::default();
                 // A turn that ends leaves no request open.
@@ -287,13 +266,7 @@ impl Transcript {
                     let why = v["result"].as_str().or(v["subtype"].as_str()).unwrap_or("error");
                     self.items.push(Item::Notice(why.to_string()));
                 }
-                let sum = |k: &str| v["modelUsage"].as_object().into_iter().flatten().filter_map(|(_, u)| u[k].as_u64()).sum();
-                self.items.push(Item::Turn(TurnStats {
-                    duration_ms: v["duration_ms"].as_u64(), api_ms: v["duration_api_ms"].as_u64(),
-                    cost_usd: v["total_cost_usd"].as_f64(), turns: v["num_turns"].as_u64(),
-                    input: sum("inputTokens"), output: sum("outputTokens"),
-                    cache_read: sum("cacheReadInputTokens"), cache_write: sum("cacheCreationInputTokens"),
-                }));
+                self.items.push(Item::Turn);
             }
             Some("paddock") if v["event"] == "command" => {
                 let text = v["text"].as_str().unwrap_or("").to_string();
@@ -649,7 +622,7 @@ mod tests {
         assert_eq!(t.items.len(), 5);
     }
 
-    /// Every kind of line becomes an item, except init, thinking_tokens and status lines.
+    /// Every kind of line becomes an item, except init, rate_limit_event, thinking_tokens and status lines.
     #[test]
     fn every_line_kind_yields_an_item() {
         let mut t = Transcript::default();
@@ -673,14 +646,12 @@ mod tests {
         for l in &lines { t.add(l) }
         assert!(matches!(&t.items[0], Item::Compacted { trigger: Some(tr), pre_tokens: Some(52000) } if tr == "manual"));
         assert!(matches!(&t.items[1], Item::Note(n) if n == "api_retry · overloaded"));
-        assert!(matches!(&t.items[2], Item::Note(n) if n.starts_with("rate limit: allowed_warning, resets ")));
-        assert!(matches!(&t.items[3], Item::Folded { label, .. } if label == "redacted_thinking"));
-        assert!(matches!(&t.items[4], Item::Assistant { text } if text == "Done."));
-        assert!(matches!(&t.items[5], Item::Folded { label, body } if label == "Hidden message · meta" && body.contains("/compact")));
-        assert!(matches!(&t.items[6], Item::Turn(s) if s.input == 6 && s.output == 8 && s.cache_read == 11 && s.cache_write == 13
-            && s.turns == Some(2) && s.duration_ms == Some(4200)));
-        assert!(matches!(&t.items[7], Item::Folded { label, .. } if label == "something_new"));
-        assert_eq!(t.items.len(), 8);
+        assert!(matches!(&t.items[2], Item::Folded { label, .. } if label == "redacted_thinking"));
+        assert!(matches!(&t.items[3], Item::Assistant { text } if text == "Done."));
+        assert!(matches!(&t.items[4], Item::Folded { label, body } if label == "Hidden message · meta" && body.contains("/compact")));
+        assert!(matches!(&t.items[5], Item::Turn));
+        assert!(matches!(&t.items[6], Item::Folded { label, .. } if label == "something_new"));
+        assert_eq!(t.items.len(), 7);
         assert_eq!((t.model.as_deref(), t.commands.as_slice()), (Some("claude-opus-5-5"), ["clear".to_string()].as_slice()));
         assert_eq!(model_label("claude-sonnet-4-5-20250929"), "Sonnet 4.5");
     }
