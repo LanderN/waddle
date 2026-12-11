@@ -246,6 +246,11 @@ fn timer_details(t: &Timer) -> impl IntoElement + use<> {
     div().w(theme::POPOVER).flex().flex_col().gap(theme::TIGHT_GAP).text_size(theme::TEXT_ROW)
         .child(div().truncate().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(heading))
         .when_some(t.issue.as_ref().and_then(|i| i.project.clone()), |d, p| d.child(div().truncate().text_color(theme::faint()).child(p)))
+        .when(t.issue.as_ref().is_some_and(|i| !i.labels.is_empty()), |d| d.child(div().flex().flex_wrap().gap(theme::TIGHT_GAP)
+            .children(t.issue.iter().flat_map(|i| &i.labels).map(|l| {
+                let colour = l.colour.map_or_else(theme::secondary, theme::c);
+                div().px(theme::ICON_GAP).rounded_full().text_size(theme::TEXT_TINY).text_color(colour).bg(colour.opacity(0.15)).child(l.name.clone())
+            }))))
         .child(div().text_color(theme::secondary()).child(probes::hm(probes::now() - t.since)))
         .when(probes::is_issue_key(&t.label), |d| d.child(link("open-linear", "Open in Linear ↗", format!("https://linear.app/basalte/issue/{}", t.label))))
         .child(link("open-metrognome", "Open MetroGnome ↗", "https://metrognome.basalte.zone".into()))

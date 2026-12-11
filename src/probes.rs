@@ -78,6 +78,14 @@ pub fn is_issue_key(label: &str) -> bool {
 pub struct Issue {
     pub title: String,
     pub project: Option<String>,
+    pub labels: Vec<Label>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Label {
+    pub name: String,
+    /// 0xrrggbb, None when Linear's `#rrggbb` does not parse.
+    pub colour: Option<u32>,
 }
 
 /// The issue from the fill-timesheet skill's `metrognome.ts search` (Linear through MetroGnome),
@@ -87,9 +95,16 @@ pub fn issue(key: &str) -> Option<Issue> {
     let out = Command::new("deno").args(["run", "--allow-net", "--allow-read", "--allow-write", "--allow-env"])
         .arg(home().join(".claude/skills/fill-timesheet/metrognome.ts")).args(["search", key])
         .stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
-    let v: Value = serde_json::from_slice(&out.stdout).ok()?;
-    let hit = v.as_array()?.iter().find(|i| i["type"] == "issue" && i["identifier"] == key)?;
-    Some(Issue { title: hit["title"].as_str()?.to_string(), project: hit["projectName"].as_str().map(String::from) })
+    parse_issue(&serde_json::from_slice(&out.stdout).ok()?, key)
+}
+
+fn parse_issue(hits: &Value, key: &str) -> Option<Issue> {
+    let hit = hits.as_array()?.iter().find(|i| i["type"] == "issue" && i["identifier"] == key)?;
+    let labels = hit["labels"].as_array().into_iter().flatten().filter_map(|l| Some(Label {
+        name: l["name"].as_str()?.to_string(),
+        colour: l["color"].as_str().and_then(|c| u32::from_str_radix(c.strip_prefix('#')?, 16).ok()).filter(|c| *c <= 0xffffff),
+    })).collect();
+    Some(Issue { title: hit["title"].as_str()?.to_string(), project: hit["projectName"].as_str().map(String::from), labels })
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -215,6 +230,20 @@ mod tests {
         assert!(is_issue_key("COR-623") && !is_issue_key("Support") && !is_issue_key("COR-") && !is_issue_key("cor-1"));
         let h = Heavy { slots: 2, waiting: 1, builds: vec![("cargo build".into(), 3 << 30)] };
         assert_eq!(heavy_lines(&h), vec!["cargo build · 3.0G", "1 waiting for a slot"]);
+    }
+
+    #[test]
+    fn parses_an_issue_with_its_labels() {
+        let hits: Value = serde_json::from_str(r##"[
+            {"type":"project","name":"COR-1"},
+            {"type":"issue","identifier":"COR-1","title":"t","projectName":"P",
+             "labels":[{"name":"CLogics","color":"#4cb782"},{"name":"odd","color":"red"}]},
+            {"type":"issue","identifier":"COR-2","title":"other"}]"##).unwrap();
+        let issue = parse_issue(&hits, "COR-1").unwrap();
+        assert_eq!(issue.project.as_deref(), Some("P"));
+        assert_eq!(issue.labels, vec![Label { name: "CLogics".into(), colour: Some(0x4cb782) }, Label { name: "odd".into(), colour: None }]);
+        assert!(parse_issue(&hits, "COR-2").unwrap().labels.is_empty());
+        assert!(parse_issue(&hits, "COR-3").is_none());
     }
 
     #[test]
