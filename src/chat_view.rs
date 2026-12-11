@@ -161,7 +161,8 @@ impl ChatView {
     }
 
     /// Sends the composer's message. With `queue`, while claude works, the bridge holds it until
-    /// the turn ends (see `bridge::release`); a slash command always goes at once.
+    /// the turn ends (see `bridge::release`); a slash command, or a bridge that cannot hold it
+    /// (`bridge_queues`), sends it at once.
     fn submit(&mut self, queue: bool, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.input.read(cx).value().trim().to_string();
         if text.is_empty() && self.attachments.is_empty() { return }
@@ -170,7 +171,7 @@ impl ChatView {
             self.input.update(cx, |s, cx| s.set_value("", window, cx));
             return self.answer_by_typing(ix, text, window, cx);
         }
-        let line = if queue && !text.starts_with('/') && self.status(cx) == theme::Status::Working {
+        let line = if queue && self.transcript.bridge_queues && !text.starts_with('/') && self.status(cx) == theme::Status::Working {
             serde_json::json!({"type": "paddock_queue", "message": user_message(&text, &self.attachments)}).to_string()
         } else if self.attachments.is_empty() { text } else { image_message(&text, &self.attachments) };
         let id = self.session.clone();

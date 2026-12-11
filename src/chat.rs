@@ -130,6 +130,9 @@ pub struct Transcript {
     /// bridge's own line carries one); None after it exits.
     pub started: Option<i64>,
     awaiting_start: bool,
+    /// Whether the running bridge holds `paddock_queue` messages: its latest `started` line says
+    /// `queue`. An older bridge passes the line to claude, which drops it.
+    pub bridge_queues: bool,
     /// The model claude last started with.
     pub model: Option<String>,
     /// The folder claude last started in.
@@ -209,6 +212,7 @@ impl Transcript {
                 Some("exited") => { self.started = None; self.awaiting_start = false }
                 _ => {}
             }
+            if v["event"] == "started" { self.bridge_queues = v["queue"] == true }
         }
         if self.awaiting_start && at.is_some() { self.started = at; self.awaiting_start = false }
         // claude notes each API request with a `requesting` status; a turn ends with its result.
@@ -902,6 +906,13 @@ mod tests {
     fn tracks_prompt_cache_and_claude_start() {
         let mut t = Transcript::open(None);
         t.add(&json!({"type": "paddock", "event": "started"}));
+        assert!(!t.bridge_queues);
+        t.add(&json!({"type": "paddock", "event": "started", "queue": true}));
+        assert!(t.bridge_queues);
+        t.add(&json!({"type": "paddock", "event": "restarted"}));
+        assert!(t.bridge_queues);
+        t.add(&json!({"type": "paddock", "event": "started"}));
+        assert!(!t.bridge_queues);
         t.add(&json!({"type": "system", "subtype": "status", "status": "requesting", "written_at": "1970-01-01T00:01:40Z"}));
         assert_eq!((t.started, t.cache_expires()), (Some(100), Some(400)));
         t.add(&json!({"type": "assistant", "message": {"content": [], "usage": {"cache_creation": {"ephemeral_1h_input_tokens": 9}}}}));

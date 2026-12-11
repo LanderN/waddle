@@ -78,8 +78,8 @@ pub fn run(args: Args) -> ! {
     let fresh_id = (!args.resume || resume_id.is_none()).then(|| args.session.clone());
     let mut generation = 0;
     let mut claude = Claude::start(&args, resume_id.as_deref(), fresh_id.as_deref(), generation, tx.clone());
-    // Marks where claude started and ended, for the chat's running subagents and its clock.
-    writeln!(log, "{}", json!({"type": "paddock", "event": "started", "written_at": crate::probes::format_utc(crate::probes::now())})).ok();
+    // Marks where claude started and ended, for the chat's running subagents and its clock; `queue` says this bridge holds `paddock_queue` messages.
+    writeln!(log, "{}", json!({"type": "paddock", "event": "started", "queue": true, "written_at": crate::probes::format_utc(crate::probes::now())})).ok();
     status("idle");
 
     if let Ok(text) = std::fs::read_to_string(&first) {
