@@ -64,6 +64,10 @@ pub struct Layout {
     pub tabs: Vec<Tab>,
     pub active: usize,
     next_id: u64,
+    /// The turn the owner last looked at of each terminal that is not a session, by address (see
+    /// `Session::seen`).
+    #[serde(default)]
+    pub seen: std::collections::HashMap<String, u64>,
 }
 
 /// A pane's place in its tab, as fractions of the tab's area.
@@ -72,7 +76,7 @@ pub struct Rect { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
 
 impl Default for Layout {
     fn default() -> Self {
-        Layout { tabs: vec![Tab { task: None, root: Node::Pane { id: 1, content: Content::Empty }, focus: 1 }], active: 0, next_id: 2 }
+        Layout { tabs: vec![Tab { task: None, root: Node::Pane { id: 1, content: Content::Empty }, focus: 1 }], active: 0, next_id: 2, seen: Default::default() }
     }
 }
 

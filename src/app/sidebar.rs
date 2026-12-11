@@ -42,7 +42,7 @@ impl Paddock {
             chats.sort_by_key(|s| std::cmp::Reverse(super::activity(s)));
             let terminals: Vec<&Terminal> = self.others.iter().filter(|t| home(t).as_ref() == Some(task)).collect();
             let status = theme::Status::most_urgent(chats.iter().map(|s| self.status(s))
-                .chain(terminals.iter().map(|t| theme::Status::of(t.word()))));
+                .chain(terminals.iter().map(|t| self.terminal_status(t))));
             list = list.child(self.task_heading(task, status, i > 0, cx));
             let lines = self.review_lines(task);
             if !lines.is_empty() {
@@ -271,7 +271,7 @@ impl Paddock {
         };
         let target = Target::Terminal(t.address.clone(), task);
         let open = target.clone();
-        self.row(format!("term-{}", t.address), shown == Some(t.address.as_str()), theme::Status::of(t.word()), &title, None,
+        self.row(format!("term-{}", t.address), shown == Some(t.address.as_str()), self.terminal_status(t), &title, None,
             (!place.is_empty()).then_some(place), vec![Some((Act::Open, target))], cx,
             move |this, window, cx| this.run(Act::Open, open.clone(), window, cx))
     }

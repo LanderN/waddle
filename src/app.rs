@@ -658,6 +658,8 @@ impl Paddock {
         self.finished = list.iter().filter(|t| !t.live()).cloned().collect();
         let others = list.into_iter().filter(|t| t.live() && !names.iter().any(|n| is(t, n))).collect();
         self.others = others;
+        let others = &self.others;
+        self.layout.seen.retain(|a, _| others.iter().any(|t| t.address == *a));
         let terminals = &self.terminals;
         self.starting.retain(|id, at| !terminals.get(id).is_some_and(|t| t.live()) && at.elapsed().as_secs() < 30);
         // A turn that ends while its chat is open is read at once.
@@ -702,24 +704,37 @@ impl Paddock {
     /// since counting as idle.
     pub fn status(&self, s: &Session) -> theme::Status {
         let status = theme::Status::of(self.word(&s.id));
-        let opened = |t: &Terminal| s.seen.as_ref().is_some_and(|(a, turn)| *a == t.address && *turn >= t.turn);
         match self.terminals.get(&s.id) {
-            Some(t) if status == theme::Status::Done && opened(t) => theme::Status::Idle,
-            _ => status,
+            Some(t) => unless_seen(status, t, s.seen.as_ref().filter(|(a, _)| *a == t.address).map(|(_, turn)| *turn)),
+            None => status,
         }
     }
 
-    /// The focused chat's finished turn counts as read, while the window is active.
+    /// A terminal's indicator (one that is not a session's), as `status`.
+    pub fn terminal_status(&self, t: &Terminal) -> theme::Status {
+        unless_seen(theme::Status::of(t.word()), t, self.layout.seen.get(&t.address).copied())
+    }
+
+    /// The focused chat's or terminal's finished turn counts as read, while the window is active.
+    /// A session keeps it in `sessions.json`, another terminal in `layout.json`.
     fn mark_seen(&mut self, active: bool) {
         if !active { return }
-        let Some(id) = self.selected() else { return };
-        let Some(t) = self.terminals.get(&id).filter(|t| t.word() == "done") else { return };
-        let seen = Some((t.address.clone(), t.turn));
-        if let Some(s) = self.sessions.iter_mut().find(|s| s.id == id)
-            && s.seen != seen {
-                s.seen = seen;
-                store::save(&self.sessions);
+        match self.layout.focused().1 {
+            Content::Chat(id) => {
+                let Some(t) = self.terminals.get(&id).filter(|t| t.word() == "done") else { return };
+                let seen = Some((t.address.clone(), t.turn));
+                if let Some(s) = self.sessions.iter_mut().find(|s| s.id == id)
+                    && s.seen != seen {
+                        s.seen = seen;
+                        store::save(&self.sessions);
+                    }
             }
+            Content::Terminal { address, .. } => {
+                let Some(t) = self.others.iter().find(|t| t.address == address && t.word() == "done") else { return };
+                if self.layout.seen.insert(address, t.turn) != Some(t.turn) { layout::save(&self.layout) }
+            }
+            _ => {}
+        }
     }
 
     /// The session's status word (see `theme::Status::of`); "new" before its first message.
@@ -1074,6 +1089,11 @@ pub const EFFORTS: [(Option<&str>, &str); 6] = [(None, "Default effort"), (Some(
 /// is not offered.
 pub const MODES: [(Option<&str>, &str); 4] =
     [(None, "Ask before edits"), (Some("acceptEdits"), "Accept edits"), (Some("plan"), "Plan mode"), (Some("auto"), "Auto mode")];
+
+/// A finished turn counts as idle once the owner has looked at that turn (`seen`) or a later one.
+fn unless_seen(status: theme::Status, t: &Terminal, seen: Option<u64>) -> theme::Status {
+    if status == theme::Status::Done && seen.is_some_and(|turn| turn >= t.turn) { theme::Status::Idle } else { status }
+}
 
 /// When a session last did something: its transcript's last write, else its start.
 pub fn activity(s: &Session) -> u64 {
