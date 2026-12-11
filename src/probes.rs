@@ -165,6 +165,16 @@ pub fn parse_utc(s: &str) -> Option<i64> {
     Some(t)
 }
 
+/// A time as `2026-12-09T15:59:59Z`, as claude writes `written_at`.
+pub fn format_utc(t: i64) -> String {
+    let tm = unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::gmtime_r(&(t as libc::time_t), &mut tm);
+        tm
+    };
+    format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec)
+}
+
 /// Local (weekday 0 = Sunday, hour, minute) of a time.
 pub fn local(t: i64) -> (i32, i32, i32) {
     unsafe {
@@ -187,6 +197,7 @@ mod tests {
         assert_eq!(parse_utc("1970-01-02T00:00:00Z"), Some(86400));
         assert_eq!(parse_utc("2026-12-09T15:59:59.707344+00:00"), parse_utc("2026-12-09T16:59:59+01:00"));
         assert_eq!(parse_utc("2026-12-09T14:05:16.053Z"), Some(1796825116));
+        assert_eq!(format_utc(1796825116), "2026-12-09T14:05:16Z");
     }
 
     #[test]

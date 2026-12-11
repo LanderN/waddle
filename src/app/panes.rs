@@ -11,7 +11,7 @@ use gpui_kit::*;
 use super::{Paddock, Target};
 use crate::actions::Act;
 use crate::layout::{Content, Dir, Drop, Node};
-use crate::{store, theme};
+use crate::theme;
 
 /// A pane border being dragged: the path of its split in the tab (see `Layout::set_ratio`).
 #[derive(Clone)]
@@ -130,17 +130,14 @@ impl Paddock {
         }.into_any_element()
     }
 
-    /// A pane's header text: a chat's folder and context use, a subagent's description, a
-    /// terminal's title.
+    /// A pane's header text: a chat's title as the sidebar shows it (a bot's name), a subagent's
+    /// description, a terminal's title.
     fn header_text(&self, content: &Content, cx: &App) -> String {
         match content {
-            Content::Chat(id) => {
-                let Some(s) = self.session(id) else { return String::new() };
-                let context = self.chats.get(id).and_then(|c| c.read(cx).context())
-                    .map(|(used, window)| format!("  ·  context {}k of {}k ({:.0}%)", used / 1000, window / 1000,
-                        used as f64 * 100.0 / window as f64));
-                format!("{}{}", store::tilde(&s.cwd), context.unwrap_or_default())
-            }
+            Content::Chat(id) => match self.session(id) {
+                Some(s) => s.bot.clone().unwrap_or_else(|| if s.title.is_empty() { "New chat".into() } else { s.title.clone() }),
+                None => String::new(),
+            },
             Content::Subagent { session, tool } => self.agents.get(&(session.clone(), tool.clone()))
                 .and_then(|v| v.read(cx).title()).unwrap_or_else(|| "Subagent".into()),
             Content::Terminal { address, .. } => {

@@ -122,6 +122,14 @@ pub struct Transcript {
     /// Tokens in the context after the last reply, and the window.
     pub context: Option<(u64, u64)>,
     last_used: u64,
+    /// When the main chat last called the API; None once the conversation starts afresh.
+    cache_at: Option<i64>,
+    /// How long the prompt cache lives, from the cache claude last wrote (see `cache_expires`).
+    cache_ttl: Option<i64>,
+    /// When claude started: the first `written_at` since the bridge said it started (the
+    /// bridge's own line carries one); None after it exits.
+    pub started: Option<i64>,
+    awaiting_start: bool,
     /// The model claude last started with.
     pub model: Option<String>,
     /// The folder claude last started in.
@@ -141,7 +149,7 @@ pub struct Transcript {
 
 impl Transcript {
     pub fn open(path: Option<PathBuf>) -> Transcript {
-        let mut t = Transcript { path, ..Default::default() };
+        let mut t = Transcript { path, awaiting_start: true, ..Default::default() };
         t.poll();
         t
     }
@@ -194,6 +202,20 @@ impl Transcript {
     }
 
     fn add(&mut self, v: &Value) {
+        let at = v["written_at"].as_str().and_then(crate::probes::parse_utc);
+        if v["type"] == "paddock" {
+            match v["event"].as_str() {
+                Some("started" | "restarted") => { self.started = None; self.awaiting_start = true }
+                Some("exited") => { self.started = None; self.awaiting_start = false }
+                _ => {}
+            }
+        }
+        if self.awaiting_start && at.is_some() { self.started = at; self.awaiting_start = false }
+        // claude notes each API request with a `requesting` status; a turn ends with its result.
+        if (v["type"] == "system" && v["subtype"] == "status" && v["status"] == "requesting" || v["type"] == "result")
+            && let Some(at) = at {
+            self.cache_at = Some(at);
+        }
         if matches!(v["type"].as_str(), Some("delta" | "user" | "assistant"))
             || v["type"] == "paddock" && matches!(v["event"].as_str(), Some("started" | "exited" | "restarted")) {
             self.suggestion = None
@@ -387,10 +409,12 @@ impl Transcript {
             }
             Some("conversation_reset") => {
                 self.context = None;
+                self.cache_at = None;
                 self.items.push(Item::Cleared);
             }
             Some("paddock") if v["event"] == "restarted" => {
                 self.context = None;
+                self.cache_at = None;
                 self.end_runs();
                 // The bridge keeps its queue for the new claude.
                 self.outbox.retain(|o| o.queued);
@@ -439,6 +463,9 @@ impl Transcript {
             if let Some(u) = v["message"].get("usage") {
                 self.last_used = ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"]
                     .iter().map(|k| u[k].as_u64().unwrap_or(0)).sum();
+                let written = |k: &str| u["cache_creation"][k].as_u64().is_some_and(|n| n > 0);
+                if written("ephemeral_1h_input_tokens") { self.cache_ttl = Some(3600) }
+                else if written("ephemeral_5m_input_tokens") { self.cache_ttl = Some(300) }
             }
         }
         for block in v["message"]["content"].as_array().into_iter().flatten() {
@@ -492,6 +519,12 @@ impl Transcript {
             };
             if is_tool { self.tools.insert(id, place); }
         }
+    }
+
+    /// When the main chat's prompt cache expires: its last API call plus the cache's lifetime,
+    /// 5 minutes until claude writes a cache whose usage says which.
+    pub fn cache_expires(&self) -> Option<i64> {
+        Some(self.cache_at? + self.cache_ttl.unwrap_or(300))
     }
 
     /// The items a view shows: the chat's, or with `agent` (an Agent call's id) that subagent's.
@@ -864,6 +897,20 @@ mod tests {
             assert_eq!(t.items.len(), before + shown);
         }
         assert_eq!(model_label("claude-opus-5-5[1m]"), "Opus 5.5");
+    }
+
+    #[test]
+    fn tracks_prompt_cache_and_claude_start() {
+        let mut t = Transcript::open(None);
+        t.add(&json!({"type": "paddock", "event": "started"}));
+        t.add(&json!({"type": "system", "subtype": "status", "status": "requesting", "written_at": "1970-01-01T00:01:40Z"}));
+        assert_eq!((t.started, t.cache_expires()), (Some(100), Some(400)));
+        t.add(&json!({"type": "assistant", "message": {"content": [], "usage": {"cache_creation": {"ephemeral_1h_input_tokens": 9}}}}));
+        t.add(&json!({"type": "result", "subtype": "success", "written_at": "1970-01-01T00:02:00Z"}));
+        assert_eq!((t.started, t.cache_expires()), (Some(100), Some(3720)));
+        t.add(&json!({"type": "paddock", "event": "exited"}));
+        t.add(&json!({"type": "conversation_reset"}));
+        assert_eq!((t.started, t.cache_expires()), (None, None));
     }
 
     /// A slash command shows once, as typed, whether or not claude replays it.

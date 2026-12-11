@@ -78,8 +78,8 @@ pub fn run(args: Args) -> ! {
     let fresh_id = (!args.resume || resume_id.is_none()).then(|| args.session.clone());
     let mut generation = 0;
     let mut claude = Claude::start(&args, resume_id.as_deref(), fresh_id.as_deref(), generation, tx.clone());
-    // Marks where claude started and ended, for the chat's running subagents.
-    writeln!(log, "{}", json!({"type": "paddock", "event": "started"})).ok();
+    // Marks where claude started and ended, for the chat's running subagents and its clock.
+    writeln!(log, "{}", json!({"type": "paddock", "event": "started", "written_at": crate::probes::format_utc(crate::probes::now())})).ok();
     status("idle");
 
     if let Ok(text) = std::fs::read_to_string(&first) {
@@ -163,7 +163,8 @@ pub fn run(args: Args) -> ! {
                             saving_memory = false;
                             claude.stop();
                             let id = new_uuid();
-                            writeln!(log, "{}", json!({"type": "paddock", "event": "restarted", "session_id": id})).ok();
+                            writeln!(log, "{}", json!({"type": "paddock", "event": "restarted", "session_id": id,
+                                "written_at": crate::probes::format_utc(crate::probes::now())})).ok();
                             println!("\r\n── context restarted with MEMORY.md ──\r");
                             generation += 1;
                             claude = Claude::start(&args, None, Some(&id), generation, tx.clone());

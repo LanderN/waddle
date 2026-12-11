@@ -118,9 +118,10 @@ impl ChatView {
                     });
                     cx.notify();
                 }
-                // The subagents panel counts their time in seconds.
-                let now = crate::store::now_ms() / 1000;
-                if now != second && this.agent.is_none() && !this.transcript.running().is_empty() {
+                // The subagents panel counts their time in seconds, the status line the cache's.
+                let now = crate::probes::now();
+                if now != second && this.agent.is_none()
+                    && (!this.transcript.running().is_empty() || crate::status_line::ticks(&this.transcript, now)) {
                     second = now;
                     cx.notify();
                 }
@@ -146,10 +147,6 @@ impl ChatView {
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         self.input.update(cx, |s, cx| s.focus(window, cx));
-    }
-
-    pub fn context(&self) -> Option<(u64, u64)> {
-        self.transcript.context
     }
 
     /// The request claude waits on, if any, by item index.
@@ -693,6 +690,8 @@ impl ChatView {
 
     fn composer(&self, working: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let paste_entity = cx.entity().downgrade();
+        let cwd = self.transcript.cwd.as_deref().map(crate::store::tilde).or_else(|| self.app.upgrade()
+            .and_then(|app| app.read(cx).session(&self.session).map(|s| crate::store::tilde(&s.cwd)))).unwrap_or_default();
         let empty = self.input.read(cx).value().trim().is_empty() && self.attachments.is_empty();
         let hint = self.pending().map(|ix| match &self.transcript.items[ix] {
             Item::Question { .. } => "Enter sends what you type as your answer",
@@ -734,6 +733,7 @@ impl ChatView {
                     .children(self.options(cx))
                     .child(div().flex_1().min_w(theme::TIGHT_GAP))
                     .child(action)))
+            .child(crate::status_line::row(&self.transcript, cwd, crate::probes::now()))
     }
 }
 

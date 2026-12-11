@@ -19,6 +19,7 @@ mod notify;
 mod probes;
 mod projects;
 mod status_bar;
+mod status_line;
 mod store;
 mod terminal_view;
 mod theme;

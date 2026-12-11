@@ -123,8 +123,15 @@ included). Menus and the palette show each action's key on the right.
   tokens before), each API message's tokens under it, one line for a
   run of API retries ("Retrying API call (attempt 2/10)…"), a hook that failed, a line for any other
   system event, and collapsed items, opening to their content, for hidden (meta or synthetic)
-  messages, content blocks and line types Paddock doesn't render, and system lines too long for one. The pane header shows the
-  chat's folder and context use; its menu holds End (kills the terminal), Resume, and Open
+  messages, content blocks and line types Paddock doesn't render, and system lines too long for one. A faint row under
+  the composer, after the owner's Claude Code status line, shows the folder claude runs in, the
+  context used (a bar and percentage, warning-coloured from 50 %, error from 80 %), the prompt
+  cache's time left ("cache 4:12", warning-coloured under a minute, "cache cold" once expired)
+  and how long claude has run ("up 0:02", hours and minutes). The cache lives from the main
+  chat's last API request (claude's `requesting` status or its turn's result) for 5 minutes or
+  an hour, as the cache claude last wrote says (`ephemeral_5m_input_tokens` or
+  `ephemeral_1h_input_tokens` in its usage); 5 minutes until it writes one. The pane header shows
+  the chat's title as the sidebar does (a bot's name); its menu holds End (kills the terminal), Resume, and Open
   MEMORY.md for a bot. Closing a chat's pane (its × button, `ctrl+b x`, Close pane, or closing the
   task's view) ends its claude and archives the chat; while claude is mid-turn it asks first, once
   for all the chats being closed. A bot's chat is only ended, so opening the bot resumes it. A
