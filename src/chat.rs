@@ -28,8 +28,6 @@ pub enum Item {
     Cleared,
     /// claude compacted the context: what started it (`manual`, `auto`) and the tokens before.
     Compacted { trigger: Option<String>, pre_tokens: Option<u64> },
-    /// The end of a turn; it ends a run of tool calls, so that run is not live.
-    Turn,
     /// One of claude's own events in a line: a system event.
     Note(String),
     /// Something shown collapsed under a label, opening to `body`: a content block or line type
@@ -357,7 +355,6 @@ impl Transcript {
                     let why = v["result"].as_str().or(v["subtype"].as_str()).unwrap_or("error");
                     self.items.push(Item::Notice(why.to_string()));
                 }
-                self.items.push(Item::Turn);
             }
             Some("paddock") if v["event"] == "command" => {
                 let text = v["text"].as_str().unwrap_or("").to_string();
@@ -875,9 +872,8 @@ mod tests {
         assert!(matches!(&t.items[4], Item::Folded { label, .. } if label == "redacted_thinking"));
         assert!(matches!(&t.items[5], Item::Assistant { text } if text == "Done."));
         assert!(matches!(&t.items[6], Item::Folded { label, body } if label == "Hidden message · meta" && body.contains("/compact")));
-        assert!(matches!(&t.items[7], Item::Turn));
-        assert!(matches!(&t.items[8], Item::Folded { label, .. } if label == "something_new"));
-        assert_eq!(t.items.len(), 9);
+        assert!(matches!(&t.items[7], Item::Folded { label, .. } if label == "something_new"));
+        assert_eq!(t.items.len(), 8);
         assert_eq!(t.suggestion.as_deref(), Some("run it"));
         t.add(&json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "run it"}]}}));
         assert!(t.suggestion.is_none());

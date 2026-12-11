@@ -23,7 +23,7 @@ use gpui_kit::component::{Icon, Sizable};
 use crate::chat::{Answer, Item, PartialKind, Tool, Transcript, image_message, model_label, tool_summary};
 use crate::theme;
 use crate::diff_view;
-use crate::tool_view::{self, Hunk, Layout};
+use crate::tool_view::{self, Hunk};
 
 /// Claude Code's own words to Claude when the owner says No to a tool call.
 const REJECTED: &str = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file).";
@@ -39,12 +39,6 @@ pub struct ChatView {
     input: Entity<TextareaState>,
     /// Tool calls and thinking blocks the owner opened, by item index.
     open: HashSet<usize>,
-    /// Which items fold into runs (see `Layout`).
-    layout: Layout,
-    /// Runs the owner opened, by first item.
-    open_runs: HashSet<usize>,
-    /// The run shown open while claude works in it (see `Layout::live`).
-    live: Option<usize>,
     /// An open question's picked options, by item and question index.
     picked: HashMap<(usize, usize), Vec<String>>,
     /// An open question's free-text answer, by item and question index.
@@ -115,13 +109,7 @@ impl ChatView {
                     let after = this.transcript.view(this.agent.as_deref()).len();
                     let touched = if this.agent.is_some() { running } else { this.transcript.touched };
                     // The last row holds the streaming text and the working marker.
-                    let mut from = touched.unwrap_or(before).min(before.saturating_sub(1));
-                    let was_live = this.live;
-                    this.relayout();
-                    // A run that formed, grew or closed redraws from its first item.
-                    for start in [this.layout.run_of.get(from).copied().flatten(), was_live].into_iter().flatten() {
-                        from = from.min(start);
-                    }
+                    let from = touched.unwrap_or(before).min(before.saturating_sub(1));
                     this.scroller.update(cx, |s, cx| {
                         if after > before { s.append(after - before, cx); }
                         s.remeasure_items(from..after + 1, cx);
@@ -138,18 +126,9 @@ impl ChatView {
             if alive.is_err() { break }
         });
         input.update(cx, |s, cx| s.focus(window, cx));
-        let mut view = ChatView { session, agent, app, transcript, scroller, input, open: HashSet::new(), layout: Layout::default(),
-            open_runs: HashSet::new(), live: None, picked: HashMap::new(), pick: 0,
+        ChatView { session, agent, app, transcript, scroller, input, open: HashSet::new(), picked: HashMap::new(), pick: 0,
             other: HashMap::new(), attachments: vec![], width: Default::default(),
-            _poll: poll, _subscription: subscription };
-        view.relayout();
-        view
-    }
-
-    fn relayout(&mut self) {
-        let items = self.transcript.view(self.agent.as_deref());
-        self.layout = Layout::of(items);
-        self.live = self.layout.live(items);
+            _poll: poll, _subscription: subscription }
     }
 
     /// A subagent view's title: its Agent call's description.
@@ -375,43 +354,8 @@ impl ChatView {
         cx.notify();
     }
 
-    fn toggle_run(&mut self, start: usize, cx: &mut Context<Self>) {
-        if !self.open_runs.remove(&start) { self.open_runs.insert(start); }
-        let end = self.layout.run_end[&start];
-        self.scroller.update(cx, |s, cx| { s.remeasure_items(start..end + 1, cx); });
-        cx.notify();
-    }
-
-    /// A row: an item, or for a run its line (first item) and, once open, its items under it.
-    fn row(&mut self, ix: usize, working: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let Some(start) = self.layout.run_of.get(ix).copied().flatten() else { return self.item_row(ix, working, window, cx) };
-        let open = self.live == Some(start) || self.open_runs.contains(&start);
-        let item = open.then(|| div().pl(theme::NEST).child(self.item_row(ix, working, window, cx)));
-        if ix != start { return item.map_or_else(|| div().into_any_element(), |i| i.into_any_element()) }
-        let end = self.layout.run_end[&start];
-        let tools = self.transcript.view(self.agent.as_deref())[start..=end].iter().filter_map(|i| if let Item::Tool(t) = i { Some(t) } else { None });
-        let running = tools.clone().any(|t| t.result.is_none());
-        let label = tool_view::run_label(tools);
-        let has_label = !label.is_empty();
-        let line = div().min_w_0().flex().gap(theme::TIGHT_GAP).overflow_hidden().whitespace_nowrap()
-            .children(label.into_iter().enumerate().map(|(i, seg)| div().flex_none().flex().gap(theme::TIGHT_GAP)
-                .child(format!("{}{}", if i > 0 { "· " } else { "" }, seg.text))
-                .when_some(seg.lines, |d, (added, removed)| d.child(line_counts(added, removed)))));
-        let entity = cx.entity().downgrade();
-        div().flex().flex_col()
-            .child(div().px(theme::CONTENT_PAD).py(theme::ROW_GAP).child(
-                div().id(("run", ix)).flex().gap(theme::ICON_GAP).items_center().text_sm().text_color(theme::faint())
-                    .cursor_pointer().rounded(theme::RADIUS_SM).px(theme::TIGHT_GAP).hover(|s| s.bg(theme::surface()))
-                    .on_click(move |_, _, cx| { entity.update(cx, |this, cx| this.toggle_run(start, cx)).ok(); })
-                    .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size(theme::ICON_XS))
-                    .child(if has_label { line.into_any_element() } else { div().child("Thought").into_any_element() })
-                    .when(running, |d| d.child(Spinner::new().color(theme::info())))))
-            .children(item)
-            .into_any_element()
-    }
-
     /// The last row: the block claude is writing, or a marker while it works. A tool call being
-    /// written shows as its verb, inside the live run when there is one.
+    /// written shows as its verb.
     fn partial_row(&self, ix: usize, working: bool) -> AnyElement {
         let p = &self.transcript.partial;
         let row = div().px(theme::CONTENT_PAD).pb(theme::PANEL_PAD);
@@ -429,10 +373,9 @@ impl ChatView {
             PartialKind::Tool(name) => {
                 let look = tool_view::look(name);
                 let verb = if look.done == "Called" { format!("{} {}", look.running, tool_view::subject(name)) } else { look.running.to_string() };
-                let row = row.child(div().px(theme::TIGHT_GAP).flex().gap(theme::ICON_GAP).items_center().text_sm()
+                row.child(div().px(theme::TIGHT_GAP).flex().gap(theme::ICON_GAP).items_center().text_sm()
                     .child(div().flex_none().w(theme::ICON).flex().justify_center().child(Spinner::new().color(theme::info())))
-                    .child(div().text_color(theme::secondary()).font_weight(FontWeight::MEDIUM).child(verb)));
-                div().when(self.live.is_some(), |d| d.pl(theme::NEST)).child(row)
+                    .child(div().text_color(theme::secondary()).font_weight(FontWeight::MEDIUM).child(verb)))
             }
         }.into_any_element()
     }
@@ -594,7 +537,6 @@ impl ChatView {
                 divider(text).into_any_element()
             }
             Item::Cleared => divider("Conversation cleared".into()).into_any_element(),
-            Item::Turn => div().into_any_element(),
             Item::Note(text) => div().px(theme::CONTENT_PAD).py(theme::ROW_GAP).text_xs().text_color(theme::faint())
                 .child(text.clone()).into_any_element(),
             Item::Folded { label, body } => {
@@ -647,7 +589,7 @@ impl Render for ChatView {
         };
         chat.child(div().flex_1().min_h_0().child(
                 MessageScroller::new("messages", self.scroller.clone(), move |ix, _window, cx| {
-                    entity.update(cx, |this, cx| this.row(ix, working, _window, cx))
+                    entity.update(cx, |this, cx| this.item_row(ix, working, _window, cx))
                         .unwrap_or_else(|_| div().into_any_element())
                 })
                 // Each item spaces itself (see `row`), from the theme's roles.
