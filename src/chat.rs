@@ -354,7 +354,11 @@ impl Transcript {
                     }
                     // A subagent's (or background command's) life: shown on its call, not as notes.
                     Some(subtype) if subtype.starts_with("task_") => {
-                        let tool = v["tool_use_id"].as_str().unwrap_or("");
+                        // A SendMessage that resumes a subagent starts its task again under the
+                        // SendMessage call's id, but the subagent keeps writing under its Agent call.
+                        let known = v["task_id"].as_str().and_then(|t| self.tasks.get(t)).cloned();
+                        let tool = known.unwrap_or_else(|| v["tool_use_id"].as_str().unwrap_or("").into());
+                        let tool = tool.as_str();
                         match subtype {
                             // Ties a task's id to its call, for a subagent's hand-back report and
                             // for `task_updated`, which names only the task.
@@ -969,6 +973,15 @@ mod tests {
         t.add(&json!({"type": "system", "subtype": "task_notification", "task_id": "task1", "tool_use_id": "agent1", "status": "completed"}));
         assert!(t.running().is_empty());
         assert_eq!(t.items.len(), 4);
+        // A SendMessage that resumes it runs it again on its Agent call.
+        t.add(&json!({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "send1", "name": "SendMessage", "input": {"to": "task1", "message": "More."}}]}}));
+        t.add(&json!({"type": "system", "subtype": "task_started", "task_id": "task1", "tool_use_id": "send1", "task_type": "local_agent"}));
+        t.add(&json!({"type": "system", "subtype": "task_progress", "task_id": "task1", "tool_use_id": "send1", "description": "Running wc"}));
+        let [(running, run)] = t.running()[..] else { panic!("one running subagent") };
+        assert_eq!((running.id.as_str(), run.activity.as_deref()), ("agent1", Some("Running wc")));
+        t.add(&json!({"type": "system", "subtype": "task_notification", "task_id": "task1", "tool_use_id": "send1", "status": "completed"}));
+        assert!(t.running().is_empty());
         t.add(&json!({"type": "assistant", "message": {"content": [
             {"type": "tool_use", "id": "agent2", "name": "Agent", "input": {"prompt": "Go."}}]}}));
         t.add(&json!({"type": "user", "message": {"content": [
