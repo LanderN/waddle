@@ -65,6 +65,15 @@ pub struct Tool {
     pub patch: Value,
 }
 
+/// A message on its way to claude, from the bridge's `sent` and `queued` lines: sent until claude
+/// takes it in and replays it, or queued in the bridge until the running turn ends.
+pub struct Outgoing {
+    pub uuid: String,
+    pub text: String,
+    pub images: Vec<Arc<Image>>,
+    pub queued: bool,
+}
+
 /// A running subagent, from its `task_started` until its `task_notification` or a `task_updated`
 /// with a final status.
 pub struct Run {
@@ -125,6 +134,8 @@ pub struct Transcript {
     /// claude's prediction of the owner's next message, from its `prompt_suggestion` after a
     /// turn; gone once the next turn starts or claude starts, exits or restarts.
     pub suggestion: Option<String>,
+    /// Messages sent or queued and not taken in yet, shown after the items.
+    pub outbox: Vec<Outgoing>,
 }
 
 impl Transcript {
@@ -356,6 +367,18 @@ impl Transcript {
                     self.items.push(Item::Notice(why.to_string()));
                 }
             }
+            Some("paddock") if v["event"] == "sent" || v["event"] == "queued" => {
+                let joined: Vec<&str> = v["queued"].as_array().into_iter().flatten().filter_map(|u| u.as_str()).collect();
+                self.outbox.retain(|o| !joined.contains(&o.uuid.as_str()));
+                let (text, images) = text_and_images(&v["message"]["content"]);
+                // Paddock's own notes show once claude takes them in.
+                if text.starts_with("[paddock] ") { return }
+                let uuid = v["uuid"].as_str().unwrap_or("").to_string();
+                let queued = v["event"] == "queued";
+                // A sent message goes to claude before the queued ones.
+                let at = if queued { self.outbox.len() } else { self.outbox.iter().position(|o| o.queued).unwrap_or(self.outbox.len()) };
+                self.outbox.insert(at, Outgoing { uuid, text, images, queued });
+            }
             Some("paddock") if v["event"] == "command" => {
                 let text = v["text"].as_str().unwrap_or("").to_string();
                 self.command = Some(text.clone());
@@ -368,10 +391,16 @@ impl Transcript {
             Some("paddock") if v["event"] == "restarted" => {
                 self.context = None;
                 self.end_runs();
+                // The bridge keeps its queue for the new claude.
+                self.outbox.retain(|o| o.queued);
                 self.items.push(Item::Restarted);
             }
-            // The bridge started or lost claude: no subagent of an earlier claude runs any more.
-            Some("paddock") if v["event"] == "started" || v["event"] == "exited" => self.end_runs(),
+            // The bridge started or lost claude: no subagent of an earlier claude runs any more,
+            // and nothing sent to it or queued for it will come.
+            Some("paddock") if v["event"] == "started" || v["event"] == "exited" => {
+                self.end_runs();
+                self.outbox.clear();
+            }
             Some(kind) => self.fold(kind, v),
             None => self.fold("line", v),
         }
@@ -505,6 +534,8 @@ impl Transcript {
     }
 
     fn add_user(&mut self, v: &Value) {
+        // claude took a sent message in: it shows where claude replays it.
+        if let Some(uuid) = v["uuid"].as_str() { self.outbox.retain(|o| o.uuid != uuid) }
         // A subagent's report arrives as a synthetic message from its task: show it under its call.
         if v["isSynthetic"] == true && v["origin"]["kind"] == "peer" {
             let tool = v["origin"]["from"].as_str().and_then(|t| self.tasks.get(t)).cloned();
@@ -662,6 +693,14 @@ pub fn tokens(n: u64) -> String {
     }
 }
 
+/// A user message's text blocks, one per line, and its images.
+fn text_and_images(content: &Value) -> (String, Vec<Arc<Image>>) {
+    if let Some(text) = content.as_str() { return (text.to_string(), vec![]) }
+    let blocks = content.as_array().into_iter().flatten();
+    let text = blocks.clone().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n");
+    (text, blocks.filter(|b| b["type"] == "image").filter_map(image).collect())
+}
+
 fn image(block: &Value) -> Option<Arc<Image>> {
     let src = &block["source"];
     let format = match src["media_type"].as_str()? {
@@ -677,13 +716,18 @@ fn image(block: &Value) -> Option<Arc<Image>> {
 
 /// A user message with images, as the stream-json line the bridge passes to claude.
 pub fn image_message(text: &str, images: &[(String, Vec<u8>)]) -> String {
+    user_message(text, images).to_string()
+}
+
+/// `image_message` as a JSON value.
+pub fn user_message(text: &str, images: &[(String, Vec<u8>)]) -> Value {
     let mut content: Vec<Value> = images.iter().map(|(mime, bytes)| serde_json::json!({
         "type": "image",
         "source": {"type": "base64", "media_type": mime,
             "data": base64::engine::general_purpose::STANDARD.encode(bytes)},
     })).collect();
     if !text.is_empty() { content.push(serde_json::json!({"type": "text", "text": text})) }
-    serde_json::json!({"type": "user", "message": {"role": "user", "content": content}}).to_string()
+    serde_json::json!({"type": "user", "message": {"role": "user", "content": content}})
 }
 
 /// A model id as Claude Code names it: `claude-opus-5-5[1m]` → `Opus 5.5`.
@@ -833,6 +877,38 @@ mod tests {
         assert!(matches!(&t.items[6], Item::Note(n) if n == "Agent \"B\" finished"));
         assert!(matches!(&t.items[7], Item::User { text, .. } if text == "and then this"));
         assert_eq!(t.items.len(), 8);
+    }
+
+    /// A sent message shows at once until claude replays it; a queued one until the bridge sends
+    /// it, joined with the others.
+    #[test]
+    fn outgoing_messages_wait_after_the_items() {
+        let mut t = Transcript::default();
+        let msg = |text: &str| json!({"role": "user", "content": [{"type": "text", "text": text}]});
+        let replay = |uuid: &str, text: &str| json!({"type": "user", "uuid": uuid, "isReplay": true, "message": msg(text)});
+        t.add(&json!({"type": "paddock", "event": "queued", "uuid": "q1", "message": msg("later")}));
+        t.add(&json!({"type": "paddock", "event": "sent", "uuid": "s1", "message": msg("steer")}));
+        t.add(&json!({"type": "paddock", "event": "queued", "uuid": "q2", "message": {"role": "user", "content": [
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AA=="}}, {"type": "text", "text": "and this"}]}}));
+        t.add(&json!({"type": "paddock", "event": "sent", "uuid": "n", "message": msg("[paddock] save")}));
+        assert!(t.items.is_empty());
+        assert!(matches!(&t.outbox[..], [Outgoing { text: a, queued: false, .. }, Outgoing { text: b, queued: true, .. },
+            Outgoing { text: c, queued: true, images, .. }] if a == "steer" && b == "later" && c == "and this" && images.len() == 1));
+        t.add(&replay("s1", "steer"));
+        assert!(matches!(&t.items[..], [Item::User { text, .. }] if text == "steer"));
+        assert_eq!(t.outbox.len(), 2);
+        t.add(&json!({"type": "paddock", "event": "sent", "uuid": "j", "queued": ["q1", "q2"], "message": msg("later\n\nand this")}));
+        assert!(matches!(&t.outbox[..], [Outgoing { uuid, queued: false, .. }] if uuid == "j"));
+        t.add(&replay("j", "later\n\nand this"));
+        assert!(t.outbox.is_empty());
+        assert_eq!(t.items.len(), 2);
+        // A restart keeps what the bridge holds; claude's end drops the rest.
+        t.add(&json!({"type": "paddock", "event": "sent", "uuid": "s2", "message": msg("lost")}));
+        t.add(&json!({"type": "paddock", "event": "queued", "uuid": "q3", "message": msg("kept")}));
+        t.add(&json!({"type": "paddock", "event": "restarted"}));
+        assert!(matches!(&t.outbox[..], [Outgoing { uuid, .. }] if uuid == "q3"));
+        t.add(&json!({"type": "paddock", "event": "exited"}));
+        assert!(t.outbox.is_empty());
     }
 
     /// Every kind of line becomes an item, except the bookkeeping claude's own UI doesn't show.

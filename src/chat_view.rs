@@ -20,7 +20,7 @@ use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Icon, Sizable};
 
-use crate::chat::{Answer, Item, PartialKind, Tool, Transcript, image_message, model_label, tool_summary};
+use crate::chat::{Answer, Item, Outgoing, PartialKind, Tool, Transcript, image_message, model_label, tool_summary, user_message};
 use crate::theme;
 use crate::diff_view;
 use crate::tool_view::{self, Hunk};
@@ -69,7 +69,9 @@ impl ChatView {
             .submit_on_enter(true));
         let subscription = cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, window, cx| {
             match ev {
-                InputEvent::PressEnter { shift: false, .. } => this.submit(window, cx),
+                // While claude works, Enter queues the message for the turn's end and Ctrl+Enter
+                // sends it now.
+                InputEvent::PressEnter { shift: false, secondary } => this.submit(!secondary, window, cx),
                 // The send button, and an open permission card's Allow button, follow the text.
                 InputEvent::Change => { this.pick = 0; cx.notify() }
                 _ => {}
@@ -156,7 +158,14 @@ impl ChatView {
             Item::Permission { answer: Answer::Pending, .. } | Item::Question { answer: Answer::Pending, .. }))
     }
 
-    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The chat's status, as its sidebar dot shows it.
+    fn status(&self, cx: &App) -> theme::Status {
+        theme::Status::of(self.app.upgrade().map_or("", |a| a.read(cx).word(&self.session)))
+    }
+
+    /// Sends the composer's message. With `queue`, while claude works, the bridge holds it until
+    /// the turn ends (see `bridge::release`); a slash command always goes at once.
+    fn submit(&mut self, queue: bool, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.input.read(cx).value().trim().to_string();
         if text.is_empty() && self.attachments.is_empty() { return }
         // While claude waits on a request, typing answers it, as in Claude Code's own prompts.
@@ -164,7 +173,9 @@ impl ChatView {
             self.input.update(cx, |s, cx| s.set_value("", window, cx));
             return self.answer_by_typing(ix, text, window, cx);
         }
-        let line = if self.attachments.is_empty() { text } else { image_message(&text, &self.attachments) };
+        let line = if queue && !text.starts_with('/') && self.status(cx) == theme::Status::Working {
+            serde_json::json!({"type": "paddock_queue", "message": user_message(&text, &self.attachments)}).to_string()
+        } else if self.attachments.is_empty() { text } else { image_message(&text, &self.attachments) };
         let id = self.session.clone();
         // A message that could not go stays in the composer; the status bar says why.
         if self.app.update(cx, |app, cx| app.send(&id, line, false, cx)).is_ok_and(|sent| sent.is_ok()) {
@@ -201,7 +212,7 @@ impl ChatView {
             "tab" => self.complete(&commands[pick], window, cx),
             "enter" if !ev.keystroke.modifiers.shift => {
                 self.input.update(cx, |s, cx| s.set_value(format!("/{}", commands[pick]), window, cx));
-                self.submit(window, cx);
+                self.submit(true, window, cx);
             }
             _ => return,
         }
@@ -354,9 +365,18 @@ impl ChatView {
         cx.notify();
     }
 
-    /// The last row: the block claude is writing, or a marker while it works. A tool call being
-    /// written shows as its verb.
+    /// The last row: what claude is writing, then the messages on their way to it. A tool call
+    /// being written shows as its verb.
     fn partial_row(&self, ix: usize, working: bool) -> AnyElement {
+        let outbox = self.agent.is_none().then_some(&self.transcript.outbox).into_iter().flatten();
+        div().flex().flex_col().child(self.streaming(ix, working))
+            .children(outbox.enumerate().map(|(i, o)| outgoing(o, i)))
+            .into_any_element()
+    }
+
+    /// The block claude is writing, or a marker while it works. A tool call being written shows
+    /// as its verb, inside the live run when there is one.
+    fn streaming(&self, ix: usize, working: bool) -> AnyElement {
         let p = &self.transcript.partial;
         let row = div().px(theme::CONTENT_PAD).pb(theme::PANEL_PAD);
         // What claude writes is the chat's own, not a subagent's.
@@ -557,7 +577,7 @@ impl ChatView {
 
 impl Render for ChatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let status = theme::Status::of(self.app.upgrade().map_or("", |a| a.read(cx).word(&self.session)));
+        let status = self.status(cx);
         let working = match self.agent {
             Some(_) => self.agent_running(),
             None => status == theme::Status::Working,
@@ -680,7 +700,7 @@ impl ChatView {
         let action = div().id(send).size(theme::BAR).flex_none().rounded_full().flex().items_center().justify_center()
             .cursor_pointer().bg(if working || !empty { theme::primary() } else { theme::selected() })
             .hover(|s| s.opacity(0.9))
-            .on_click(cx.listener(move |this, _, window, cx| if working { this.interrupt(cx) } else { this.submit(window, cx) }))
+            .on_click(cx.listener(move |this, _, window, cx| if working { this.interrupt(cx) } else { this.submit(true, window, cx) }))
             .child(Icon::new(glyph).size(theme::ICON).text_color(if working || !empty { theme::pane() } else { theme::faint() }));
         let commands = self.commands(cx);
         let pick = self.pick.min(commands.len().saturating_sub(1));
@@ -710,6 +730,17 @@ impl ChatView {
                     .child(div().flex_1().min_w(theme::TIGHT_GAP))
                     .child(action)))
     }
+}
+
+/// A message on its way to claude: the owner's bubble, faint, with "Pending" until claude takes it
+/// in or "Queued" until the turn ends.
+fn outgoing(o: &Outgoing, i: usize) -> Div {
+    div().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).flex().flex_col().items_end().gap(theme::TIGHT_GAP)
+        .child(div().max_w(relative(0.85)).px(theme::PANEL_PAD).py(theme::ICON_GAP).rounded(theme::RADIUS).bg(theme::bubble()).opacity(0.6)
+            .flex().flex_col().gap(theme::ICON_GAP)
+            .children(o.images.iter().map(|i| image_el(i.clone())))
+            .when(!o.text.is_empty(), |d| d.child(TextView::markdown(("outgoing", i), o.text.clone()).selectable(true))))
+        .child(div().text_xs().text_color(theme::faint()).child(if o.queued { "Queued" } else { "Pending" }))
 }
 
 /// The pasteable images on the clipboard, as (mime type, bytes).

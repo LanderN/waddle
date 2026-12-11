@@ -4,6 +4,9 @@
 //! - input: what hc pastes into the terminal (`hc send`, from Paddock or another agent) becomes a
 //!   user message; a pasted line that is already a stream-json object (a control_response, an
 //!   image message, a permission or question answer) goes to claude as it is. Esc or ctrl+c (`hc interrupt`) interrupts the turn.
+//!   A `paddock_queue` object holds a user message until the running turn ends (see `release`).
+//!   Each user message gets a uuid and a `sent` line in the transcript, so the chat shows it at
+//!   once and knows it was taken in when claude replays it with that uuid.
 //! - output: every line claude prints is appended to the session's transcript (see
 //!   `store::transcript_path`), which Paddock renders; the terminal shows a readable summary so
 //!   `hc read` works for people and other agents.
@@ -90,21 +93,39 @@ pub fn run(args: Args) -> ! {
     // Background tasks (subagents, background commands) still running, and whether a turn is.
     let mut tasks = HashSet::new();
     let mut turn_running = false;
+    // Messages queued while a turn runs: they go to claude, joined, once it ends.
+    let mut queue: Vec<Value> = vec![];
     for event in rx {
         match event {
             Event::Submit(text) => {
                 let line = to_input_line(&text);
+                let mut v = serde_json::from_str::<Value>(&line).unwrap_or(Value::Null);
+                if v["type"] == "paddock_queue" {
+                    let mut message = v["message"].take();
+                    if turn_running {
+                        let uuid = stamp(&mut message);
+                        writeln!(log, "{}", json!({"type": "paddock", "event": "queued", "uuid": uuid, "message": message["message"]})).ok();
+                        print!("{}", summary(&message).replacen("> ", "(queued) > ", 1));
+                        std::io::stdout().flush().ok();
+                        queue.push(message);
+                        continue;
+                    }
+                    v = message;
+                }
                 // claude doesn't replay its built-in commands (`/clear`, `/cost`): log what was sent.
                 let command = text.trim();
                 if command.starts_with('/') {
                     writeln!(log, "{}", json!({"type": "paddock", "event": "command", "text": command})).ok();
                     print!("\r\n> {command}\r\n");
+                } else if v["type"] == "user" {
+                    stamp(&mut v);
+                    writeln!(log, "{}", sent_line(&v, &[])).ok();
                 }
-                if line.contains("\"control_response\"") || line.contains("\"type\":\"user\"") {
+                if v["type"] == "control_response" || v["type"] == "user" {
                     status("working");
                     turn_running = true;
                 }
-                claude.send(&line);
+                claude.send(&v.to_string());
             }
             Event::Interrupt => {
                 claude.send(&json!({"type": "control_request", "request_id": new_uuid(),
@@ -147,15 +168,22 @@ pub fn run(args: Args) -> ! {
                             claude = Claude::start(&args, None, Some(&id), generation, tx.clone());
                             tasks.clear();
                             status("done");
-                            continue;
+                        } else {
+                            status(if tasks.is_empty() { "done" } else { "working" });
+                            let window = v["modelUsage"].as_object()
+                                .and_then(|m| m.values().filter_map(|u| u["contextWindow"].as_u64()).max())
+                                .unwrap_or(200_000);
+                            if args.bot && context_used as f64 > window as f64 * BOT_CONTEXT_LIMIT {
+                                saving_memory = true;
+                                tx.send(Event::Submit(SAVE_MEMORY.into())).ok();
+                                continue;
+                            }
                         }
-                        status(if tasks.is_empty() { "done" } else { "working" });
-                        let window = v["modelUsage"].as_object()
-                            .and_then(|m| m.values().filter_map(|u| u["contextWindow"].as_u64()).max())
-                            .unwrap_or(200_000);
-                        if args.bot && context_used as f64 > window as f64 * BOT_CONTEXT_LIMIT {
-                            saving_memory = true;
-                            tx.send(Event::Submit(SAVE_MEMORY.into())).ok();
+                        if let Some((message, ids)) = release(&mut queue) {
+                            writeln!(log, "{}", sent_line(&message, &ids)).ok();
+                            status("working");
+                            turn_running = true;
+                            claude.send(&message.to_string());
                         }
                     }
                     _ => {}
@@ -266,6 +294,48 @@ fn to_input_line(text: &str) -> String {
         .to_string()
 }
 
+/// Gives a user message the uuid claude replays it with, so the chat can tell when claude took
+/// it in; one it already has stays.
+fn stamp(message: &mut Value) -> String {
+    if message["uuid"].as_str().is_none() {
+        message["uuid"] = new_uuid().into();
+    }
+    message["uuid"].as_str().unwrap_or_default().to_string()
+}
+
+/// The transcript line for a user message written to claude's stdin: the chat shows it as sent
+/// until claude replays it. `queued` names the queued messages it joins.
+fn sent_line(message: &Value, queued: &[String]) -> Value {
+    let mut line = json!({"type": "paddock", "event": "sent", "uuid": message["uuid"], "message": message["message"]});
+    if !queued.is_empty() { line["queued"] = queued.into() }
+    line
+}
+
+/// Empties the queue into one user message, as Claude Code joins its queued messages: every
+/// image, then the texts separated by blank lines. A single message goes as it is. Returns the
+/// message and the uuids of the queued ones.
+fn release(queue: &mut Vec<Value>) -> Option<(Value, Vec<String>)> {
+    let ids = queue.iter().filter_map(|m| m["uuid"].as_str().map(String::from)).collect();
+    if queue.len() <= 1 { return queue.pop().map(|m| (m, ids)) }
+    let (mut images, mut texts) = (vec![], vec![]);
+    for m in queue.drain(..) {
+        match &m["message"]["content"] {
+            Value::String(s) => texts.push(s.clone()),
+            Value::Array(blocks) => for b in blocks {
+                match b["text"].as_str() {
+                    Some(t) if b["type"] == "text" => texts.push(t.to_string()),
+                    _ => images.push(b.clone()),
+                }
+            },
+            _ => {}
+        }
+    }
+    if !texts.is_empty() { images.push(json!({"type": "text", "text": texts.join("\n\n")})) }
+    let mut message = json!({"type": "user", "message": {"role": "user", "content": images}});
+    stamp(&mut message);
+    Some((message, ids))
+}
+
 /// The transcript line for one of claude's lines: every line as it is, except partial messages,
 /// which become small `delta` lines (Paddock shows them until the whole block arrives) or, for the
 /// partial-message events Paddock doesn't stream, nothing, and `ui_invalidate`, which is dropped.
@@ -308,16 +378,7 @@ fn track_task(v: &Value, tasks: &mut HashSet<String>) -> bool {
 fn show(v: &Value) {
     let mut out = String::new();
     match v["type"].as_str() {
-        Some("user") => {
-            for block in v["message"]["content"].as_array().into_iter().flatten() {
-                if block["type"] == "text" {
-                    out += &format!("\r\n> {}\r\n", block["text"].as_str().unwrap_or("").replace('\n', "\r\n  "));
-                }
-            }
-            if let Some(text) = v["message"]["content"].as_str() {
-                out += &format!("\r\n> {}\r\n", text.replace('\n', "\r\n  "));
-            }
-        }
+        Some("user") => out = summary(v),
         Some("assistant") => {
             for block in v["message"]["content"].as_array().into_iter().flatten() {
                 match block["type"].as_str() {
@@ -337,6 +398,20 @@ fn show(v: &Value) {
         print!("{out}");
         std::io::stdout().flush().ok();
     }
+}
+
+/// A user message's text as the terminal shows it.
+fn summary(v: &Value) -> String {
+    let mut out = String::new();
+    for block in v["message"]["content"].as_array().into_iter().flatten() {
+        if block["type"] == "text" {
+            out += &format!("\r\n> {}\r\n", block["text"].as_str().unwrap_or("").replace('\n', "\r\n  "));
+        }
+    }
+    if let Some(text) = v["message"]["content"].as_str() {
+        out += &format!("\r\n> {}\r\n", text.replace('\n', "\r\n  "));
+    }
+    out
 }
 
 /// Reports the session's state to hc (`hc get`, `hc wait`, Paddock's inbox).
@@ -452,5 +527,28 @@ mod tests {
         assert!(track_task(&ev(r#"{"type":"system","subtype":"task_updated","task_id":"a","patch":{"status":"killed"}}"#), &mut tasks));
         assert!(track_task(&ev(r#"{"type":"system","subtype":"task_notification","task_id":"b","status":"completed"}"#), &mut tasks));
         assert!(tasks.is_empty());
+    }
+
+    /// Queued messages go as one, images kept; a single one goes as it is.
+    #[test]
+    fn releases_the_queue_joined() {
+        let mut queue = vec![];
+        assert!(release(&mut queue).is_none());
+        let mut first = serde_json::from_str::<Value>(&to_input_line("one")).unwrap();
+        let uuid = stamp(&mut first);
+        assert_eq!(stamp(&mut first), uuid);
+        queue.push(first.clone());
+        assert_eq!(release(&mut queue), Some((first.clone(), vec![uuid.clone()])));
+        let image = json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AA=="}});
+        let mut second = json!({"type": "user", "message": {"role": "user", "content": [image, {"type": "text", "text": "two"}]}});
+        let second_id = stamp(&mut second);
+        queue = vec![first, second];
+        let (joined, ids) = release(&mut queue).unwrap();
+        assert!(queue.is_empty());
+        assert_eq!(ids, [uuid.clone(), second_id]);
+        assert_eq!(joined["message"]["content"], json!([image, {"type": "text", "text": "one\n\ntwo"}]));
+        assert!(joined["uuid"].as_str().is_some_and(|u| u != uuid));
+        let sent = sent_line(&joined, &ids);
+        assert_eq!((&sent["event"], &sent["uuid"], &sent["queued"][1]), (&json!("sent"), &joined["uuid"], &json!(ids[1])));
     }
 }
