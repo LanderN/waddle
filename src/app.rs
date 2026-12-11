@@ -58,6 +58,9 @@ pub struct Paddock {
     dirty: Arc<AtomicBool>,
     /// Sessions whose bridge was just started and has no live terminal in `terminals` yet.
     starting: HashMap<String, Instant>,
+    /// hc has listed its terminals at least once. Until then `terminals` says nothing about which
+    /// are live, and starting a bridge could clash with its live terminal's name.
+    listed: bool,
     /// Each session's status at the last listing, to notify on its changes (see `notify`).
     last: HashMap<String, theme::Status>,
     /// Sessions whose notification the owner clicked.
@@ -164,7 +167,7 @@ impl Paddock {
         let theme_error = theme::install(cx);
         let (clicked, clicks) = async_channel::unbounded::<String>();
         let mut app = Paddock {
-            sessions: store::load(), terminals: HashMap::new(), others: vec![], starting: HashMap::new(), last: HashMap::new(), clicked,
+            sessions: store::load(), terminals: HashMap::new(), others: vec![], starting: HashMap::new(), listed: false, last: HashMap::new(), clicked,
             layout: layout::load(), chats: HashMap::new(), agents: HashMap::new(), terms: HashMap::new(),
             new_task: None, picker: None, reviews: HashMap::new(), looking: HashSet::new(), listings: HashMap::new(), folders: vec![], links: vec![],
             removing: None, removing_bot: None, dragged: false, pending: vec![], next_pending: 0,
@@ -172,6 +175,12 @@ impl Paddock {
             bot_name, bot_open: false, bot_error: None, probes: Probes::default(), error: theme_error, placing: Task::ready(()), finished: vec![], dirty: news, _tasks: vec![refresh], _subs: vec![sub],
         };
         app.load_folders();
+        // Listed before the window takes input, so a message or a resume finds the terminals that
+        // outlived the last window. `hc ls` takes a few milliseconds.
+        match hc::list() {
+            Ok(list) => app.set_terminals(list, window.is_window_active()),
+            Err(e) => app.error = Some(format!("hc: {e}")),
+        }
         app._tasks.extend(crate::status_bar::start(cx));
         app._subs.push(cx.observe_window_bounds(window, |this, window, cx| {
             this.placing = cx.spawn_in(window, async move |this, cx| {
@@ -633,6 +642,7 @@ impl Paddock {
     fn set_terminals(&mut self, mut list: Vec<Terminal>, active: bool) {
         for t in &mut list { t.cwd = crate::projects::through_links(&t.cwd, &self.links) }
         self.terminals.clear();
+        self.listed = true;
         let names: Vec<(Option<&str>, String)> = self.sessions.iter().map(|s| (s.machine(), hc::terminal_name(s))).collect();
         let is = |t: &Terminal, (m, name): &(Option<&str>, String)| t.machine() == *m && t.name.as_deref() == Some(name.as_str());
         for (s, name) in self.sessions.iter().zip(&names) {
@@ -762,12 +772,19 @@ impl Paddock {
     /// starting or resuming it with the line as its first message. The first message names it.
     /// An error is also shown in the status bar; the caller keeps the text.
     pub fn send(&mut self, id: &str, line: String, force: bool, cx: &mut Context<Self>) -> Result<(), String> {
-        let Some(session) = self.sessions.iter_mut().find(|s| s.id == id) else {
+        if self.session(id).is_none() {
             let e = "This chat is gone; its message was not sent".to_string();
             self.error = Some(e.clone());
             cx.notify();
             return Err(e);
-        };
+        }
+        if !self.listed {
+            let e = "hc has not listed its terminals yet; the message was not sent".to_string();
+            self.error = Some(e.clone());
+            cx.notify();
+            return Err(e);
+        }
+        let session = self.sessions.iter_mut().find(|s| s.id == id).expect("found above");
         if session.title.is_empty() {
             session.title = title_of(&line);
             store::save(&self.sessions);
@@ -838,7 +855,7 @@ impl Paddock {
     }
 
     fn resume(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.live_or_starting(id) { return }
+        if !self.listed || self.live_or_starting(id) { return }
         let Some(resume) = self.session(id).map(|s| self.has_transcript(s)) else { return };
         self.start(id, None, resume, cx).ok();
     }
