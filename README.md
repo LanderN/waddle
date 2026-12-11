@@ -142,7 +142,8 @@ included). Menus and the palette show each action's key on the right.
   `settings.json`), moved back onto the display if that changed. Wayland does not let a program
   place its window, so there only the size comes back.
 - **Status bar**: chats waiting on you (as marked in the sidebar) and chats working, the `ctrl+b` or resize mode, Paddock's
-  last error (click to dismiss), heavy builds (slots, RAM, queued), the MetroGnome timer, Claude
+  last error (click to dismiss), heavy builds (slots, RAM, queued; hover lists each build with its RAM), the MetroGnome timer (click for
+  the issue title, elapsed time and links to Linear and MetroGnome), Claude
   plan usage (5-hour and weekly, with reset times) and the clock.
 
 Other agents reach a session through hc like any terminal: `hc send pd-<id8> "…"` (`<machine>/pd-<id8>`
@@ -178,7 +179,7 @@ One binary, three roles:
 | `app.rs`, `app/` | The window: tasks, sessions and their terminals, sending (through hc when the terminal is live, else by starting or resuming the session with the message), and placing agent splits. `sidebar.rs`, `panes.rs` (panes, headers, border drags), `commands.rs` (running actions, menus, the palette and theme picker), `new_task.rs` (the New task modal and pending rows). |
 | `chat_view.rs` | One chat, or read-only a subagent's: messages (markdown) with Copy and Edit, thinking, tool calls, runs of tool calls folded into one line, each turn's changed files, diffs, images, permission and question cards, composer with a menu of claude's slash commands. |
 | `tool_view.rs` | How tool calls read in the chat, after tcode's: a verb and argument per call, which items fold into runs and the line counting them, and the files each turn changed. |
-| `status_bar.rs`, `probes.rs` | The status bar and its polls: usage API (token passed to curl on stdin), `tracker.ts status`, heavy-build scopes. |
+| `status_bar.rs`, `probes.rs` | The status bar and its polls: usage API (token passed to curl on stdin), `tracker.ts status`, the issue title from `metrognome.ts list-issues`, heavy-build scopes. |
 | `bots.rs` | Bot folders and the template in `templates/bot/`. |
 | `theme.rs`, `themes/` | Themes: colour roles from JSON, the active one, and the gpui-component theme made from it; the UI scale and every size, in rems of the scaled base: one spacing scale (2–24 px) and the roles every view uses (row padding, gaps, panel and card padding). |
 | `placement.rs` | Where the window opens, and saving where it is. |

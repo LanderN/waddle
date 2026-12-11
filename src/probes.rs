@@ -50,6 +50,8 @@ pub struct Timer {
     pub label: String,
     /// Seconds since the epoch.
     pub since: i64,
+    /// The Linear issue's title, when the label is an issue key MetroGnome lists.
+    pub title: Option<String>,
 }
 
 /// The running MetroGnome timer from the fill-timesheet skill's `tracker.ts status`:
@@ -62,7 +64,23 @@ pub fn timer() -> Result<Option<Timer>, ()> {
     Ok(Some(Timer {
         label: v["label"].as_str().unwrap_or("?").to_string(),
         since: v["active"]["startTime"].as_str().and_then(parse_utc).ok_or(())?,
+        title: None,
     }))
+}
+
+/// A Linear issue key such as `COR-623`.
+pub fn is_issue_key(label: &str) -> bool {
+    label.split_once('-').is_some_and(|(team, n)|
+        !team.is_empty() && team.bytes().all(|b| b.is_ascii_uppercase()) && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The issue's title from the fill-timesheet skill's `metrognome.ts list-issues`, None when
+/// MetroGnome does not list it or cannot be asked.
+pub fn issue_title(key: &str) -> Option<String> {
+    let out = Command::new(home().join(".claude/skills/fill-timesheet/metrognome.ts")).args(["list-issues", key])
+        .stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    let v: Value = serde_json::from_slice(&out.stdout).ok()?;
+    v.as_array()?.iter().find(|i| i["identifier"] == key)?["title"].as_str().map(String::from)
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -104,6 +122,18 @@ fn parse_show(out: &str) -> Vec<(String, u64)> {
         };
         (cmd, prop("MemoryCurrent").parse().unwrap_or(0))
     }).collect()
+}
+
+/// Elapsed seconds as `h:mm`.
+pub fn hm(secs: i64) -> String {
+    let mins = secs.max(0) / 60;
+    format!("{}:{:02}", mins / 60, mins % 60)
+}
+
+/// One line per running build, then how many wait.
+pub fn heavy_lines(h: &Heavy) -> Vec<String> {
+    h.builds.iter().map(|(cmd, bytes)| format!("{cmd} · {}", gb(*bytes)))
+        .chain((h.waiting > 0).then(|| format!("{} waiting for a slot", h.waiting))).collect()
 }
 
 pub fn gb(bytes: u64) -> String {
@@ -157,6 +187,14 @@ mod tests {
         assert_eq!(parse_utc("1970-01-02T00:00:00Z"), Some(86400));
         assert_eq!(parse_utc("2026-12-09T15:59:59.707344+00:00"), parse_utc("2026-12-09T16:59:59+01:00"));
         assert_eq!(parse_utc("2026-12-09T14:05:16.053Z"), Some(1796825116));
+    }
+
+    #[test]
+    fn formats_timer_and_heavy_builds() {
+        assert_eq!(hm(3600 + 5 * 60 + 59), "1:05");
+        assert!(is_issue_key("COR-623") && !is_issue_key("Support") && !is_issue_key("COR-") && !is_issue_key("cor-1"));
+        let h = Heavy { slots: 2, waiting: 1, builds: vec![("cargo build".into(), 3 << 30)] };
+        assert_eq!(heavy_lines(&h), vec!["cargo build · 3.0G", "1 waiting for a slot"]);
     }
 
     #[test]

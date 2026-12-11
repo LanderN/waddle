@@ -3,6 +3,10 @@
 
 use std::time::Duration;
 
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::popover::Popover;
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::Sizable;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -30,10 +34,22 @@ pub fn start(cx: &mut Context<Paddock>) -> Vec<Task<()>> {
             if this.update(cx, |this, cx| { if let Ok(u) = r { this.probes.usage = Some(u) } cx.notify() }).is_err() { break }
             cx.background_executor().timer(Duration::from_secs(wait)).await;
         }),
-        cx.spawn(async move |this, cx| loop {
-            let r = cx.background_executor().spawn(async { probes::timer() }).await;
+        cx.spawn(async move |this, cx| {
+            // The title of the last issue key seen, looked up once per key.
+            let mut titles: Option<(String, Option<String>)> = None;
+            loop {
+            let mut r = cx.background_executor().spawn(async { probes::timer() }).await;
+            if let Ok(Some(t)) = &mut r && probes::is_issue_key(&t.label) {
+                if titles.as_ref().is_none_or(|(k, _)| *k != t.label) {
+                    let key = t.label.clone();
+                    let title = cx.background_executor().spawn({ let key = key.clone(); async move { probes::issue_title(&key) } }).await;
+                    titles = Some((key, title));
+                }
+                t.title = titles.as_ref().and_then(|(_, title)| title.clone());
+            }
             if this.update(cx, |this, cx| { this.probes.timer = r.ok(); cx.notify() }).is_err() { break }
             cx.background_executor().timer(Duration::from_secs(30)).await;
+            }
         }),
         cx.spawn(async move |this, cx| loop {
             let h = cx.background_executor().spawn(async { probes::heavy() }).await;
@@ -90,24 +106,41 @@ fn heavy_chip(h: &Heavy) -> Option<impl IntoElement + use<>> {
     if h.builds.is_empty() && h.waiting == 0 { return None }
     let total: u64 = h.builds.iter().map(|b| b.1).sum();
     let full = h.builds.len() >= h.slots;
-    Some(div().flex_none().h(theme::CHIP).px(theme::ICON_GAP).flex().items_center().gap(theme::TIGHT_GAP).rounded(theme::RADIUS_SM)
+    let lines = probes::heavy_lines(h);
+    Some(div().id("heavy-chip").flex_none().h(theme::CHIP).px(theme::ICON_GAP).flex().items_center().gap(theme::TIGHT_GAP).rounded(theme::RADIUS_SM)
         .child(div().text_color(if full { theme::error() } else { theme::warning() }).child("⚒"))
         .child(div().text_color(theme::text()).child(format!("{}/{}", h.builds.len(), h.slots)))
         .when(!h.builds.is_empty(), |d| d.child(div().text_color(theme::faint()).child(probes::gb(total))))
-        .when(h.waiting > 0, |d| d.child(div().text_color(theme::warning()).child(format!("+{}", h.waiting)))))
+        .when(h.waiting > 0, |d| d.child(div().text_color(theme::warning()).child(format!("+{}", h.waiting))))
+        .tooltip(move |window, cx| {
+            let lines = lines.clone();
+            Tooltip::element(move |_, _| div().flex().flex_col().children(lines.iter().cloned())).build(window, cx)
+        }))
 }
 
 fn timer_chip(timer: &Option<Option<Timer>>, now: i64) -> Option<impl IntoElement + use<>> {
     let timer = timer.as_ref()?;
-    let chip = div().min_w_0().h(theme::CHIP).px(theme::ICON_GAP).flex().items_center().gap(theme::ICON_GAP).rounded(theme::RADIUS_SM);
+    let chip = Button::new("timer-chip").ghost().xsmall().h(theme::CHIP).px(theme::ICON_GAP)
+        .text_size(theme::TEXT_ROW).text_color(theme::secondary());
     Some(match timer {
-        None => chip.child(div().text_color(theme::error()).child("No timer")),
+        None => div().child(chip.child(div().text_color(theme::error()).child("No timer"))).into_any_element(),
         Some(t) => {
-            let mins = (now - t.since).max(0) / 60;
-            chip.child(div().min_w_0().truncate().text_color(theme::text()).child(t.label.clone()))
-                .child(div().flex_none().child(format!("{}:{:02}", mins / 60, mins % 60)))
+            let trigger = chip.child(div().min_w_0().truncate().text_color(theme::text()).child(t.label.clone()))
+                .child(div().flex_none().child(probes::hm(now - t.since)));
+            let t = t.clone();
+            Popover::new("timer-popover").trigger(trigger).content(move |_, _, _| timer_details(&t)).into_any_element()
         }
     })
+}
+
+fn timer_details(t: &Timer) -> impl IntoElement + use<> {
+    let link = |id: &'static str, text: &'static str, url: String| div().id(id).cursor_pointer().text_color(theme::primary())
+        .on_click(move |_, _, cx| cx.open_url(&url)).child(text);
+    div().w(theme::POPOVER).flex().flex_col().gap(theme::TIGHT_GAP).text_size(theme::TEXT_ROW)
+        .child(div().text_color(theme::text()).child(t.title.clone().unwrap_or_else(|| t.label.clone())))
+        .child(div().text_color(theme::faint()).child(format!("{} · {}", t.label, probes::hm(probes::now() - t.since))))
+        .when(probes::is_issue_key(&t.label), |d| d.child(link("open-linear", "Open in Linear ↗", format!("https://linear.app/basalte/issue/{}", t.label))))
+        .child(link("open-metrognome", "Open MetroGnome ↗", "https://metrognome.basalte.zone".into()))
 }
 
 fn meter(label: &'static str, percent: f64, reset: String) -> impl IntoElement {
