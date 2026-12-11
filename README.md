@@ -13,6 +13,12 @@ Work is organised in tasks; bots are pinned in the sidebar, with a status bar be
 fetches Ghostty and builds libghostty-vt with Zig 0.17 (`zig` on `PATH`). Sessions and terminals
 keep running in hc when Paddock closes; reopen Paddock to get them back in the same panes.
 
+While developing, `scripts/dev.sh` rebuilds (through `heavy-build`) on every change to the source,
+themes or templates and, when the build succeeds, replaces the window of this checkout's build with
+the new one (started when none runs). A failed build leaves the old window running. Chats survive
+the reload, but a chat's bridge keeps its old code until the chat is ended and resumed. It uses
+`watchexec`, through `nix run` when it is not installed.
+
 ## Use
 
 Every action is reachable with the mouse: the "⋯" menu of each pane header (or a right-click on
