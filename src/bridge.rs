@@ -95,6 +95,7 @@ pub fn run(args: Args) -> ! {
     let mut turn_running = false;
     // Messages queued while a turn runs: they go to claude, joined, once it ends.
     let mut queue: Vec<Value> = vec![];
+    let mut tool_input = None;
     for event in rx {
         match event {
             Event::Submit(text) => {
@@ -134,7 +135,7 @@ pub fn run(args: Args) -> ! {
             Event::Out(g, _) | Event::Exited(g) if g != generation => {}
             Event::Out(_, line) => {
                 let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
-                if let Some(kept) = keep_line(&v, &line) {
+                if let Some(kept) = keep_line(&v, &line, &mut tool_input) {
                     writeln!(log, "{kept}").ok();
                 }
                 show(&v);
@@ -339,17 +340,24 @@ fn release(queue: &mut Vec<Value>) -> Option<(Value, Vec<String>)> {
 /// The transcript line for one of claude's lines: every line as it is, except partial messages,
 /// which become small `delta` lines (Paddock shows them until the whole block arrives) or, for the
 /// partial-message events Paddock doesn't stream, nothing, and `ui_invalidate`, which is dropped.
-fn keep_line(v: &Value, line: &str) -> Option<String> {
+/// `tool` follows the input of the tool call claude is writing.
+fn keep_line(v: &Value, line: &str, tool: &mut Option<ToolInput>) -> Option<String> {
     match v["type"].as_str()? {
-        // Partial messages keep what Paddock streams: text, and which tool claude starts calling.
-        // A subagent's partials are not forwarded by claude.
+        // Partial messages keep what Paddock streams: text, which tool claude starts calling, and
+        // what that call works on once claude has written it. A subagent's partials are not
+        // forwarded by claude.
         "stream_event" => {
             let e = &v["event"];
             let delta = &e["delta"];
             let kept = match (e["type"].as_str()?, delta["type"].as_str()) {
                 ("content_block_delta", Some("text_delta")) => json!({"type": "delta", "text": delta["text"]}),
-                ("content_block_start", _) if e["content_block"]["type"] == "tool_use" =>
-                    json!({"type": "delta", "tool": e["content_block"]["name"]}),
+                ("content_block_start", _) if e["content_block"]["type"] == "tool_use" => {
+                    let name = e["content_block"]["name"].as_str().unwrap_or_default();
+                    *tool = Some(ToolInput::new(name));
+                    json!({"type": "delta", "tool": name})
+                }
+                ("content_block_delta", Some("input_json_delta")) =>
+                    json!({"type": "delta", "target": tool.as_mut()?.push(delta["partial_json"].as_str()?)?}),
                 _ => return None,
             };
             Some(kept.to_string())
@@ -357,6 +365,65 @@ fn keep_line(v: &Value, line: &str) -> Option<String> {
         // A redraw hint with no content, sent every second while claude runs.
         "system" if v["subtype"] == "ui_invalidate" => None,
         _ => Some(line.to_string()),
+    }
+}
+
+/// The input of a tool call claude is writing, as the JSON so far, scanned for the points where
+/// a top-level field's value is complete.
+struct ToolInput {
+    name: String,
+    json: String,
+    depth: u32,
+    in_string: bool,
+    escaped: bool,
+    /// After a top-level `:`, before the next `,`.
+    in_value: bool,
+    target: String,
+}
+
+impl ToolInput {
+    fn new(name: &str) -> ToolInput {
+        ToolInput { name: name.into(), json: String::new(), depth: 0, in_string: false, escaped: false,
+            in_value: false, target: String::new() }
+    }
+
+    /// Adds a piece of the input's JSON; the call's target (see `chat::tool_target`) when this
+    /// piece completes a field that changes it.
+    fn push(&mut self, piece: &str) -> Option<String> {
+        let mut complete = None;
+        for (i, c) in piece.char_indices() {
+            let end = self.json.len() + i + 1;
+            if self.in_string {
+                match c {
+                    _ if self.escaped => self.escaped = false,
+                    '\\' => self.escaped = true,
+                    '"' => {
+                        self.in_string = false;
+                        if self.depth == 1 && self.in_value { complete = Some(end) }
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            match c {
+                '"' => self.in_string = true,
+                '{' | '[' => self.depth += 1,
+                '}' | ']' => {
+                    self.depth = self.depth.saturating_sub(1);
+                    if self.depth == 1 { complete = Some(end) }
+                }
+                ':' if self.depth == 1 => self.in_value = true,
+                ',' if self.depth == 1 => self.in_value = false,
+                _ => {}
+            }
+        }
+        self.json.push_str(piece);
+        // Everything up to a complete value, closed, is the input so far.
+        let input: Value = serde_json::from_str(&format!("{}}}", &self.json[..complete?])).ok()?;
+        let target = crate::chat::tool_target(&self.name, &input);
+        if target.is_empty() || target == self.target { return None }
+        self.target = target.clone();
+        Some(target)
     }
 }
 
@@ -550,5 +617,21 @@ mod tests {
         assert!(joined["uuid"].as_str().is_some_and(|u| u != uuid));
         let sent = sent_line(&joined, &ids);
         assert_eq!((&sent["event"], &sent["uuid"], &sent["queued"][1]), (&json!("sent"), &joined["uuid"], &json!(ids[1])));
+    }
+
+    /// A tool call's target reaches the transcript once claude has written all of it, and once.
+    #[test]
+    fn keeps_a_tool_calls_target() {
+        let mut tool = None;
+        let mut keep = |event: Value| keep_line(&json!({"type": "stream_event", "event": event}), "", &mut tool);
+        let start = |name: &str| json!({"type": "content_block_start", "content_block": {"type": "tool_use", "name": name}});
+        let input = |json: &str| json!({"type": "content_block_delta", "delta": {"type": "input_json_delta", "partial_json": json}});
+        assert_eq!(keep(start("Edit")).as_deref(), Some(r#"{"type":"delta","tool":"Edit"}"#));
+        assert_eq!(keep(input(r#"{"file_path": "/w/src/ch"#)), None);
+        assert_eq!(keep(input(r#"at.rs", "old_string": "a \"q\" }"#)).as_deref(), Some(r#"{"type":"delta","target":"/w/src/chat.rs"}"#));
+        assert_eq!(keep(input(r#"", "new_string": "b"}"#)), None);
+        keep(start("Agent"));
+        assert_eq!(keep(input(r#"{"subagent_type": "Explore", "description": "Fix bridge"#)), None);
+        assert_eq!(keep(input(r#" start", "prompt": "Go."}"#)).as_deref(), Some(r#"{"type":"delta","target":"Fix bridge start"}"#));
     }
 }

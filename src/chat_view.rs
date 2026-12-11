@@ -20,7 +20,7 @@ use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Icon, Sizable};
 
-use crate::chat::{Answer, Item, Outgoing, PartialKind, Tool, Transcript, image_message, model_label, tool_summary, user_message};
+use crate::chat::{Answer, Item, Outgoing, PartialKind, Tool, Transcript, image_message, is_file_tool, model_label, tool_summary, user_message};
 use crate::theme;
 use crate::diff_view;
 use crate::tool_view::{self, Hunk};
@@ -375,7 +375,7 @@ impl ChatView {
     }
 
     /// The block claude is writing, or a marker while it works. A tool call being written shows
-    /// as its verb, inside the live run when there is one.
+    /// as its verb and, once claude has written it, its target.
     fn streaming(&self, ix: usize, working: bool) -> AnyElement {
         let p = &self.transcript.partial;
         let row = div().px(theme::CONTENT_PAD).pb(theme::PANEL_PAD);
@@ -393,9 +393,14 @@ impl ChatView {
             PartialKind::Tool(name) => {
                 let look = tool_view::look(name);
                 let verb = if look.done == "Called" { format!("{} {}", look.running, tool_view::subject(name)) } else { look.running.to_string() };
+                // As the finished call's header shows it (see `tool_header`).
+                let target = if is_file_tool(name) { tool_view::short_path(&p.text, self.transcript.cwd.as_deref()) } else { p.text.clone() };
+                let mono = is_file_tool(name) || matches!(name.as_str(), "Bash" | "Grep" | "Glob");
                 row.child(div().px(theme::TIGHT_GAP).flex().gap(theme::ICON_GAP).items_center().text_sm()
                     .child(div().flex_none().w(theme::ICON).flex().justify_center().child(Spinner::new().color(theme::info())))
-                    .child(div().text_color(theme::secondary()).font_weight(FontWeight::MEDIUM).child(verb)))
+                    .child(div().flex_none().text_color(theme::secondary()).font_weight(FontWeight::MEDIUM).child(verb))
+                    .when(!target.is_empty(), |d| d.child(div().min_w_0().truncate().text_color(theme::faint())
+                        .when(mono, |d| d.font_family(theme::MONO).text_xs()).child(target))))
             }
         }.into_any_element()
     }

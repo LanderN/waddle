@@ -91,6 +91,7 @@ pub struct Run {
 #[derive(Default)]
 pub struct Partial {
     pub kind: PartialKind,
+    /// The text so far; for a tool call, its target once claude has written it (see `tool_target`).
     pub text: String,
 }
 
@@ -413,6 +414,10 @@ impl Transcript {
     }
 
     fn add_delta(&mut self, v: &Value) {
+        if let Some(target) = v["target"].as_str() {
+            if matches!(self.partial.kind, PartialKind::Tool(_)) { self.partial.text = target.into() }
+            return;
+        }
         let (kind, piece) = if let Some(t) = v["text"].as_str() {
             (PartialKind::Text, t)
         } else if let Some(name) = v["tool"].as_str() {
@@ -744,20 +749,30 @@ pub fn model_label(id: &str) -> String {
 
 /// The one-line gist of a tool call: its command, file or pattern.
 pub fn tool_summary(name: &str, input: &Value) -> String {
-    let field = |k: &str| input[k].as_str().map(String::from);
+    let target = tool_target(name, input);
+    if is_file_tool(name) { crate::store::tilde(std::path::Path::new(&target)) } else { target }
+}
+
+/// What a tool call works on, as claude wrote it: the first line of its command, file path or
+/// pattern, cut at 120 characters.
+pub fn tool_target(name: &str, input: &Value) -> String {
+    let field = |k: &str| input[k].as_str();
     let s = match name {
         "Bash" => field("command"),
-        "Read" | "Edit" | "Write" | "MultiEdit" | "NotebookEdit" =>
-            field("file_path").map(|p| crate::store::tilde(std::path::Path::new(&p))),
+        _ if is_file_tool(name) => field("file_path"),
         "Grep" | "Glob" => field("pattern"),
         "WebFetch" => field("url"),
         "WebSearch" => field("query"),
         "Task" | "Agent" => field("description"),
         "Skill" => field("skill"),
-        _ => input.as_object().and_then(|o| o.values().find_map(|v| v.as_str().map(String::from))),
+        _ => input.as_object().and_then(|o| o.values().find_map(|v| v.as_str())),
     }.unwrap_or_default();
-    let line = s.lines().next().unwrap_or("").to_string();
-    if line.chars().count() > 120 { line.chars().take(119).collect::<String>() + "…" } else { line }
+    let line = s.lines().next().unwrap_or("");
+    if line.chars().count() > 120 { line.chars().take(119).collect::<String>() + "…" } else { line.to_string() }
+}
+
+pub fn is_file_tool(name: &str) -> bool {
+    matches!(name, "Read" | "Edit" | "Write" | "MultiEdit" | "NotebookEdit")
 }
 
 /// The whole lines of `path` on `machine` from line `from` (counted from 0), through hc; none
@@ -956,5 +971,12 @@ mod tests {
         assert!(t.suggestion.is_none());
         assert_eq!((t.model.as_deref(), t.commands.as_slice()), (Some("claude-opus-5-5"), ["clear".to_string()].as_slice()));
         assert_eq!(model_label("claude-sonnet-4-5-20250929"), "Sonnet 4.5");
+        // A tool call being written takes the target the bridge found, until the call arrives.
+        t.add(&json!({"type": "delta", "tool": "Edit"}));
+        t.add(&json!({"type": "delta", "target": "/w/src/chat.rs"}));
+        assert!(t.partial.kind == PartialKind::Tool("Edit".into()) && t.partial.text == "/w/src/chat.rs");
+        t.add(&json!({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "e1", "name": "Edit", "input": {"file_path": "/w/src/chat.rs"}}]}}));
+        assert!(t.partial.kind == PartialKind::Text && t.partial.text.is_empty());
     }
 }
