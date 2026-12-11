@@ -90,11 +90,17 @@ included). Menus and the palette show each action's key on the right.
   shows it over the panes until a click outside, Esc, or opening something from it; in a wider
   window, whether it shows is kept as `sidebar` in `settings.json`. It lists bots pinned at the top as tiles (an avatar in a colour from the name, its status dot
   on it unless idle or ended, its name under it; both dimmed while the bot's claude isn't running), then each task with one line per repo for its merge request
-  (number, state, pipeline and the branch; the repo's name, "no MR" and the branch without one,
-  "?" when `glab` or `gh` failed; a "main" tag on a link to a main checkout; a click opens it in
-  the browser), its chats, latest activity first, and its terminals (an hc terminal belongs to the
+  (number, state, pipeline and the branch; "no MR" without one, "no remote" without a forge, "?"
+  when `glab` or `gh` failed; a "main" tag on a link to a main checkout; a click opens it in the
+  browser), its chats, latest activity first, and its terminals (an hc terminal belongs to the
   task whose folder holds its working directory, or that links the worktree or main checkout it
-  is in), then terminals outside any task. Each chat, bot and terminal has a status dot, after
+  is in), then terminals outside any task. Names leave out what the task already says: a task's
+  name is its slug without a leading `<repo>-` of a repo it links and with its ticket key
+  (`cor-623-` shows as COR-623) apart, dashes as spaces and the first letter up; a chat title's
+  leading `<repo>: ` drops in a task with that one repo and shows faint in a task with several;
+  a repo line names its repo only in a task with several, and shows the branch only when its
+  last segment is not the task's slug (with or without key and repo) and it is not a main
+  checkout's default branch; a row's folder line drops when it is the task's only repo. Each chat, bot and terminal has a status dot, after
   Herdr's: filled in the warning colour while it works, in the error colour while it needs the
   owner (a permission request or question, or an error), in the info colour once a turn has
   finished that the owner has not opened since, a ring in the success colour when idle, and a ring

@@ -1,0 +1,111 @@
+//! What the sidebar's task cards call things: each name leaves out what the task's repos and slug
+//! already say.
+
+/// A task's name: the ticket key (`COR-623`) apart, and the rest of the slug without a leading
+/// `<repo>-` of a repo the task links, dashes as spaces and the first letter up; the slug itself
+/// when nothing is left (the slug is a repo's name).
+#[derive(Debug, PartialEq)]
+pub struct TaskName {
+    pub key: Option<String>,
+    pub name: String,
+}
+
+pub fn task_name(slug: &str, repos: &[String]) -> TaskName {
+    match split(slug, repos) {
+        (_, "") => TaskName { key: None, name: slug.to_string() },
+        (key, rest) => TaskName { key: key.map(str::to_uppercase), name: capitalise(&rest.replace('-', " ")) },
+    }
+}
+
+/// A chat's title in a task: a leading `<repo>: ` of one of the task's repos comes apart, to show
+/// faint when the task has several repos and to drop when it has one, the rest then with its first
+/// letter up.
+pub fn chat_title<'a>(title: &'a str, repos: &[String]) -> (Option<&'a str>, String) {
+    let split = repos.iter().find_map(|r| {
+        let rest = strip_prefix(title, r)?.strip_prefix(": ").filter(|rest| !rest.is_empty())?;
+        Some((&title[..r.len()], rest))
+    });
+    match split {
+        Some((repo, rest)) if repos.len() > 1 => (Some(repo), rest.to_string()),
+        Some((_, rest)) => (None, capitalise(rest)),
+        None => (None, title.to_string()),
+    }
+}
+
+/// The branch a task's repo line shows: `detached HEAD` without one, and none when it repeats the
+/// task (its last segment is the slug, or the slug without its key and repo) or is the default
+/// branch of a main checkout, which its "main" tag already says.
+pub fn branch(branch: Option<&str>, main_default: bool, slug: &str, repos: &[String]) -> Option<String> {
+    let Some(branch) = branch else { return Some("detached HEAD".into()) };
+    let last = branch.rsplit('/').next().unwrap_or(branch);
+    (!main_default && last != slug && last != split(slug, repos).1).then(|| branch.to_string())
+}
+
+/// A row's folder within its task, unless it is the task's only repo.
+pub fn place(place: Option<String>, repos: &[String]) -> Option<String> {
+    place.filter(|p| !matches!(repos, [only] if only == p))
+}
+
+/// The slug's ticket key (`cor-623`), and the rest without it and without a leading `<repo>-`.
+fn split<'a>(slug: &'a str, repos: &[String]) -> (Option<&'a str>, &'a str) {
+    let (key, rest) = match ticket_key(slug) {
+        Some(key) => (Some(key), &slug[key.len() + 1..]),
+        None => (None, slug),
+    };
+    let rest = repos.iter().filter_map(|r| strip_prefix(rest, r).and_then(|x| if x.is_empty() { Some(x) } else { x.strip_prefix('-') }))
+        .min_by_key(|r| r.len()).unwrap_or(rest);
+    (key, rest)
+}
+
+/// A leading `<letters>-<digits>` followed by a dash.
+fn ticket_key(slug: &str) -> Option<&str> {
+    let letters = slug.find(|c: char| !c.is_ascii_lowercase()).filter(|&n| n > 0)?;
+    let digits = slug[letters..].strip_prefix('-')?;
+    let n = digits.find(|c: char| !c.is_ascii_digit()).filter(|&n| n > 0)?;
+    digits[n..].starts_with('-').then(|| &slug[..letters + 1 + n])
+}
+
+/// `s` without the prefix `p`, ignoring ASCII case.
+fn strip_prefix<'a>(s: &'a str, p: &str) -> Option<&'a str> {
+    s.get(..p.len()).filter(|h| h.eq_ignore_ascii_case(p)).map(|_| &s[p.len()..])
+}
+
+fn capitalise(s: &str) -> String {
+    let mut chars = s.chars();
+    chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_leave_out_what_the_task_says() {
+        let one = vec!["grand-theft-basalte".to_string()];
+        let two = vec!["clogics".to_string(), "core-system-yocto".to_string()];
+        let nvr = vec!["basalte-nvr".to_string()];
+        let name = |key: Option<&str>, name: &str| TaskName { key: key.map(String::from), name: name.into() };
+        assert_eq!(task_name("grand-theft-basalte-godzilla-lunchbox", &one), name(None, "Godzilla lunchbox"));
+        assert_eq!(task_name("cor-623-core-super-swupdate-install", &two), name(Some("COR-623"), "Core super swupdate install"));
+        assert_eq!(task_name("basalte-nvr-recording-retention", &nvr), name(None, "Recording retention"));
+        assert_eq!(task_name("basalte-nvr", &nvr), name(None, "basalte-nvr"));
+        assert_eq!(task_name("cor-7-basalte-nvr", &nvr), name(None, "cor-7-basalte-nvr"));
+
+        assert_eq!(chat_title("grand-theft-basalte: you can now steal the lunchbox", &one), (None, "You can now steal the lunchbox".into()));
+        assert_eq!(chat_title("Core-System-Yocto: check the A/B slot layout", &two),
+            (Some("Core-System-Yocto"), "check the A/B slot layout".into()));
+        assert_eq!(chat_title("Wire swupdate install into the core-super image", &two),
+            (None, "Wire swupdate install into the core-super image".into()));
+
+        let slug = "cor-623-core-super-swupdate-install";
+        assert_eq!(branch(Some("feature/cor-623-core-super-swupdate-install"), false, slug, &two), None);
+        assert_eq!(branch(Some("fix/recording-retention"), false, "basalte-nvr-recording-retention", &nvr), None);
+        assert_eq!(branch(Some("main"), true, "grand-theft-basalte-godzilla-lunchbox", &one), None);
+        assert_eq!(branch(Some("fix/other"), false, slug, &two).as_deref(), Some("fix/other"));
+        assert_eq!(branch(None, false, slug, &two).as_deref(), Some("detached HEAD"));
+
+        assert_eq!(place(Some("basalte-nvr".into()), &nvr), None);
+        assert_eq!(place(Some("basalte-nvr/src".into()), &nvr).as_deref(), Some("basalte-nvr/src"));
+        assert_eq!(place(Some("clogics".into()), &two).as_deref(), Some("clogics"));
+    }
+}

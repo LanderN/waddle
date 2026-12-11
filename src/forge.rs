@@ -16,6 +16,9 @@ pub struct RepoStatus {
     pub review: Review,
     /// A link to the repo's main checkout rather than a worktree.
     pub main: bool,
+    /// The branch is the remote's default (`origin/HEAD`).
+    #[serde(default)]
+    pub on_default: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -74,7 +77,9 @@ pub fn status(repo: &Path) -> RepoStatus {
     let branch = run(repo, "git", &["branch", "--show-current"]).ok()
         .map(|b| b.trim().to_string()).filter(|b| !b.is_empty());
     let review = review(repo, branch.as_deref());
-    RepoStatus { repo: crate::projects::name(repo), branch, review, main: crate::projects::is_main(repo) }
+    let default = run(repo, "git", &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]).ok();
+    let on_default = branch.as_deref().is_some_and(|b| default.as_deref().map(str::trim).and_then(|d| d.strip_prefix("origin/")) == Some(b));
+    RepoStatus { repo: crate::projects::name(repo), branch, review, main: crate::projects::is_main(repo), on_default }
 }
 
 /// A remote URL's host: `git@gitlab.com:a/b.git`, `ssh://git@host:22/a`, `https://github.com/a`.

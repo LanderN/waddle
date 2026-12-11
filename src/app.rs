@@ -40,6 +40,7 @@ use crate::store::{self, Session};
 use crate::{bots, forge, machine, theme};
 
 mod commands;
+mod names;
 mod new_task;
 mod panes;
 mod sidebar;

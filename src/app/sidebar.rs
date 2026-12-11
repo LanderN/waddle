@@ -14,7 +14,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::commands::{MenuItems, fill_menu, hint, list_row};
-use super::{Paddock, Target};
+use super::{Paddock, Target, names};
 use crate::actions::{self, Act};
 use crate::forge::{Pipeline, Review, State};
 use crate::hc::Terminal;
@@ -43,15 +43,19 @@ impl Paddock {
             let terminals: Vec<&Terminal> = self.others.iter().filter(|t| home(t).as_ref() == Some(task)).collect();
             let status = theme::Status::most_urgent(chats.iter().map(|s| self.status(s))
                 .chain(terminals.iter().map(|t| self.terminal_status(t))));
-            list = list.child(self.task_heading(task, status, i > 0, cx));
-            let lines = self.review_lines(task);
+            let repos = self.task_repos(task);
+            list = list.child(self.task_heading(task, &repos, status, i > 0, cx));
+            let lines = self.review_lines(task, &repos);
             if !lines.is_empty() {
                 list = list.child(div().flex().flex_col().pt(theme::SUBLINE_GAP).pb(theme::TIGHT_GAP).children(lines));
             }
             for s in chats {
                 let status = self.status(s);
-                let title = if s.title.is_empty() { "New chat" } else { &s.title };
-                let place = s.cwd.strip_prefix(task).ok().map(|p| p.to_string_lossy().to_string()).filter(|p| !p.is_empty());
+                let title = if s.title.is_empty() { title(None, "New chat".into()) } else {
+                    let (repo, rest) = names::chat_title(&s.title, &repos);
+                    title(repo, rest)
+                };
+                let place = names::place(s.cwd.strip_prefix(task).ok().map(|p| p.to_string_lossy().to_string()).filter(|p| !p.is_empty()), &repos);
                 let mut items: MenuItems = vec![Some((Act::Open, Target::Session(s.id.clone())))];
                 items.extend(self.session_acts(&s.id).into_iter().map(|a| Some((a, Target::Session(s.id.clone())))));
                 let id = s.id.clone();
@@ -59,7 +63,7 @@ impl Paddock {
                     ago(&store::transcript_path(&s.id)), place, items, cx, move |this, window, cx| this.select(&id, window, cx)));
             }
             for t in terminals {
-                list = list.child(self.terminal_row(t, Some(task.clone()), shown.as_deref(), cx));
+                list = list.child(self.terminal_row(t, Some((task.clone(), &repos)), shown.as_deref(), cx));
             }
             list = list.children(self.archived_rows(task, cx));
         }
@@ -88,6 +92,11 @@ impl Paddock {
             .child(bottom)
     }
 
+    /// The names of the repos a task folder links (see `projects::links`).
+    fn task_repos(&self, task: &Path) -> Vec<String> {
+        self.links.iter().filter(|(_, link)| link.parent() == Some(task)).map(|(_, link)| crate::projects::name(link)).collect()
+    }
+
     /// An action at the top of the sidebar, with its key.
     fn top_row(&self, id: &'static str, icon: IconName, act: Act, cx: &mut Context<Self>) -> impl IntoElement {
         let a = actions::action(act);
@@ -101,28 +110,34 @@ impl Paddock {
     }
 
     /// A task's heading: a letter badge, the status dot of its most urgent chat or terminal (see
-    /// `theme::Status::most_urgent`) and its name; on hover "+ agent", "+ terminal" and its menu.
-    /// `apart`: a task above it, which `SECTION_GAP` keeps apart.
-    fn task_heading(&self, task: &Path, status: theme::Status, apart: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    /// `theme::Status::most_urgent`) and its name (see `names::task_name`) after its ticket key; on
+    /// hover "+ agent", "+ terminal" and its menu. `apart`: a task above it, which `SECTION_GAP`
+    /// keeps apart.
+    fn task_heading(&self, task: &Path, repos: &[String], status: theme::Status, apart: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let key = task.to_string_lossy().to_string();
-        let name = task_name(task);
+        let slug = task_name(task);
+        let name = match task_slug(task) {
+            Some(slug) => names::task_name(&slug, repos),
+            None => names::TaskName { key: None, name: slug.clone() },
+        };
         let on = self.layout.tab().task.as_deref() == Some(task);
         let mut items: MenuItems = [Act::Open, Act::AddAgent, Act::AddTerminal].into_iter()
             .map(|a| Some((a, Target::Task(task.to_path_buf())))).collect();
         items.extend([None, Some((Act::RemoveTask, Target::Task(task.to_path_buf())))]);
         let (show, agent, terminal) = (task.to_path_buf(), task.to_path_buf(), task.to_path_buf());
         let group = SharedString::from(format!("task-{key}"));
-        let colour = badge_colour(&name);
+        let colour = badge_colour(&slug);
         let weak = cx.entity().downgrade();
         let (weak2, items2) = (weak.clone(), items.clone());
         list_row(group.clone(), false).group(group.clone()).relative().when(apart, |d| d.mt(theme::SECTION_GAP)).h(theme::ROW).items_center()
             .on_click(cx.listener(move |this, _, window, cx| this.run(Act::Open, Target::Task(show.clone()), window, cx)))
             .child(div().size(theme::ICON_LG).flex_none().rounded(theme::RADIUS_SM).bg(colour.opacity(0.22)).flex().items_center().justify_center()
                 .text_size(theme::TEXT_TINY).font_weight(FontWeight::BOLD).text_color(colour)
-                .child(name.chars().next().unwrap_or('?').to_uppercase().to_string()))
+                .child(name.name.chars().next().unwrap_or('?').to_uppercase().to_string()))
             .child(status.dot())
+            .when_some(name.key, |d, k| d.child(div().flex_none().text_sm().font_weight(FontWeight::MEDIUM).text_color(theme::faint()).child(k)))
             .child(div().flex_1().min_w_0().truncate().text_sm().font_weight(FontWeight::MEDIUM)
-                .text_color(if on { theme::text() } else { theme::secondary() }).child(name))
+                .text_color(if on { theme::text() } else { theme::secondary() }).child(name.name))
             .when_some(crate::machine::split(task).0, |d, m| d.child(tag(m.to_string())))
             // Over the name's end while hovered, so the name keeps the room.
             .child(div().absolute().right(theme::TIGHT_GAP).h_full().flex().items_center().pl(theme::ICON_GAP).rounded(theme::RADIUS).bg(theme::selected())
@@ -135,21 +150,23 @@ impl Paddock {
             .context_menu(move |menu, _, _| fill_menu(menu, &weak2, &items2))
     }
 
-    /// One line per repo of the task: its MR's number, state and pipeline, its branch, and a "main"
-    /// tag on a link to a main checkout. A click opens the MR.
-    fn review_lines(&self, task: &Path) -> Vec<AnyElement> {
+    /// One line per repo of the task: the repo's name when the task has several, its MR's number,
+    /// state and pipeline, its branch (see `names::branch`), and a "main" tag on a link to a main
+    /// checkout. A click opens the MR.
+    fn review_lines(&self, task: &Path, repo_names: &[String]) -> Vec<AnyElement> {
         let Some(repos) = self.reviews.get(task) else { return vec![] };
         let several = repos.len() > 1;
+        let slug = task_slug(task).unwrap_or_default();
         repos.iter().enumerate().map(|(i, r)| {
             let repo = div().min_w_0().truncate().text_color(theme::secondary()).child(r.repo.clone());
-            let branch = div().flex_1().min_w_0().truncate().text_color(theme::faint())
-                .child(r.branch.clone().unwrap_or_else(|| "detached HEAD".into()));
+            let branch = names::branch(r.branch.as_deref(), r.main && r.on_default, &slug, repo_names)
+                .map(|b| div().flex_1().min_w_0().truncate().text_color(theme::faint()).child(b));
             let mut line = div().id(SharedString::from(format!("mr-{}-{i}", task.display()))).ml(theme::INDENT).mr(theme::ROW_PAD_X)
                 .h(theme::LINE).flex_none().flex().items_center().gap(theme::TIGHT_GAP).overflow_hidden().text_xs().text_color(theme::faint());
             line = match &r.review {
-                Review::NoRemote => line.child(repo).child(branch),
-                Review::Unknown => line.when(several, |d| d.child(repo)).child("?").child(branch),
-                Review::None => line.child(repo).child("no MR").child(branch),
+                Review::NoRemote => line.when(several, |d| d.child(repo)).child("no remote").children(branch),
+                Review::Unknown => line.when(several, |d| d.child(repo)).child("?").children(branch),
+                Review::None => line.when(several, |d| d.child(repo)).child("no MR").children(branch),
                 Review::Mr { number, state, pipeline, url } => {
                     let icon = match state {
                         State::Draft => IconName::GitPullRequestDraft,
@@ -173,7 +190,7 @@ impl Paddock {
                             d.child("·").child(div().flex_none().flex().items_center().gap(theme::TIGHT_GAP).text_color(colour)
                                 .child(Icon::new(icon).size(theme::ICON_SM)).child(p.label()))
                         })
-                        .child(branch)
+                        .children(branch)
                 }
             };
             line.when(r.main, |d| d.child(tag("main".into()))).into_any_element()
@@ -265,16 +282,17 @@ impl Paddock {
         rows
     }
 
-    fn terminal_row(&self, t: &Terminal, task: Option<PathBuf>, shown: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
-        let title = t.name.clone().unwrap_or_else(|| t.agent.clone());
+    /// A terminal's row; `task`: the task it is under, and that task's repos.
+    fn terminal_row(&self, t: &Terminal, task: Option<(PathBuf, &[String])>, shown: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
+        let name = t.name.clone().unwrap_or_else(|| t.agent.clone());
         let place = match &task {
-            Some(task) => t.cwd.strip_prefix(task).map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
-            None => store::tilde(&t.cwd),
+            Some((task, repos)) => names::place(t.cwd.strip_prefix(task).ok().map(|p| p.to_string_lossy().to_string()), repos),
+            None => Some(store::tilde(&t.cwd)),
         };
-        let target = Target::Terminal(t.address.clone(), task);
+        let target = Target::Terminal(t.address.clone(), task.map(|t| t.0));
         let open = target.clone();
-        self.row(format!("term-{}", t.address), shown == Some(t.address.as_str()), self.terminal_status(t), &title, None,
-            (!place.is_empty()).then_some(place), vec![Some((Act::Open, target))], cx,
+        self.row(format!("term-{}", t.address), shown == Some(t.address.as_str()), self.terminal_status(t), title(None, name), None,
+            place.filter(|p| !p.is_empty()), vec![Some((Act::Open, target))], cx,
             move |this, window, cx| this.run(Act::Open, open.clone(), window, cx))
     }
 
@@ -282,7 +300,7 @@ impl Paddock {
     /// `theme::Status`) and a muted note on the right (a time), an optional second line,
     /// its menu on hover and right-click.
     #[allow(clippy::too_many_arguments)]
-    fn row(&self, id: String, on: bool, status: theme::Status, title: &str, right: Option<String>, note: Option<String>,
+    fn row(&self, id: String, on: bool, status: theme::Status, title: StyledText, right: Option<String>, note: Option<String>,
         items: MenuItems, cx: &mut Context<Self>, click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> AnyElement {
         let waiting = status.wants_owner();
         let group = SharedString::from(id.clone());
@@ -294,7 +312,7 @@ impl Paddock {
             .child(div().flex_1().min_w_0().flex().flex_col().gap(theme::SUBLINE_GAP)
                 .child(div().h(theme::LINE).flex().items_center().gap(theme::ICON_GAP)
                     .child(div().flex_1().min_w_0().truncate().text_sm().when(waiting, |d| d.font_weight(FontWeight::SEMIBOLD))
-                        .text_color(if on || waiting { theme::text() } else { theme::secondary() }).child(title.to_string()))
+                        .text_color(if on || waiting { theme::text() } else { theme::secondary() }).child(title))
                     .when_some(right, |d, r| d.child(div().flex_none().text_xs().text_color(theme::faint()).child(r))))
                 .when_some(note, |d, n| d.child(div().truncate().text_xs().text_color(theme::faint()).child(n))))
             .child(more(&group, format!("{id}-menu"), weak, items))
@@ -333,13 +351,32 @@ fn tag(text: String) -> impl IntoElement {
         .border_color(theme::divider()).text_size(theme::TEXT_TINY).text_color(theme::secondary()).child(text)
 }
 
-/// A task's name: a task folder's name, or the folder of a session from before tasks.
+/// A task's name: a task folder's slug, or the folder of a session from before tasks.
 pub(super) fn task_name(task: &Path) -> String {
-    match crate::machine::split(task) {
-        (None, _) if task.parent() == Some(&crate::projects::tasks_dir()) => crate::projects::name(task),
+    task_slug(task).unwrap_or_else(|| match crate::machine::split(task) {
         (None, _) => store::tilde(task),
-        (Some(_), path) if path.parent().is_some_and(|p| p.ends_with(".paddock/tasks")) => crate::projects::name(task),
         (Some(_), _) => task.display().to_string(),
+    })
+}
+
+/// A task folder's slug; none for the folder of a session from before tasks.
+fn task_slug(task: &Path) -> Option<String> {
+    let folder = match crate::machine::split(task) {
+        (None, _) => task.parent() == Some(&crate::projects::tasks_dir()),
+        (Some(_), path) => path.parent().is_some_and(|p| p.ends_with(".paddock/tasks")),
+    };
+    folder.then(|| crate::projects::name(task))
+}
+
+/// A row's title, `repo` faint before the rest (see `names::chat_title`).
+fn title(repo: Option<&str>, rest: String) -> StyledText {
+    match repo {
+        Some(repo) => {
+            let faint = repo.len() + " ·".len();
+            StyledText::new(format!("{repo} · {rest}"))
+                .with_highlights([(0..faint, HighlightStyle { color: Some(theme::faint()), ..Default::default() })])
+        }
+        None => StyledText::new(rest),
     }
 }
 

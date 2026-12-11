@@ -76,7 +76,7 @@ pub fn reviews(task: &Path, names: &[String]) -> Vec<RepoStatus> {
     let (Some(machine), path) = split(task) else { return forge::statuses(task) };
     let out = remote(machine, &["reviews", &path.to_string_lossy()], 600);
     out.ok().and_then(|o| serde_json::from_str(&o).ok()).unwrap_or_else(|| names.iter()
-        .map(|repo| RepoStatus { repo: repo.clone(), branch: None, review: forge::Review::Unknown, main: false }).collect())
+        .map(|repo| RepoStatus { repo: repo.clone(), branch: None, review: forge::Review::Unknown, main: false, on_default: false }).collect())
 }
 
 /// Writes the file `path`, here or on its machine.
