@@ -98,6 +98,17 @@ pub fn transcript_path(id: &str) -> PathBuf {
     session_file(&state_dir(), id, "jsonl")
 }
 
+/// How long ago a file changed: `now`, `5m`, `3h`, `2d`.
+pub fn ago(path: &Path) -> Option<String> {
+    let secs = std::fs::metadata(path).and_then(|m| m.modified()).ok()?.elapsed().ok()?.as_secs();
+    Some(match secs {
+        0..60 => "now".into(),
+        60..3600 => format!("{}m", secs / 60),
+        3600..86400 => format!("{}h", secs / 3600),
+        _ => format!("{}d", secs / 86400),
+    })
+}
+
 pub fn first_message_path(id: &str) -> PathBuf {
     session_file(&state_dir(), id, "first")
 }

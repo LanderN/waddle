@@ -215,7 +215,8 @@ included). Menus and the palette show each action's key on the right.
   `settings.json`), moved back onto the display if that changed. Wayland does not let a program
   place its window, so there only the size comes back.
 - **Status bar**: how many chats need you, are done and are working (as their sidebar dots), most
-  urgent first and in its colour, or "All idle"; the `ctrl+b` or resize mode, Paddock's
+  urgent first and in its colour, or "All idle" (a click on a count opens its chat, or lists its
+  chats to pick one); the `ctrl+b` or resize mode, Paddock's
   last error (click to dismiss), heavy builds (slots, RAM, queued; hover lists each build with its RAM), the MetroGnome timer (click for
   the issue title, elapsed time and links to Linear and MetroGnome), Claude
   plan usage (5-hour and weekly, with reset times) and the clock. When the window is too narrow

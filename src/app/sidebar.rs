@@ -64,7 +64,7 @@ impl Paddock {
                 items.extend(self.session_acts(&s.id).into_iter().map(|a| Some((a, Target::Session(s.id.clone())))));
                 let id = s.id.clone();
                 rows.push(self.row(format!("chat-{}", s.id), selected.as_deref() == Some(&s.id), true, status, title,
-                    ago(&store::transcript_path(&s.id)), place, items, cx, move |this, window, cx| this.select(&id, window, cx)));
+                    store::ago(&store::transcript_path(&s.id)), place, items, cx, move |this, window, cx| this.select(&id, window, cx)));
             }
             for t in terminals {
                 rows.push(self.terminal_row(t, Some((task.clone(), &repos)), shown.as_deref(), cx));
@@ -285,7 +285,7 @@ impl Paddock {
                     .on_click(cx.listener(move |this, _, window, cx| this.unarchive(&id, window, cx)))
                     .child(div().w(theme::ICON_XS).flex_none())
                     .child(div().flex_1().min_w_0().truncate().child(title))
-                    .when_some(ago(&store::transcript_path(&s.id)), |d, a| d.child(div().flex_none().text_xs().child(a)))
+                    .when_some(store::ago(&store::transcript_path(&s.id)), |d, a| d.child(div().flex_none().text_xs().child(a)))
                     .into_any_element()
             }));
         }
@@ -343,17 +343,6 @@ fn more(group: &SharedString, id: String, app: WeakEntity<Paddock>, items: MenuI
     div().flex_none().invisible().group_hover(group.clone(), |s| s.visible())
         .child(Button::new(SharedString::from(id)).ghost().xsmall().icon(IconName::Ellipsis)
             .dropdown_menu(move |menu, _, _| fill_menu(menu, &app, &items)))
-}
-
-/// How long ago a file changed: `now`, `5m`, `3h`, `2d`.
-fn ago(path: &Path) -> Option<String> {
-    let secs = std::fs::metadata(path).and_then(|m| m.modified()).ok()?.elapsed().ok()?.as_secs();
-    Some(match secs {
-        0..60 => "now".into(),
-        60..3600 => format!("{}m", secs / 60),
-        3600..86400 => format!("{}h", secs / 3600),
-        _ => format!("{}d", secs / 86400),
-    })
 }
 
 /// A task badge's colour, the same for the same name.

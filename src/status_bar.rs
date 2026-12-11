@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::popover::Popover;
+use gpui_kit::component::popover::{Popover, PopoverState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::Sizable;
 use gpui_kit::prelude::*;
@@ -12,7 +12,7 @@ use gpui_kit::*;
 
 use crate::app::Paddock;
 use crate::probes::{self, Heavy, Timer, Usage};
-use crate::theme;
+use crate::{store, theme};
 
 const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
@@ -72,7 +72,7 @@ impl Paddock {
     /// right side keeps what fits after the counts, dropping the least important first: weekly
     /// usage, 5-hour usage, heavy builds, the timer, the clock. The counts stay; the error
     /// truncates.
-    pub fn status_bar(&self, alerts: impl IntoElement, width: f32, window: &Window) -> impl IntoElement {
+    pub fn status_bar(&self, alerts: impl IntoElement, width: f32, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = probes::now();
         let (counts, all) = self.counts();
         let sep = || div().flex_none().w(px(1.)).h(theme::ICON_SM).bg(theme::divider());
@@ -107,7 +107,7 @@ impl Paddock {
         div().h(theme::BAR).flex_none().px(theme::PANEL_PAD).flex().items_center().gap(theme::ICON_GAP).overflow_hidden().bg(theme::sidebar())
             .border_t_1().border_color(theme::divider()).text_size(theme::TEXT_ROW).text_color(theme::secondary())
             .child(div().flex_1().min_w_0().overflow_hidden().flex().items_center().gap(theme::ICON_GAP)
-                .children(status_counts(counts, all > 0))
+                .children(self.status_counts(counts, all > 0, cx))
                 .child(alerts))
             .children(heavy)
             .children(timer)
@@ -129,27 +129,75 @@ fn counts_width(counts: [usize; 3], w: &dyn Fn(&str) -> f32) -> f32 {
     let shown: Vec<(theme::Status, usize)> = theme::Status::URGENT.into_iter().zip(counts).filter(|(_, n)| *n > 0).collect();
     if shown.is_empty() { return w("No agents") }
     let between = shown.len().saturating_sub(1) as f32 * (2. * theme::ICON_GAP.0 + w("·"));
-    between + shown.iter().map(|(status, n)| theme::DOT.0 + theme::TIGHT_GAP.0 + w(&format!("{n} {}", status.label()))).sum::<f32>()
+    between + shown.iter().map(|(status, n)| theme::DOT.0 + theme::TIGHT_GAP.0 + 2. * theme::ICON_GAP.0 + w(&format!("{n} {}", status.label()))).sum::<f32>()
 }
 
-/// The sessions in each urgent status, most urgent first and coloured, after herdr's: "1 need you ·
-/// 2 working"; "All idle" when none is, "No agents" without sessions.
-fn status_counts(counts: [usize; 3], any: bool) -> Vec<AnyElement> {
-    let shown: Vec<(theme::Status, usize)> = theme::Status::URGENT.into_iter().zip(counts).filter(|(_, n)| *n > 0).collect();
-    if shown.is_empty() {
-        let line = if any { "All idle" } else { "No agents" };
-        return vec![div().flex_none().text_color(theme::faint()).child(line).into_any_element()];
+impl Paddock {
+    /// The sessions in each urgent status, most urgent first and coloured, after herdr's: "1 need
+    /// you · 2 working"; "All idle" when none is, "No agents" without sessions. A count opens its
+    /// chat, or with several lists them to pick one.
+    fn status_counts(&self, counts: [usize; 3], any: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let shown: Vec<(theme::Status, usize)> = theme::Status::URGENT.into_iter().zip(counts).filter(|(_, n)| *n > 0).collect();
+        if shown.is_empty() {
+            let line = if any { "All idle" } else { "No agents" };
+            return vec![div().flex_none().text_color(theme::faint()).child(line).into_any_element()];
+        }
+        let mut out = vec![];
+        for (i, (status, n)) in shown.into_iter().enumerate() {
+            if i > 0 { out.push(div().flex_none().text_color(theme::faint()).child("·").into_any_element()) }
+            let chats: Vec<Chat> = self.in_status(status).map(|s| Chat {
+                id: s.id.clone(), bot: s.bot.clone(), status,
+                title: if s.title.is_empty() { "New chat".into() } else { s.title.clone() },
+                ago: store::ago(&store::transcript_path(&s.id)),
+            }).collect();
+            let button = Button::new(("count", i)).ghost().xsmall().h(theme::CHIP).px(theme::ICON_GAP).text_size(theme::TEXT_ROW)
+                .text_color(if i == 0 { status.colour() } else { theme::secondary() })
+                .child(status.dot())
+                .child(div().text_size(theme::TEXT_ROW).child(format!("{n} {}", status.label())));
+            let weak = cx.entity().downgrade();
+            out.push(match <[Chat; 1]>::try_from(chats) {
+                Ok([chat]) => button.on_click(move |_, window, cx| { weak.update(cx, |this, cx| this.open_chat(&chat, window, cx)).ok(); })
+                    .into_any_element(),
+                Err(chats) => Popover::new(("count-popover", i)).trigger(button)
+                    .content(move |_, _, cx| chat_list(&chats, &weak, cx)).into_any_element(),
+            });
+        }
+        out
     }
-    let mut out = vec![];
-    for (i, (status, n)) in shown.into_iter().enumerate() {
-        if i > 0 { out.push(div().flex_none().text_color(theme::faint()).child("·").into_any_element()) }
-        out.push(div().flex_none().flex().items_center().gap(theme::TIGHT_GAP)
-            .text_color(if i == 0 { status.colour() } else { theme::secondary() })
-            .child(status.dot())
-            .child(format!("{n} {}", status.label()))
-            .into_any_element());
+
+    /// A chat as the sidebar opens it: a bot's through its tile's path.
+    fn open_chat(&mut self, chat: &Chat, window: &mut Window, cx: &mut Context<Self>) {
+        match &chat.bot {
+            Some(name) => self.open_bot(name, window, cx),
+            None => self.select(&chat.id, window, cx),
+        }
     }
-    out
+}
+
+/// A chat behind a status count.
+#[derive(Clone)]
+struct Chat {
+    id: String,
+    bot: Option<String>,
+    status: theme::Status,
+    title: String,
+    ago: Option<String>,
+}
+
+/// A count's chats as sidebar rows: dot, title and age; a click opens one.
+fn chat_list(chats: &[Chat], app: &WeakEntity<Paddock>, cx: &mut Context<PopoverState>) -> impl IntoElement + use<> {
+    div().w(theme::POPOVER).flex().flex_col().gap(theme::ROW_GAP).text_sm().children(chats.iter().enumerate().map(|(i, chat)| {
+        let (app, chat) = (app.clone(), chat.clone());
+        div().id(("count-chat", i)).h(theme::ROW).px(theme::ROW_PAD_X).rounded(theme::RADIUS).flex().items_center().gap(theme::ICON_GAP)
+            .cursor_pointer().hover(|s| s.bg(theme::selected()))
+            .child(chat.status.dot())
+            .child(div().flex_1().min_w_0().truncate().text_color(theme::text()).child(chat.title.clone()))
+            .when_some(chat.ago.clone(), |d, a| d.child(div().flex_none().text_xs().text_color(theme::faint()).child(a)))
+            .on_click(cx.listener(move |popover, _, window, cx| {
+                popover.dismiss(window, cx);
+                app.update(cx, |this, cx| this.open_chat(&chat, window, cx)).ok();
+            }))
+    }))
 }
 
 /// The heavy builds chip and its width, with `w` measuring a text.

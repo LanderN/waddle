@@ -67,7 +67,7 @@ impl Render for Paddock {
                 .child(div().flex_1().min_w_0().min_h_0().flex().p(theme::PANE_GAP)
                     .child(self.node(&root, focused, !alone, vec![], cx)))
                 .children(over))
-            .child({ let alerts = self.alerts(cx); self.status_bar(alerts, width, window) })
+            .child({ let alerts = self.alerts(cx); self.status_bar(alerts, width, window, cx) })
             .children(overlay)
     }
 }
@@ -99,7 +99,7 @@ impl Paddock {
 
     /// What the status bar shows of Paddock's own state: the prefix or resize mode, and the last
     /// error (a click dismisses it).
-    fn alerts(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn alerts(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let mode = if self.resizing { Some("RESIZE  h/j/k/l, any other key ends") } else if self.prefix { Some("ctrl+b") } else { None };
         div().flex().items_center().gap(theme::ICON_GAP).min_w_0()
             .when_some(mode, |d, m| d.child(div().flex_none().px(theme::ICON_GAP).rounded(theme::RADIUS_SM).bg(theme::warning()).text_xs()

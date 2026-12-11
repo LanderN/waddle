@@ -825,6 +825,11 @@ impl Paddock {
         }
     }
 
+    /// The chats, not archived, in `status`.
+    pub fn in_status(&self, status: theme::Status) -> impl Iterator<Item = &Session> {
+        self.sessions.iter().filter(move |s| !s.archived && self.status(s) == status)
+    }
+
     /// How many sessions the sidebar lists are in each of `theme::Status::URGENT`, and in all.
     pub fn counts(&self) -> ([usize; 3], usize) {
         let (mut n, mut all) = ([0; 3], 0);
@@ -835,7 +840,7 @@ impl Paddock {
         (n, all)
     }
 
-    fn select(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn select(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let task = self.session(id).map(|s| s.folder().to_path_buf());
         self.open(task.as_deref(), Content::Chat(id.to_string()), window, cx);
     }
@@ -992,7 +997,7 @@ impl Paddock {
     }
 
     /// Opens a bot's chat, starting its session the first time and resuming it after it ended.
-    fn open_bot(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_bot(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let existing = self.sessions.iter().rev().find(|s| s.bot.as_deref() == Some(name) && !s.archived).cloned();
         let id = match existing {
             Some(s) => {
