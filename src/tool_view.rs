@@ -161,7 +161,7 @@ mod tests {
     use serde_json::json;
 
     fn tool(name: &str, input: serde_json::Value, result: Option<&str>, is_error: bool) -> Item {
-        Item::Tool(Tool { id: String::new(), name: name.into(), input, result: result.map(String::from), is_error, images: vec![], children: vec![], progress: None })
+        Item::Tool(Tool { id: String::new(), name: name.into(), input, result: result.map(String::from), is_error, images: vec![], children: vec![], progress: None, denied: None })
     }
 
     #[test]

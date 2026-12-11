@@ -60,6 +60,8 @@ pub struct Tool {
     pub children: Vec<Item>,
     /// What a running subagent is doing, from its latest `task_progress`; none once it finished.
     pub progress: Option<String>,
+    /// Why claude's permission check refused the call, from its `permission_denied`.
+    pub denied: Option<String>,
 }
 
 /// The block claude is still writing.
@@ -224,9 +226,42 @@ impl Transcript {
                 self.context = None;
                 self.items.push(Item::Compacted { trigger: m["trigger"].as_str().map(String::from), pre_tokens: m["pre_tokens"].as_u64() });
             }
-            // A running estimate during extended thinking, several per second, and a note at each
-            // API request.
-            Some("system") if v["subtype"] == "thinking_tokens" || v["subtype"] == "status" => {}
+            // State claude keeps for its own UI, not shown: a running estimate during extended
+            // thinking, a note at each API request, the background task list, the permission
+            // check's progress and hooks that ran fine.
+            Some("system") if matches!(v["subtype"].as_str(), Some("thinking_tokens" | "status" | "background_tasks_changed"
+                | "permission_check_status" | "hook_started")) => {}
+            Some("system") if v["subtype"] == "hook_response" => {
+                if v["outcome"] == "success" && v["exit_code"].as_i64().unwrap_or(0) == 0 { return }
+                let why = [&v["stderr"], &v["output"], &v["stdout"], &v["outcome"]].into_iter()
+                    .filter_map(|x| x.as_str()).map(str::trim).find(|x| !x.is_empty()).unwrap_or("error");
+                let why: String = why.lines().next().unwrap_or("").chars().take(120).collect();
+                let hook = v["hook_event"].as_str().or(v["hook_name"].as_str()).unwrap_or("A");
+                self.items.push(Item::Note(format!("{hook} hook failed: {why}")));
+            }
+            // Shown on its call, as Claude Code does; a call not in the chat gets a notice.
+            Some("system") if v["subtype"] == "permission_denied" => {
+                let why = v["decision_reason"].as_str().or(v["decision_reason_type"].as_str()).unwrap_or("denied").to_string();
+                match v["tool_use_id"].as_str().and_then(|id| self.tool_mut(id)) {
+                    Some(t) => t.denied = Some(why),
+                    None => {
+                        let tool = v["tool_name"].as_str().unwrap_or("a tool");
+                        self.items.push(Item::Notice(format!("Permission denied: {tool} ({why})")));
+                    }
+                }
+            }
+            // One line for the latest of a run of retries.
+            Some("system") if v["subtype"] == "api_retry" => {
+                let text = match (v["attempt"].as_u64(), v["max_retries"].as_u64()) {
+                    (Some(n), Some(m)) => format!("{RETRYING} (attempt {n}/{m})…"),
+                    (Some(n), None) => format!("{RETRYING} (attempt {n})…"),
+                    _ => format!("{RETRYING}…"),
+                };
+                match self.items.last_mut() {
+                    Some(Item::Note(last)) if last.starts_with(RETRYING) => *last = text,
+                    _ => self.items.push(Item::Note(text)),
+                }
+            }
             Some("system") => {
                 match v["subtype"].as_str() {
                     Some("init") => {
@@ -262,8 +297,8 @@ impl Transcript {
                 // Too much for one line: folded.
                 if text.chars().count() > 160 { self.fold(subtype, v) } else { self.items.push(Item::Note(text)) }
             }
-            // Quota status, not shown.
-            Some("rate_limit_event") => {}
+            // Quota status and a running tool's heartbeat, not shown.
+            Some("rate_limit_event" | "tool_progress") => {}
             Some("result") => {
                 self.partial = Partial::default();
                 // A turn that ends leaves no request open.
@@ -354,7 +389,7 @@ impl Transcript {
                         id: block["id"].as_str().unwrap_or("").into(),
                         name: block["name"].as_str().unwrap_or("?").into(),
                         input: block["input"].clone(),
-                        result: None, is_error: false, images: vec![], children: vec![], progress: None,
+                        result: None, is_error: false, images: vec![], children: vec![], progress: None, denied: None,
                     };
                     // A subagent's conversation opens with its prompt.
                     if crate::tool_view::is_agent(&t) && let Some(prompt) = t.input["prompt"].as_str() {
@@ -534,6 +569,9 @@ impl Transcript {
     }
 }
 
+/// How an `api_retry` line starts.
+const RETRYING: &str = "Retrying API call";
+
 /// The text inside `<name>…</name>` in a message.
 fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     let (_, rest) = text.split_once(&format!("<{name}>"))?;
@@ -655,6 +693,9 @@ mod tests {
                 {"type": "tool_use", "id": "bash1", "name": "Bash", "input": {"command": "ls"}}]}}),
             json!({"type": "user", "parent_tool_use_id": "agent1", "message": {"content": [
                 {"type": "tool_result", "tool_use_id": "bash1", "content": "a\nb"}]}}),
+            json!({"type": "system", "subtype": "permission_check_status", "tool_use_id": "bash1", "agent_id": "a1", "status": "checking"}),
+            json!({"type": "system", "subtype": "permission_denied", "tool_name": "Bash", "tool_use_id": "bash1", "agent_id": "a1",
+                "decision_reason_type": "classifier", "decision_reason": "[Destructive]", "message": "Permission for this action was denied."}),
             json!({"type": "user", "isSynthetic": true, "origin": {"kind": "peer", "from": "task1",
                 "body": "[Subagent hand-back] Preamble. The report follows:\n  2 entries"}}),
             json!({"type": "control_request", "request_id": "q1", "request": {"subtype": "can_use_tool",
@@ -669,7 +710,7 @@ mod tests {
         assert!(matches!(&t.items[0], Item::Thinking { text } if text == "Plan it."));
         let Item::Tool(agent) = &t.items[1] else { panic!("Agent call") };
         assert!(matches!(&agent.children[0], Item::User { text, .. } if text == "Count the files."));
-        assert!(matches!(&agent.children[1], Item::Tool(b) if b.result.as_deref() == Some("a\nb")));
+        assert!(matches!(&agent.children[1], Item::Tool(b) if b.result.as_deref() == Some("a\nb") && b.denied.as_deref() == Some("[Destructive]")));
         assert!(matches!(&agent.children[2], Item::Assistant { text } if text == "2 entries"));
         assert_eq!(t.view(Some("agent1")).len(), 3);
         assert!(t.view(Some("bash1")).is_empty());
@@ -718,13 +759,20 @@ mod tests {
         assert_eq!(t.items.len(), 8);
     }
 
-    /// Every kind of line becomes an item, except init, rate_limit_event, thinking_tokens and status lines.
+    /// Every kind of line becomes an item, except the bookkeeping claude's own UI doesn't show.
     #[test]
     fn every_line_kind_yields_an_item() {
         let mut t = Transcript::default();
         let lines = [
             json!({"type": "system", "subtype": "compact_boundary", "compact_metadata": {"trigger": "manual", "pre_tokens": 52000}}),
-            json!({"type": "system", "subtype": "api_retry", "attempt": 2, "error": "overloaded"}),
+            json!({"type": "system", "subtype": "api_retry", "attempt": 1, "max_retries": 10, "error": "overloaded"}),
+            json!({"type": "system", "subtype": "api_retry", "attempt": 2, "max_retries": 10, "error": "overloaded"}),
+            json!({"type": "system", "subtype": "background_tasks_changed", "tasks": []}),
+            json!({"type": "system", "subtype": "hook_started", "hook_event": "SessionStart"}),
+            json!({"type": "system", "subtype": "hook_response", "hook_event": "SessionStart", "stderr": "", "exit_code": 0, "outcome": "success"}),
+            json!({"type": "system", "subtype": "hook_response", "hook_event": "SessionStart", "stderr": "no such file\nmore", "exit_code": 1, "outcome": "error"}),
+            json!({"type": "system", "subtype": "permission_denied", "tool_name": "Bash", "tool_use_id": "gone", "decision_reason": "[Destructive]"}),
+            json!({"type": "tool_progress", "tool_use_id": "t-heartbeat-0", "elapsed_time_seconds": 30, "heartbeat": true}),
             json!({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed_warning", "resetsAt": 1796916410}}),
             json!({"type": "assistant", "message": {"id": "m1", "usage": {"input_tokens": 3, "output_tokens": 1200},
                 "content": [{"type": "redacted_thinking", "data": "x"}]}}),
@@ -741,13 +789,15 @@ mod tests {
         ];
         for l in &lines { t.add(l) }
         assert!(matches!(&t.items[0], Item::Compacted { trigger: Some(tr), pre_tokens: Some(52000) } if tr == "manual"));
-        assert!(matches!(&t.items[1], Item::Note(n) if n == "api_retry · overloaded"));
-        assert!(matches!(&t.items[2], Item::Folded { label, .. } if label == "redacted_thinking"));
-        assert!(matches!(&t.items[3], Item::Assistant { text } if text == "Done."));
-        assert!(matches!(&t.items[4], Item::Folded { label, body } if label == "Hidden message · meta" && body.contains("/compact")));
-        assert!(matches!(&t.items[5], Item::Turn));
-        assert!(matches!(&t.items[6], Item::Folded { label, .. } if label == "something_new"));
-        assert_eq!(t.items.len(), 7);
+        assert!(matches!(&t.items[1], Item::Note(n) if n == "Retrying API call (attempt 2/10)…"));
+        assert!(matches!(&t.items[2], Item::Note(n) if n == "SessionStart hook failed: no such file"));
+        assert!(matches!(&t.items[3], Item::Notice(n) if n == "Permission denied: Bash ([Destructive])"));
+        assert!(matches!(&t.items[4], Item::Folded { label, .. } if label == "redacted_thinking"));
+        assert!(matches!(&t.items[5], Item::Assistant { text } if text == "Done."));
+        assert!(matches!(&t.items[6], Item::Folded { label, body } if label == "Hidden message · meta" && body.contains("/compact")));
+        assert!(matches!(&t.items[7], Item::Turn));
+        assert!(matches!(&t.items[8], Item::Folded { label, .. } if label == "something_new"));
+        assert_eq!(t.items.len(), 9);
         assert_eq!((t.model.as_deref(), t.commands.as_slice()), (Some("claude-opus-5-5"), ["clear".to_string()].as_slice()));
         assert_eq!(model_label("claude-sonnet-4-5-20250929"), "Sonnet 4.5");
     }

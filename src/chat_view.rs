@@ -451,6 +451,7 @@ impl ChatView {
                 div().px(theme::CONTENT_PAD).py(theme::ROW_GAP).flex().flex_col()
                     .child(tool_header(tool, ix, entity, self.transcript.cwd.as_deref()))
                     .when_some(tool.progress.clone(), |d, p| d.child(div().ml(theme::NEST).text_xs().text_color(theme::faint()).truncate().child(p)))
+                    .when_some(tool.denied.clone(), |d, why| d.child(div().ml(theme::NEST).text_xs().text_color(theme::error()).truncate().child(format!("Denied: {why}"))))
                     .when(open, |d| d.child(tool_body(tool)))
                     .children(tool.images.iter().map(|i| div().pl(theme::NEST).pt(theme::TIGHT_GAP).child(image_el(i.clone()))))
                     .into_any_element()

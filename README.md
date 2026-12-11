@@ -100,10 +100,14 @@ included). Menus and the palette show each action's key on the right.
   showing it): its prompt, messages, tool calls and results and its report (or why it failed),
   as the chat shows them and updating while it runs, under a header with its description. It
   has no composer; close it like any pane. A finished task's notification shows nothing when
-  its call is in the chat, else its summary as a faint line. The chat shows everything claude prints,
-  in faint text: a divider where the context was compacted (trigger, tokens before), each API message's tokens under it, a line for every other system event, and collapsed
-  items, opening to their content, for hidden (meta or synthetic) messages, content blocks and
-  line types Paddock doesn't render, and system lines too long for one. The pane header shows the
+  its call is in the chat, else its summary as a faint line. A call the permission check refused
+  says why on its card ("Denied: …"). The chat leaves out the bookkeeping Claude Code's TUI doesn't
+  show (background task lists, permission check progress, hooks that ran fine, heartbeats) and shows
+  the rest of what claude prints in faint text: a divider where the context was compacted (trigger,
+  tokens before), each API message's tokens under it, one line for a
+  run of API retries ("Retrying API call (attempt 2/10)…"), a hook that failed, a line for any other
+  system event, and collapsed items, opening to their content, for hidden (meta or synthetic)
+  messages, content blocks and line types Paddock doesn't render, and system lines too long for one. The pane header shows the
   chat's folder and context use; its menu holds End (kills the terminal), Resume, Copy hc address, and Open
   MEMORY.md for a bot. Closing a chat's pane (its × button, `ctrl+b x`, Close pane, or closing the
   task's view) ends its claude and archives the chat; while claude is mid-turn it asks first, once
