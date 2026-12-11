@@ -13,6 +13,9 @@ Work is organised in tasks; bots are pinned in the sidebar, with a status bar be
 fetches Ghostty and builds libghostty-vt with Zig 0.17 (`zig` on `PATH`). Sessions and terminals
 keep running in hc when Paddock closes; reopen Paddock to get them back in the same panes.
 
+`scripts/install-desktop.sh [binary]` installs the icon and a launcher entry for the current user, pointing at
+`target/debug/paddock` unless given another binary.
+
 While developing, `scripts/dev.sh` rebuilds (through `heavy-build`) on every change to the source,
 themes or templates and, when the build succeeds, replaces the window of this checkout's build with
 the new one (started when none runs). A failed build leaves the old window running. Chats survive
