@@ -118,8 +118,8 @@ included). Menus and the palette show each action's key on the right.
   opens the subagent's conversation in a pane right of the chat (or focuses the pane already
   showing it): its prompt, messages, tool calls and results and its report (or why it failed),
   as the chat shows them and updating while it runs, under a header with its description. It
-  has no composer; close it like any pane. A finished task's notification shows nothing when
-  its call is in the chat, else its summary as a faint line. A call the permission check refused
+  has no composer; close it like any pane. A task's notification shows as a faint line,
+  `↻` and its summary, so a turn it starts has a visible cause. A call the permission check refused
   says why on its card ("Denied: …"). The chat leaves out the bookkeeping Claude Code's TUI doesn't
   show (background task lists, permission check progress, hooks that ran fine, heartbeats) and shows
   the rest of what claude prints in faint text: a divider where the context was compacted (trigger,

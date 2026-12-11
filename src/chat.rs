@@ -664,14 +664,13 @@ impl Transcript {
 
     /// The owner's message. A command shows as typed: a skill's replay (`<command-name>`) as
     /// `/name args`, and a replay of the command the bridge logged is skipped. A local command's
-    /// output (`<local-command-stdout>`) is a note. A `<task-notification>` is dropped when its
-    /// call is in the chat, else its summary is a note; text around it stays a message.
+    /// output (`<local-command-stdout>`) is a note. A `<task-notification>` is one note, `↻` and its
+    /// summary, which shows why claude's turn started; text around it stays a message.
     fn push_user(&mut self, mut text: String, images: Vec<Arc<Image>>) {
         while let Some((before, rest)) = text.split_once("<task-notification>") {
             let Some((block, after)) = rest.split_once("</task-notification>") else { break };
-            let known = tag(block, "tool-use-id").is_some_and(|id| self.tools.contains_key(id.trim()));
-            if let (false, Some(summary)) = (known, tag(block, "summary")) {
-                self.items.push(Item::Note(summary.trim().into()));
+            if let Some(summary) = tag(block, "summary") {
+                self.items.push(Item::Note(format!("↻ {}", summary.trim())));
             }
             text = format!("{before}{after}");
         }
@@ -927,7 +926,7 @@ mod tests {
             user("<local-command-stdout>Compacted </local-command-stdout>"),
             json!({"type": "assistant", "message": {"id": "m2", "content": [{"type": "tool_use", "id": "toolu_1", "name": "Agent", "input": {}}]}}),
             user("<task-notification>\n<tool-use-id>toolu_1</tool-use-id>\n<summary>Agent \"A\" finished</summary>\n<note>boiler</note>\n</task-notification>"),
-            user("<task-notification>\n<tool-use-id>toolu_x</tool-use-id>\n<summary>Agent \"B\" finished</summary>\n<note>boiler</note>\n</task-notification>\nand then this"),
+            user("<task-notification>\n<tool-use-id>toolu_x</tool-use-id>\n<summary>Agent \"B\" is waiting on its own background work</summary>\n<note>boiler</note>\n</task-notification>\nand then this"),
         ];
         for l in &lines { t.add(l) }
         assert!(matches!(&t.items[0], Item::User { text, .. } if text == "/clear"));
@@ -936,9 +935,10 @@ mod tests {
         assert!(matches!(&t.items[3], Item::User { text, .. } if text == "/compact"));
         assert!(matches!(&t.items[4], Item::Note(n) if n == "Compacted"));
         assert!(matches!(&t.items[5], Item::Tool(_)));
-        assert!(matches!(&t.items[6], Item::Note(n) if n == "Agent \"B\" finished"));
-        assert!(matches!(&t.items[7], Item::User { text, .. } if text == "and then this"));
-        assert_eq!(t.items.len(), 8);
+        assert!(matches!(&t.items[6], Item::Note(n) if n == "↻ Agent \"A\" finished"));
+        assert!(matches!(&t.items[7], Item::Note(n) if n == "↻ Agent \"B\" is waiting on its own background work"));
+        assert!(matches!(&t.items[8], Item::User { text, .. } if text == "and then this"));
+        assert_eq!(t.items.len(), 9);
     }
 
     /// A sent message shows at once until claude replays it; a queued one until the bridge sends
