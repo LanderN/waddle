@@ -18,17 +18,22 @@ pub fn plan(text: &str, taken: impl Fn(&str) -> bool) -> Result<String, String> 
         "type": "object", "additionalProperties": false, "required": ["slug"],
         "properties": {"slug": {"type": "string", "description": "kebab-case, a few words, ticket key first"}},
     });
+    check(&ask(MODEL, SYSTEM, &prompt, &schema)?, taken)
+}
+
+/// A one-shot `claude -p` with `model`: its answer to `prompt`, a JSON value matching `schema`.
+pub fn ask(model: &str, system: &str, prompt: &str, schema: &Value) -> Result<Value, String> {
     // No tools, MCP servers or settings: the prompt is all it needs, and it stays a cent or so.
     let out = Command::new("claude")
-        .args(["-p", "--model", MODEL, "--output-format", "json", "--no-session-persistence", "--tools", "",
-            "--strict-mcp-config", "--setting-sources", "", "--system-prompt", SYSTEM, "--json-schema"])
+        .args(["-p", "--model", model, "--output-format", "json", "--no-session-persistence", "--tools", "",
+            "--strict-mcp-config", "--setting-sources", "", "--system-prompt", system, "--json-schema"])
         .arg(schema.to_string()).arg(prompt)
         .current_dir(std::env::temp_dir())
         .output().map_err(|e| format!("claude: {e}"))?;
     let reply: Value = serde_json::from_slice(&out.stdout)
         .map_err(|_| format!("claude: {}", String::from_utf8_lossy(&out.stderr).trim()))?;
     if reply["is_error"] != false { return Err(format!("claude: {}", reply["result"].as_str().unwrap_or("no answer"))) }
-    check(&reply["structured_output"], taken)
+    Ok(reply["structured_output"].clone())
 }
 
 /// Turns claude's answer into a slug: cleaned and, while `taken`, with `-2`, `-3`, ….
