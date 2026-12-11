@@ -37,6 +37,9 @@ impl Render for Paddock {
         let roomy = roomy(width);
         self.sidebar_over &= !roomy;
         let beside = roomy && self.sidebar;
+        let height = window.viewport_size().height / window.rem_size();
+        self.layout.area = (width - if beside { theme::SIDEBAR.0 } else { 0. } - 2. * theme::PANE_GAP.0,
+            height - theme::BAR.0 - 2. * theme::PANE_GAP.0);
         let focused = self.layout.tab().focus;
         let alone = self.zoomed == Some(focused);
         let root = match alone {

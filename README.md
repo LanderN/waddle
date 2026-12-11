@@ -69,7 +69,10 @@ included). Menus and the palette show each action's key on the right.
   (`h/j/k/l` move the pane's borders, any other key ends it). A pane's header has buttons for
   split right, split down, zoom and close beside its "⋯" menu; in a narrow pane the header's
   text truncates first, and below a minimum width the buttons fold into the menu. A split opens an
-  empty pane, which takes the focus. An empty pane offers Claude (`ctrl+shift+a`), a new chat, and
+  empty pane, which takes the focus. Every new pane (a split, a chat, subagent or agent's split opened
+  beside another pane) goes under the pane instead of right of it when the two would be narrower
+  than a minimum and stacked they would not; likewise right instead of under for a minimum
+  height. When neither way fits, it goes the way asked. An empty pane offers Claude (`ctrl+shift+a`), a new chat, and
   Terminal (`ctrl+shift+t`), a shell, in that pane: in the folder of the pane it was split from,
   else the tab's task folder, else `~`; the chat belongs to the tab's task. Esc closes it. Dragging the
   border between two panes resizes them. To move a pane, drag the grip that shows at the top
@@ -184,7 +187,7 @@ included). Menus and the palette show each action's key on the right.
   run, logs) with `paddock split [--place right|down] [--folder <dir>] [--name <name>] -- <command>
   [args…]`. It starts the command in an hc terminal (in `--folder`, relative to the current
   folder, which is also the default), shows it right of (default) or under the calling chat's
-  pane, and prints the terminal's address for `hc read`, `hc wait`, `hc send` and `hc kill`. The
+  pane (the other way when only that fits; see Panes), and prints the terminal's address for `hc read`, `hc wait`, `hc send` and `hc kill`. The
   focused pane keeps the focus; when no pane shows the calling chat, its task's tab comes up and
   the split goes beside that tab's focused pane. hc keeps no screen once a program exits, so
   `hc read` it while it runs. When the command exits, its pane stays with the screen it drew and

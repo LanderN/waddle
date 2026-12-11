@@ -423,7 +423,7 @@ impl Paddock {
         id
     }
 
-    /// Shows an agent's split right of or under the calling chat's pane, without moving the
+    /// Shows an agent's split right of or under the calling chat's pane (see `Layout::split_beside`), without moving the
     /// focus. When no pane shows that chat, its task's tab comes up and the split goes beside its
     /// focused pane; from a shell that is no chat's, beside the focused pane.
     fn place_split(&mut self, split: crate::control::Split, window: &mut Window, cx: &mut Context<Self>) {
@@ -440,7 +440,8 @@ impl Paddock {
         self.sync(window, cx);
     }
 
-    /// Shows a subagent's conversation right of its chat's pane (else of the focused pane) and
+    /// Shows a subagent's conversation right of its chat's pane (else of the focused pane; see
+    /// `Layout::split_beside`) and
     /// focuses it; a pane already showing it gets the focus instead.
     pub fn open_subagent(&mut self, session: &str, tool: &str, window: &mut Window, cx: &mut Context<Self>) {
         let content = Content::Subagent { session: session.into(), tool: tool.into() };

@@ -69,6 +69,21 @@ pub struct Layout {
     /// `Session::seen`).
     #[serde(default)]
     pub seen: std::collections::HashMap<String, u64>,
+    /// The main area's width and height in rems, as last drawn; new splits fit in it (see `fit`).
+    #[serde(skip)]
+    pub area: (f32, f32),
+}
+
+/// The direction to split a pane `w` × `h` rems in when `dir` is asked for: `dir`, unless its two
+/// halves would be narrower than `theme::PANE_MIN` (shorter than `theme::PANE_MIN_HEIGHT` for a
+/// split down) and the other direction's would not.
+pub fn fit(dir: Dir, w: f32, h: f32) -> Dir {
+    let fits = |d| match d {
+        Dir::Right => w / 2. >= crate::theme::PANE_MIN.0,
+        Dir::Down => h / 2. >= crate::theme::PANE_MIN_HEIGHT.0,
+    };
+    let other = match dir { Dir::Right => Dir::Down, Dir::Down => Dir::Right };
+    if !fits(dir) && fits(other) { other } else { dir }
 }
 
 /// A pane's place in its tab, as fractions of the tab's area.
@@ -77,7 +92,7 @@ pub struct Rect { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
 
 impl Default for Layout {
     fn default() -> Self {
-        Layout { tabs: vec![Tab { task: None, root: Node::Pane { id: 1, content: Content::Empty }, focus: 1 }], active: 0, next_id: 2, seen: Default::default() }
+        Layout { tabs: vec![Tab { task: None, root: Node::Pane { id: 1, content: Content::Empty }, focus: 1 }], active: 0, next_id: 2, seen: Default::default(), area: (0., 0.) }
     }
 }
 
@@ -283,8 +298,8 @@ impl Layout {
         id
     }
 
-    /// Puts `content` in the focused pane when it shows nothing, else in a new pane right of it,
-    /// so no pane's chat or terminal is replaced. Returns the pane.
+    /// Puts `content` in the focused pane when it shows nothing, else in a new pane right of it
+    /// (see `split_beside`), so no pane's chat or terminal is replaced. Returns the pane.
     pub fn place(&mut self, content: Content) -> u64 {
         match self.focused() {
             (pane, Content::Empty) => { self.set(pane, content); pane }
@@ -319,11 +334,16 @@ impl Layout {
         true
     }
 
-    /// Splits a pane in whichever tab holds it, leaving the focus alone. Returns the new pane's id.
+    /// Splits a pane in whichever tab holds it along `dir`, or the other way when only that fits
+    /// (see `fit`), leaving the focus alone. Returns the new pane's id.
     pub fn split_beside(&mut self, pane: u64, dir: Dir, content: Content) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
+        let (w, h) = self.area;
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.root.contains(pane)) {
+            let mut rects = Vec::new();
+            tab.root.rects(Rect { x: 0., y: 0., w: 1., h: 1. }, &mut rects);
+            let dir = rects.iter().find(|(p, _)| *p == pane).map_or(dir, |(_, r)| fit(dir, r.w * w, r.h * h));
             tab.root.split(pane, dir, Node::Pane { id, content });
         }
         id
@@ -439,6 +459,24 @@ pub fn save(layout: &Layout) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn splits_the_way_that_leaves_panes_room() {
+        let (w, h) = (crate::theme::PANE_MIN.0, crate::theme::PANE_MIN_HEIGHT.0);
+        assert_eq!(fit(Dir::Right, 3. * w, 3. * h), Dir::Right);
+        assert_eq!(fit(Dir::Right, 1.5 * w, 3. * h), Dir::Down);
+        assert_eq!(fit(Dir::Down, 3. * w, 1.5 * h), Dir::Right);
+        // Neither fits: as asked.
+        assert_eq!(fit(Dir::Right, 1.5 * w, 1.5 * h), Dir::Right);
+        assert_eq!(fit(Dir::Down, 1.5 * w, 1.5 * h), Dir::Down);
+        // A chat beside another pane, each 1.5 minimum widths: its subagent goes under it.
+        let mut l = Layout { area: (3. * w, 3. * h), ..Layout::default() };
+        l.place(Content::Chat("a".into()));
+        let b = l.place(Content::Chat("b".into()));
+        l.split_beside(b, Dir::Right, Content::Empty);
+        let Node::Split { dir: Dir::Right, second, .. } = &l.tab().root else { panic!() };
+        assert!(matches!(**second, Node::Split { dir: Dir::Down, .. }));
+    }
 
     #[test]
     fn splits_focus_resize_and_close_like_herdr() {
