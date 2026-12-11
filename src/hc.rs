@@ -5,6 +5,7 @@
 //! another machine runs there (see `machine`); its terminal's address is `<machine>/t7`.
 
 use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use serde::Deserialize;
@@ -199,6 +200,16 @@ pub fn session_address(session: &Session) -> String {
     }
 }
 
+/// This binary's path. Linux appends " (deleted)" to it once a rebuild replaced the running file;
+/// children must start the file now at that path.
+pub fn own_exe() -> std::io::Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    Ok(match exe.to_str().and_then(|s| s.strip_suffix(" (deleted)")) {
+        Some(live) => PathBuf::from(live),
+        None => exe,
+    })
+}
+
 /// Starts a session's bridge in a new terminal on its folder's machine; `resume` continues its
 /// claude conversation. On another machine that is the `paddock` on hc's `PATH` there.
 pub fn start(session: &Session, resume: bool) -> Result<String, String> {
@@ -217,7 +228,7 @@ pub fn start(session: &Session, resume: bool) -> Result<String, String> {
     // document from another machine (see `control`).
     let (exe, env) = match on {
         None => {
-            let exe = std::env::current_exe().map_err(|e| e.to_string())?.to_string_lossy().into_owned();
+            let exe = own_exe().map_err(|e| e.to_string())?.to_string_lossy().into_owned();
             let mut env = vec![format!("PADDOCK_SOCKET={}", crate::control::socket().display())];
             env.extend(std::env::var("XDG_STATE_HOME").ok().map(|d| format!("XDG_STATE_HOME={d}")));
             (exe, env)

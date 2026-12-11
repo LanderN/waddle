@@ -183,7 +183,7 @@ impl Claude {
         let session = args.session.as_str();
         // `paddock split` from claude's commands: this binary at the end of PATH, and who is calling.
         cmd.env("PADDOCK_SESSION", session);
-        if let Ok(exe) = std::env::current_exe()
+        if let Ok(exe) = crate::hc::own_exe()
             && let Some(dir) = exe.parent() {
                 let mut paths: Vec<PathBuf> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
                 if !paths.iter().any(|p| p == dir) { paths.push(dir.to_path_buf()) }
