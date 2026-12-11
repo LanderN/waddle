@@ -129,9 +129,12 @@ impl Paddock {
                 let scale = match act { Act::ZoomIn => theme::scale() + 0.1, Act::ZoomOut => theme::scale() - 0.1, _ => 1. };
                 if let Err(e) = theme::set_scale(scale, cx) { self.error = Some(format!("settings: {e}")) }
             }
-            Act::SplitRight => self.split_shell(Dir::Right, window, cx),
+            Act::SplitRight => self.split(Dir::Right, window, cx),
             Act::ShellTab => self.shell_tab(window, cx),
-            Act::SplitDown => self.split_shell(Dir::Down, window, cx),
+            Act::SplitDown => self.split(Dir::Down, window, cx),
+            Act::ChooseChat | Act::ChooseTerminal => if let (pane, crate::layout::Content::Empty) = self.layout.focused() {
+                self.choose(pane, act == Act::ChooseChat, window, cx)
+            },
             Act::ClosePane => self.close(Closing::Pane, false, window, cx),
             Act::ZoomPane => {
                 let focus = self.layout.tab().focus;

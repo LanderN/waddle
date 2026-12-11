@@ -63,13 +63,15 @@ included). Menus and the palette show each action's key on the right.
   listed. The machine needs `paddock` built for it on hc's `PATH` there, as new as this one;
   Paddock lists its tasks every 10 seconds through it, and shows the error when that fails. Bots stay on this machine. A `paddock split` there is placed
   when a chat runs it, not from a plain shell.
-- **Panes**: Herdr's keys, behind the `ctrl+b` prefix: `v` / `-` split right / down with a new
-  shell, `h/j/k/l` (or arrows) move focus, `x` close the pane, `X` close the task's tab, `a` a new
+- **Panes**: Herdr's keys, behind the `ctrl+b` prefix: `v` / `-` split right / down, `h/j/k/l` (or arrows) move focus, `x` close the pane, `X` close the task's tab, `a` a new
   chat in the task, `t` the theme picker, `z` zoom (the focused pane fills the task's view until
   `z` again or focus moves; the others keep running; not kept across restarts), `r` resize mode
   (`h/j/k/l` move the pane's borders, any other key ends it). A pane's header has buttons for
   split right, split down, zoom and close beside its "⋯" menu; in a narrow pane the header's
-  text truncates first, and below a minimum width the buttons fold into the menu. Dragging the
+  text truncates first, and below a minimum width the buttons fold into the menu. A split opens an
+  empty pane, which takes the focus. An empty pane offers Claude (`ctrl+shift+a`), a new chat, and
+  Terminal (`ctrl+shift+t`), a shell, in that pane: in the folder of the pane it was split from,
+  else the tab's task folder, else `~`; the chat belongs to the tab's task. Esc closes it. Dragging the
   border between two panes resizes them. To move a pane, drag the grip that shows at the top
   centre of its header on hover: dropped on the centre of another pane the two swap, on an edge it
   goes beside that pane on that side, and a preview shows where it lands. Escape, or dropping

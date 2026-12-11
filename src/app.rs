@@ -111,6 +111,9 @@ pub struct Paddock {
     image: Option<Arc<Image>>,
     /// Where a dragged pane would land: the pane under the mouse and the zone.
     drop_at: Option<(u64, layout::Drop)>,
+    /// The folder each split's new pane was split from, for what its chooser starts (see
+    /// `choose`); not saved.
+    split_from: HashMap<u64, PathBuf>,
     /// Each pane's width in rems (see `theme::width_probe`).
     widths: std::cell::RefCell<HashMap<u64, std::rc::Rc<std::cell::Cell<f32>>>>,
     focus: FocusHandle,
@@ -179,7 +182,7 @@ impl Paddock {
             new_task: None, picker: None, reviews: HashMap::new(), looking: HashSet::new(), listings: HashMap::new(), folders: vec![], links: vec![],
             removing: None, removing_bot: None, dragged: false, pending: vec![], next_pending: 0,
             prefix: false, resizing: false, zoomed: None,
-            sidebar: store::settings()["sidebar"].as_bool().unwrap_or(true), sidebar_over: false, show_archived: HashSet::new(), closing: None, image: None, drop_at: None, widths: Default::default(), focus: cx.focus_handle(),
+            sidebar: store::settings()["sidebar"].as_bool().unwrap_or(true), sidebar_over: false, show_archived: HashSet::new(), closing: None, image: None, drop_at: None, split_from: HashMap::new(), widths: Default::default(), focus: cx.focus_handle(),
             bot_name, bot_open: false, bot_error: None, probes: Probes::default(), error: theme_error, placing: Task::ready(()), finished: vec![], dirty: news, _tasks: vec![refresh], _subs: vec![sub],
         };
         app.load_folders();
@@ -282,6 +285,7 @@ impl Paddock {
         self.agents.retain(|(session, tool), _| panes.iter()
             .any(|p| matches!(&p.2, Content::Subagent { session: s, tool: t } if s == session && t == tool)));
         self.terms.retain(|a, _| panes.iter().any(|p| matches!(&p.2, Content::Terminal { address, .. } if address == a)));
+        self.split_from.retain(|pane, _| panes.iter().any(|p| p.1 == *pane && p.2 == Content::Empty));
         let before = self.sessions.len();
         let chats = &self.chats;
         self.sessions.retain(|s| !s.title.is_empty() || chats.contains_key(&s.id));
@@ -344,13 +348,26 @@ impl Paddock {
             .unwrap_or_else(|| task.to_path_buf())
     }
 
-    /// Splits the focused pane with a new shell, in the focused pane's folder, else the tab's
-    /// task folder, else `~`.
-    fn split_shell(&mut self, dir: Dir, window: &mut Window, cx: &mut Context<Self>) {
-        let cwd = self.focused_folder().or(self.layout.tab().task.clone()).unwrap_or_else(store::home);
+    /// Splits the focused pane with an empty one, which takes the focus and shows the chooser
+    /// (see `choose`).
+    fn split(&mut self, dir: Dir, window: &mut Window, cx: &mut Context<Self>) {
+        let from = self.focused_folder().or(self.layout.tab().task.clone()).unwrap_or_else(store::home);
         let pane = self.layout.split(dir, Content::Empty);
+        self.split_from.insert(pane, from);
         self.sync(window, cx);
-        self.start_shell(pane, cwd, window, cx);
+    }
+
+    /// Fills an empty pane of the active tab from its chooser with a new chat or a shell, in the
+    /// folder the pane was split from, else the tab's task folder, else `~`. The chat belongs to
+    /// the tab's task.
+    fn choose(&mut self, pane: u64, chat: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let task = self.layout.tab().task.clone();
+        let cwd = self.split_from.remove(&pane).or(task.clone()).unwrap_or_else(store::home);
+        if !chat { return self.start_shell(pane, cwd, window, cx) }
+        let id = self.new_chat(cwd, task);
+        self.layout.set(pane, Content::Chat(id));
+        self.layout.focus(pane);
+        self.sync(window, cx);
     }
 
     /// A new tab of its own, with no task, holding a shell in `~`.
@@ -384,16 +401,21 @@ impl Paddock {
         }
     }
 
-    /// A new chat in the task, in its tab, with an empty composer. Its claude starts with the
-    /// first message (see `send`).
-    fn add_agent(&mut self, task: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> String {
+    /// A new chat with an empty composer; its claude starts with the first message (see `send`).
+    /// Returns its session id.
+    fn new_chat(&mut self, cwd: PathBuf, task: Option<PathBuf>) -> String {
         let session = Session {
-            id: crate::bridge::new_uuid(), title: String::new(), cwd: self.cwd_in(&task), task: Some(task.clone()),
-            bot: None, created_ms: store::now_ms(), ..Default::default()
+            id: crate::bridge::new_uuid(), title: String::new(), cwd, task, bot: None, created_ms: store::now_ms(), ..Default::default()
         };
         let id = session.id.clone();
         self.sessions.push(session);
         store::save(&self.sessions);
+        id
+    }
+
+    /// A new chat in the task, in its tab (see `new_chat`).
+    fn add_agent(&mut self, task: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> String {
+        let id = self.new_chat(self.cwd_in(&task), Some(task.clone()));
         self.fresh_pane(&task, Content::Chat(id.clone()));
         self.sync(window, cx);
         id
@@ -537,6 +559,14 @@ impl Paddock {
             }
         } else if m.control && !m.shift && !m.alt && k.key == "b" {
             self.prefix = true;
+        } else if let (pane, Content::Empty) = self.layout.focused()
+            && (k.key == "escape" || matches!(actions::chord(&actions::stroke(k)), Some(Act::ChooseChat | Act::ChooseTerminal))) {
+            // An empty pane's chooser takes its keys, and Esc closes the pane.
+            match actions::chord(&actions::stroke(k)) {
+                Some(Act::ChooseChat) => self.choose(pane, true, window, cx),
+                Some(Act::ChooseTerminal) => self.choose(pane, false, window, cx),
+                _ => self.close(Closing::Pane, false, window, cx),
+            }
         } else {
             return;
         }

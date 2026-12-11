@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Content {
-    /// Nothing yet: a new tab, or a shell still starting.
+    /// Nothing: a new tab or split, a shell still starting, or a pane whose chat was archived. It
+    /// shows the chooser (see `Paddock::choose`) and is saved and restored as it is.
     Empty,
     /// A Paddock session's chat.
     Chat(String),
@@ -463,7 +464,7 @@ mod tests {
         l.tab().root.panes(&mut panes);
         assert_eq!(panes.iter().map(|p| p.0).collect::<Vec<_>>(), vec![1, below]);
         let saved: Layout = serde_json::from_str(&serde_json::to_string(&l).unwrap()).unwrap();
-        assert_eq!(saved.all().len(), 2);
+        assert_eq!(saved.all(), l.all());
         l.close();
         l.close();
         assert_eq!(l.all(), vec![(0, l.tab().focus, Content::Empty)]);

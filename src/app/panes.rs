@@ -198,11 +198,7 @@ impl Paddock {
                 Some(t) => div().size_full().p(theme::TIGHT_GAP).child(t.clone()).into_any_element(),
                 None => div().into_any_element(),
             },
-            Content::Empty => div().size_full().flex().flex_col().gap(theme::TIGHT_GAP).items_center().justify_center()
-                .text_sm().text_color(theme::faint())
-                .child("Pick a task, chat or terminal in the sidebar, or start a New task")
-                .child("The ⋯ menu and right-click hold every action; ctrl+shift+p searches them")
-                .into_any_element(),
+            Content::Empty => self.chooser(id, cx),
         };
         let items = self.pane_menu(id, content);
         let weak = cx.entity().downgrade();
@@ -275,6 +271,28 @@ impl Paddock {
             .child(header)
             .child(div().flex_1().min_h_0().child(body))
             .children(preview)
+    }
+
+    /// An empty pane's body: a row each for a new chat and a shell in it, with their keys (see
+    /// `Paddock::choose`), over where else things come from.
+    fn chooser(&self, pane: u64, cx: &mut Context<Self>) -> AnyElement {
+        let row = |act: Act, icon: IconName, cx: &mut Context<Self>| {
+            let a = crate::actions::action(act);
+            super::commands::list_row(SharedString::from(format!("{act:?}-{pane}")), false).h(theme::FOOT).items_center()
+                .border_1().border_color(theme::divider()).text_color(theme::text())
+                .on_click(cx.listener(move |this, _, window, cx| this.run(act, Target::Pane(pane), window, cx)))
+                .child(Icon::new(icon).size(theme::ICON_LG).text_color(theme::secondary()))
+                .child(div().flex_1().min_w_0().truncate().child(a.label))
+                .when_some(a.key.map(crate::actions::hint), |d, h| d.child(super::commands::hint(h)))
+        };
+        div().size_full().p(theme::CONTENT_PAD).flex().flex_col().gap(theme::SECTION_GAP).items_center().justify_center()
+            .child(div().w_full().max_w(theme::CHOOSER).flex().flex_col().gap(theme::ICON_GAP)
+                .child(row(Act::ChooseChat, IconName::Bot, cx))
+                .child(row(Act::ChooseTerminal, IconName::SquareTerminal, cx)))
+            .child(div().flex().flex_col().gap(theme::TIGHT_GAP).items_center().text_center().text_sm().text_color(theme::faint())
+                .child("Or pick a task, chat or terminal in the sidebar, or start a New task")
+                .child("The ⋯ menu and right-click hold every action; ctrl+shift+p searches them"))
+            .into_any_element()
     }
 
     /// A small icon button in a pane's header that runs `act` on the pane; its tooltip is the

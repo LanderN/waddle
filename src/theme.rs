@@ -427,6 +427,8 @@ pub const AVATAR: Rems = r(28.);
 pub const ENDED_OPACITY: f32 = 0.45;
 /// The New bot popover.
 pub const POPOVER: Rems = r(240.);
+/// An empty pane's chooser.
+pub const CHOOSER: Rems = r(320.);
 
 /// A colour for a name, the same for the same name: a bot's avatar.
 pub fn name_colour(name: &str) -> Hsla {
