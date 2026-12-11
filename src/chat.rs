@@ -155,10 +155,18 @@ pub struct Transcript {
 /// A shell command claude runs as a task (`local_bash`), from its `task_started` until its
 /// `task_notification` or a `task_updated` with a final status. claude makes one for every Bash
 /// call; it runs in the background once started so or moved there (`is_backgrounded`).
-struct Shell {
-    task: String,
+pub struct Shell {
+    /// claude's task id, as `stop_task` names it.
+    pub task: String,
     /// The Bash call's description, or its command when it has none.
-    description: String,
+    pub description: String,
+    /// The Bash call's command.
+    pub command: String,
+    /// When it started, in Unix seconds.
+    pub started: Option<i64>,
+    /// The file claude writes its output to, from the Bash call's result once it runs in the
+    /// background (`backgroundOutputPath`); on the transcript's machine.
+    pub output: Option<PathBuf>,
     background: bool,
 }
 
@@ -352,9 +360,13 @@ impl Transcript {
                             // for `task_updated`, which names only the task.
                             "task_started" => {
                                 if v["task_type"] == "local_bash" && let Some(task) = v["task_id"].as_str() {
+                                    let command = self.tool_mut(tool).and_then(|t| t.input["command"].as_str().map(String::from));
                                     self.shells.push(Shell {
                                         task: task.into(),
                                         description: v["description"].as_str().unwrap_or("").lines().next().unwrap_or("").into(),
+                                        command: command.unwrap_or_default(),
+                                        started: v["written_at"].as_str().and_then(crate::probes::parse_utc),
+                                        output: None,
                                         background: v["is_backgrounded"] == true,
                                     });
                                 }
@@ -579,9 +591,9 @@ impl Transcript {
         running
     }
 
-    /// What each shell command running in the background does, oldest first.
-    pub fn background(&self) -> Vec<&str> {
-        self.shells.iter().filter(|c| c.background).map(|c| c.description.as_str()).collect()
+    /// The shell commands running in the background, oldest first.
+    pub fn background(&self) -> Vec<&Shell> {
+        self.shells.iter().filter(|c| c.background).collect()
     }
 
     /// Marks every subagent and shell command finished, for a claude that ended without saying so.
@@ -667,6 +679,11 @@ impl Transcript {
                     tool.result = Some(out);
                     // claude puts one tool result in a line, its details beside the message.
                     tool.patch = v["tool_use_result"]["structuredPatch"].clone();
+                    let details = &v["tool_use_result"];
+                    if let (Some(task), Some(path)) = (details["backgroundTaskId"].as_str(), details["backgroundOutputPath"].as_str())
+                        && let Some(shell) = self.shells.iter_mut().find(|c| c.task == task) {
+                            shell.output = Some(PathBuf::from(path));
+                        }
                 }
                 Some(kind) if !in_subagent =>
                     self.items.push(Item::Folded { label: kind.into(), body: serde_json::to_string_pretty(block).unwrap_or_default() }),
@@ -852,10 +869,38 @@ pub fn fetch(machine: &str, path: &std::path::Path, from: u64) -> Vec<u8> {
     text[..end].to_vec()
 }
 
+/// How much of a background command's output file `output_tail` reads, from its end.
+const TAIL_BYTES: u64 = 16 * 1024;
+
+/// The last `lines` lines of a background command's output file (see `Shell::output`).
+pub fn output_tail(path: &std::path::Path, lines: usize) -> Option<String> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let from = file.metadata().ok()?.len().saturating_sub(TAIL_BYTES);
+    file.seek(SeekFrom::Start(from)).ok()?;
+    let mut buf = Vec::new();
+    file.read_to_end(&mut buf).ok()?;
+    Some(last_lines(&String::from_utf8_lossy(&buf), lines, from > 0))
+}
+
+/// The last `n` lines of `text`, each as a terminal leaves it after the `\r`s that rewrite it
+/// (progress bars); with `cut`, the text starts mid-line and its first line is dropped.
+fn last_lines(text: &str, n: usize, cut: bool) -> String {
+    let lines: Vec<&str> = text.lines().skip(usize::from(cut))
+        .map(|l| l.rsplit('\r').find(|s| !s.is_empty()).unwrap_or("")).collect();
+    lines[lines.len().saturating_sub(n)..].join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn output_tail_keeps_the_last_lines_as_a_terminal_shows_them() {
+        assert_eq!(last_lines("a\nb\nc\n", 2, false), "b\nc");
+        assert_eq!(last_lines("tail of a\nb\n10%\r50%\r100%\r\n", 5, true), "b\n100%");
+        assert_eq!(last_lines("", 10, false), "");
+    }
 
     /// Line shapes as claude 2.1 emits them in stream-json mode.
     #[test]
@@ -876,11 +921,12 @@ mod tests {
             json!({"type": "assistant", "parent_tool_use_id": "agent1", "message": {"content": [
                 {"type": "tool_use", "id": "bash1", "name": "Bash", "input": {"command": "ls"}}]}}),
             json!({"type": "system", "subtype": "task_started", "task_id": "bg1", "tool_use_id": "bash1", "task_type": "local_bash",
-                "description": "List files\nmore", "is_backgrounded": false}),
+                "description": "List files\nmore", "is_backgrounded": false, "written_at": "2026-12-11T08:08:50.000Z"}),
             json!({"type": "system", "subtype": "task_started", "task_id": "bg2", "tool_use_id": "bash2", "task_type": "local_bash",
                 "description": "Run tests", "is_backgrounded": true}),
             json!({"type": "user", "parent_tool_use_id": "agent1", "message": {"content": [
-                {"type": "tool_result", "tool_use_id": "bash1", "content": "a\nb"}]}}),
+                {"type": "tool_result", "tool_use_id": "bash1", "content": "a\nb"}]},
+                "tool_use_result": {"backgroundTaskId": "bg1", "backgroundOutputPath": "/tmp/tasks/bg1.output"}}),
             json!({"type": "system", "subtype": "permission_check_status", "tool_use_id": "bash1", "agent_id": "a1", "status": "checking"}),
             json!({"type": "system", "subtype": "permission_denied", "tool_name": "Bash", "tool_use_id": "bash1", "agent_id": "a1",
                 "decision_reason_type": "classifier", "decision_reason": "[Destructive]", "message": "Permission for this action was denied."}),
@@ -906,9 +952,14 @@ mod tests {
         assert_eq!((running.id.as_str(), run.kind.as_str(), run.activity.as_deref()), ("agent1", "Explore", Some("Running ls")));
         assert_eq!((run.tokens, run.started), (61100, Some(1796976527)));
         // A shell command counts as background once started so or moved there, until it ends.
-        assert_eq!(t.background(), ["Run tests"]);
+        let described = |t: &Transcript| t.background().iter().map(|c| c.description.clone()).collect::<Vec<_>>();
+        assert_eq!(described(&t), ["Run tests"]);
         t.add(&json!({"type": "system", "subtype": "task_updated", "task_id": "bg1", "patch": {"is_backgrounded": true}}));
-        assert_eq!(t.background(), ["List files", "Run tests"]);
+        assert_eq!(described(&t), ["List files", "Run tests"]);
+        // Its command comes from its Bash call, its output file from the call's result.
+        let moved = t.background()[0];
+        assert_eq!((moved.command.as_str(), moved.started), ("ls", Some(1796976530)));
+        assert_eq!(moved.output.as_deref(), Some(std::path::Path::new("/tmp/tasks/bg1.output")));
         t.add(&json!({"type": "system", "subtype": "task_notification", "task_id": "bg2", "tool_use_id": "bash2", "status": "completed"}));
         t.add(&json!({"type": "system", "subtype": "task_updated", "task_id": "bg1", "patch": {"status": "killed"}}));
         assert!(t.background().is_empty());

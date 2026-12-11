@@ -50,9 +50,17 @@ pub struct ChatView {
     attachments: Vec<(String, Vec<u8>)>,
     /// The pane's width in rems (see `theme::width_probe`).
     width: std::rc::Rc<std::cell::Cell<f32>>,
+    /// Whether the background commands' panel is open (see `background`).
+    background_open: bool,
+    /// The last lines of each background command's output, by task id, reread each second
+    /// while the panel is open.
+    outputs: HashMap<String, String>,
     _poll: Task<()>,
     _subscription: Subscription,
 }
+
+/// How many lines of a background command's output its panel shows.
+const OUTPUT_LINES: usize = 10;
 
 /// The composer's placeholder when claude suggests nothing.
 const PLACEHOLDER: &str = "Message Claude";
@@ -121,11 +129,14 @@ impl ChatView {
                     });
                     cx.notify();
                 }
-                // The subagents panel counts their time in seconds, the status line the cache's.
+                if this.transcript.background().is_empty() { this.background_open = false }
+                // The subagents panel counts their time in seconds, the status line the cache's;
+                // the background commands' panel also shows their output.
                 let now = crate::probes::now();
                 if now != second && this.agent.is_none()
-                    && (!this.transcript.running().is_empty() || crate::status_line::ticks(&this.transcript, now)) {
+                    && (!this.transcript.running().is_empty() || this.background_open || crate::status_line::ticks(&this.transcript, now)) {
                     second = now;
+                    if this.background_open { this.read_outputs() }
                     cx.notify();
                 }
             });
@@ -133,7 +144,7 @@ impl ChatView {
         });
         input.update(cx, |s, cx| s.focus(window, cx));
         ChatView { session, agent, app, transcript, scroller, input, open: HashSet::new(), picked: HashMap::new(), pick: 0,
-            other: HashMap::new(), attachments: vec![], width: Default::default(),
+            other: HashMap::new(), attachments: vec![], width: Default::default(), background_open: false, outputs: HashMap::new(),
             _poll: poll, _subscription: subscription }
     }
 
@@ -637,7 +648,7 @@ impl Render for ChatView {
                 .with_row_style(StyleRefinement::default().p_0())
                 .size_full()))
             .when(ended, |d| d.child(self.ended_line(cx)))
-            .when(self.agent.is_none(), |d| d.children(self.subagents(status)).children(self.background()).child(self.composer(working, window, cx)))
+            .when(self.agent.is_none(), |d| d.children(self.subagents(status)).children(self.background(cx)).child(self.composer(working, window, cx)))
     }
 }
 
@@ -711,21 +722,76 @@ impl ChatView {
     }
 
     /// While shell commands run in the background, as in Claude Code: a pill counting them, its
-    /// tooltip listing what each does. In a narrow pane its text truncates.
-    fn background(&self) -> Option<Div> {
-        let lines: Vec<String> = self.transcript.background().into_iter().map(String::from).collect();
-        if lines.is_empty() { return None }
-        let label = match lines.len() { 1 => "1 background task".to_string(), n => format!("{n} background tasks") };
+    /// tooltip listing what each does. In a narrow pane its text truncates. A click opens a panel
+    /// under it with each command: what it does, how long it has run, a Stop button, the command
+    /// (whole in a tooltip) and the last lines of its output.
+    fn background(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let shells = self.transcript.background();
+        if shells.is_empty() { return None }
+        let label = match shells.len() { 1 => "1 background task".to_string(), n => format!("{n} background tasks") };
+        let lines: Vec<String> = shells.iter().map(|c| c.description.clone()).collect();
         let pill = div().id("background").min_w_0().h(theme::LINE).px(theme::ROW_PAD_X).flex().items_center()
-            .gap(theme::ICON_GAP).rounded_full().border_1().border_color(theme::divider()).bg(theme::surface())
-            .text_xs().text_color(theme::secondary())
+            .gap(theme::ICON_GAP).rounded_full().border_1().border_color(theme::divider())
+            .bg(if self.background_open { theme::selected() } else { theme::surface() })
+            .text_xs().text_color(theme::secondary()).cursor_pointer().hover(|s| s.bg(theme::selected()))
             .child(div().flex_none().size(theme::DOT).rounded_full().bg(theme::info()))
             .child(div().min_w_0().truncate().child(label))
-            .tooltip(move |window, cx| {
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.background_open = !this.background_open;
+                if this.background_open { this.read_outputs() }
+                cx.notify();
+            }))
+            .when(!self.background_open, |d| d.tooltip(move |window, cx| {
                 let lines = lines.clone();
                 Tooltip::element(move |_, _| div().flex().flex_col().children(lines.iter().cloned())).build(window, cx)
-            });
-        Some(div().px(theme::CONTENT_PAD).pt(theme::TIGHT_GAP).flex().child(pill))
+            }));
+        let now = crate::probes::now();
+        let remote = self.transcript.remote().is_some();
+        let entries = shells.iter().enumerate().map(|(i, c)| {
+            let output = match self.outputs.get(&c.task) {
+                _ if remote => ("Output unavailable".to_string(), theme::faint()),
+                Some(text) if !text.is_empty() => (text.clone(), theme::secondary()),
+                _ => ("No output yet".to_string(), theme::faint()),
+            };
+            let command = c.command.clone();
+            let task = c.task.clone();
+            div().flex().flex_col().gap(theme::TIGHT_GAP)
+                .child(div().flex().items_center().gap(theme::ICON_GAP)
+                    .child(div().flex_1().min_w_0().truncate().text_sm().font_weight(FontWeight::MEDIUM).text_color(theme::text())
+                        .child(c.description.clone()))
+                    .children(c.started.map(|s| div().flex_none().text_xs().text_color(theme::faint()).child(elapsed(now - s))))
+                    .child(Button::new(("stop-background", i)).ghost().xsmall().label("Stop")
+                        .on_click(cx.listener(move |this, _, _, cx| this.stop_background(&task, cx)))))
+                .child(div().id(("background-command", i)).min_w_0().truncate().font_family(theme::MONO).text_xs().text_color(theme::faint())
+                    .child(c.command.lines().next().unwrap_or("").to_string())
+                    .tooltip(move |window, cx| Tooltip::new(command.clone()).build(window, cx)))
+                .child(div().id(("background-output", i)).max_h(theme::LIST_SM).overflow_y_scroll()
+                    .p(theme::ICON_GAP).rounded(theme::RADIUS_SM).bg(theme::sidebar())
+                    .child(mono(output.0, output.1)))
+        });
+        let panel = self.background_open.then(|| div().id("background-panel").max_h(theme::LIST).overflow_y_scroll()
+            .p(theme::PANEL_PAD).rounded(theme::RADIUS).border_1().border_color(theme::divider()).bg(theme::surface())
+            .flex().flex_col().gap(theme::SECTION_GAP).children(entries));
+        Some(div().px(theme::CONTENT_PAD).pt(theme::TIGHT_GAP).flex().flex_col().items_start().gap(theme::TIGHT_GAP)
+            .child(pill).children(panel.map(|p| p.w_full())))
+    }
+
+    /// Rereads the last lines of each background command's output. Its file is on the
+    /// transcript's machine; another machine's shows as unavailable.
+    fn read_outputs(&mut self) {
+        if self.transcript.remote().is_some() { return }
+        self.outputs = self.transcript.background().iter()
+            .filter_map(|c| Some((c.task.clone(), crate::chat::output_tail(c.output.as_deref()?, OUTPUT_LINES)?)))
+            .collect();
+    }
+
+    /// Asks claude to stop a background command (`stop_task`); it ends as any task does.
+    fn stop_background(&mut self, task: &str, cx: &mut Context<Self>) {
+        let line = serde_json::json!({"type": "control_request", "request_id": crate::bridge::new_uuid(),
+            "request": {"subtype": "stop_task", "task_id": task}}).to_string();
+        let id = self.session.clone();
+        // A failed request shows in the status bar.
+        self.app.update(cx, |app, cx| app.send(&id, line, true, cx).ok()).ok();
     }
 
     /// Under the transcript of an ended chat: "Session ended" and a Resume button.

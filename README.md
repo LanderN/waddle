@@ -137,7 +137,10 @@ included). Menus and the palette show each action's key on the right.
   subagent: its type, what it does, its time and its tokens (a subagent counts as ended when
   claude restarts or exits). While shell commands run in the background (started so, or moved
   there), a pill above the composer counts them ("1 background task"); its tooltip lists what
-  each does. Clicking the call, or its subagent's row in the panel,
+  each does. Clicking the pill opens a panel under it with each command: what it does, how long
+  it has run, its command (whole in a tooltip), the last 10 lines of its output file (reread
+  each second while open; "Output unavailable" for a chat on another machine) and a Stop button,
+  which asks claude to stop it (`stop_task`). Clicking the pill again closes it. Clicking the call, or its subagent's row in the panel,
   opens the subagent's conversation in a pane right of the chat (or focuses the pane already
   showing it): its prompt, messages, tool calls and results and its report (or why it failed),
   as the chat shows them and updating while it runs, under a header with its description. It
@@ -245,10 +248,10 @@ One binary, three roles:
 | `planner.rs` | Names a new task from its description with a one-shot `claude -p`, the call `titles.rs` makes too. |
 | `titles.rs` | Titles a chat from its first message and claude's first reply, once that turn ends. |
 | `forge.rs` | A task's repos' merge requests and pipelines, from `glab` or `gh`. |
-| `chat.rs` | Reads a transcript into chat items: messages, thinking, tool calls with results, images and a subagent's prompt and messages (by `parent_tool_use_id`, under its Agent call; `view` gives a subagent's view its items), permission requests and questions with their answers or withdrawal, messages sent or queued and not yet taken in (until claude replays them), slash commands as typed, the running subagents and background shell commands (from `task_*` events), `/clear`, restarts, errors, compaction, system events, and anything else as a collapsed item; keeps claude's latest prompt suggestion until the next turn starts or claude starts, exits or restarts. |
+| `chat.rs` | Reads a transcript into chat items: messages, thinking, tool calls with results, images and a subagent's prompt and messages (by `parent_tool_use_id`, under its Agent call; `view` gives a subagent's view its items), permission requests and questions with their answers or withdrawal, messages sent or queued and not yet taken in (until claude replays them), slash commands as typed, the running subagents and background shell commands (from `task_*` events; a command's output file from its Bash call's `backgroundOutputPath`), `/clear`, restarts, errors, compaction, system events, and anything else as a collapsed item; keeps claude's latest prompt suggestion until the next turn starts or claude starts, exits or restarts. |
 | `actions.rs` | Every action with its label and key: the keymap, menus, palette and hints read it. |
 | `app.rs`, `app/` | The window: tasks, sessions and their terminals, sending (through hc when the terminal is live, else by starting or resuming the session with the message), and placing agent splits. `sidebar.rs`, `panes.rs` (panes, headers, border drags), `commands.rs` (running actions, menus, the palette and theme picker), `new_task.rs` (the New task modal and pending rows). |
-| `chat_view.rs` | One chat, or read-only a subagent's: messages (markdown) with Copy and Edit, thinking, tool calls, diffs, images (they shrink with the pane; a click opens one large, closed by Esc, a click outside or the close button), permission and question cards, the running subagents and the background commands' pill above the composer, composer with a menu of claude's slash commands and claude's suggested next message as its placeholder. |
+| `chat_view.rs` | One chat, or read-only a subagent's: messages (markdown) with Copy and Edit, thinking, tool calls, diffs, images (they shrink with the pane; a click opens one large, closed by Esc, a click outside or the close button), permission and question cards, the running subagents and the background commands' pill and panel above the composer, composer with a menu of claude's slash commands and claude's suggested next message as its placeholder. |
 | `tool_view.rs` | How tool calls read in the chat, after tcode's: a verb and argument per call, and each edit's hunks (claude's `structuredPatch`, else the call's input). |
 | `diff_view.rs` | An edit's hunks as a diff: line-number gutter, removed and added lines tinted, text highlighted with gpui-component's tree-sitter highlighter by the file's extension. |
 | `status_bar.rs`, `probes.rs` | The status bar and its polls: usage API (token passed to curl on stdin), `tracker.ts status`, the issue title from `metrognome.ts list-issues`, heavy-build scopes. |
