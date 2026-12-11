@@ -418,9 +418,6 @@ pub const SIDEBAR: Rems = r(310.);
 /// The narrowest main area a chat reads well in: a window narrower than this and `SIDEBAR`
 /// shows the sidebar over the panes, only when opened.
 pub const MAIN_MIN: Rems = r(480.);
-/// The narrowest pane worth showing: a split whose panes would be narrower shows only its
-/// focused pane.
-pub const PANE_MIN: Rems = r(280.);
 /// Where a repo line starts, under the task's name: `ROW_PAD_X`, the badge (`ICON_LG`) and
 /// `ICON_GAP`.
 pub const INDENT: Rems = r(12. + 18. + 8.);
