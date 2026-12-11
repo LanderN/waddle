@@ -1,7 +1,7 @@
 //! New task, laid out after Orca's new-workspace composer: a centred modal where the person
 //! describes the task. Creating closes it at once; a pending row in the sidebar shows the
 //! progress while `planner` names it, and the task's tab then opens on its empty folder with a chat
-//! whose first message is the description. With machines connected, the modal also picks the
+//! whose first message is the description and any pasted images. With machines connected, the modal also picks the
 //! machine the task's folder is made on (see `machine`).
 
 use gpui_kit::assets::IconName;
@@ -11,11 +11,15 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::Paddock;
+use crate::chat::image_message;
+use crate::chat_view::{clipboard_images, thumbnail};
 use crate::{machine, planner, projects, theme};
 
 /// The modal's field.
 pub(super) struct NewTask {
     text: Entity<TextareaState>,
+    /// Pasted images, as (mime type, bytes).
+    images: Vec<(String, Vec<u8>)>,
     /// The machine to make it on; none for this one.
     machine: Option<String>,
     /// Why the last try failed.
@@ -28,6 +32,8 @@ pub(super) struct Pending {
     id: u64,
     /// The description, kept to reopen the modal after a failure.
     text: String,
+    /// The pasted images, kept with the description.
+    images: Vec<(String, Vec<u8>)>,
     /// The description's first line.
     title: String,
     /// The machine it is made on, kept with the description.
@@ -37,10 +43,10 @@ pub(super) struct Pending {
 
 impl Paddock {
     pub(super) fn new_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_new_task(String::new(), None, None, window, cx);
+        self.open_new_task(String::new(), vec![], None, None, window, cx);
     }
 
-    fn open_new_task(&mut self, text: String, machine: Option<String>, error: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_new_task(&mut self, text: String, images: Vec<(String, Vec<u8>)>, machine: Option<String>, error: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let field = cx.new(|cx| TextareaState::new(window, cx).auto_grow(5, 14).placeholder("Describe the task"));
         field.update(cx, |s, cx| { s.set_value(text, window, cx); s.focus(window, cx) });
         let subs = vec![cx.subscribe_in(&field, window, |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
@@ -49,7 +55,7 @@ impl Paddock {
             InputEvent::Change => cx.notify(),
             _ => {}
         })];
-        self.new_task = Some(NewTask { text: field, machine, error, _subs: subs });
+        self.new_task = Some(NewTask { text: field, images, machine, error, _subs: subs });
         cx.notify();
     }
 
@@ -69,6 +75,7 @@ impl Paddock {
             return cx.notify();
         }
         let on = form.machine.take();
+        let images = std::mem::take(&mut form.images);
         // The task folders on that machine, for the planner to name the new one apart.
         let taken: Vec<String> = on.as_ref().and_then(|m| self.listings.get(m)?.as_ref().ok())
             .map(|l| l.tasks.iter().map(|t| projects::name(&t.0)).collect()).unwrap_or_default();
@@ -76,7 +83,7 @@ impl Paddock {
         self.next_pending += 1;
         let id = self.next_pending;
         let title = text.lines().next().unwrap_or_default().to_string();
-        self.pending.push(Pending { id, text: text.clone(), title, machine: on.clone(), error: None });
+        self.pending.push(Pending { id, text: text.clone(), images: images.clone(), title, machine: on.clone(), error: None });
         self.sync(window, cx);
         cx.spawn_in(window, async move |this, cx| {
             let asked = text.clone();
@@ -93,7 +100,8 @@ impl Paddock {
                     this.load_folders();
                     this.reviews.insert(dir.clone(), vec![]);
                     let chat = this.add_agent(dir, window, cx);
-                    this.send(&chat, text, false, cx).ok();
+                    let line = if images.is_empty() { text } else { image_message(&text, &images) };
+                    this.send(&chat, line, false, cx).ok();
                 }
                 Err(e) => this.task_failed(id, e, cx),
             }).ok();
@@ -109,7 +117,7 @@ impl Paddock {
     fn reopen_task(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(i) = self.pending.iter().position(|p| p.id == id && p.error.is_some()) else { return };
         let p = self.pending.remove(i);
-        self.open_new_task(p.text, p.machine, p.error, window, cx);
+        self.open_new_task(p.text, p.images, p.machine, p.error, window, cx);
     }
 
     /// The pending rows, under the listed tasks.
@@ -172,6 +180,13 @@ impl Paddock {
     /// The modal over the window, while it is open.
     pub(super) fn new_task_modal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let form = self.new_task.as_ref()?;
+        let paste_entity = cx.entity().downgrade();
+        let thumbs = form.images.iter().enumerate().map(|(i, (mime, bytes))| {
+            thumbnail(mime, bytes, i, cx.listener(move |this, _, _, cx| {
+                if let Some(form) = &mut this.new_task { form.images.remove(i); }
+                cx.notify();
+            }))
+        });
         let card = div().id("new-task").w(theme::MODAL).max_h(relative(0.85)).flex().flex_col().gap(theme::SECTION_GAP).p(theme::CARD_PAD)
             .rounded(theme::RADIUS_XL).border_1().border_color(theme::divider()).bg(theme::pane())
             .shadow(theme::shadow())
@@ -188,7 +203,16 @@ impl Paddock {
             .child(div().id("new-task-body").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(theme::SECTION_GAP)
                 .child(div().px(theme::PANEL_PAD).py(theme::ICON_GAP).rounded(theme::RADIUS_LG).border_1().border_color(theme::divider())
                     .text_size(theme::TEXT_ROW)
-                    .child(Textarea::new(&form.text).appearance(false)))
+                    .child(Textarea::new(&form.text).appearance(false).on_paste(move |item, _, cx| {
+                        paste_entity.update(cx, |this, cx| {
+                            let images = clipboard_images(item);
+                            let took = !images.is_empty();
+                            if let Some(form) = &mut this.new_task { form.images.extend(images) }
+                            cx.notify();
+                            took
+                        }).unwrap_or(false)
+                    })))
+                .when(!form.images.is_empty(), |d| d.child(div().flex().flex_wrap().gap(theme::ICON_GAP).children(thumbs)))
                 .when_some(self.machine_choice(form.machine.as_deref(), cx), |d, row| d.child(row))
                 .when_some(form.error.clone(), |d, e| d.child(div().px(theme::PANEL_PAD).py(theme::ICON_GAP).rounded(theme::RADIUS_LG).border_1()
                     .border_color(theme::error().opacity(0.3)).bg(theme::error().opacity(0.1))

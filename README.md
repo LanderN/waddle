@@ -39,11 +39,11 @@ included). Menus and the palette show each action's key on the right.
   and that folder once empty, then its links and its folder. Branches and main checkouts stay as
   they are.
 - **New task**: describe the task in words (Enter makes a new line; `Ctrl+Enter` or Create task
-  creates it). The modal closes at once and a row in the sidebar shows the progress while
+  creates it; `Ctrl+V` pastes images from the clipboard, sent with the text, as in a chat). The modal closes at once and a row in the sidebar shows the progress while
   `claude -p` (`claude-sonnet-5-5`, a JSON answer checked against a schema) names it: a kebab-case
   slug, starting with the ticket key when the text names one; a slug whose folder exists gets
   `-2`, `-3`, …. Paddock then makes the empty folder `~/.paddock/tasks/<task-slug>/` and opens the
-  task's tab with a chat there whose first message is the text, so claude starts at once. Claude
+  task's tab with a chat there whose first message is the text and images, so claude starts at once. Claude
   decides per repo whether to make a worktree or work in the main checkout, and links the repo
   into the task folder either way (see the bridge's note below); the sidebar picks it up within
   seconds. If naming fails, the row shows why; clicking it reopens the modal with the text.

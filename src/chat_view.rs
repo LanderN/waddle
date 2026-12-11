@@ -310,20 +310,9 @@ impl ChatView {
     }
 
     fn paste(&mut self, item: &ClipboardItem) -> bool {
-        let mut took = false;
-        for entry in item.entries() {
-            if let ClipboardEntry::Image(image) = entry {
-                let mime = match image.format {
-                    ImageFormat::Png => "image/png",
-                    ImageFormat::Jpeg => "image/jpeg",
-                    ImageFormat::Gif => "image/gif",
-                    ImageFormat::Webp => "image/webp",
-                    _ => continue,
-                };
-                self.attachments.push((mime.into(), image.bytes.clone()));
-                took = true;
-            }
-        }
+        let images = clipboard_images(item);
+        let took = !images.is_empty();
+        self.attachments.extend(images);
         took
     }
 
@@ -682,18 +671,7 @@ impl ChatView {
             _ => "Enter says No and tells Claude what to do instead; Yes sends it as what to do next",
         });
         let thumbs = self.attachments.iter().enumerate().map(|(i, (mime, bytes))| {
-            let format = match mime.as_str() {
-                "image/png" => ImageFormat::Png,
-                "image/gif" => ImageFormat::Gif,
-                "image/webp" => ImageFormat::Webp,
-                _ => ImageFormat::Jpeg,
-            };
-            div().relative().size(theme::THUMB).rounded(theme::RADIUS).overflow_hidden().border_1().border_color(theme::divider())
-                .child(img(Arc::new(Image::from_bytes(format, bytes.clone()))).size_full().object_fit(ObjectFit::Cover))
-                .child(div().id(("remove-image", i)).absolute().top(theme::TIGHT_GAP).right(theme::TIGHT_GAP).size(theme::ICON_LG).rounded_full()
-                    .bg(theme::scrim()).flex().items_center().justify_center().cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| { this.attachments.remove(i); cx.notify() }))
-                    .child(Icon::new(IconName::Close).size(theme::ICON_XS).text_color(theme::text())))
+            thumbnail(mime, bytes, i, cx.listener(move |this, _, _, cx| { this.attachments.remove(i); cx.notify() }))
         });
         let (send, glyph) = if working { ("stop", IconName::Square) } else { ("send", IconName::ArrowUp) };
         let action = div().id(send).size(theme::BAR).flex_none().rounded_full().flex().items_center().justify_center()
@@ -729,6 +707,37 @@ impl ChatView {
                     .child(div().flex_1().min_w(theme::TIGHT_GAP))
                     .child(action)))
     }
+}
+
+/// The pasteable images on the clipboard, as (mime type, bytes).
+pub fn clipboard_images(item: &ClipboardItem) -> Vec<(String, Vec<u8>)> {
+    item.entries().iter().filter_map(|entry| {
+        let ClipboardEntry::Image(image) = entry else { return None };
+        let mime = match image.format {
+            ImageFormat::Png => "image/png",
+            ImageFormat::Jpeg => "image/jpeg",
+            ImageFormat::Gif => "image/gif",
+            ImageFormat::Webp => "image/webp",
+            _ => return None,
+        };
+        Some((mime.into(), image.bytes.clone()))
+    }).collect()
+}
+
+/// An attached image's thumbnail with a button that runs `remove`.
+pub fn thumbnail(mime: &str, bytes: &[u8], i: usize, remove: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Div {
+    let format = match mime {
+        "image/png" => ImageFormat::Png,
+        "image/gif" => ImageFormat::Gif,
+        "image/webp" => ImageFormat::Webp,
+        _ => ImageFormat::Jpeg,
+    };
+    div().relative().size(theme::THUMB).rounded(theme::RADIUS).overflow_hidden().border_1().border_color(theme::divider())
+        .child(img(Arc::new(Image::from_bytes(format, bytes.to_vec()))).size_full().object_fit(ObjectFit::Cover))
+        .child(div().id(("remove-image", i)).absolute().top(theme::TIGHT_GAP).right(theme::TIGHT_GAP).size(theme::ICON_LG).rounded_full()
+            .bg(theme::scrim()).flex().items_center().justify_center().cursor_pointer()
+            .on_click(remove)
+            .child(Icon::new(IconName::Close).size(theme::ICON_XS).text_color(theme::text())))
 }
 
 /// A line across the chat with `text` in the middle.
