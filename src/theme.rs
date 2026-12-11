@@ -399,6 +399,9 @@ pub const RADIUS_LG: Rems = r(9.);
 pub const RADIUS_XL: Rems = r(12.);
 
 pub const SIDEBAR: Rems = r(310.);
+/// The narrowest main area a chat reads well in: a window narrower than this and `SIDEBAR`
+/// shows the sidebar over the panes, only when opened.
+pub const MAIN_MIN: Rems = r(480.);
 /// Where an MR line starts, under the task's name: `ROW_PAD_X`, the badge (`ICON_LG`) and
 /// `ICON_GAP`.
 pub const INDENT: Rems = r(12. + 18. + 8.);

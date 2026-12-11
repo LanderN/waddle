@@ -81,7 +81,10 @@ included). Menus and the palette show each action's key on the right.
   shell it started; other terminals keep running. When a terminal's program exits, its pane
   closes, and so does a pane whose terminal has already finished when Paddock starts. Drag selects and copies; ctrl+shift+c copies,
   ctrl+shift+v pastes, the wheel scrolls back.
-- **Sidebar**: bots pinned at the top as tiles (an avatar in a colour from the name, its status dot
+- **Sidebar**: `ctrl+b` `b` or the button at the start of the top left pane's header shows or
+  hides it. In a window too narrow for it beside a readable chat it is hidden, and opening it
+  shows it over the panes until a click outside, Esc, or opening something from it; in a wider
+  window, whether it shows is kept as `sidebar` in `settings.json`. It lists bots pinned at the top as tiles (an avatar in a colour from the name, its status dot
   on it unless idle, its name under it), then each task with one line per repo for its merge request
   (number, state, pipeline and the branch; the repo's name, "no MR" and the branch without one,
   "?" when `glab` or `gh` failed; a "main" tag on a link to a main checkout; a click opens it in

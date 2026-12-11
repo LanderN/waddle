@@ -98,6 +98,11 @@ pub struct Paddock {
     resizing: bool,
     /// The pane that fills its tab, while it is the tab's focused pane; not saved.
     zoomed: Option<u64>,
+    /// Whether the sidebar shows beside the panes in a window with room for both (see
+    /// `theme::MAIN_MIN`); kept as `sidebar` in `settings.json`.
+    sidebar: bool,
+    /// In a window without that room: the sidebar shows over the panes; not saved.
+    sidebar_over: bool,
     /// The tasks whose "Archived (n)" row is open in the sidebar; not saved.
     show_archived: HashSet<PathBuf>,
     /// A close waiting for the owner to confirm stopping a working chat (see `close`).
@@ -173,7 +178,8 @@ impl Paddock {
             layout: layout::load(), chats: HashMap::new(), agents: HashMap::new(), terms: HashMap::new(),
             new_task: None, picker: None, reviews: HashMap::new(), looking: HashSet::new(), listings: HashMap::new(), folders: vec![], links: vec![],
             removing: None, removing_bot: None, dragged: false, pending: vec![], next_pending: 0,
-            prefix: false, resizing: false, zoomed: None, show_archived: HashSet::new(), closing: None, image: None, drop_at: None, widths: Default::default(), focus: cx.focus_handle(),
+            prefix: false, resizing: false, zoomed: None,
+            sidebar: store::settings()["sidebar"].as_bool().unwrap_or(true), sidebar_over: false, show_archived: HashSet::new(), closing: None, image: None, drop_at: None, widths: Default::default(), focus: cx.focus_handle(),
             bot_name, bot_open: false, bot_error: None, probes: Probes::default(), error: theme_error, placing: Task::ready(()), finished: vec![], dirty: news, _tasks: vec![refresh], _subs: vec![sub],
         };
         app.load_folders();
@@ -245,7 +251,8 @@ impl Paddock {
 
     /// After the layout changed: makes the views its panes show (and drops the rest), forgets
     /// chats closed before their first message, focuses the focused pane unless an overlay is
-    /// open, marks its finished turn read, and saves the layout.
+    /// open, marks its finished turn read, closes the sidebar shown over the panes, and saves the
+    /// layout.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let panes = self.layout.all();
         let weak = cx.entity().downgrade();
@@ -280,6 +287,7 @@ impl Paddock {
         self.sessions.retain(|s| !s.title.is_empty() || chats.contains_key(&s.id));
         if self.sessions.len() != before { store::save(&self.sessions) }
         if !self.overlay() { self.focus_pane(window, cx) }
+        self.sidebar_over = false;
         self.mark_seen(window.is_window_active());
         layout::save(&self.layout);
         cx.notify();
@@ -481,6 +489,8 @@ impl Paddock {
             // Cancels a pane drag (see `panes`).
             cx.stop_active_drag(window);
             self.drop_at = None;
+        } else if self.sidebar_over && k.key == "escape" {
+            self.sidebar_over = false;
         } else if self.bot_open && k.key == "escape" {
             self.adding_bot(false, window, cx);
         } else if self.image.is_some() {

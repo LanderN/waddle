@@ -137,6 +137,7 @@ impl Paddock {
                 let focus = self.layout.tab().focus;
                 self.zoomed = if self.zoomed == Some(focus) { None } else { Some(focus) };
             }
+            Act::ToggleSidebar => self.toggle_sidebar(window),
             Act::FocusLeft => focus(self, -1., 0., window, cx),
             Act::FocusRight => focus(self, 1., 0., window, cx),
             Act::FocusUp => focus(self, 0., -1., window, cx),

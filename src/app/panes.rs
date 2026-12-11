@@ -32,14 +32,25 @@ impl Render for Nothing {
 }
 
 impl Render for Paddock {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let width = window.viewport_size().width / window.rem_size();
+        let roomy = roomy(width);
+        self.sidebar_over &= !roomy;
+        let beside = roomy && self.sidebar;
         let focused = self.layout.tab().focus;
-        let root = match self.zoomed == Some(focused) {
+        let alone = self.zoomed == Some(focused);
+        let root = match alone {
             true => Node::Pane { id: focused, content: self.layout.focused().1 },
             false => self.layout.tab().root.clone(),
         };
         let overlay = self.new_task_modal(cx).or_else(|| self.picker_overlay(cx)).or_else(|| self.removing_overlay(cx)).or_else(|| self.removing_bot_overlay(cx))
             .or_else(|| self.closing_overlay(cx)).or_else(|| self.image_overlay(cx));
+        let over = self.sidebar_over.then(|| div().absolute().inset_0().occlude()
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| { this.sidebar_over = false; cx.notify() }))
+            .child(div().absolute().inset_0().bg(theme::scrim()))
+            .child(div().absolute().top_0().bottom_0().left_0().flex().shadow(theme::shadow())
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(self.sidebar(cx))));
         div().relative().size_full().flex().flex_col().bg(theme::sidebar()).text_color(theme::text())
             .font_family(theme::FONT).text_size(theme::TEXT)
             .track_focus(&self.focus)
@@ -48,13 +59,19 @@ impl Render for Paddock {
             .capture_any_mouse_up(cx.listener(|this, _, _, _| {
                 if std::mem::take(&mut this.dragged) { crate::layout::save(&this.layout) }
             }))
-            .child(div().flex_1().min_h_0().flex()
-                .child(self.sidebar(cx))
+            .child(div().relative().flex_1().min_h_0().flex()
+                .when(beside, |d| d.child(self.sidebar(cx)))
                 .child(div().flex_1().min_w_0().min_h_0().flex().p(theme::PANE_GAP)
-                    .child(self.node(&root, focused, vec![], cx))))
+                    .child(self.node(&root, focused, !alone, vec![], cx)))
+                .children(over))
             .child({ let alerts = self.alerts(cx); self.status_bar(alerts) })
             .children(overlay)
     }
+}
+
+/// Whether a window `width` rems wide has room for the sidebar beside the panes.
+fn roomy(width: f32) -> bool {
+    width >= theme::SIDEBAR.0 + theme::MAIN_MIN.0
 }
 
 /// The drop zone at a point of a pane, as fractions of its size: within a quarter of an edge,
@@ -66,6 +83,17 @@ fn zone(x: f32, y: f32) -> Drop {
 }
 
 impl Paddock {
+    /// Shows or hides the sidebar: beside the panes when the window has room for both, else over
+    /// them.
+    pub(super) fn toggle_sidebar(&mut self, window: &Window) {
+        if roomy(window.viewport_size().width / window.rem_size()) {
+            self.sidebar = !self.sidebar;
+            if let Err(e) = crate::store::save_setting("sidebar", self.sidebar.into()) { self.error = Some(format!("settings: {e}")) }
+        } else {
+            self.sidebar_over = !self.sidebar_over;
+        }
+    }
+
     /// What the status bar shows of Paddock's own state: the prefix or resize mode, and the last
     /// error (a click dismisses it).
     fn alerts(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -86,17 +114,20 @@ impl Paddock {
             .map(|t| t.name.clone().unwrap_or_else(|| t.agent.clone())).unwrap_or_else(|| address.to_string())
     }
 
-    /// A split's two sides with a border between them; dragging the border moves it.
-    fn node(&self, node: &Node, focused: u64, path: Vec<bool>, cx: &mut Context<Self>) -> AnyElement {
+    /// A split's two sides with a border between them; dragging the border moves it. `movable`:
+    /// its panes can be dragged.
+    fn node(&self, node: &Node, focused: u64, movable: bool, path: Vec<bool>, cx: &mut Context<Self>) -> AnyElement {
         let Node::Split { dir, ratio, first, second } = node else {
             let Node::Pane { id, content } = node else { unreachable!() };
-            return self.pane(*id, content, *id == focused, cx).into_any_element();
+            // The top left pane's header holds the sidebar's button.
+            let corner = path.iter().all(|second| !second);
+            return self.pane(*id, content, *id == focused, movable, corner, cx).into_any_element();
         };
         let mut a_path = path.clone();
         a_path.push(false);
         let mut b_path = path.clone();
         b_path.push(true);
-        let (a, b) = (self.node(first, focused, a_path, cx), self.node(second, focused, b_path, cx));
+        let (a, b) = (self.node(first, focused, movable, a_path, cx), self.node(second, focused, movable, b_path, cx));
         let dir = *dir;
         let key = path.iter().map(|&s| if s { '1' } else { '0' }).collect::<String>();
         let border = div().id(SharedString::from(format!("border-{key}"))).flex_none()
@@ -152,7 +183,8 @@ impl Paddock {
         }
     }
 
-    fn pane(&self, id: u64, content: &Content, focused: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    /// `corner`: the top left pane, whose header starts with the sidebar's button.
+    fn pane(&self, id: u64, content: &Content, focused: bool, movable: bool, corner: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let body: AnyElement = match content {
             Content::Chat(sid) => match self.chats.get(sid) {
                 Some(chat) => chat.clone().into_any_element(),
@@ -177,7 +209,7 @@ impl Paddock {
         let (items2, weak2) = (items.clone(), weak.clone());
         let width = self.widths.borrow_mut().entry(id).or_default().clone();
         // As herdr-app: one-pane tabs and a zoomed tab don't drag.
-        let movable = matches!(self.layout.tab().root, Node::Split { .. }) && self.zoomed != Some(self.layout.tab().focus);
+        let movable = movable && matches!(self.layout.tab().root, Node::Split { .. });
         let grip = div().absolute().top_0().left_0().right_0().flex().justify_center()
             .child(div().id(("grip", id as usize)).px(theme::ICON_GAP).py(theme::TIGHT_GAP).cursor_grab()
                 .invisible().group_hover(SharedString::from(format!("header-{id}")), |s| s.visible())
@@ -185,10 +217,11 @@ impl Paddock {
                 .child(div().w(theme::GRIP_W).h(theme::GRIP_H).rounded_full().bg(theme::faint())));
         let roomy = width.get() >= theme::HEADER_BUTTONS.0;
         let zoomed = self.zoomed == Some(id) && focused;
-        let header = div().id(("header", id as usize)).group(SharedString::from(format!("header-{id}"))).relative().h(theme::ROW).flex_none().pl(theme::PANEL_PAD).pr(theme::TIGHT_GAP)
+        let header = div().id(("header", id as usize)).group(SharedString::from(format!("header-{id}"))).relative().h(theme::ROW).flex_none().pl(if corner { theme::TIGHT_GAP } else { theme::PANEL_PAD }).pr(theme::TIGHT_GAP)
             .flex().items_center().gap(theme::TIGHT_GAP).border_b_1().border_color(theme::divider()).text_sm().text_color(theme::faint())
             .child(theme::width_probe(width, cx.entity_id()))
             .when(movable, |d| d.child(grip))
+            .when(corner, |d| d.child(self.header_button(id, Act::ToggleSidebar, IconName::PanelLeft, None, cx)))
             .child(div().flex_1().min_w_0().truncate().child(self.header_text(content, cx)))
             .when(roomy, |d| d.children([
                 self.header_button(id, Act::SplitRight, IconName::Columns2, None, cx),
