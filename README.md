@@ -119,7 +119,7 @@ included). Menus and the palette show each action's key on the right.
   run of API retries ("Retrying API call (attempt 2/10)…"), a hook that failed, a line for any other
   system event, and collapsed items, opening to their content, for hidden (meta or synthetic)
   messages, content blocks and line types Paddock doesn't render, and system lines too long for one. The pane header shows the
-  chat's folder and context use; its menu holds End (kills the terminal), Resume, Copy hc address, and Open
+  chat's folder and context use; its menu holds End (kills the terminal), Resume, and Open
   MEMORY.md for a bot. Closing a chat's pane (its × button, `ctrl+b x`, Close pane, or closing the
   task's view) ends its claude and archives the chat; while claude is mid-turn it asks first, once
   for all the chats being closed. A bot's chat is only ended, so opening the bot resumes it. A

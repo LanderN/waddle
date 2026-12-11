@@ -89,7 +89,7 @@ struct Pick {
 enum PickRun { Act(Act), Theme(String) }
 
 impl Paddock {
-    /// The actions on a session: interrupt while it works, End or Resume, its hc address, and a
+    /// The actions on a session: interrupt while it works, End or Resume, and a
     /// bot's MEMORY.md. Closing a chat's pane archives it (see `Paddock::close`).
     pub(super) fn session_acts(&self, id: &str) -> Vec<Act> {
         let Some(s) = self.session(id) else { return vec![] };
@@ -97,7 +97,6 @@ impl Paddock {
         if self.word(id) == "working" { acts.push(Act::Interrupt) }
         if self.live_or_starting(id) { acts.push(Act::End) }
         else if self.has_transcript(s) { acts.push(Act::Resume) }
-        acts.push(Act::CopyAddress);
         if s.bot.is_some() { acts.push(Act::OpenMemory) }
         acts
     }
@@ -151,9 +150,6 @@ impl Paddock {
                 // The window takes the keys: Enter removes, Esc cancels (see `command_key`).
                 self.removing = Some(t);
                 window.focus(&self.focus, cx);
-            },
-            Act::CopyAddress => if let Some(s) = session.as_deref().and_then(|id| self.session(id)) {
-                cx.write_to_clipboard(ClipboardItem::new_string(crate::hc::session_address(s)));
             },
             Act::OpenMemory => if let Some(s) = session.as_deref().and_then(|id| self.session(id)) {
                 crate::forge::open(&s.cwd.join("MEMORY.md").to_string_lossy());

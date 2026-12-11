@@ -265,13 +265,13 @@ impl Paddock {
         };
         let target = Target::Terminal(t.address.clone(), task);
         let open = target.clone();
-        self.row(format!("term-{}", t.address), shown == Some(t.address.as_str()), theme::Status::of(t.word()), &title, Some(t.address.clone()),
+        self.row(format!("term-{}", t.address), shown == Some(t.address.as_str()), theme::Status::of(t.word()), &title, None,
             (!place.is_empty()).then_some(place), vec![Some((Act::Open, target))], cx,
             move |this, window, cx| this.run(Act::Open, open.clone(), window, cx))
     }
 
     /// A row: status dot, title (bold while the owner has something to look at, see
-    /// `theme::Status`) and a muted note on the right (a time, an address), an optional second line,
+    /// `theme::Status`) and a muted note on the right (a time), an optional second line,
     /// its menu on hover and right-click.
     #[allow(clippy::too_many_arguments)]
     fn row(&self, id: String, on: bool, status: theme::Status, title: &str, right: Option<String>, note: Option<String>,

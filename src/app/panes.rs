@@ -149,7 +149,7 @@ impl Paddock {
                         Some(code) => format!("  ·  exited {code}"),
                         None => "  ·  ended".into(),
                     });
-                format!("{}  ·  {address}{}", self.terminal_title(address, cx), end.unwrap_or_default())
+                format!("{}{}", self.terminal_title(address, cx), end.unwrap_or_default())
             }
             Content::Empty => "Empty".into(),
         }
