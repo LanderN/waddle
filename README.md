@@ -89,9 +89,10 @@ included). Menus and the palette show each action's key on the right.
   next call to the model) and is kept for its next start. In a narrow pane their labels truncate,
   then only their icons show, with the label in a tooltip. Thinking and tool calls are collapsed;
   click one to open it (an edit shows as a diff). Both stream while claude writes them. A
-  subagent's steps and report sit inside its Agent call. The chat shows everything claude prints,
+  subagent's steps and report sit inside its Agent call; while it runs, the call shows its
+  latest progress in a faint line. The chat shows everything claude prints,
   in faint text: a divider where the context was compacted (trigger, tokens before), the files
-  each turn changed, each API message's tokens under it, a line for every system event, and collapsed
+  each turn changed, each API message's tokens under it, a line for every other system event, and collapsed
   items, opening to their content, for hidden (meta or synthetic) messages, content blocks and
   line types Paddock doesn't render, and system lines too long for one. The pane header shows the
   chat's folder and context use; its menu holds End (kills the terminal), Resume, Copy hc address, and Open

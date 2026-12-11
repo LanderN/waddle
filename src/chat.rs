@@ -56,6 +56,8 @@ pub struct Tool {
     pub images: Vec<Arc<Image>>,
     /// A subagent's own messages, for an Agent/Task call.
     pub children: Vec<Item>,
+    /// What a running subagent is doing, from its latest `task_progress`; none once it finished.
+    pub progress: Option<String>,
 }
 
 /// The block claude is still writing.
@@ -233,10 +235,24 @@ impl Transcript {
                         // claude's setup, again after each command: read, not shown.
                         return;
                     }
-                    // Ties a subagent's id to its Agent call, for its hand-back report.
-                    Some("task_started") => if let (Some(task), Some(tool)) = (v["task_id"].as_str(), v["tool_use_id"].as_str()) {
-                        self.tasks.insert(task.into(), tool.into());
-                    },
+                    // A subagent's (or background command's) life: shown on its call, not as notes.
+                    Some(subtype) if subtype.starts_with("task_") => {
+                        let tool = v["tool_use_id"].as_str().unwrap_or("");
+                        match subtype {
+                            // Ties a subagent's id to its Agent call, for its hand-back report.
+                            "task_started" => if let (Some(task), false) = (v["task_id"].as_str(), tool.is_empty()) {
+                                self.tasks.insert(task.into(), tool.into());
+                            },
+                            "task_progress" => if let Some(t) = self.tool_mut(tool) {
+                                t.progress = v["description"].as_str().map(String::from);
+                            },
+                            "task_notification" => if let Some(t) = self.tool_mut(tool) {
+                                t.progress = None;
+                            },
+                            _ => {}
+                        }
+                        return;
+                    }
                     _ => {}
                 }
                 let subtype = v["subtype"].as_str().unwrap_or("system");
@@ -334,7 +350,7 @@ impl Transcript {
                 Some("tool_use") => Item::Tool(Tool {
                     name: block["name"].as_str().unwrap_or("?").into(),
                     input: block["input"].clone(),
-                    result: None, is_error: false, images: vec![], children: vec![],
+                    result: None, is_error: false, images: vec![], children: vec![], progress: None,
                 }),
                 // redacted_thinking, server tool blocks, anything new.
                 kind => Item::Folded {
@@ -574,6 +590,10 @@ mod tests {
                 {"type": "thinking", "thinking": "Plan it."},
                 {"type": "tool_use", "id": "agent1", "name": "Agent", "input": {"description": "count"}}]}}),
             json!({"type": "system", "subtype": "task_started", "task_id": "task1", "tool_use_id": "agent1"}),
+            json!({"type": "system", "subtype": "task_progress", "task_id": "task1", "tool_use_id": "agent1",
+                "description": "Running ls", "last_tool_name": "Bash"}),
+            json!({"type": "system", "subtype": "task_progress", "task_id": "other", "tool_use_id": "unknown",
+                "description": "Running date"}),
             json!({"type": "assistant", "parent_tool_use_id": "agent1", "message": {"content": [
                 {"type": "tool_use", "id": "bash1", "name": "Bash", "input": {"command": "ls"}}]}}),
             json!({"type": "user", "parent_tool_use_id": "agent1", "message": {"content": [
@@ -593,10 +613,15 @@ mod tests {
         let Item::Tool(agent) = &t.items[1] else { panic!("Agent call") };
         assert!(matches!(&agent.children[0], Item::Tool(b) if b.result.as_deref() == Some("a\nb")));
         assert!(matches!(&agent.children[1], Item::Assistant { text } if text == "2 entries"));
-        assert!(matches!(&t.items[2], Item::Note(n) if n.starts_with("task_started")));
-        assert!(matches!(&t.items[3], Item::Question { answer: Answer::Allowed, answers, .. } if answers["Colour?"] == "Blue"));
-        assert!(matches!(&t.items[4], Item::Permission { answer: Answer::Withdrawn, .. }));
-        assert_eq!(t.items.len(), 5);
+        assert_eq!(agent.progress.as_deref(), Some("Running ls"));
+        assert!(matches!(&t.items[2], Item::Question { answer: Answer::Allowed, answers, .. } if answers["Colour?"] == "Blue"));
+        assert!(matches!(&t.items[3], Item::Permission { answer: Answer::Withdrawn, .. }));
+        assert_eq!(t.items.len(), 4);
+        t.add(&json!({"type": "system", "subtype": "task_notification", "task_id": "task1", "tool_use_id": "agent1", "status": "completed"}));
+        t.add(&json!({"type": "system", "subtype": "task_updated", "task_id": "task1", "patch": {"status": "completed"}}));
+        let Item::Tool(agent) = &t.items[1] else { panic!("Agent call") };
+        assert!(agent.progress.is_none());
+        assert_eq!(t.items.len(), 4);
         assert_eq!(model_label("claude-opus-5-5[1m]"), "Opus 5.5");
     }
 
