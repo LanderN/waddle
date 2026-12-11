@@ -37,8 +37,11 @@ impl Render for Paddock {
         let roomy = roomy(width);
         self.sidebar_over &= !roomy;
         let beside = roomy && self.sidebar;
+        let main = width - if beside { theme::SIDEBAR.0 } else { 0. } - 2. * theme::PANE_GAP.0;
         let focused = self.layout.tab().focus;
-        let alone = self.zoomed == Some(focused);
+        // A split too narrow for its panes shows its focused pane alone, as zoomed.
+        let crowded = self.layout.tab().root.narrowest() * main < theme::PANE_MIN.0;
+        let alone = crowded || self.zoomed == Some(focused);
         let root = match alone {
             true => Node::Pane { id: focused, content: self.layout.focused().1 },
             false => self.layout.tab().root.clone(),

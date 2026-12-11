@@ -72,7 +72,9 @@ included). Menus and the palette show each action's key on the right.
   empty pane, which takes the focus. An empty pane offers Claude (`ctrl+shift+a`), a new chat, and
   Terminal (`ctrl+shift+t`), a shell, in that pane: in the folder of the pane it was split from,
   else the tab's task folder, else `~`; the chat belongs to the tab's task. Esc closes it. Dragging the
-  border between two panes resizes them. To move a pane, drag the grip that shows at the top
+  border between two panes resizes them. A split whose panes would be narrower than a minimum
+  shows only its focused pane, as zoomed, until the window or the split has room; `h/j/k/l`
+  still move to the others. To move a pane, drag the grip that shows at the top
   centre of its header on hover: dropped on the centre of another pane the two swap, on an edge it
   goes beside that pane on that side, and a preview shows where it lands. Escape, or dropping
   outside another pane, cancels; a tab with one pane, or zoomed, has no grip. Clicking a pane

@@ -110,6 +110,13 @@ impl Node {
         }
     }
 
+    /// The narrowest pane's width, as a fraction of the node's.
+    pub fn narrowest(&self) -> f32 {
+        let mut rects = Vec::new();
+        self.rects(Rect { x: 0., y: 0., w: 1., h: 1. }, &mut rects);
+        rects.iter().map(|(_, r)| r.w).fold(1., f32::min)
+    }
+
     fn contains(&self, pane: u64) -> bool {
         match self {
             Node::Pane { id, .. } => *id == pane,
@@ -459,6 +466,8 @@ mod tests {
         l.resize(Dir::Right, -0.1);
         let Node::Split { ratio, .. } = &l.tab().root else { panic!() };
         assert!((ratio - 0.4).abs() < 1e-6);
+        // Stacked panes share a width; the narrowest is the left one.
+        assert!((l.tab().root.narrowest() - 0.4).abs() < 1e-6);
         l.close();
         let mut panes = Vec::new();
         l.tab().root.panes(&mut panes);
