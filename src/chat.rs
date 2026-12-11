@@ -504,8 +504,19 @@ impl Transcript {
 
     /// The owner's message. A command shows as typed: a skill's replay (`<command-name>`) as
     /// `/name args`, and a replay of the command the bridge logged is skipped. A local command's
-    /// output (`<local-command-stdout>`) is a note.
-    fn push_user(&mut self, text: String, images: Vec<Arc<Image>>) {
+    /// output (`<local-command-stdout>`) is a note. A `<task-notification>` is dropped when its
+    /// call is in the chat, else its summary is a note; text around it stays a message.
+    fn push_user(&mut self, mut text: String, images: Vec<Arc<Image>>) {
+        while let Some((before, rest)) = text.split_once("<task-notification>") {
+            let Some((block, after)) = rest.split_once("</task-notification>") else { break };
+            let known = tag(block, "tool-use-id").is_some_and(|id| self.tools.contains_key(id.trim()));
+            if let (false, Some(summary)) = (known, tag(block, "summary")) {
+                self.items.push(Item::Note(summary.trim().into()));
+            }
+            text = format!("{before}{after}");
+        }
+        let text = text.trim().to_string();
+        if text.is_empty() && images.is_empty() { return }
         if let Some(out) = tag(&text, "local-command-stdout") {
             if !out.trim().is_empty() { self.items.push(Item::Note(out.trim().into())) }
             return;
@@ -691,6 +702,9 @@ mod tests {
             user("<command-message>grilling</command-message>\n<command-name>/grilling</command-name>\n<command-args>my plan</command-args>"),
             json!({"type": "paddock", "event": "command", "text": "/compact"}),
             user("<local-command-stdout>Compacted </local-command-stdout>"),
+            json!({"type": "assistant", "message": {"id": "m2", "content": [{"type": "tool_use", "id": "toolu_1", "name": "Agent", "input": {}}]}}),
+            user("<task-notification>\n<tool-use-id>toolu_1</tool-use-id>\n<summary>Agent \"A\" finished</summary>\n<note>boiler</note>\n</task-notification>"),
+            user("<task-notification>\n<tool-use-id>toolu_x</tool-use-id>\n<summary>Agent \"B\" finished</summary>\n<note>boiler</note>\n</task-notification>\nand then this"),
         ];
         for l in &lines { t.add(l) }
         assert!(matches!(&t.items[0], Item::User { text, .. } if text == "/clear"));
@@ -698,7 +712,10 @@ mod tests {
         assert!(matches!(&t.items[2], Item::User { text, .. } if text == "/grilling my plan"));
         assert!(matches!(&t.items[3], Item::User { text, .. } if text == "/compact"));
         assert!(matches!(&t.items[4], Item::Note(n) if n == "Compacted"));
-        assert_eq!(t.items.len(), 5);
+        assert!(matches!(&t.items[5], Item::Tool(_)));
+        assert!(matches!(&t.items[6], Item::Note(n) if n == "Agent \"B\" finished"));
+        assert!(matches!(&t.items[7], Item::User { text, .. } if text == "and then this"));
+        assert_eq!(t.items.len(), 8);
     }
 
     /// Every kind of line becomes an item, except init, rate_limit_event, thinking_tokens and status lines.

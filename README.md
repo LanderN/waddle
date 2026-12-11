@@ -93,7 +93,8 @@ included). Menus and the palette show each action's key on the right.
   opens the subagent's conversation in a pane right of the chat (or focuses the pane already
   showing it): its prompt, messages, tool calls and results and its report (or why it failed),
   as the chat shows them and updating while it runs, under a header with its description. It
-  has no composer; close it like any pane. The chat shows everything claude prints,
+  has no composer; close it like any pane. A finished task's notification shows nothing when
+  its call is in the chat, else its summary as a faint line. The chat shows everything claude prints,
   in faint text: a divider where the context was compacted (trigger, tokens before), the files
   each turn changed, each API message's tokens under it, a line for every other system event, and collapsed
   items, opening to their content, for hidden (meta or synthetic) messages, content blocks and
