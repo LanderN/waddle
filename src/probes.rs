@@ -50,8 +50,8 @@ pub struct Timer {
     pub label: String,
     /// Seconds since the epoch.
     pub since: i64,
-    /// The Linear issue's title, when the label is an issue key MetroGnome lists.
-    pub title: Option<String>,
+    /// The Linear issue, when the label is an issue key MetroGnome finds.
+    pub issue: Option<Issue>,
 }
 
 /// The running MetroGnome timer from the fill-timesheet skill's `tracker.ts status`:
@@ -64,7 +64,7 @@ pub fn timer() -> Result<Option<Timer>, ()> {
     Ok(Some(Timer {
         label: v["label"].as_str().unwrap_or("?").to_string(),
         since: v["active"]["startTime"].as_str().and_then(parse_utc).ok_or(())?,
-        title: None,
+        issue: None,
     }))
 }
 
@@ -74,13 +74,22 @@ pub fn is_issue_key(label: &str) -> bool {
         !team.is_empty() && team.bytes().all(|b| b.is_ascii_uppercase()) && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// The issue's title from the fill-timesheet skill's `metrognome.ts list-issues`, None when
-/// MetroGnome does not list it or cannot be asked.
-pub fn issue_title(key: &str) -> Option<String> {
-    let out = Command::new(home().join(".claude/skills/fill-timesheet/metrognome.ts")).args(["list-issues", key])
+#[derive(Clone, Debug, PartialEq)]
+pub struct Issue {
+    pub title: String,
+    pub project: Option<String>,
+}
+
+/// The issue from the fill-timesheet skill's `metrognome.ts search` (Linear through MetroGnome),
+/// None when it finds no such issue or cannot be asked. Run through deno, as the file is not
+/// executable.
+pub fn issue(key: &str) -> Option<Issue> {
+    let out = Command::new("deno").args(["run", "--allow-net", "--allow-read", "--allow-write", "--allow-env"])
+        .arg(home().join(".claude/skills/fill-timesheet/metrognome.ts")).args(["search", key])
         .stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
     let v: Value = serde_json::from_slice(&out.stdout).ok()?;
-    v.as_array()?.iter().find(|i| i["identifier"] == key)?["title"].as_str().map(String::from)
+    let hit = v.as_array()?.iter().find(|i| i["type"] == "issue" && i["identifier"] == key)?;
+    Some(Issue { title: hit["title"].as_str()?.to_string(), project: hit["projectName"].as_str().map(String::from) })
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

@@ -35,17 +35,17 @@ pub fn start(cx: &mut Context<Paddock>) -> Vec<Task<()>> {
             cx.background_executor().timer(Duration::from_secs(wait)).await;
         }),
         cx.spawn(async move |this, cx| {
-            // The title of the last issue key seen, looked up once per key.
-            let mut titles: Option<(String, Option<String>)> = None;
+            // The issue of the last issue key seen, looked up once per key.
+            let mut issues: Option<(String, Option<probes::Issue>)> = None;
             loop {
             let mut r = cx.background_executor().spawn(async { probes::timer() }).await;
             if let Ok(Some(t)) = &mut r && probes::is_issue_key(&t.label) {
-                if titles.as_ref().is_none_or(|(k, _)| *k != t.label) {
+                if issues.as_ref().is_none_or(|(k, _)| *k != t.label) {
                     let key = t.label.clone();
-                    let title = cx.background_executor().spawn({ let key = key.clone(); async move { probes::issue_title(&key) } }).await;
-                    titles = Some((key, title));
+                    let issue = cx.background_executor().spawn({ let key = key.clone(); async move { probes::issue(&key) } }).await;
+                    issues = Some((key, issue));
                 }
-                t.title = titles.as_ref().and_then(|(_, title)| title.clone());
+                t.issue = issues.as_ref().and_then(|(_, issue)| issue.clone());
             }
             if this.update(cx, |this, cx| { this.probes.timer = r.ok(); cx.notify() }).is_err() { break }
             cx.background_executor().timer(Duration::from_secs(30)).await;
@@ -242,9 +242,11 @@ fn timer_chip(timer: &Option<Option<Timer>>, now: i64, w: &dyn Fn(&str) -> f32) 
 fn timer_details(t: &Timer) -> impl IntoElement + use<> {
     let link = |id: &'static str, text: &'static str, url: String| div().id(id).cursor_pointer().text_color(theme::primary())
         .on_click(move |_, _, cx| cx.open_url(&url)).child(text);
+    let heading = match &t.issue { Some(i) => format!("{} {}", t.label, i.title), None => t.label.clone() };
     div().w(theme::POPOVER).flex().flex_col().gap(theme::TIGHT_GAP).text_size(theme::TEXT_ROW)
-        .child(div().text_color(theme::text()).child(t.title.clone().unwrap_or_else(|| t.label.clone())))
-        .child(div().text_color(theme::faint()).child(format!("{} · {}", t.label, probes::hm(probes::now() - t.since))))
+        .child(div().truncate().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(heading))
+        .when_some(t.issue.as_ref().and_then(|i| i.project.clone()), |d, p| d.child(div().truncate().text_color(theme::faint()).child(p)))
+        .child(div().text_color(theme::secondary()).child(probes::hm(probes::now() - t.since)))
         .when(probes::is_issue_key(&t.label), |d| d.child(link("open-linear", "Open in Linear ↗", format!("https://linear.app/basalte/issue/{}", t.label))))
         .child(link("open-metrognome", "Open MetroGnome ↗", "https://metrognome.basalte.zone".into()))
 }

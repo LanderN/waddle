@@ -218,7 +218,7 @@ included). Menus and the palette show each action's key on the right.
   urgent first and in its colour, or "All idle" (a click on a count opens its chat, or lists its
   chats to pick one); the `ctrl+b` or resize mode, Paddock's
   last error (click to dismiss), heavy builds (slots, RAM, queued; hover lists each build with its RAM), the MetroGnome timer (click for
-  the issue title, elapsed time and links to Linear and MetroGnome), Claude
+  the issue's title and project, elapsed time and links to Linear and MetroGnome), Claude
   plan usage (5-hour and weekly, with reset times) and the clock. When the window is too narrow
   for all of it, weekly usage hides first, then 5-hour usage, heavy builds, the timer and the
   clock; the counts stay.
@@ -258,7 +258,7 @@ One binary, three roles:
 | `chat_view.rs` | One chat, or read-only a subagent's: messages (markdown) with Copy and Edit, thinking, tool calls, diffs, images (they shrink with the pane; a click opens one large, closed by Esc, a click outside or the close button), permission and question cards, the running subagents and the background commands' pill and panel above the composer, composer with a menu of claude's slash commands and claude's suggested next message as its placeholder. |
 | `tool_view.rs` | How tool calls read in the chat, after tcode's: a verb and argument per call, and each edit's hunks (claude's `structuredPatch`, else the call's input). |
 | `diff_view.rs` | An edit's hunks as a diff: line-number gutter, removed and added lines tinted, text highlighted with gpui-component's tree-sitter highlighter by the file's extension. |
-| `status_bar.rs`, `probes.rs` | The status bar and its polls: usage API (token passed to curl on stdin), `tracker.ts status`, the issue title from `metrognome.ts list-issues`, heavy-build scopes. |
+| `status_bar.rs`, `probes.rs` | The status bar and its polls: usage API (token passed to curl on stdin), `tracker.ts status`, the issue's title and project from `metrognome.ts search` (run through deno), heavy-build scopes. |
 | `bots.rs` | Bot folders and the template in `templates/bot/`. |
 | `notify.rs` | Desktop notifications on a session's status changes, through `notify-send`. |
 | `theme.rs`, `themes/` | Themes: colour roles from JSON, the active one, and the gpui-component theme made from it; the UI scale and every size, in rems of the scaled base: one spacing scale (2–24 px) and the roles every view uses (row padding, gaps, panel and card padding). |
