@@ -371,8 +371,9 @@ impl Transcript {
                 // Too much for one line: folded.
                 if text.chars().count() > 160 { self.fold(subtype, v) } else { self.items.push(Item::Note(text)) }
             }
-            // Quota status and a running tool's heartbeat, not shown.
-            Some("rate_limit_event" | "tool_progress") => {}
+            // Quota status, a running tool's heartbeat and each command's queued/started/completed
+            // states, not shown.
+            Some("rate_limit_event" | "tool_progress" | "command_lifecycle") => {}
             Some("result") => {
                 self.partial = Partial::default();
                 // A turn that ends leaves no request open.
@@ -1000,6 +1001,7 @@ mod tests {
             json!({"type": "system", "subtype": "permission_denied", "tool_name": "Bash", "tool_use_id": "gone", "decision_reason": "[Destructive]"}),
             json!({"type": "tool_progress", "tool_use_id": "t-heartbeat-0", "elapsed_time_seconds": 30, "heartbeat": true}),
             json!({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed_warning", "resetsAt": 1796916410}}),
+            json!({"type": "command_lifecycle", "command_uuid": "c1", "state": "started", "uuid": "u0"}),
             json!({"type": "assistant", "message": {"id": "m1", "usage": {"input_tokens": 3, "output_tokens": 1200},
                 "content": [{"type": "redacted_thinking", "data": "x"}]}}),
             json!({"type": "assistant", "message": {"id": "m1", "usage": {"input_tokens": 3, "output_tokens": 1400},

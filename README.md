@@ -125,7 +125,8 @@ included). Menus and the palette show each action's key on the right.
   has no composer; close it like any pane. A task's notification shows as a faint line,
   `↻` and its summary, so a turn it starts has a visible cause. A call the permission check refused
   says why on its card ("Denied: …"). The chat leaves out the bookkeeping Claude Code's TUI doesn't
-  show (background task lists, permission check progress, hooks that ran fine, heartbeats) and shows
+  show (background task lists, permission check progress, hooks that ran fine, heartbeats, each
+  command's queued/started/completed states) and shows
   the rest of what claude prints in faint text: a divider where the context was compacted (trigger,
   tokens before), each API message's tokens under it, one line for a
   run of API retries ("Retrying API call (attempt 2/10)…"), a hook that failed, a line for any other
