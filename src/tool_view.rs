@@ -1,6 +1,6 @@
 //! How tool calls read in the chat: each call as a verb and its argument ("Ran cargo test",
-//! "Read src/chat.rs"), a run of calls folded into one line that counts them ("2 commands ·
-//! 3 reads"), and the files a turn changed. The wording and grouping follow tcode's chat (see
+//! "Read src/chat.rs"), a run of calls folded into one line that sums them up ("Edited a.rs +3 −1 ·
+//! read 3 files"), and the files a turn changed. The wording and grouping follow tcode's chat (see
 //! THIRD-PARTY-NOTICES).
 
 use std::collections::HashMap;
@@ -76,17 +76,36 @@ pub fn edit_stats(tool: &Tool) -> Option<(&str, usize, usize)> {
     Some((path, added, removed))
 }
 
-/// A run's line: how many calls of each kind, edits counted by file ("2 tool calls · 1 edit ·
-/// 3 commands · 2 reads · 1 search"), then how many still run or failed.
-pub fn run_label<'a>(tools: impl IntoIterator<Item = &'a Tool>) -> String {
-    let mut count = HashMap::<_, usize>::new();
-    let mut files = std::collections::HashSet::new();
+/// One part of a run's line; `lines` are the added and removed counts that follow `text`, drawn
+/// in the diff colours.
+pub struct Segment {
+    pub text: String,
+    pub lines: Option<(usize, usize)>,
+}
+
+/// Most files a kind names; more are counted.
+const NAMED_FILES: usize = 2;
+/// Longest command a run's line quotes, in characters.
+const COMMAND_CHARS: usize = 40;
+
+/// A run's line as parts: what the calls did, by kind ("Edited a.rs +3 −1", "read 6 files", "ran
+/// cargo test", "searched 2 patterns", "1 tool call"), then how many still run or failed. Files
+/// are named up to `NAMED_FILES`, else counted.
+pub fn run_label<'a>(tools: impl IntoIterator<Item = &'a Tool>) -> Vec<Segment> {
+    let mut edited = Vec::<&str>::new();
+    let mut read = Vec::<&str>::new();
+    let mut commands = Vec::<String>::new();
+    let (mut searches, mut other) = (0, 0);
+    let (mut added, mut removed) = (0, 0);
     let (mut running, mut failed) = (0, 0);
+    let push_new = |list: &mut Vec<&'a str>, path| if !list.contains(&path) { list.push(path) };
     for t in tools {
-        let kind = look(&t.name).kind;
-        match edit_stats(t) {
-            Some((path, ..)) if kind == Kind::Edit => { files.insert(path.to_string()); }
-            _ => *count.entry(kind).or_default() += 1,
+        match (look(&t.name).kind, edit_stats(t)) {
+            (Kind::Edit, Some((path, a, r))) => { push_new(&mut edited, path); added += a; removed += r }
+            (Kind::Read, _) => push_new(&mut read, t.input["file_path"].as_str().unwrap_or_default()),
+            (Kind::Command, _) => commands.push(crate::chat::tool_summary(&t.name, &t.input)),
+            (Kind::Search, _) => searches += 1,
+            _ => other += 1,
         }
         match (&t.result, t.is_error) {
             (None, _) => running += 1,
@@ -94,13 +113,45 @@ pub fn run_label<'a>(tools: impl IntoIterator<Item = &'a Tool>) -> String {
             _ => {}
         }
     }
-    let n = |kind| count.get(&kind).copied().unwrap_or(0);
-    let plural = |n: usize, one: &str, many: &str| (n > 0).then(|| if n == 1 { format!("1 {one}") } else { format!("{n} {many}") });
-    [plural(n(Kind::Other), "tool call", "tool calls"), plural(files.len(), "edit", "edits"),
-     plural(n(Kind::Command), "command", "commands"), plural(n(Kind::Read), "read", "reads"),
-     plural(n(Kind::Search), "search", "searches"),
-     (running > 0).then(|| format!("{running} running")), (failed > 0).then(|| format!("{failed} failed"))]
-        .into_iter().flatten().collect::<Vec<_>>().join(" · ")
+    let plural = |n: usize, one: &str, many: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {many}") };
+    let files = |verb: &str, paths: &[&str]| {
+        let named = paths.len() <= NAMED_FILES;
+        let names: Vec<_> = paths.iter().map(|p| Path::new(p).file_name().map_or(p.to_string(), |n| n.to_string_lossy().into_owned())).collect();
+        if named { format!("{verb} {}", names.join(", ")) } else { format!("{verb} {} files", paths.len()) }
+    };
+    let text = |text: String| Some(Segment { text, lines: None });
+    let mut parts = vec![
+        (other > 0).then(|| plural(other, "tool call", "tool calls")).and_then(text),
+        (!edited.is_empty()).then(|| Segment { text: files("Edited", &edited), lines: Some((added, removed)) }),
+        match commands.len() {
+            0 => None,
+            1 if !commands[0].is_empty() => text(format!("ran {}", truncate(&commands[0], COMMAND_CHARS))),
+            n => text(format!("ran {}", plural(n, "command", "commands"))),
+        },
+        (!read.is_empty()).then(|| files("read", &read)).and_then(text),
+        (searches > 0).then(|| format!("searched {}", plural(searches, "pattern", "patterns"))).and_then(text),
+        (running > 0).then(|| format!("{running} running")).and_then(text),
+        (failed > 0).then(|| format!("{failed} failed")).and_then(text),
+    ].into_iter().flatten().collect::<Vec<_>>();
+    if let Some(first) = parts.first_mut() {
+        let mut c = first.text.chars();
+        first.text = c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect());
+    }
+    parts
+}
+
+/// `s` cut to `max` characters, ending in "…" when cut.
+fn truncate(s: &str, max: usize) -> String {
+    if s.chars().count() <= max { s.to_string() } else { s.chars().take(max - 1).collect::<String>() + "…" }
+}
+
+/// A run's line as plain text.
+#[cfg(test)]
+fn plain(parts: &[Segment]) -> String {
+    parts.iter().map(|p| match p.lines {
+        Some((a, r)) => format!("{} +{a} −{r}", p.text),
+        None => p.text.clone(),
+    }).collect::<Vec<_>>().join(" · ")
 }
 
 /// Which items fold together, worked out again whenever items arrive.
@@ -184,10 +235,25 @@ mod tests {
         assert_eq!(l.run_of[1..8], [Some(1); 7]);
         assert_eq!((l.run_of[0], l.run_of[8], l.run_of[9]), (None, None, None));
         let tools: Vec<&Tool> = items[1..8].iter().filter_map(|i| if let Item::Tool(t) = i { Some(t) } else { None }).collect();
-        assert_eq!(run_label(tools), "1 tool call · 1 edit · 2 commands · 1 read · 1 running · 1 failed");
+        assert_eq!(plain(&run_label(tools)), "1 tool call · Edited a.rs +6 −4 · ran 2 commands · read a.rs · 1 running · 1 failed");
         assert_eq!(l.live(&items), None);
         assert_eq!(Layout::of(&items[..8]).live(&items[..8]), Some(1));
         assert_eq!(short_path("/w/src/a.rs", Some(Path::new("/w"))), "src/a.rs");
         assert_eq!(subject("mcp__hc__read"), "hc · read");
+    }
+
+    #[test]
+    fn run_label_names_few_files_and_counts_many() {
+        let call = |name, input| { let Item::Tool(t) = tool(name, input, Some("ok"), false) else { unreachable!() }; t };
+        let edit = |f: &str| call("Edit", json!({"file_path": f, "old_string": "a", "new_string": "a\nb"}));
+        let read = |f: &str| call("Read", json!({"file_path": f}));
+        let few = vec![edit("/w/MEMORY.md"), edit("/w/MEMORY.md"), read("/w/SOUL.md"), read("/w/src/chat.rs"),
+            call("Bash", json!({"command": "cargo test"})), call("Grep", json!({"pattern": "x"}))];
+        assert_eq!(plain(&run_label(&few)), "Edited MEMORY.md +4 −2 · ran cargo test · read SOUL.md, chat.rs · searched 1 pattern");
+        let many: Vec<Tool> = (0..3).map(|i| edit(&format!("/w/{i}.rs")))
+            .chain((0..3).map(|i| read(&format!("/w/{i}")))).chain([call("Bash", json!({"command": "a"})), call("Bash", json!({"command": "b"}))]).collect();
+        assert_eq!(plain(&run_label(&many)), "Edited 3 files +6 −3 · ran 2 commands · read 3 files");
+        let long = call("Bash", json!({"command": "x".repeat(60)}));
+        assert_eq!(run_label([&long, &read("/w/a")]).first().map(|s| s.text.chars().count()), Some(4 + COMMAND_CHARS));
     }
 }

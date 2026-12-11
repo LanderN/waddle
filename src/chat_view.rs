@@ -372,6 +372,11 @@ impl ChatView {
         let tools = self.transcript.view(self.agent.as_deref())[start..=end].iter().filter_map(|i| if let Item::Tool(t) = i { Some(t) } else { None });
         let running = tools.clone().any(|t| t.result.is_none());
         let label = tool_view::run_label(tools);
+        let has_label = !label.is_empty();
+        let line = div().min_w_0().flex().gap(theme::TIGHT_GAP).overflow_hidden().whitespace_nowrap()
+            .children(label.into_iter().enumerate().map(|(i, seg)| div().flex_none().flex().gap(theme::TIGHT_GAP)
+                .child(format!("{}{}", if i > 0 { "· " } else { "" }, seg.text))
+                .when_some(seg.lines, |d, (added, removed)| d.child(line_counts(added, removed)))));
         let entity = cx.entity().downgrade();
         div().flex().flex_col()
             .child(div().px(theme::CONTENT_PAD).py(theme::ROW_GAP).child(
@@ -379,7 +384,7 @@ impl ChatView {
                     .cursor_pointer().rounded(theme::RADIUS_SM).px(theme::TIGHT_GAP).hover(|s| s.bg(theme::surface()))
                     .on_click(move |_, _, cx| { entity.update(cx, |this, cx| this.toggle_run(start, cx)).ok(); })
                     .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size(theme::ICON_XS))
-                    .child(div().min_w_0().truncate().child(if label.is_empty() { "Thought".to_string() } else { label }))
+                    .child(if has_label { line.into_any_element() } else { div().child("Thought").into_any_element() })
                     .when(running, |d| d.child(Spinner::new().color(theme::info())))))
             .children(item)
             .into_any_element()
