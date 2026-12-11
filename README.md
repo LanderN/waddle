@@ -101,7 +101,10 @@ included). Menus and the palette show each action's key on the right.
   then only their icons show, with the label in a tooltip. Thinking and tool calls are collapsed;
   click one to open it (an edit shows as a diff). Both stream while claude writes them. While claude works and writes nothing, the chat ends in a
   spinner and a pulsing "Working", in the working colour. While a
-  subagent runs, its Agent call shows its latest progress in a faint line. Clicking the call
+  subagent runs, its Agent call shows its latest progress in a faint line, and a panel above the
+  composer, as in Claude Code, lists "main" in the chat's status colour and then each running
+  subagent: its type, what it does, its time and its tokens (background commands are not
+  listed; the panel hides once claude has ended). Clicking the call, or its row in the panel,
   opens the subagent's conversation in a pane right of the chat (or focuses the pane already
   showing it): its prompt, messages, tool calls and results and its report (or why it failed),
   as the chat shows them and updating while it runs, under a header with its description. It
@@ -195,10 +198,10 @@ One binary, three roles:
 | `projects.rs` | The task folders under `~/.paddock/tasks` and the checkouts they link to, making a task's empty folder and removing a task. |
 | `planner.rs` | Names a new task from its description with a one-shot `claude -p`. |
 | `forge.rs` | A task's repos' merge requests and pipelines, from `glab` or `gh`. |
-| `chat.rs` | Reads a transcript into chat items: messages, thinking, tool calls with results, images and a subagent's prompt and messages (by `parent_tool_use_id`, under its Agent call; `view` gives a subagent's view its items), permission requests and questions with their answers or withdrawal, slash commands as typed, `/clear`, restarts, errors, compaction, system events, and anything else as a collapsed item. |
+| `chat.rs` | Reads a transcript into chat items: messages, thinking, tool calls with results, images and a subagent's prompt and messages (by `parent_tool_use_id`, under its Agent call; `view` gives a subagent's view its items), permission requests and questions with their answers or withdrawal, slash commands as typed, the running subagents (from `task_*` events), `/clear`, restarts, errors, compaction, system events, and anything else as a collapsed item. |
 | `actions.rs` | Every action with its label and key: the keymap, menus, palette and hints read it. |
 | `app.rs`, `app/` | The window: tasks, sessions and their terminals, sending (through hc when the terminal is live, else by starting or resuming the session with the message), and placing agent splits. `sidebar.rs`, `panes.rs` (panes, headers, border drags), `commands.rs` (running actions, menus, the palette and theme picker), `new_task.rs` (the New task modal and pending rows). |
-| `chat_view.rs` | One chat, or read-only a subagent's: messages (markdown) with Copy and Edit, thinking, tool calls, runs of tool calls folded into one line, diffs, images, permission and question cards, composer with a menu of claude's slash commands. |
+| `chat_view.rs` | One chat, or read-only a subagent's: messages (markdown) with Copy and Edit, thinking, tool calls, runs of tool calls folded into one line, diffs, images, permission and question cards, the running subagents above the composer, composer with a menu of claude's slash commands. |
 | `tool_view.rs` | How tool calls read in the chat, after tcode's: a verb and argument per call, which items fold into runs and the line summing them up (files named up to two per kind, else counted; edits with their added and removed lines). |
 | `status_bar.rs`, `probes.rs` | The status bar and its polls: usage API (token passed to curl on stdin), `tracker.ts status`, the issue title from `metrognome.ts list-issues`, heavy-build scopes. |
 | `bots.rs` | Bot folders and the template in `templates/bot/`. |

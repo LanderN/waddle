@@ -58,10 +58,23 @@ pub struct Tool {
     pub images: Vec<Arc<Image>>,
     /// A subagent's own messages, for an Agent/Task call: its prompt, then what it wrote and ran.
     pub children: Vec<Item>,
-    /// What a running subagent is doing, from its latest `task_progress`; none once it finished.
-    pub progress: Option<String>,
+    /// A subagent's task while it runs, for an Agent/Task call; none once it finished.
+    pub run: Option<Run>,
     /// Why claude's permission check refused the call, from its `permission_denied`.
     pub denied: Option<String>,
+}
+
+/// A running subagent, from its `task_started` until its `task_notification` or a `task_updated`
+/// with a final status.
+pub struct Run {
+    /// Its subagent type: `general-purpose`, `Explore`, ….
+    pub kind: String,
+    /// What it is doing, from its latest `task_progress`.
+    pub activity: Option<String>,
+    /// Tokens it has used so far.
+    pub tokens: u64,
+    /// When it started, in seconds since the epoch.
+    pub started: Option<i64>,
 }
 
 /// The block claude is still writing.
@@ -276,16 +289,30 @@ impl Transcript {
                     Some(subtype) if subtype.starts_with("task_") => {
                         let tool = v["tool_use_id"].as_str().unwrap_or("");
                         match subtype {
-                            // Ties a subagent's id to its Agent call, for its hand-back report.
+                            // Ties a task's id to its call, for a subagent's hand-back report and
+                            // for `task_updated`, which names only the task.
                             "task_started" => if let (Some(task), false) = (v["task_id"].as_str(), tool.is_empty()) {
                                 self.tasks.insert(task.into(), tool.into());
+                                if v["task_type"] == "local_agent" && let Some(t) = self.tool_mut(tool) {
+                                    t.run = Some(Run {
+                                        kind: v["subagent_type"].as_str().unwrap_or("agent").into(),
+                                        activity: None,
+                                        tokens: 0,
+                                        started: v["written_at"].as_str().and_then(crate::probes::parse_utc),
+                                    });
+                                }
                             },
-                            "task_progress" => if let Some(t) = self.tool_mut(tool) {
-                                t.progress = v["description"].as_str().map(String::from);
+                            "task_progress" => if let Some(run) = self.tool_mut(tool).and_then(|t| t.run.as_mut()) {
+                                run.activity = v["description"].as_str().map(String::from);
+                                run.tokens = v["usage"]["total_tokens"].as_u64().unwrap_or(run.tokens);
                             },
                             "task_notification" => if let Some(t) = self.tool_mut(tool) {
-                                t.progress = None;
+                                t.run = None;
                             },
+                            "task_updated" if !matches!(v["patch"]["status"].as_str(), None | Some("pending" | "running")) => {
+                                let tool = v["task_id"].as_str().and_then(|t| self.tasks.get(t)).cloned();
+                                if let Some(t) = tool.and_then(|t| self.tool_mut(&t)) { t.run = None }
+                            }
                             _ => {}
                         }
                         return;
@@ -389,7 +416,7 @@ impl Transcript {
                         id: block["id"].as_str().unwrap_or("").into(),
                         name: block["name"].as_str().unwrap_or("?").into(),
                         input: block["input"].clone(),
-                        result: None, is_error: false, images: vec![], children: vec![], progress: None, denied: None,
+                        result: None, is_error: false, images: vec![], children: vec![], run: None, denied: None,
                     };
                     // A subagent's conversation opens with its prompt.
                     if crate::tool_view::is_agent(&t) && let Some(prompt) = t.input["prompt"].as_str() {
@@ -434,6 +461,14 @@ impl Transcript {
     pub fn subagent(&self, id: &str) -> Option<&Tool> {
         let &(i, None) = self.tools.get(id)? else { return None };
         match &self.items[i] { Item::Tool(t) => Some(t), _ => None }
+    }
+
+    /// The chat's subagents that are running, oldest first.
+    pub fn running(&self) -> Vec<(&Tool, &Run)> {
+        let mut running: Vec<_> = self.tasks.values().filter_map(|id| self.subagent(id))
+            .filter_map(|t| Some((t, t.run.as_ref()?))).collect();
+        running.sort_by_key(|(t, r)| (r.started, t.id.clone()));
+        running
     }
 
     fn touch(&mut self, i: usize) {
@@ -682,15 +717,17 @@ mod tests {
             json!({"type": "assistant", "parent_tool_use_id": null, "message": {"content": [
                 {"type": "thinking", "thinking": "Plan it."},
                 {"type": "tool_use", "id": "agent1", "name": "Agent", "input": {"description": "count", "prompt": "Count the files."}}]}}),
-            json!({"type": "system", "subtype": "task_started", "task_id": "task1", "tool_use_id": "agent1"}),
+            json!({"type": "system", "subtype": "task_started", "task_id": "task1", "tool_use_id": "agent1",
+                "task_type": "local_agent", "subagent_type": "Explore", "written_at": "2026-12-11T08:08:47.000Z"}),
             json!({"type": "user", "parent_tool_use_id": "agent1", "message": {"content": [
                 {"type": "text", "text": "Count the files."}]}}),
             json!({"type": "system", "subtype": "task_progress", "task_id": "task1", "tool_use_id": "agent1",
-                "description": "Running ls", "last_tool_name": "Bash"}),
+                "description": "Running ls", "last_tool_name": "Bash", "usage": {"total_tokens": 61100, "duration_ms": 2811}}),
             json!({"type": "system", "subtype": "task_progress", "task_id": "other", "tool_use_id": "unknown",
                 "description": "Running date"}),
             json!({"type": "assistant", "parent_tool_use_id": "agent1", "message": {"content": [
                 {"type": "tool_use", "id": "bash1", "name": "Bash", "input": {"command": "ls"}}]}}),
+            json!({"type": "system", "subtype": "task_started", "task_id": "bg1", "tool_use_id": "bash1", "task_type": "local_bash"}),
             json!({"type": "user", "parent_tool_use_id": "agent1", "message": {"content": [
                 {"type": "tool_result", "tool_use_id": "bash1", "content": "a\nb"}]}}),
             json!({"type": "system", "subtype": "permission_check_status", "tool_use_id": "bash1", "agent_id": "a1", "status": "checking"}),
@@ -714,20 +751,25 @@ mod tests {
         assert!(matches!(&agent.children[2], Item::Assistant { text } if text == "2 entries"));
         assert_eq!(t.view(Some("agent1")).len(), 3);
         assert!(t.view(Some("bash1")).is_empty());
-        assert_eq!(agent.progress.as_deref(), Some("Running ls"));
+        let [(running, run)] = t.running()[..] else { panic!("one running subagent") };
+        assert_eq!((running.id.as_str(), run.kind.as_str(), run.activity.as_deref()), ("agent1", "Explore", Some("Running ls")));
+        assert_eq!((run.tokens, run.started), (61100, Some(1796976527)));
         assert!(matches!(&t.items[2], Item::Question { answer: Answer::Allowed, answers, .. } if answers["Colour?"] == "Blue"));
         assert!(matches!(&t.items[3], Item::Permission { answer: Answer::Withdrawn, .. }));
         assert_eq!(t.items.len(), 4);
         t.add(&json!({"type": "system", "subtype": "task_notification", "task_id": "task1", "tool_use_id": "agent1", "status": "completed"}));
-        t.add(&json!({"type": "system", "subtype": "task_updated", "task_id": "task1", "patch": {"status": "completed"}}));
-        let Item::Tool(agent) = &t.items[1] else { panic!("Agent call") };
-        assert!(agent.progress.is_none());
+        assert!(t.running().is_empty());
         assert_eq!(t.items.len(), 4);
         t.add(&json!({"type": "assistant", "message": {"content": [
             {"type": "tool_use", "id": "agent2", "name": "Agent", "input": {"prompt": "Go."}}]}}));
         t.add(&json!({"type": "user", "message": {"content": [
             {"type": "tool_result", "tool_use_id": "agent2", "is_error": true, "content": "No such agent type"}]}}));
         assert!(matches!(t.view(Some("agent2")), [Item::User { .. }, Item::Notice(n)] if n == "No such agent type"));
+        t.add(&json!({"type": "system", "subtype": "task_started", "task_id": "task2", "tool_use_id": "agent2", "task_type": "local_agent"}));
+        t.add(&json!({"type": "system", "subtype": "task_updated", "task_id": "task2", "patch": {"is_backgrounded": true}}));
+        assert_eq!(t.running().len(), 1);
+        t.add(&json!({"type": "system", "subtype": "task_updated", "task_id": "task2", "patch": {"status": "killed"}}));
+        assert!(t.running().is_empty());
         assert_eq!(model_label("claude-opus-5-5[1m]"), "Opus 5.5");
     }
 

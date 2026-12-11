@@ -79,6 +79,7 @@ impl ChatView {
         });
         // The bridge appends to the transcript; read what is new a few times a second, through hc
         // twice a second on another machine.
+        let mut second = 0;
         let poll = cx.spawn(async move |this, cx| loop {
             let Ok(remote) = this.update(cx, |this, cx| {
                 if !this.transcript.has_path()
@@ -121,6 +122,12 @@ impl ChatView {
                         if after > before { s.append(after - before, cx); }
                         s.remeasure_items(from..after + 1, cx);
                     });
+                    cx.notify();
+                }
+                // The subagents panel counts their time in seconds.
+                let now = crate::store::now_ms() / 1000;
+                if now != second && this.agent.is_none() && !this.transcript.running().is_empty() {
+                    second = now;
                     cx.notify();
                 }
             });
@@ -455,7 +462,7 @@ impl ChatView {
                 let open = self.open.contains(&ix);
                 div().px(theme::CONTENT_PAD).py(theme::ROW_GAP).flex().flex_col()
                     .child(tool_header(tool, ix, entity, self.transcript.cwd.as_deref()))
-                    .when_some(tool.progress.clone(), |d, p| d.child(div().ml(theme::NEST).text_xs().text_color(theme::faint()).truncate().child(p)))
+                    .when_some(tool.run.as_ref().and_then(|r| r.activity.clone()), |d, p| d.child(div().ml(theme::NEST).text_xs().text_color(theme::faint()).truncate().child(p)))
                     .when_some(tool.denied.clone(), |d, why| d.child(div().ml(theme::NEST).text_xs().text_color(theme::error()).truncate().child(format!("Denied: {why}"))))
                     .when(open, |d| d.child(tool_body(tool)))
                     .children(tool.images.iter().map(|i| div().pl(theme::NEST).pt(theme::TIGHT_GAP).child(image_el(i.clone()))))
@@ -594,9 +601,10 @@ impl ChatView {
 
 impl Render for ChatView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let status = theme::Status::of(self.app.upgrade().map_or("", |a| a.read(cx).word(&self.session)));
         let working = match self.agent {
             Some(_) => self.agent_running(),
-            None => self.app.upgrade().map(|a| a.read(cx).word(&self.session) == "working").unwrap_or(false),
+            None => status == theme::Status::Working,
         };
         let entity = cx.entity().downgrade();
         let chat = div().relative().size_full().flex().flex_col().min_h_0()
@@ -624,7 +632,7 @@ impl Render for ChatView {
                 // Each item spaces itself (see `row`), from the theme's roles.
                 .with_row_style(StyleRefinement::default().p_0())
                 .size_full()))
-            .when(self.agent.is_none(), |d| d.child(self.composer(working, cx)))
+            .when(self.agent.is_none(), |d| d.children(self.subagents(status)).child(self.composer(working, cx)))
     }
 }
 
@@ -667,6 +675,32 @@ impl ChatView {
                     });
                 div().min_w_0().flex_shrink(1.).child(button).into_any_element()
             }).collect()
+    }
+
+    /// While subagents run, as in Claude Code: a row for the chat itself in its state's colour,
+    /// then one per subagent with its type, what it does, its time and its tokens. A click opens
+    /// its view. Hidden once claude is gone, which may have left a subagent unfinished.
+    fn subagents(&self, status: theme::Status) -> Option<Div> {
+        let running = self.transcript.running();
+        if running.is_empty() || status == theme::Status::Idle { return None }
+        let now = (crate::store::now_ms() / 1000) as i64;
+        let row = |glyph: AnyElement| div().flex().items_center().gap(theme::ICON_GAP).px(theme::TIGHT_GAP).text_sm()
+            .child(div().flex_none().w(theme::ICON).flex().justify_center().child(glyph));
+        let main = row(status.dot().into_any_element())
+            .child(div().font_weight(FontWeight::MEDIUM).text_color(status.colour()).child("main"));
+        let rows = running.into_iter().enumerate().map(|(i, (tool, run))| {
+            let mut stats = run.started.map(|s| elapsed(now - s)).into_iter().collect::<Vec<_>>();
+            if run.tokens > 0 { stats.push(format!("↓ {} tokens", crate::chat::tokens(run.tokens))) }
+            let activity = run.activity.clone().unwrap_or_else(|| tool_summary(&tool.name, &tool.input));
+            let (app, session, id) = (self.app.clone(), self.session.clone(), tool.id.clone());
+            row(Spinner::new().color(theme::Status::Working.colour()).into_any_element())
+                .id(("subagent", i)).cursor_pointer().rounded(theme::RADIUS_SM).hover(|s| s.bg(theme::surface()))
+                .on_click(move |_, window, cx| { app.update(cx, |app, cx| app.open_subagent(&session, &id, window, cx)).ok(); })
+                .child(div().flex_none().font_weight(FontWeight::MEDIUM).text_color(theme::secondary()).child(run.kind.clone()))
+                .child(div().flex_1().min_w_0().truncate().text_color(theme::faint()).child(activity))
+                .child(div().flex_none().text_xs().text_color(theme::faint()).child(stats.join(" · ")))
+        });
+        Some(div().px(theme::CONTENT_PAD).pt(theme::TIGHT_GAP).flex().flex_col().gap(theme::TIGHT_GAP).child(main).children(rows))
     }
 
     fn composer(&self, working: bool, cx: &mut Context<Self>) -> impl IntoElement {
@@ -744,6 +778,16 @@ pub fn thumbnail(mime: &str, bytes: &[u8], i: usize, remove: impl Fn(&ClickEvent
             .bg(theme::scrim()).flex().items_center().justify_center().cursor_pointer()
             .on_click(remove)
             .child(Icon::new(IconName::Close).size(theme::ICON_XS).text_color(theme::text())))
+}
+
+/// A subagent's time as Claude Code shows it: `45s`, `3m 5s`, `1h 2m`.
+fn elapsed(secs: i64) -> String {
+    let secs = secs.max(0);
+    match secs {
+        0..60 => format!("{secs}s"),
+        60..3600 => format!("{}m {}s", secs / 60, secs % 60),
+        _ => format!("{}h {}m", secs / 3600, secs / 60 % 60),
+    }
 }
 
 /// A line across the chat with `text` in the middle.
