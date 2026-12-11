@@ -95,7 +95,6 @@ impl Paddock {
         let Some(s) = self.session(id) else { return vec![] };
         let mut acts = vec![];
         if self.word(id) == "working" { acts.push(Act::Interrupt) }
-        acts.push(Act::CycleMode);
         if self.live_or_starting(id) { acts.push(Act::End) }
         else if self.has_transcript(s) { acts.push(Act::Resume) }
         acts.push(Act::CopyAddress);
@@ -168,7 +167,6 @@ impl Paddock {
                 Target::Focused | Target::Pane(_) => {}
             },
             Act::Interrupt => if let Some(id) = session { self.interrupt(&id, cx) },
-            Act::CycleMode => if let Some(id) = session { self.cycle_mode(&id, cx) },
             Act::End => if let Some(id) = session { self.end(&id, cx) },
             Act::Resume => if let Some(id) = session { self.resume(&id, cx) },
         }

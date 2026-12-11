@@ -31,7 +31,6 @@ pub enum Act {
     CopyAddress,
     OpenMemory,
     Interrupt,
-    CycleMode,
     End,
     Resume,
 }
@@ -84,7 +83,6 @@ pub const ACTIONS: &[Action] = &[
     a(Act::CopyAddress, "Copy hc address", None),
     a(Act::OpenMemory, "Open MEMORY.md", None),
     a(Act::Interrupt, "Interrupt", Some(Chord("escape"))),
-    a(Act::CycleMode, "Next permission mode", Some(Chord("shift-tab"))),
     a(Act::End, "End session", None),
     a(Act::Resume, "Resume session", None),
 ];
