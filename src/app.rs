@@ -141,8 +141,9 @@ impl Paddock {
                         this.review_new_repos(cx);
                         match list {
                             Ok(list) => {
-                                this.set_terminals(list);
-                                this.notify_changes(window.is_window_active());
+                                let active = window.is_window_active();
+                                this.set_terminals(list, active);
+                                this.notify_changes(active);
                                 this.settle_panes(window, cx)
                             }
                             Err(e) => this.error = Some(format!("hc: {e}")),
@@ -177,6 +178,10 @@ impl Paddock {
                     if let Err(e) = crate::placement::save(window) { this.error = Some(format!("settings: {e}")); cx.notify() }
                 }).ok();
             });
+        }));
+        app._subs.push(cx.observe_window_activation(window, |this, window, cx| {
+            this.mark_seen(window.is_window_active());
+            cx.notify();
         }));
         if let Err(e) = crate::control::listen(splits) { app.error = Some(e) }
         app._tasks.push(cx.spawn_in(window, async move |this, cx| {
@@ -262,7 +267,7 @@ impl Paddock {
         self.sessions.retain(|s| !s.title.is_empty() || chats.contains_key(&s.id));
         if self.sessions.len() != before { store::save(&self.sessions) }
         if !self.overlay() { self.focus_pane(window, cx) }
-        self.mark_seen();
+        self.mark_seen(window.is_window_active());
         layout::save(&self.layout);
         cx.notify();
     }
@@ -617,7 +622,7 @@ impl Paddock {
     /// Matches hc's terminals to sessions by name; a live terminal wins over a finished one. A cwd
     /// in a linked main checkout becomes the same place through the link, so the terminal belongs
     /// to the task that holds the checkout.
-    fn set_terminals(&mut self, mut list: Vec<Terminal>) {
+    fn set_terminals(&mut self, mut list: Vec<Terminal>, active: bool) {
         for t in &mut list { t.cwd = crate::projects::through_links(&t.cwd, &self.links) }
         self.terminals.clear();
         let names: Vec<(Option<&str>, String)> = self.sessions.iter().map(|s| (s.machine(), hc::terminal_name(s))).collect();
@@ -634,7 +639,7 @@ impl Paddock {
         let terminals = &self.terminals;
         self.starting.retain(|id, at| !terminals.get(id).is_some_and(|t| t.live()) && at.elapsed().as_secs() < 30);
         // A turn that ends while its chat is open is read at once.
-        self.mark_seen();
+        self.mark_seen(active);
     }
 
     /// Notifies on each listed session's status change while the owner is not looking at it (see
@@ -682,8 +687,9 @@ impl Paddock {
         }
     }
 
-    /// The focused chat's finished turn counts as read.
-    fn mark_seen(&mut self) {
+    /// The focused chat's finished turn counts as read, while the window is active.
+    fn mark_seen(&mut self, active: bool) {
+        if !active { return }
         let Some(id) = self.selected() else { return };
         let Some(t) = self.terminals.get(&id).filter(|t| t.word() == "done") else { return };
         let seen = Some((t.address.clone(), t.turn));
