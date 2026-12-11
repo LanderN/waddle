@@ -22,7 +22,8 @@ use gpui_kit::component::{Icon, Sizable};
 
 use crate::chat::{Answer, Item, PartialKind, Tool, Transcript, image_message, model_label, tool_summary};
 use crate::theme;
-use crate::tool_view::{self, Layout};
+use crate::diff_view;
+use crate::tool_view::{self, Hunk, Layout};
 
 /// Claude Code's own words to Claude when the owner says No to a tool call.
 const REJECTED: &str = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file).";
@@ -476,7 +477,7 @@ impl ChatView {
                     .child(tool_header(tool, ix, entity, self.transcript.cwd.as_deref()))
                     .when_some(tool.run.as_ref().and_then(|r| r.activity.clone()), |d, p| d.child(div().ml(theme::NEST).text_xs().text_color(theme::faint()).truncate().child(p)))
                     .when_some(tool.denied.clone(), |d, why| d.child(div().ml(theme::NEST).text_xs().text_color(theme::error()).truncate().child(format!("Denied: {why}"))))
-                    .when(open, |d| d.child(tool_body(tool)))
+                    .when(open, |d| d.child(tool_body(tool, ix, cx)))
                     .children(tool.images.iter().map(|i| div().pl(theme::NEST).pt(theme::TIGHT_GAP).child(image_el(i.clone()))))
                     .into_any_element()
             }
@@ -506,8 +507,9 @@ impl ChatView {
                     .flex().flex_col().gap(theme::ICON_GAP)
                     .child(div().text_sm().text_color(theme::warning()).child(format!("{tool} wants permission")))
                     .child(div().text_xs().text_color(theme::faint()).child(tool_summary(tool, input)))
-                    .child(div().p(theme::ICON_GAP).rounded(theme::RADIUS_SM).bg(theme::sidebar()).max_h(theme::LIST).overflow_hidden()
-                        .child(tool_input(tool, input)))
+                    .child(div().id(("permission-input", ix)).p(theme::ICON_GAP).rounded(theme::RADIUS_SM).bg(theme::sidebar())
+                        .max_h(theme::LIST).overflow_y_scroll()
+                        .child(tool_input(tool, input, &tool_view::input_hunks(tool, input), cx)))
                     .child(match answer {
                         Answer::Pending => buttons(&entity),
                         Answer::Allowed => div().text_sm().text_color(theme::success()).child("Allowed"),
@@ -822,29 +824,20 @@ fn mono(text: String, color: Hsla) -> Div {
     div().font_family(theme::MONO).text_xs().text_color(color).whitespace_normal().child(text)
 }
 
-/// A tool call's input: an edit as removed and added lines, a command as itself, else its JSON.
-fn tool_input(name: &str, input: &Value) -> Div {
-    let edits: Vec<(String, String)> = match name {
-        "Edit" => vec![(str_of(&input["old_string"]), str_of(&input["new_string"]))],
-        "MultiEdit" => input["edits"].as_array().into_iter().flatten()
-            .map(|e| (str_of(&e["old_string"]), str_of(&e["new_string"]))).collect(),
-        "Write" => vec![(String::new(), str_of(&input["content"]))],
-        _ => vec![],
+/// A tool call's input: an edit as its `hunks` in a diff (see `diff_view`), a command as itself,
+/// else its JSON.
+fn tool_input(name: &str, input: &Value, hunks: &[Hunk], cx: &App) -> Div {
+    let body = div().flex().flex_col().gap(theme::TIGHT_GAP);
+    if !hunks.is_empty() {
+        let path = input["file_path"].as_str().or(input["notebook_path"].as_str()).unwrap_or("");
+        return body.child(diff_view::diff(path, hunks, 1000, cx));
+    }
+    let text = match name {
+        "Bash" => str_of(&input["command"]),
+        "Agent" | "Task" => str_of(&input["prompt"]),
+        _ => serde_json::to_string_pretty(input).unwrap_or_default(),
     };
-    let mut body = div().flex().flex_col().gap(theme::TIGHT_GAP);
-    if edits.is_empty() {
-        let text = match name {
-            "Bash" => str_of(&input["command"]),
-            "Agent" | "Task" => str_of(&input["prompt"]),
-            _ => serde_json::to_string_pretty(input).unwrap_or_default(),
-        };
-        return body.child(mono(clip(&text, 40), theme::secondary()));
-    }
-    for (old, new) in edits {
-        body = body.children(old.lines().take(60).map(|l| mono(format!("- {l}"), theme::error())))
-            .children(new.lines().take(60).map(|l| mono(format!("+ {l}"), theme::success())));
-    }
-    body
+    body.child(mono(clip(&text, 40), theme::secondary()))
 }
 
 /// The buttons under a message, shown while the pointer is over it.
@@ -916,9 +909,10 @@ fn mark(tool: &Tool) -> Hsla {
 
 /// An expanded tool call: its input and its output. A subagent's work shows in its own view
 /// (see `ChatView::toggle`).
-fn tool_body(tool: &Tool) -> impl IntoElement {
+fn tool_body(tool: &Tool, ix: usize, cx: &App) -> impl IntoElement {
     let mut body = div().ml(theme::NEST).my(theme::TIGHT_GAP).p(theme::ICON_GAP).rounded(theme::RADIUS_SM).bg(theme::sidebar()).flex().flex_col().gap(theme::TIGHT_GAP)
-        .child(div().max_h(theme::LIST_SM).overflow_hidden().child(tool_input(&tool.name, &tool.input)));
+        .child(div().id(("tool-input", ix)).max_h(theme::LIST_SM).overflow_y_scroll()
+            .child(tool_input(&tool.name, &tool.input, &tool_view::hunks(tool), cx)));
     if let Some(out) = tool.result.as_ref().filter(|o| !o.is_empty()) {
         body = body.child(div().h(px(1.)).bg(theme::divider()))
             .child(mono(clip(out, 40), if tool.is_error { theme::error() } else { theme::faint() }));

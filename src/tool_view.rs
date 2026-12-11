@@ -76,6 +76,38 @@ pub fn edit_stats(tool: &Tool) -> Option<(&str, usize, usize)> {
     Some((path, added, removed))
 }
 
+/// A stretch of a file edit: its lines, each prefixed with ` ` (context), `-` or `+`, and the
+/// line numbers in the old and new file it starts at, when claude reported them.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Hunk {
+    pub start: Option<(usize, usize)>,
+    pub lines: Vec<String>,
+}
+
+/// A file edit's hunks: claude's patch when its result carries one, else made from the call's
+/// input (see `input_hunks`).
+pub fn hunks(tool: &Tool) -> Vec<Hunk> {
+    let patch: Vec<Hunk> = tool.patch.as_array().into_iter().flatten().map(|h| Hunk {
+        start: h["oldStart"].as_u64().zip(h["newStart"].as_u64()).map(|(o, n)| (o as usize, n as usize)),
+        lines: h["lines"].as_array().into_iter().flatten().filter_map(|l| l.as_str()).map(String::from).collect(),
+    }).collect();
+    if patch.is_empty() { input_hunks(&tool.name, &tool.input) } else { patch }
+}
+
+/// An edit call's hunks from its input alone: the replaced text removed and the new added, without
+/// line numbers; a written file's content added from line 1.
+pub fn input_hunks(name: &str, input: &serde_json::Value) -> Vec<Hunk> {
+    let lines = |v: &serde_json::Value, sign: char| v.as_str().unwrap_or("").lines().map(|l| format!("{sign}{l}")).collect::<Vec<_>>();
+    let replace = |e: &serde_json::Value| Hunk { start: None, lines: [lines(&e["old_string"], '-'), lines(&e["new_string"], '+')].concat() };
+    match name {
+        "Edit" => vec![replace(input)],
+        "MultiEdit" => input["edits"].as_array().into_iter().flatten().map(replace).collect(),
+        "Write" => vec![Hunk { start: Some((0, 1)), lines: lines(&input["content"], '+') }],
+        "NotebookEdit" => vec![Hunk { start: None, lines: lines(&input["new_source"], '+') }],
+        _ => vec![],
+    }
+}
+
 /// One part of a run's line; `lines` are the added and removed counts that follow `text`, drawn
 /// in the diff colours.
 pub struct Segment {
@@ -212,7 +244,7 @@ mod tests {
     use serde_json::json;
 
     fn tool(name: &str, input: serde_json::Value, result: Option<&str>, is_error: bool) -> Item {
-        Item::Tool(Tool { id: String::new(), name: name.into(), input, result: result.map(String::from), is_error, images: vec![], children: vec![], run: None, denied: None })
+        Item::Tool(Tool { id: String::new(), name: name.into(), input, result: result.map(String::from), is_error, images: vec![], children: vec![], run: None, denied: None, patch: serde_json::Value::Null })
     }
 
     #[test]
@@ -224,7 +256,11 @@ mod tests {
             Item::Note("api_retry".into()),
             tool("Read", json!({"file_path": "/w/src/a.rs"}), Some("x"), false),
             tool("Edit", edit.clone(), Some("ok"), false),
-            tool("Edit", edit, Some("ok"), false),
+            {
+                let Item::Tool(mut t) = tool("Edit", edit, Some("ok"), false) else { unreachable!() };
+                t.patch = json!([{"oldStart": 3, "oldLines": 2, "newStart": 3, "newLines": 3, "lines": [" a", " b", "+c"]}]);
+                Item::Tool(t)
+            },
             tool("Bash", json!({"command": "cargo test"}), Some("failed"), true),
             tool("mcp__hc__read", json!({}), None, false),
             Item::Assistant { text: "Done.".into() },
@@ -236,6 +272,10 @@ mod tests {
         assert_eq!((l.run_of[0], l.run_of[8], l.run_of[9]), (None, None, None));
         let tools: Vec<&Tool> = items[1..8].iter().filter_map(|i| if let Item::Tool(t) = i { Some(t) } else { None }).collect();
         assert_eq!(plain(&run_label(tools)), "1 tool call · Edited a.rs +6 −4 · ran 2 commands · read a.rs · 1 running · 1 failed");
+        let hunks_of = |ix: usize| if let Item::Tool(t) = &items[ix] { hunks(t) } else { vec![] };
+        let lines = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(hunks_of(4), vec![Hunk { start: None, lines: lines(&["-a", "-b", "+a", "+b", "+c"]) }]);
+        assert_eq!(hunks_of(5), vec![Hunk { start: Some((3, 3)), lines: lines(&[" a", " b", "+c"]) }]);
         assert_eq!(l.live(&items), None);
         assert_eq!(Layout::of(&items[..8]).live(&items[..8]), Some(1));
         assert_eq!(short_path("/w/src/a.rs", Some(Path::new("/w"))), "src/a.rs");

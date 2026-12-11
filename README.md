@@ -101,7 +101,7 @@ included). Menus and the palette show each action's key on the right.
   `apply_flag_settings` with `effortLevel`, `set_permission_mode`; effort counts from claude's
   next call to the model) and is kept for its next start. In a narrow pane their labels truncate,
   then only their icons show, with the label in a tooltip. Thinking and tool calls are collapsed;
-  click one to open it (an edit shows as a diff). Both stream while claude writes them. While claude works and writes nothing, the chat ends in a
+  click one to open it (an edit shows as a diff, highlighted by the file's language, with line numbers and context when claude reports them). Both stream while claude writes them. While claude works and writes nothing, the chat ends in a
   spinner and a pulsing "Working", in the working colour. While a
   subagent runs, its Agent call shows its latest progress in a faint line, and a panel above the
   composer, as in Claude Code, lists "main" in the chat's status colour and then each running
@@ -204,7 +204,8 @@ One binary, three roles:
 | `actions.rs` | Every action with its label and key: the keymap, menus, palette and hints read it. |
 | `app.rs`, `app/` | The window: tasks, sessions and their terminals, sending (through hc when the terminal is live, else by starting or resuming the session with the message), and placing agent splits. `sidebar.rs`, `panes.rs` (panes, headers, border drags), `commands.rs` (running actions, menus, the palette and theme picker), `new_task.rs` (the New task modal and pending rows). |
 | `chat_view.rs` | One chat, or read-only a subagent's: messages (markdown) with Copy and Edit, thinking, tool calls, runs of tool calls folded into one line, diffs, images, permission and question cards, the running subagents above the composer, composer with a menu of claude's slash commands and claude's suggested next message as its placeholder. |
-| `tool_view.rs` | How tool calls read in the chat, after tcode's: a verb and argument per call, which items fold into runs and the line summing them up (files named up to two per kind, else counted; edits with their added and removed lines). |
+| `tool_view.rs` | How tool calls read in the chat, after tcode's: a verb and argument per call, which items fold into runs and the line summing them up (files named up to two per kind, else counted; edits with their added and removed lines), and each edit's hunks (claude's `structuredPatch`, else the call's input). |
+| `diff_view.rs` | An edit's hunks as a diff: line-number gutter, removed and added lines tinted, text highlighted with gpui-component's tree-sitter highlighter by the file's extension. |
 | `status_bar.rs`, `probes.rs` | The status bar and its polls: usage API (token passed to curl on stdin), `tracker.ts status`, the issue title from `metrognome.ts list-issues`, heavy-build scopes. |
 | `bots.rs` | Bot folders and the template in `templates/bot/`. |
 | `notify.rs` | Desktop notifications on a session's status changes, through `notify-send`. |

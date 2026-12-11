@@ -62,6 +62,9 @@ pub struct Tool {
     pub run: Option<Run>,
     /// Why claude's permission check refused the call, from its `permission_denied`.
     pub denied: Option<String>,
+    /// A file edit's hunks as claude reports them with its result (`structuredPatch`): each has
+    /// `oldStart`, `newStart` and `lines` prefixed with ` `, `-` or `+`. Null when absent.
+    pub patch: Value,
 }
 
 /// A running subagent, from its `task_started` until its `task_notification` or a `task_updated`
@@ -427,7 +430,7 @@ impl Transcript {
                         id: block["id"].as_str().unwrap_or("").into(),
                         name: block["name"].as_str().unwrap_or("?").into(),
                         input: block["input"].clone(),
-                        result: None, is_error: false, images: vec![], children: vec![], run: None, denied: None,
+                        result: None, is_error: false, images: vec![], children: vec![], run: None, denied: None, patch: Value::Null,
                     };
                     // A subagent's conversation opens with its prompt.
                     if crate::tool_view::is_agent(&t) && let Some(prompt) = t.input["prompt"].as_str() {
@@ -560,6 +563,8 @@ impl Transcript {
                     // A subagent that failed ends its conversation with why.
                     if tool.is_error && crate::tool_view::is_agent(tool) { tool.children.push(Item::Notice(out.clone())) }
                     tool.result = Some(out);
+                    // claude puts one tool result in a line, its details beside the message.
+                    tool.patch = v["tool_use_result"]["structuredPatch"].clone();
                 }
                 Some(kind) if !in_subagent =>
                     self.items.push(Item::Folded { label: kind.into(), body: serde_json::to_string_pretty(block).unwrap_or_default() }),

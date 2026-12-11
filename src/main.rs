@@ -8,6 +8,7 @@ mod bridge;
 mod chat;
 mod chat_view;
 mod control;
+mod diff_view;
 mod forge;
 mod hc;
 mod planner;
