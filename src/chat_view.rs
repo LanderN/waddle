@@ -18,6 +18,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable};
 
 use crate::chat::{Answer, Item, Outgoing, PartialKind, Tool, Transcript, image_message, is_file_tool, model_label, tool_summary, user_message};
@@ -626,7 +627,7 @@ impl Render for ChatView {
                 // Each item spaces itself (see `row`), from the theme's roles.
                 .with_row_style(StyleRefinement::default().p_0())
                 .size_full()))
-            .when(self.agent.is_none(), |d| d.children(self.subagents(status)).child(self.composer(working, cx)))
+            .when(self.agent.is_none(), |d| d.children(self.subagents(status)).children(self.background()).child(self.composer(working, cx)))
     }
 }
 
@@ -695,6 +696,24 @@ impl ChatView {
                 .child(div().flex_none().text_xs().text_color(theme::faint()).child(stats.join(" · ")))
         });
         Some(div().px(theme::CONTENT_PAD).pt(theme::TIGHT_GAP).flex().flex_col().gap(theme::TIGHT_GAP).child(main).children(rows))
+    }
+
+    /// While shell commands run in the background, as in Claude Code: a pill counting them, its
+    /// tooltip listing what each does.
+    fn background(&self) -> Option<Div> {
+        let lines: Vec<String> = self.transcript.background().into_iter().map(String::from).collect();
+        if lines.is_empty() { return None }
+        let label = match lines.len() { 1 => "1 background task".to_string(), n => format!("{n} background tasks") };
+        let pill = div().id("background").flex_none().h(theme::LINE).px(theme::ROW_PAD_X).flex().items_center()
+            .gap(theme::ICON_GAP).rounded_full().border_1().border_color(theme::divider()).bg(theme::surface())
+            .text_xs().text_color(theme::secondary())
+            .child(div().flex_none().size(theme::DOT).rounded_full().bg(theme::info()))
+            .child(label)
+            .tooltip(move |window, cx| {
+                let lines = lines.clone();
+                Tooltip::element(move |_, _| div().flex().flex_col().children(lines.iter().cloned())).build(window, cx)
+            });
+        Some(div().px(theme::CONTENT_PAD).pt(theme::TIGHT_GAP).flex().child(pill))
     }
 
     fn composer(&self, working: bool, cx: &mut Context<Self>) -> impl IntoElement {

@@ -148,6 +148,18 @@ pub struct Transcript {
     pub suggestion: Option<String>,
     /// Messages sent or queued and not taken in yet, shown after the items.
     pub outbox: Vec<Outgoing>,
+    /// claude's running shell commands, oldest first (see `Shell`).
+    shells: Vec<Shell>,
+}
+
+/// A shell command claude runs as a task (`local_bash`), from its `task_started` until its
+/// `task_notification` or a `task_updated` with a final status. claude makes one for every Bash
+/// call; it runs in the background once started so or moved there (`is_backgrounded`).
+struct Shell {
+    task: String,
+    /// The Bash call's description, or its command when it has none.
+    description: String,
+    background: bool,
 }
 
 impl Transcript {
@@ -338,7 +350,15 @@ impl Transcript {
                         match subtype {
                             // Ties a task's id to its call, for a subagent's hand-back report and
                             // for `task_updated`, which names only the task.
-                            "task_started" => if let (Some(task), false) = (v["task_id"].as_str(), tool.is_empty()) {
+                            "task_started" => {
+                                if v["task_type"] == "local_bash" && let Some(task) = v["task_id"].as_str() {
+                                    self.shells.push(Shell {
+                                        task: task.into(),
+                                        description: v["description"].as_str().unwrap_or("").lines().next().unwrap_or("").into(),
+                                        background: v["is_backgrounded"] == true,
+                                    });
+                                }
+                                let (Some(task), false) = (v["task_id"].as_str(), tool.is_empty()) else { return };
                                 self.tasks.insert(task.into(), tool.into());
                                 if v["task_type"] == "local_agent" && let Some(t) = self.tool_mut(tool) {
                                     t.run = Some(Run {
@@ -353,12 +373,17 @@ impl Transcript {
                                 run.activity = v["description"].as_str().map(String::from);
                                 run.tokens = v["usage"]["total_tokens"].as_u64().unwrap_or(run.tokens);
                             },
-                            "task_notification" => if let Some(t) = self.tool_mut(tool) {
-                                t.run = None;
-                            },
+                            "task_notification" => {
+                                self.shells.retain(|c| v["task_id"] != c.task.as_str());
+                                if let Some(t) = self.tool_mut(tool) { t.run = None }
+                            }
                             "task_updated" if !matches!(v["patch"]["status"].as_str(), None | Some("pending" | "running")) => {
+                                self.shells.retain(|c| v["task_id"] != c.task.as_str());
                                 let tool = v["task_id"].as_str().and_then(|t| self.tasks.get(t)).cloned();
                                 if let Some(t) = tool.and_then(|t| self.tool_mut(&t)) { t.run = None }
+                            }
+                            "task_updated" if v["patch"]["is_backgrounded"] == true => {
+                                if let Some(c) = self.shells.iter_mut().find(|c| v["task_id"] == c.task.as_str()) { c.background = true }
                             }
                             _ => {}
                         }
@@ -425,8 +450,8 @@ impl Transcript {
                 self.outbox.retain(|o| o.queued);
                 self.items.push(Item::Restarted);
             }
-            // The bridge started or lost claude: no subagent of an earlier claude runs any more,
-            // and nothing sent to it or queued for it will come.
+            // The bridge started or lost claude: no subagent or shell command of an earlier claude
+            // runs any more, and nothing sent to it or queued for it will come.
             Some("paddock") if v["event"] == "started" || v["event"] == "exited" => {
                 self.end_runs();
                 self.outbox.clear();
@@ -554,8 +579,14 @@ impl Transcript {
         running
     }
 
-    /// Marks every subagent finished, for a claude that ended without saying so.
+    /// What each shell command running in the background does, oldest first.
+    pub fn background(&self) -> Vec<&str> {
+        self.shells.iter().filter(|c| c.background).map(|c| c.description.as_str()).collect()
+    }
+
+    /// Marks every subagent and shell command finished, for a claude that ended without saying so.
     fn end_runs(&mut self) {
+        self.shells.clear();
         let tools: Vec<String> = self.tasks.values().cloned().collect();
         for id in tools {
             if let Some(t) = self.tool_mut(&id) { t.run = None }
@@ -844,7 +875,10 @@ mod tests {
                 "description": "Running date"}),
             json!({"type": "assistant", "parent_tool_use_id": "agent1", "message": {"content": [
                 {"type": "tool_use", "id": "bash1", "name": "Bash", "input": {"command": "ls"}}]}}),
-            json!({"type": "system", "subtype": "task_started", "task_id": "bg1", "tool_use_id": "bash1", "task_type": "local_bash"}),
+            json!({"type": "system", "subtype": "task_started", "task_id": "bg1", "tool_use_id": "bash1", "task_type": "local_bash",
+                "description": "List files\nmore", "is_backgrounded": false}),
+            json!({"type": "system", "subtype": "task_started", "task_id": "bg2", "tool_use_id": "bash2", "task_type": "local_bash",
+                "description": "Run tests", "is_backgrounded": true}),
             json!({"type": "user", "parent_tool_use_id": "agent1", "message": {"content": [
                 {"type": "tool_result", "tool_use_id": "bash1", "content": "a\nb"}]}}),
             json!({"type": "system", "subtype": "permission_check_status", "tool_use_id": "bash1", "agent_id": "a1", "status": "checking"}),
@@ -871,6 +905,13 @@ mod tests {
         let [(running, run)] = t.running()[..] else { panic!("one running subagent") };
         assert_eq!((running.id.as_str(), run.kind.as_str(), run.activity.as_deref()), ("agent1", "Explore", Some("Running ls")));
         assert_eq!((run.tokens, run.started), (61100, Some(1796976527)));
+        // A shell command counts as background once started so or moved there, until it ends.
+        assert_eq!(t.background(), ["Run tests"]);
+        t.add(&json!({"type": "system", "subtype": "task_updated", "task_id": "bg1", "patch": {"is_backgrounded": true}}));
+        assert_eq!(t.background(), ["List files", "Run tests"]);
+        t.add(&json!({"type": "system", "subtype": "task_notification", "task_id": "bg2", "tool_use_id": "bash2", "status": "completed"}));
+        t.add(&json!({"type": "system", "subtype": "task_updated", "task_id": "bg1", "patch": {"status": "killed"}}));
+        assert!(t.background().is_empty());
         assert!(matches!(&t.items[2], Item::Question { answer: Answer::Allowed, answers, .. } if answers["Colour?"] == "Blue"));
         assert!(matches!(&t.items[3], Item::Permission { answer: Answer::Withdrawn, .. }));
         assert_eq!(t.items.len(), 4);
@@ -892,11 +933,12 @@ mod tests {
         for (event, shown) in [("restarted", 1), ("started", 0), ("exited", 0)] {
             t.add(&start("task1", "agent1"));
             t.add(&start("task2", "agent2"));
+            t.add(&json!({"type": "system", "subtype": "task_started", "task_id": "bg3", "task_type": "local_bash", "is_backgrounded": true}));
             t.add(&json!({"type": "prompt_suggestion", "suggestion": "go on"}));
-            assert_eq!(t.running().len(), 2);
+            assert_eq!((t.running().len(), t.background().len()), (2, 1));
             let before = t.items.len();
             t.add(&json!({"type": "paddock", "event": event}));
-            assert!(t.running().is_empty());
+            assert!(t.running().is_empty() && t.background().is_empty());
             assert!(t.suggestion.is_none());
             assert_eq!(t.items.len(), before + shown);
         }
