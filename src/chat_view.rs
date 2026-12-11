@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui_kit::component::input::{Input, InputEvent, InputState, OutdentInline, Textarea, TextareaState};
+use gpui_kit::component::input::{IndentInline, Input, InputEvent, InputState, MoveRight, OutdentInline, Textarea, TextareaState};
 use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
 use gpui_kit::component::text::TextView;
 use gpui_kit::prelude::*;
@@ -58,6 +58,9 @@ pub struct ChatView {
     _subscription: Subscription,
 }
 
+/// The composer's placeholder when claude suggests nothing.
+const PLACEHOLDER: &str = "Message Claude";
+
 impl ChatView {
     /// `transcript` is where its bridge writes (see `Paddock::transcript_of`); none until known.
     /// With `agent`, the view of that subagent.
@@ -67,7 +70,7 @@ impl ChatView {
         let rows = transcript.view(agent.as_deref()).len() + 1;
         let scroller = cx.new(|cx| MessageScrollerState::new(rows, cx));
         let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 12)
-            .placeholder("Message Claude")
+            .placeholder(PLACEHOLDER)
             .submit_on_enter(true));
         let subscription = cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, window, cx| {
             match ev {
@@ -186,6 +189,7 @@ impl ChatView {
         // A message that could not go stays in the composer; the status bar says why.
         if self.app.update(cx, |app, cx| app.send(&id, line, false, cx)).is_ok_and(|sent| sent.is_ok()) {
             self.attachments.clear();
+            self.transcript.suggestion = None;
             self.input.update(cx, |s, cx| s.set_value("", window, cx));
         }
     }
@@ -223,6 +227,14 @@ impl ChatView {
         }
         cx.stop_propagation();
         cx.notify();
+    }
+
+    /// Tab, or right arrow, in the empty composer takes claude's suggestion (its placeholder).
+    fn accept_suggestion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(suggestion) = self.transcript.suggestion.clone() else { return };
+        if !self.input.read(cx).value().is_empty() { return }
+        self.input.update(cx, |s, cx| s.insert(suggestion, window, cx));
+        cx.stop_propagation();
     }
 
     fn interrupt(&mut self, cx: &mut Context<Self>) {
@@ -600,12 +612,17 @@ impl ChatView {
 }
 
 impl Render for ChatView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let status = theme::Status::of(self.app.upgrade().map_or("", |a| a.read(cx).word(&self.session)));
         let working = match self.agent {
             Some(_) => self.agent_running(),
             None => status == theme::Status::Working,
         };
+        let placeholder = self.transcript.suggestion.as_deref().unwrap_or(PLACEHOLDER);
+        if self.agent.is_none() && self.input.read(cx).presentation().placeholder().as_ref() != placeholder {
+            let placeholder = placeholder.to_string();
+            self.input.update(cx, |s, cx| s.set_placeholder(placeholder, window, cx));
+        }
         let entity = cx.entity().downgrade();
         let chat = div().relative().size_full().flex().flex_col().min_h_0()
             .child(theme::width_probe(self.width.clone(), cx.entity_id()));
@@ -617,6 +634,8 @@ impl Render for ChatView {
                 }
             }))
             .capture_key_down(cx.listener(Self::menu_key))
+            .capture_action(cx.listener(|this, _: &IndentInline, window, cx| this.accept_suggestion(window, cx)))
+            .capture_action(cx.listener(|this, _: &MoveRight, window, cx| this.accept_suggestion(window, cx)))
             // The text field binds shift-tab to outdent; take it before the field does.
             .capture_action(cx.listener(|this, _: &OutdentInline, _, cx| {
                 let id = this.session.clone();

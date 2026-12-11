@@ -121,6 +121,9 @@ pub struct Transcript {
     pub touched: Option<usize>,
     /// The slash command the bridge logged last, until claude replays it (see `push_user`).
     command: Option<String>,
+    /// claude's prediction of the owner's next message, from its `prompt_suggestion` after a
+    /// turn; gone once the next turn starts or claude starts, exits or restarts.
+    pub suggestion: Option<String>,
 }
 
 impl Transcript {
@@ -178,7 +181,12 @@ impl Transcript {
     }
 
     fn add(&mut self, v: &Value) {
+        if matches!(v["type"].as_str(), Some("delta" | "user" | "assistant"))
+            || v["type"] == "paddock" && matches!(v["event"].as_str(), Some("started" | "exited" | "restarted")) {
+            self.suggestion = None
+        }
         match v["type"].as_str() {
+            Some("prompt_suggestion") => self.suggestion = v["suggestion"].as_str().map(String::from),
             Some("delta") => self.add_delta(v),
             Some("user") => self.add_user(v),
             Some("assistant") => self.add_assistant(v),
@@ -786,10 +794,12 @@ mod tests {
         for (event, shown) in [("restarted", 1), ("started", 0), ("exited", 0)] {
             t.add(&start("task1", "agent1"));
             t.add(&start("task2", "agent2"));
+            t.add(&json!({"type": "prompt_suggestion", "suggestion": "go on"}));
             assert_eq!(t.running().len(), 2);
             let before = t.items.len();
             t.add(&json!({"type": "paddock", "event": event}));
             assert!(t.running().is_empty());
+            assert!(t.suggestion.is_none());
             assert_eq!(t.items.len(), before + shown);
         }
         assert_eq!(model_label("claude-opus-5-5[1m]"), "Opus 5.5");
@@ -846,6 +856,7 @@ mod tests {
             json!({"type": "result", "subtype": "success", "duration_ms": 4200, "duration_api_ms": 3900, "num_turns": 2,
                 "total_cost_usd": 0.0123, "modelUsage": {"a": {"inputTokens": 5, "outputTokens": 7, "cacheReadInputTokens": 11,
                 "cacheCreationInputTokens": 13}, "b": {"inputTokens": 1, "outputTokens": 1}}}),
+            json!({"type": "prompt_suggestion", "suggestion": "run it", "uuid": "u1", "session_id": "s1"}),
             json!({"type": "something_new", "x": 1}),
             json!({"type": "system", "subtype": "thinking_tokens", "estimated_tokens": 49, "estimated_tokens_delta": 4}),
             json!({"type": "system", "subtype": "status", "status": "requesting"}),
@@ -862,6 +873,9 @@ mod tests {
         assert!(matches!(&t.items[7], Item::Turn));
         assert!(matches!(&t.items[8], Item::Folded { label, .. } if label == "something_new"));
         assert_eq!(t.items.len(), 9);
+        assert_eq!(t.suggestion.as_deref(), Some("run it"));
+        t.add(&json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "run it"}]}}));
+        assert!(t.suggestion.is_none());
         assert_eq!((t.model.as_deref(), t.commands.as_slice()), (Some("claude-opus-5-5"), ["clear".to_string()].as_slice()));
         assert_eq!(model_label("claude-sonnet-4-5-20250929"), "Sonnet 4.5");
     }

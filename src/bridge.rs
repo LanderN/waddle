@@ -204,6 +204,8 @@ impl Claude {
             "--include-partial-messages", "--replay-user-messages",
             // A subagent's text and thinking, tagged with its Agent call's id.
             "--forward-subagent-text",
+            // A `prompt_suggestion` line after each turn: the composer's placeholder.
+            "--prompt-suggestions", "true",
             // Without this thinking blocks arrive empty.
             "--settings", r#"{"showThinkingSummaries":true}"#]);
         if let Some(id) = resume {
