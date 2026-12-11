@@ -13,6 +13,7 @@
 //! A bot's bridge also restarts claude once its context passes `BOT_CONTEXT_LIMIT`, after asking it
 //! to save what matters to MEMORY.md.
 
+use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -84,6 +85,9 @@ pub fn run(args: Args) -> ! {
     // A bot that asked claude to save its memory restarts once that turn ends.
     let mut saving_memory = false;
     let mut context_used = 0u64;
+    // Background tasks (subagents, background commands) still running, and whether a turn is.
+    let mut tasks = HashSet::new();
+    let mut turn_running = false;
     for event in rx {
         match event {
             Event::Submit(text) => {
@@ -96,6 +100,7 @@ pub fn run(args: Args) -> ! {
                 }
                 if line.contains("\"control_response\"") || line.contains("\"type\":\"user\"") {
                     status("working");
+                    turn_running = true;
                 }
                 claude.send(&line);
             }
@@ -123,7 +128,13 @@ pub fn run(args: Args) -> ! {
                                 .iter().map(|k| u[k].as_u64().unwrap_or(0)).sum();
                         }
                     }
+                    Some("system") => {
+                        if track_task(&v, &mut tasks) && tasks.is_empty() && !turn_running {
+                            status("done");
+                        }
+                    }
                     Some("result") => {
+                        turn_running = false;
                         if saving_memory {
                             saving_memory = false;
                             claude.stop();
@@ -132,10 +143,11 @@ pub fn run(args: Args) -> ! {
                             println!("\r\n── context restarted with MEMORY.md ──\r");
                             generation += 1;
                             claude = Claude::start(&args, None, Some(&id), generation, tx.clone());
+                            tasks.clear();
                             status("done");
                             continue;
                         }
-                        status("done");
+                        status(if tasks.is_empty() { "done" } else { "working" });
                         let window = v["modelUsage"].as_object()
                             .and_then(|m| m.values().filter_map(|u| u["contextWindow"].as_u64()).max())
                             .unwrap_or(200_000);
@@ -273,6 +285,20 @@ fn keep_line(v: &Value, line: &str) -> Option<String> {
     }
 }
 
+/// Keeps `tasks` to the background tasks claude reports running; true when `v` ended one.
+fn track_task(v: &Value, tasks: &mut HashSet<String>) -> bool {
+    let Some(id) = v["task_id"].as_str() else { return false };
+    match v["subtype"].as_str() {
+        Some("task_started") => { tasks.insert(id.to_string()); false }
+        Some("task_notification") => tasks.remove(id),
+        Some("task_updated") => match v["patch"]["status"].as_str() {
+            Some("pending" | "running") | None => false,
+            Some(_) => tasks.remove(id),
+        },
+        _ => false,
+    }
+}
+
 /// A readable line in the terminal for `hc read`.
 fn show(v: &Value) {
     let mut out = String::new();
@@ -405,4 +431,21 @@ pub fn new_uuid() -> String {
 fn fail(msg: &str) -> ! {
     eprintln!("paddock bridge: {msg}");
     std::process::exit(2)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tracks_background_tasks() {
+        let mut tasks = HashSet::new();
+        let ev = |s: &str| serde_json::from_str::<Value>(s).unwrap();
+        assert!(!track_task(&ev(r#"{"type":"system","subtype":"task_started","task_id":"a"}"#), &mut tasks));
+        track_task(&ev(r#"{"type":"system","subtype":"task_started","task_id":"b"}"#), &mut tasks);
+        assert!(!track_task(&ev(r#"{"type":"system","subtype":"task_updated","task_id":"a","patch":{"is_backgrounded":true}}"#), &mut tasks));
+        assert!(track_task(&ev(r#"{"type":"system","subtype":"task_updated","task_id":"a","patch":{"status":"killed"}}"#), &mut tasks));
+        assert!(track_task(&ev(r#"{"type":"system","subtype":"task_notification","task_id":"b","status":"completed"}"#), &mut tasks));
+        assert!(tasks.is_empty());
+    }
 }
