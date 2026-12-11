@@ -71,15 +71,18 @@ included). Menus and the palette show each action's key on the right.
   shell it started; other terminals keep running. When a terminal's program exits, its pane
   closes, and so does a pane whose terminal has already finished when Paddock starts. Drag selects and copies; ctrl+shift+c copies,
   ctrl+shift+v pastes, the wheel scrolls back.
-- **Sidebar**: bots pinned at the top as tiles (an avatar in a colour from the name, a dot on it
-  while the bot works or waits on the owner, its name under it), then each task with one line per repo for its merge request
+- **Sidebar**: bots pinned at the top as tiles (an avatar in a colour from the name, its status dot
+  on it unless idle, its name under it), then each task with one line per repo for its merge request
   (number, state, pipeline and the branch; the repo's name, "no MR" and the branch without one,
   "?" when `glab` or `gh` failed; a "main" tag on a link to a main checkout; a click opens it in
   the browser), its chats, latest activity first, and its terminals (an hc terminal belongs to the
   task whose folder holds its working directory, or that links the worktree or main checkout it
-  is in), then terminals outside any task. A chat or bot is marked *waiting on me* while it
-  waits on a permission request or question, after an error, or once a turn has finished that
-  the owner has not opened since; opening it clears the mark. Merge requests are looked up at
+  is in), then terminals outside any task. Each chat, bot and terminal has a status dot, after
+  Herdr's: filled in the warning colour while it works, in the error colour while it needs the
+  owner (a permission request or question, or an error), in the info colour once a turn has
+  finished that the owner has not opened since, and a ring in the success colour when idle, ended
+  or new. A chat that needs the owner or is done has its title in bold; opening it makes it idle.
+  A terminal has no "opened" mark, so it stays done until its next turn. Merge requests are looked up at
   start, when a task's folder gains or loses a repo, and every 2 minutes, through `glab` for GitLab remotes and `gh` for
   GitHub ones (picked by the remote's host); a detached HEAD has none.
 - **Chat**: Enter or the send button sends, Shift+Enter is a new line, Esc or the stop button
@@ -90,7 +93,8 @@ included). Menus and the palette show each action's key on the right.
   `apply_flag_settings` with `effortLevel`, `set_permission_mode`; effort counts from claude's
   next call to the model) and is kept for its next start. In a narrow pane their labels truncate,
   then only their icons show, with the label in a tooltip. Thinking and tool calls are collapsed;
-  click one to open it (an edit shows as a diff). Both stream while claude writes them. While a
+  click one to open it (an edit shows as a diff). Both stream while claude writes them. While claude works and writes nothing, the chat ends in a
+  spinner and a pulsing "Working", in the working colour. While a
   subagent runs, its Agent call shows its latest progress in a faint line. Clicking the call
   opens the subagent's conversation in a pane right of the chat (or focuses the pane already
   showing it): its prompt, messages, tool calls and results and its report (or why it failed),
@@ -141,7 +145,8 @@ included). Menus and the palette show each action's key on the right.
 - **Window**: it first opens at 80% of the display, centred, then where you left it (`window` in
   `settings.json`), moved back onto the display if that changed. Wayland does not let a program
   place its window, so there only the size comes back.
-- **Status bar**: chats waiting on you (as marked in the sidebar) and chats working, the `ctrl+b` or resize mode, Paddock's
+- **Status bar**: how many chats need you, are done and are working (as their sidebar dots), most
+  urgent first and in its colour, or "All idle"; the `ctrl+b` or resize mode, Paddock's
   last error (click to dismiss), heavy builds (slots, RAM, queued; hover lists each build with its RAM), the MetroGnome timer (click for
   the issue title, elapsed time and links to Linear and MetroGnome), Claude
   plan usage (5-hour and weekly, with reset times) and the clock.

@@ -1,4 +1,4 @@
-//! The 28px status bar: the most urgent sessions on the left; heavy builds, the MetroGnome timer
+//! The 28px status bar: how many sessions need the owner, are done or work on the left; heavy builds, the MetroGnome timer
 //! and Claude plan usage on the right, with the date and time.
 
 use std::time::Duration;
@@ -71,21 +71,14 @@ impl Paddock {
     /// `alerts`: Paddock's own mode and error, after the counts.
     pub fn status_bar(&self, alerts: impl IntoElement) -> impl IntoElement {
         let now = probes::now();
-        let (waiting, running) = self.counts();
-        let (dot, line) = match (waiting, running) {
-            (0, 0) => (theme::faint(), "No agents running".to_string()),
-            (0, r) => (theme::info(), format!("{r} working")),
-            (w, 0) => (theme::warning(), format!("{w} need you")),
-            (w, r) => (theme::warning(), format!("{w} need you · {r} working")),
-        };
+        let (counts, all) = self.counts();
         let sep = || div().flex_none().w(px(1.)).h(theme::ICON_SM).bg(theme::divider());
         let p = &self.probes;
         let (wday, hour, min) = probes::local(now);
         div().h(theme::BAR).flex_none().px(theme::PANEL_PAD).flex().items_center().gap(theme::ICON_GAP).overflow_hidden().bg(theme::sidebar())
             .border_t_1().border_color(theme::divider()).text_size(theme::TEXT_ROW).text_color(theme::secondary())
             .child(div().flex_1().min_w_0().flex().items_center().gap(theme::ICON_GAP)
-                .child(div().flex_none().size(theme::DOT).rounded_full().bg(dot))
-                .child(div().flex_none().text_color(theme::text()).child(line))
+                .children(status_counts(counts, all > 0))
                 .child(alerts))
             .when_some(heavy_chip(&p.heavy), |d, c| d.child(c))
             .when_some(timer_chip(&p.timer, now), |d, c| d.child(c))
@@ -100,6 +93,26 @@ impl Paddock {
             .child(div().flex_none().text_color(theme::secondary())
                 .child(format!("{} {hour:02}:{min:02}", DAYS[wday as usize])))
     }
+}
+
+/// The sessions in each urgent status, most urgent first and coloured, after herdr's: "1 need you ·
+/// 2 working"; "All idle" when none is, "No agents" without sessions.
+fn status_counts(counts: [usize; 3], any: bool) -> Vec<AnyElement> {
+    let shown: Vec<(theme::Status, usize)> = theme::Status::URGENT.into_iter().zip(counts).filter(|(_, n)| *n > 0).collect();
+    if shown.is_empty() {
+        let line = if any { "All idle" } else { "No agents" };
+        return vec![div().flex_none().text_color(theme::faint()).child(line).into_any_element()];
+    }
+    let mut out = vec![];
+    for (i, (status, n)) in shown.into_iter().enumerate() {
+        if i > 0 { out.push(div().flex_none().text_color(theme::faint()).child("·").into_any_element()) }
+        out.push(div().flex_none().flex().items_center().gap(theme::TIGHT_GAP)
+            .text_color(if i == 0 { status.colour() } else { theme::secondary() })
+            .child(status.dot())
+            .child(format!("{n} {}", status.label()))
+            .into_any_element());
+    }
+    out
 }
 
 fn heavy_chip(h: &Heavy) -> Option<impl IntoElement + use<>> {

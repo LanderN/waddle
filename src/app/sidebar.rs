@@ -46,16 +46,14 @@ impl Paddock {
                 .filter(|s| !s.archived && s.bot.is_none() && s.folder() == task).collect();
             chats.sort_by_key(|s| std::cmp::Reverse(super::activity(s)));
             for s in chats {
-                let word = self.word(&s.id);
-                let waiting = self.waiting(s);
+                let status = self.status(s);
                 let title = if s.title.is_empty() { "New chat" } else { &s.title };
                 let place = s.cwd.strip_prefix(task).ok().map(|p| p.to_string_lossy().to_string()).filter(|p| !p.is_empty());
-                let note = if waiting { Some("waiting on me".to_string()) } else { place };
                 let mut items: MenuItems = vec![Some((Act::Open, Target::Session(s.id.clone())))];
                 items.extend(self.session_acts(&s.id).into_iter().map(|a| Some((a, Target::Session(s.id.clone())))));
                 let id = s.id.clone();
-                list = list.child(self.row(format!("chat-{}", s.id), selected.as_deref() == Some(&s.id), word, waiting, title,
-                    ago(&store::transcript_path(&s.id)), note, items, cx, move |this, window, cx| this.select(&id, window, cx)));
+                list = list.child(self.row(format!("chat-{}", s.id), selected.as_deref() == Some(&s.id), status, title,
+                    ago(&store::transcript_path(&s.id)), place, items, cx, move |this, window, cx| this.select(&id, window, cx)));
             }
             for t in self.others.iter().filter(|t| home(t).as_ref() == Some(task)) {
                 list = list.child(self.terminal_row(t, Some(task.clone()), shown.as_deref(), cx));
@@ -193,7 +191,7 @@ impl Paddock {
             .child(div().pt(theme::SECTION_GAP).child(popover))
     }
 
-    /// A bot as a tile: its avatar (a dot on the corner while it works or waits on the owner) and
+    /// A bot as a tile: its avatar (its status dot on the corner unless idle, see `theme::Status`) and
     /// its name; a click opens it, right-click and "⋯" give its menu.
     fn bot_tile(&self, name: String, selected: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
         let session = self.sessions.iter().rev().find(|s| s.bot.as_deref() == Some(&name) && !s.archived);
@@ -202,17 +200,13 @@ impl Paddock {
         if let Some(s) = session {
             items.extend(self.session_acts(&s.id).into_iter().map(|a| Some((a, Target::Bot(name.clone())))));
         }
-        let dot = match session {
-            Some(s) if self.waiting(s) => Some(theme::warning()),
-            Some(s) if self.word(&s.id) == "working" => Some(theme::info()),
-            _ => None,
-        };
+        let dot = session.map(|s| self.status(s)).filter(|s| *s != theme::Status::Idle);
         let colour = theme::name_colour(&name);
         let avatar = div().relative().size(theme::AVATAR).rounded(theme::RADIUS).bg(colour).flex().items_center().justify_center()
             .text_sm().font_weight(FontWeight::BOLD).text_color(gpui_kit::white())
             .child(name.chars().next().unwrap_or('?').to_uppercase().to_string())
-            .when_some(dot, |d, c| d.child(div().absolute().top(-theme::ROW_GAP).right(-theme::ROW_GAP).size(theme::DOT)
-                .rounded_full().bg(c).border_1().border_color(theme::sidebar())));
+            .when_some(dot, |d, s| d.child(s.dot().absolute().top(-theme::ROW_GAP).right(-theme::ROW_GAP)
+                .border_1().border_color(theme::sidebar())));
         let group = SharedString::from(format!("bot-{name}"));
         let weak = cx.entity().downgrade();
         let (weak2, items2) = (weak.clone(), items.clone());
@@ -271,35 +265,30 @@ impl Paddock {
         };
         let target = Target::Terminal(t.address.clone(), task);
         let open = target.clone();
-        self.row(format!("term-{}", t.address), shown == Some(t.address.as_str()), t.word(), false, &title, Some(t.address.clone()),
+        self.row(format!("term-{}", t.address), shown == Some(t.address.as_str()), theme::Status::of(t.word()), &title, Some(t.address.clone()),
             (!place.is_empty()).then_some(place), vec![Some((Act::Open, target))], cx,
             move |this, window, cx| this.run(Act::Open, open.clone(), window, cx))
     }
 
-    /// A row: status dot, title and a muted note on the right (a time, an address), an optional
-    /// second line (amber while it waits on the owner, see `Paddock::waiting`), its menu on hover
-    /// and right-click.
+    /// A row: status dot, title (bold while the owner has something to look at, see
+    /// `theme::Status`) and a muted note on the right (a time, an address), an optional second line,
+    /// its menu on hover and right-click.
     #[allow(clippy::too_many_arguments)]
-    fn row(&self, id: String, on: bool, word: &str, waiting: bool, title: &str, right: Option<String>, note: Option<String>,
+    fn row(&self, id: String, on: bool, status: theme::Status, title: &str, right: Option<String>, note: Option<String>,
         items: MenuItems, cx: &mut Context<Self>, click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> AnyElement {
-        let dot = if matches!(word, "ended" | "idle" | "new") {
-            div().size(theme::DOT).rounded_full().border_1().border_color(theme::faint())
-        } else {
-            div().size(theme::DOT).rounded_full().bg(theme::status(word))
-        };
+        let waiting = status.wants_owner();
         let group = SharedString::from(id.clone());
         let weak = cx.entity().downgrade();
         let (weak2, items2) = (weak.clone(), items.clone());
         list_row(group.clone(), on).group(group.clone()).py(theme::ROW_PAD_Y).items_start()
             .on_click(cx.listener(move |this, _, window, cx| click(this, window, cx)))
-            .child(div().flex_none().w(theme::ICON_XS).h(theme::LINE).flex().items_center().justify_center().child(dot))
+            .child(div().flex_none().w(theme::ICON_XS).h(theme::LINE).flex().items_center().justify_center().child(status.dot()))
             .child(div().flex_1().min_w_0().flex().flex_col().gap(theme::SUBLINE_GAP)
                 .child(div().h(theme::LINE).flex().items_center().gap(theme::ICON_GAP)
                     .child(div().flex_1().min_w_0().truncate().text_sm().when(waiting, |d| d.font_weight(FontWeight::SEMIBOLD))
                         .text_color(if on || waiting { theme::text() } else { theme::secondary() }).child(title.to_string()))
                     .when_some(right, |d, r| d.child(div().flex_none().text_xs().text_color(theme::faint()).child(r))))
-                .when_some(note, |d, n| d.child(div().truncate().text_xs()
-                    .text_color(if waiting { theme::warning() } else { theme::faint() }).child(n))))
+                .when_some(note, |d, n| d.child(div().truncate().text_xs().text_color(theme::faint()).child(n))))
             .child(more(&group, format!("{id}-menu"), weak, items))
             .context_menu(move |menu, _, _| fill_menu(menu, &weak2, &items2))
             .into_any_element()

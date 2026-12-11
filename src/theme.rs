@@ -53,11 +53,11 @@ roles! {
     text: "Primary text.",
     secondary: "Labels, project names, an MR's state.",
     faint: "Times and hints.",
-    success: "Passed.",
-    warning: "Running pipelines, waiting on the owner.",
-    info: "Working.",
-    ok: "Live and done.",
-    error: "Failures and errors.",
+    success: "Passed, an idle agent.",
+    warning: "Running pipelines, a working agent.",
+    info: "Running tool calls, a finished turn not yet opened.",
+    ok: "A task badge colour.",
+    error: "Failures and errors, an agent waiting on the owner.",
     primary: "Primary buttons; their text is `pane`.",
 }
 
@@ -191,13 +191,54 @@ pub fn set_scale(scale: f32, cx: &mut App) -> Result<(), String> {
     crate::store::save_setting("ui_scale", ((f64::from(scale) * 100.).round() / 100.).into())
 }
 
-/// A status word's colour: working, blocked (waiting on the owner), error, done.
-pub fn status(word: &str) -> Hsla {
-    match word {
-        "working" => info(),
-        "blocked" | "error" => warning(),
-        "done" => ok(),
-        _ => faint(),
+/// A chat's or terminal's state as its indicator shows it, after herdr's default view: a filled
+/// dot while it works, needs the owner or has a finished turn not yet opened, and a ring when idle,
+/// ended or new.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status { Blocked, Done, Working, Idle }
+
+impl Status {
+    /// Most urgent first: the status bar's order.
+    pub const URGENT: [Status; 3] = [Status::Blocked, Status::Done, Status::Working];
+
+    /// From an hc status word (`hc::Terminal::word`), or Paddock's "ended" and "new". An error
+    /// needs the owner like a permission request; a finished turn counts as done until opened.
+    pub fn of(word: &str) -> Status {
+        match word {
+            "working" => Status::Working,
+            "blocked" | "error" => Status::Blocked,
+            "done" => Status::Done,
+            _ => Status::Idle,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Status::Blocked => "need you",
+            Status::Done => "done",
+            Status::Working => "working",
+            Status::Idle => "idle",
+        }
+    }
+
+    pub fn colour(self) -> Hsla {
+        match self {
+            Status::Blocked => error(),
+            Status::Done => info(),
+            Status::Working => warning(),
+            Status::Idle => success(),
+        }
+    }
+
+    /// Whether the owner has something to look at.
+    pub fn wants_owner(self) -> bool { matches!(self, Status::Blocked | Status::Done) }
+
+    pub fn dot(self) -> gpui_kit::Div {
+        let dot = gpui_kit::div().flex_none().size(DOT).rounded_full();
+        match self {
+            Status::Idle => dot.border_1().border_color(self.colour()),
+            _ => dot.bg(self.colour()),
+        }
     }
 }
 

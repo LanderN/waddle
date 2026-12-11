@@ -392,7 +392,11 @@ impl ChatView {
         let row = div().px(theme::CONTENT_PAD).pb(theme::PANEL_PAD);
         // What claude writes is the chat's own, not a subagent's.
         if self.agent.is_some() || p.text.is_empty() && !matches!(p.kind, PartialKind::Tool(_)) {
-            return row.when(working, |d| d.child(div().text_color(theme::info()).text_sm().child("working…")))
+            return row.when(working, |d| d.child(div().px(theme::TIGHT_GAP).flex().gap(theme::ICON_GAP).items_center().text_sm()
+                    .text_color(theme::Status::Working.colour())
+                    .child(div().flex_none().w(theme::ICON).flex().justify_center().child(Spinner::new().color(theme::Status::Working.colour())))
+                    .child(div().font_weight(FontWeight::MEDIUM).child("Working").with_animation("working",
+                        Animation::new(Duration::from_secs(2)).repeat().with_easing(pulsating_between(0.4, 1.)), |d, t| d.opacity(t)))))
                 .into_any_element();
         }
         match &p.kind {

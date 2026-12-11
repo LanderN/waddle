@@ -637,14 +637,14 @@ impl Paddock {
         if closed { self.sync(window, cx) }
     }
 
-    /// Whether the session waits on the owner: blocked on a permission or question, errored, or a
-    /// finished turn the owner has not opened since.
-    pub fn waiting(&self, s: &Session) -> bool {
-        let Some(t) = self.terminals.get(&s.id).filter(|t| t.live()) else { return false };
-        match t.word() {
-            "blocked" | "error" => true,
-            "done" => s.seen.as_ref().is_none_or(|(a, turn)| *a != t.address || *turn < t.turn),
-            _ => false,
+    /// The session's indicator: its status word, with a finished turn the owner has opened
+    /// since counting as idle.
+    pub fn status(&self, s: &Session) -> theme::Status {
+        let status = theme::Status::of(self.word(&s.id));
+        let opened = |t: &Terminal| s.seen.as_ref().is_some_and(|(a, turn)| *a == t.address && *turn >= t.turn);
+        match self.terminals.get(&s.id) {
+            Some(t) if status == theme::Status::Done && opened(t) => theme::Status::Idle,
+            _ => status,
         }
     }
 
@@ -660,7 +660,7 @@ impl Paddock {
             }
     }
 
-    /// The session's status word (see `theme::status`); "new" before its first message.
+    /// The session's status word (see `theme::Status::of`); "new" before its first message.
     pub fn word(&self, id: &str) -> &str {
         match self.terminals.get(id) {
             Some(t) if t.live() => t.word(),
@@ -670,12 +670,14 @@ impl Paddock {
         }
     }
 
-    /// Sessions waiting on the owner (see `waiting`) and working, for the status bar: those the
-    /// sidebar lists.
-    pub fn counts(&self) -> (usize, usize) {
-        self.sessions.iter().filter(|s| !s.archived).fold((0, 0), |(w, r), s| {
-            if self.waiting(s) { (w + 1, r) } else if self.word(&s.id) == "working" { (w, r + 1) } else { (w, r) }
-        })
+    /// How many sessions the sidebar lists are in each of `theme::Status::URGENT`, and in all.
+    pub fn counts(&self) -> ([usize; 3], usize) {
+        let (mut n, mut all) = ([0; 3], 0);
+        for s in self.sessions.iter().filter(|s| !s.archived) {
+            all += 1;
+            if let Some(i) = theme::Status::URGENT.iter().position(|u| *u == self.status(s)) { n[i] += 1 }
+        }
+        (n, all)
     }
 
     fn select(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
