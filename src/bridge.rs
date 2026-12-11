@@ -90,7 +90,7 @@ pub fn run(args: Args) -> ! {
     // A bot that asked claude to save its memory restarts once that turn ends.
     let mut saving_memory = false;
     let mut context_used = 0u64;
-    // Background tasks (subagents, background commands) still running, and whether a turn is.
+    // Subagents still running, and whether a turn is.
     let mut tasks = HashSet::new();
     let mut turn_running = false;
     // Messages queued while a turn runs: they go to claude, joined, once it ends.
@@ -428,11 +428,12 @@ impl ToolInput {
     }
 }
 
-/// Keeps `tasks` to the background tasks claude reports running; true when `v` ended one.
+/// Keeps `tasks` to the subagents claude reports running; true when `v` ended one. Background
+/// commands don't count: a chat they run in is done once its turn ends.
 fn track_task(v: &Value, tasks: &mut HashSet<String>) -> bool {
     let Some(id) = v["task_id"].as_str() else { return false };
     match v["subtype"].as_str() {
-        Some("task_started") => { tasks.insert(id.to_string()); false }
+        Some("task_started") => { if v["task_type"] == "local_agent" { tasks.insert(id.to_string()); } false }
         Some("task_notification") => tasks.remove(id),
         Some("task_updated") => match v["patch"]["status"].as_str() {
             Some("pending" | "running") | None => false,
@@ -589,12 +590,14 @@ mod tests {
     fn tracks_background_tasks() {
         let mut tasks = HashSet::new();
         let ev = |s: &str| serde_json::from_str::<Value>(s).unwrap();
-        assert!(!track_task(&ev(r#"{"type":"system","subtype":"task_started","task_id":"a"}"#), &mut tasks));
-        track_task(&ev(r#"{"type":"system","subtype":"task_started","task_id":"b"}"#), &mut tasks);
+        assert!(!track_task(&ev(r#"{"type":"system","subtype":"task_started","task_id":"a","task_type":"local_agent"}"#), &mut tasks));
+        track_task(&ev(r#"{"type":"system","subtype":"task_started","task_id":"b","task_type":"local_agent"}"#), &mut tasks);
+        track_task(&ev(r#"{"type":"system","subtype":"task_started","task_id":"c","task_type":"local_bash"}"#), &mut tasks);
         assert!(!track_task(&ev(r#"{"type":"system","subtype":"task_updated","task_id":"a","patch":{"is_backgrounded":true}}"#), &mut tasks));
         assert!(track_task(&ev(r#"{"type":"system","subtype":"task_updated","task_id":"a","patch":{"status":"killed"}}"#), &mut tasks));
         assert!(track_task(&ev(r#"{"type":"system","subtype":"task_notification","task_id":"b","status":"completed"}"#), &mut tasks));
         assert!(tasks.is_empty());
+        assert!(!track_task(&ev(r#"{"type":"system","subtype":"task_notification","task_id":"c","status":"completed"}"#), &mut tasks));
     }
 
     /// Queued messages go as one, images kept; a single one goes as it is.
