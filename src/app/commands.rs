@@ -59,8 +59,13 @@ fn item_row(label: impl Into<SharedString>, key: Option<String>) -> Div {
 /// rounding, and the selected and hovered background. Rows never shrink, so a scrolling list
 /// keeps their height.
 pub(super) fn list_row(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
+    lit_row(id, on, theme::selected())
+}
+
+/// A list row whose hover and selected background is `lit`.
+pub(super) fn lit_row(id: impl Into<ElementId>, on: bool, lit: Hsla) -> Stateful<Div> {
     div().id(id).flex_none().px(theme::ROW_PAD_X).rounded(theme::RADIUS).flex().gap(theme::ICON_GAP).cursor_pointer()
-        .when(on, |d| d.bg(theme::selected())).hover(|s| s.bg(theme::selected()))
+        .when(on, |d| d.bg(lit)).hover(|s| s.bg(lit))
 }
 
 /// A key as a row shows it: right-aligned, muted.

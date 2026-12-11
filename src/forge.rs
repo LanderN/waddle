@@ -44,15 +44,6 @@ impl State {
     }
 }
 
-impl Pipeline {
-    pub fn label(self) -> &'static str {
-        match self {
-            Pipeline::Running => "running", Pipeline::Passed => "passed",
-            Pipeline::Failed => "failed", Pipeline::Canceled => "canceled",
-        }
-    }
-}
-
 /// The repos of a task folder: its links (see `projects`), or the folder itself when it is a repo
 /// (a session's folder from before tasks).
 pub fn repos(task: &Path) -> Vec<PathBuf> {

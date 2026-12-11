@@ -343,6 +343,7 @@ pub const TEXT_TINY: Rems = r(11.5);
 /// a step of this scale.
 const SP_HALF: Rems = r(2.);
 const SP_1: Rems = r(4.);
+const SP_1H: Rems = r(6.);
 const SP_2: Rems = r(8.);
 const SP_3: Rems = r(12.);
 const SP_4: Rems = r(16.);
@@ -354,6 +355,13 @@ pub const ROW_PAD_Y: Rems = SP_2;
 pub const ROW_PAD_X: Rems = SP_3;
 /// A menu row's own horizontal padding: gpui-kit's menu items add 8 px, which makes `ROW_PAD_X`.
 pub const MENU_ROW_PAD_X: Rems = SP_1;
+/// A row's padding in a sidebar task card.
+pub const CARD_ROW_PAD_Y: Rems = SP_1H;
+pub const CARD_ROW_PAD_X: Rems = SP_2;
+/// Below a sidebar task card: with `LIST_PAD` above the next and `ROW_GAP`, the space between two.
+pub const CARD_GAP: Rems = SP_1H;
+/// Between the items of a task card's repo line.
+pub const META_GAP: Rems = SP_1H;
 /// Between list rows (gpui-kit's menus use the same).
 pub const ROW_GAP: Rems = SP_HALF;
 /// Between a row's title and its subline.
@@ -368,7 +376,7 @@ pub const CONTENT_PAD: Rems = SP_4;
 pub const NEST: Rems = SP_6;
 /// Inside dialogs and modal cards.
 pub const CARD_PAD: Rems = SP_6;
-/// Between sections: the sidebar's Bots, Tasks and Terminals and its tasks; a card's blocks.
+/// Between sections: the sidebar's Bots, Tasks and Terminals; a card's blocks.
 pub const SECTION_GAP: Rems = SP_4;
 /// Around and between panes; a border's drag area.
 pub const PANE_GAP: Rems = SP_2;
@@ -379,8 +387,12 @@ pub const ICON_GAP: Rems = SP_2;
 /// Between closely related small things: a chip's icon and label, key caps, inline items.
 pub const TIGHT_GAP: Rems = SP_1;
 
-/// One line of a row: an MR line, a chat's title line.
+/// One line of a row: a chat's title line.
 pub const LINE: Rems = r(23.);
+/// A task card's repo line.
+pub const META_LINE: Rems = r(20.);
+/// A row of small text: a task's "Archived (n)".
+pub const SMALL_ROW: Rems = r(30.);
 /// Small buttons and chips.
 pub const CHIP: Rems = r(27.);
 /// The status bar, a task's heading, the composer's toolbar.
@@ -409,7 +421,7 @@ pub const MAIN_MIN: Rems = r(480.);
 /// The narrowest pane worth showing: a split whose panes would be narrower shows only its
 /// focused pane.
 pub const PANE_MIN: Rems = r(280.);
-/// Where an MR line starts, under the task's name: `ROW_PAD_X`, the badge (`ICON_LG`) and
+/// Where a repo line starts, under the task's name: `ROW_PAD_X`, the badge (`ICON_LG`) and
 /// `ICON_GAP`.
 pub const INDENT: Rems = r(12. + 18. + 8.);
 /// A confirmation card.
