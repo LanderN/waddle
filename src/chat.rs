@@ -250,9 +250,9 @@ impl Transcript {
             }
             // State claude keeps for its own UI, not shown: a running estimate during extended
             // thinking, a note at each API request, the background task list, the permission
-            // check's progress and hooks that ran fine.
+            // check's progress, hooks that ran fine and the slash command list changing.
             Some("system") if matches!(v["subtype"].as_str(), Some("thinking_tokens" | "status" | "background_tasks_changed"
-                | "permission_check_status" | "hook_started")) => {}
+                | "permission_check_status" | "hook_started" | "commands_changed")) => {}
             Some("system") if v["subtype"] == "hook_response" => {
                 if v["outcome"] == "success" && v["exit_code"].as_i64().unwrap_or(0) == 0 { return }
                 let why = [&v["stderr"], &v["output"], &v["stdout"], &v["outcome"]].into_iter()
@@ -844,6 +844,7 @@ mod tests {
             json!({"type": "system", "subtype": "api_retry", "attempt": 1, "max_retries": 10, "error": "overloaded"}),
             json!({"type": "system", "subtype": "api_retry", "attempt": 2, "max_retries": 10, "error": "overloaded"}),
             json!({"type": "system", "subtype": "background_tasks_changed", "tasks": []}),
+            json!({"type": "system", "subtype": "commands_changed", "written_at": "2026-12-11T10:00:00Z"}),
             json!({"type": "system", "subtype": "hook_started", "hook_event": "SessionStart"}),
             json!({"type": "system", "subtype": "hook_response", "hook_event": "SessionStart", "stderr": "", "exit_code": 0, "outcome": "success"}),
             json!({"type": "system", "subtype": "hook_response", "hook_event": "SessionStart", "stderr": "no such file\nmore", "exit_code": 1, "outcome": "error"}),
