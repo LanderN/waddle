@@ -1,0 +1,845 @@
+//! The Paddock UI shell: renders server-synced tasks, sessions, pane layout, chat views,
+//! terminal views, and status bar, dispatching mutations over `Client`.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+use paddock_protocol::agent::Agent;
+use paddock_protocol::layout::{Content, Dir, Layout};
+use paddock_protocol::model::{
+    BotInfo, Closing, MachineStatus, PendingTask, ProbesSnapshot, RepoStatus, Session,
+    SessionOption, SessionView, SharedSettings, Status, TaskInfo, TerminalInfo, ThemeDef,
+};
+use paddock_protocol::wire::{ClientMsg, LayoutOp, ServerMsg, Snapshot};
+
+use crate::actions::{self, Act};
+use crate::chat_view::ChatView;
+use crate::client::{Client, TransportEvent};
+use crate::platform::HostHooks;
+use crate::terminal_view::TerminalView;
+use crate::theme;
+
+mod commands;
+mod names;
+mod new_task;
+mod panes;
+mod sidebar;
+
+pub use commands::Target;
+
+pub struct Paddock {
+    pub(crate) client: Client,
+    pub(crate) hooks: HostHooks,
+    connected: bool,
+    home: PathBuf,
+    bots_dir: PathBuf,
+    listed: bool,
+    sessions: Vec<SessionView>,
+    /// Each session's terminal, by session id.
+    terminals: HashMap<String, TerminalInfo>,
+    /// Live terminals that are not sessions.
+    others: Vec<TerminalInfo>,
+    /// Finished terminals (for agent split exit codes).
+    finished: Vec<TerminalInfo>,
+    layout: Layout,
+    layout_rev: u64,
+    chats: HashMap<String, Entity<ChatView>>,
+    agents: HashMap<(String, String), Entity<ChatView>>,
+    terms: HashMap<String, Entity<TerminalView>>,
+    new_task: Option<new_task::NewTask>,
+    picker: Option<commands::Picker>,
+    reviews: HashMap<PathBuf, Vec<RepoStatus>>,
+    tasks: Vec<TaskInfo>,
+    links: Vec<(PathBuf, PathBuf)>,
+    machines: Vec<MachineStatus>,
+    bots: Vec<BotInfo>,
+    pending: Vec<PendingTask>,
+    themes: Vec<ThemeDef>,
+    active_theme: String,
+    pub(crate) settings: SharedSettings,
+    pub(crate) probes: ProbesSnapshot,
+    removing: Option<PathBuf>,
+    removing_bot: Option<String>,
+    /// Active border drag `(split_path, latest_ratio)` sent to server on mouse-up.
+    dragged: Option<(Vec<bool>, f32)>,
+    prefix: bool,
+    resizing: bool,
+    zoomed: Option<u64>,
+    sidebar: bool,
+    sidebar_over: bool,
+    show_archived: HashSet<PathBuf>,
+    closing: Option<Closing>,
+    image: Option<Arc<Image>>,
+    drop_at: Option<(u64, paddock_protocol::layout::Drop)>,
+    widths: std::cell::RefCell<HashMap<u64, std::rc::Rc<std::cell::Cell<f32>>>>,
+    focus: FocusHandle,
+    bot_name: Entity<InputState>,
+    bot_agent: Agent,
+    bot_open: bool,
+    bot_error: Option<String>,
+    clicked: async_channel::Sender<String>,
+    error: Option<String>,
+    placing: Task<()>,
+    _tasks: Vec<Task<()>>,
+    _subs: Vec<Subscription>,
+}
+
+impl Paddock {
+    pub fn new(client: Client, hooks: HostHooks, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let initial_scale = (hooks.load_pref)("ui_scale")
+            .and_then(|s| s.parse::<f32>().ok())
+            .unwrap_or(1.0);
+        theme::install_default(initial_scale, cx);
+        let sidebar = (hooks.load_pref)("sidebar")
+            .and_then(|s| s.parse::<bool>().ok())
+            .unwrap_or(true);
+
+        let bot_name = cx.new(|cx| InputState::new(window, cx).placeholder("Bot name"));
+        let sub = cx.subscribe_in(&bot_name, window, |this: &mut Self, _, ev: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { .. } = ev { this.create_bot(window, cx) }
+        });
+        let (clicked, clicks) = async_channel::unbounded::<String>();
+        let rx = client.rx.clone();
+
+        let mut subs = vec![sub];
+        subs.push(cx.observe_window_activation(window, |this, window, cx| {
+            this.mark_seen(window.is_window_active());
+            cx.notify();
+        }));
+        if let Some(save_bounds) = hooks.save_window_bounds.clone() {
+            subs.push(cx.observe_window_bounds(window, move |this, window, cx| {
+                let save = save_bounds.clone();
+                this.placing = cx.spawn_in(window, async move |this, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+                    this.update_in(cx, |this, window, cx| {
+                        if let Err(e) = (save)(window) {
+                            this.error = Some(format!("settings: {e}"));
+                            cx.notify();
+                        }
+                    }).ok();
+                });
+            }));
+        }
+
+        let mut tasks = vec![crate::status_bar::start_clock(cx)];
+        tasks.push(cx.spawn_in(window, async move |this, cx| {
+            while let Ok(ev) = rx.recv().await {
+                let alive = this.update_in(cx, |this, window, cx| this.on_transport(ev, window, cx));
+                if alive.is_err() { break }
+            }
+        }));
+        tasks.push(cx.spawn_in(window, async move |this, cx| {
+            while let Ok(id) = clicks.recv().await {
+                let shown = this.update_in(cx, |this, window, cx| {
+                    window.activate_window();
+                    if this.session(&id).is_some() { this.select(&id, window, cx) }
+                });
+                if shown.is_err() { break }
+            }
+        }));
+
+        let mut app = Paddock {
+            client,
+            hooks,
+            connected: false,
+            home: PathBuf::from("/"),
+            bots_dir: PathBuf::from("/"),
+            listed: false,
+            sessions: vec![],
+            terminals: HashMap::new(),
+            others: vec![],
+            finished: vec![],
+            layout: Layout::default(),
+            layout_rev: 0,
+            chats: HashMap::new(),
+            agents: HashMap::new(),
+            terms: HashMap::new(),
+            new_task: None,
+            picker: None,
+            reviews: HashMap::new(),
+            tasks: vec![],
+            links: vec![],
+            machines: vec![],
+            bots: vec![],
+            pending: vec![],
+            themes: vec![],
+            active_theme: "Paseo Dark".into(),
+            settings: SharedSettings::default(),
+            probes: ProbesSnapshot::default(),
+            removing: None,
+            removing_bot: None,
+            dragged: None,
+            prefix: false,
+            resizing: false,
+            zoomed: None,
+            sidebar,
+            sidebar_over: false,
+            show_archived: HashSet::new(),
+            closing: None,
+            image: None,
+            drop_at: None,
+            widths: Default::default(),
+            focus: cx.focus_handle(),
+            bot_name,
+            bot_agent: Agent::Claude,
+            bot_open: false,
+            bot_error: None,
+            clicked,
+            error: Some("Connecting to paddock serve…".into()),
+            placing: Task::ready(()),
+            _tasks: tasks,
+            _subs: subs,
+        };
+        app.sync_views(window, cx);
+        app
+    }
+
+    fn on_transport(&mut self, ev: TransportEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match ev {
+            TransportEvent::Connected => {
+                self.connected = true;
+                if self.error.as_deref().is_some_and(|e| e.starts_with("Connecting") || e.starts_with("Disconnected")) {
+                    self.error = None;
+                }
+                for chat in self.chats.values() { chat.read(cx).reattach() }
+                for agent in self.agents.values() { agent.read(cx).reattach() }
+                for term in self.terms.values() { term.read(cx).reattach() }
+                cx.notify();
+            }
+            TransportEvent::Disconnected(why) => {
+                self.connected = false;
+                self.error = Some(format!("Disconnected ({why}); reconnecting…"));
+                cx.notify();
+            }
+            TransportEvent::Msg(msg) => self.on_server_msg(*msg, window, cx),
+        }
+    }
+
+    fn on_server_msg(&mut self, msg: ServerMsg, window: &mut Window, cx: &mut Context<Self>) {
+        match msg {
+            ServerMsg::Snapshot(snap) => self.apply_snapshot(*snap, window, cx),
+            ServerMsg::LayoutChanged { rev, layout } => {
+                if rev >= self.layout_rev {
+                    let area = self.layout.area;
+                    self.layout = layout;
+                    self.layout.area = area;
+                    self.layout_rev = rev;
+                    self.sync_views(window, cx);
+                }
+            }
+            ServerMsg::SessionsChanged { sessions } => {
+                self.sessions = sessions;
+                self.rebuild_terminal_index();
+                self.mark_seen(window.is_window_active());
+                cx.notify();
+            }
+            ServerMsg::TerminalsChanged { terminals, listed } => {
+                self.listed = listed;
+                self.set_terminals(terminals);
+                self.mark_seen(window.is_window_active());
+                cx.notify();
+            }
+            ServerMsg::TasksChanged { tasks, links, machines } => {
+                self.tasks = tasks;
+                self.links = links;
+                self.machines = machines;
+                cx.notify();
+            }
+            ServerMsg::ReviewsChanged { task, repos } => {
+                self.reviews.insert(task, repos);
+                cx.notify();
+            }
+            ServerMsg::BotsChanged { bots } => {
+                self.bots = bots;
+                cx.notify();
+            }
+            ServerMsg::PendingTasksChanged { pending } => {
+                self.pending = pending;
+                cx.notify();
+            }
+            ServerMsg::ProbesChanged { probes } => {
+                self.probes = probes;
+                cx.notify();
+            }
+            ServerMsg::ThemeChanged { active, themes } => {
+                self.active_theme = active;
+                self.themes = themes;
+                theme::apply_server_theme(&self.active_theme, &self.themes, cx);
+                cx.notify();
+            }
+            ServerMsg::SettingsChanged { settings } => {
+                self.settings = settings;
+                cx.notify();
+            }
+            ServerMsg::Notify { session, title, body } => {
+                let looking = window.is_window_active() && self.selected().as_deref() == Some(session.as_str());
+                if !looking && self.settings.notifications {
+                    let clicked = self.clicked.clone();
+                    let sid = session.clone();
+                    (self.hooks.notify)(title, body, Box::new(move || { clicked.try_send(sid).ok(); }));
+                }
+            }
+            ServerMsg::Error { message } => {
+                self.error = Some(message);
+                cx.notify();
+            }
+            ServerMsg::BotError { message } => {
+                self.bot_error = Some(message);
+                cx.notify();
+            }
+            ServerMsg::TranscriptChunk { session, next_offset, reset, data } => {
+                if let Some(chat) = self.chats.get(&session).cloned() {
+                    chat.update(cx, |c, cx| c.apply_transcript_chunk(next_offset, reset, &data, cx));
+                }
+                let sub_views: Vec<Entity<ChatView>> = self
+                    .agents
+                    .iter()
+                    .filter(|((sid, _), _)| sid == &session)
+                    .map(|(_, v)| v.clone())
+                    .collect();
+                for sub in sub_views {
+                    sub.update(cx, |c, cx| c.apply_transcript_chunk(next_offset, reset, &data, cx));
+                }
+            }
+            ServerMsg::BackgroundOutput { session, task_id, text } => {
+                if let Some(chat) = self.chats.get(&session).cloned() {
+                    chat.update(cx, |c, cx| c.apply_background_output(task_id, text, cx));
+                }
+            }
+            ServerMsg::TermFrame(frame) => {
+                if let Some(term) = self.terms.get(&frame.address).cloned() {
+                    term.update(cx, |t, cx| t.apply_frame(frame, cx));
+                }
+            }
+            ServerMsg::TermClipboard { address, text } => {
+                if let Some(term) = self.terms.get(&address).cloned() {
+                    term.update(cx, |t, cx| t.handle_clipboard(text, cx));
+                }
+            }
+        }
+    }
+
+    fn apply_snapshot(&mut self, snap: Snapshot, window: &mut Window, cx: &mut Context<Self>) {
+        self.connected = true;
+        if self.error.as_deref().is_some_and(|e| e.starts_with("Connecting") || e.starts_with("Disconnected")) {
+            self.error = None;
+        }
+        self.home = snap.home;
+        self.bots_dir = snap.bots_dir;
+        self.listed = snap.listed;
+        self.sessions = snap.sessions;
+        self.tasks = snap.tasks;
+        self.links = snap.links;
+        self.machines = snap.machines;
+        self.reviews = snap.reviews;
+        self.bots = snap.bots;
+        self.pending = snap.pending_tasks;
+        self.probes = snap.probes;
+        self.themes = snap.themes;
+        self.active_theme = snap.active_theme;
+        self.settings = snap.settings;
+        theme::apply_server_theme(&self.active_theme, &self.themes, cx);
+        let area = self.layout.area;
+        self.layout = snap.layout;
+        self.layout.area = area;
+        self.layout_rev = snap.layout_rev;
+        self.set_terminals(snap.terminals);
+        self.sync_views(window, cx);
+    }
+
+    fn set_terminals(&mut self, list: Vec<TerminalInfo>) {
+        self.finished = list.iter().filter(|t| !t.live()).cloned().collect();
+        self.others = list;
+        self.rebuild_terminal_index();
+    }
+
+    fn rebuild_terminal_index(&mut self) {
+        let mut all: Vec<TerminalInfo> = self.others.clone();
+        all.extend(self.finished.iter().cloned());
+        all.extend(self.terminals.values().cloned());
+        // Deduplicate by address, preferring live.
+        let mut by_addr: HashMap<String, TerminalInfo> = HashMap::new();
+        for t in all {
+            match by_addr.get(&t.address) {
+                Some(prev) if prev.live() && !t.live() => {}
+                _ => { by_addr.insert(t.address.clone(), t); }
+            }
+        }
+        let list: Vec<TerminalInfo> = by_addr.into_values().collect();
+        self.terminals.clear();
+        let names: Vec<(Option<&str>, String)> = self
+            .sessions
+            .iter()
+            .map(|sv| (sv.session.machine(), terminal_name(&sv.session)))
+            .collect();
+        let is = |t: &TerminalInfo, (m, name): &(Option<&str>, String)| {
+            t.machine() == *m && t.name.as_deref() == Some(name.as_str())
+        };
+        for (sv, name) in self.sessions.iter().zip(&names) {
+            let named: Vec<&TerminalInfo> = list.iter().filter(|t| is(t, name)).collect();
+            if let Some(t) = named.iter().find(|t| t.live()).or(named.first()) {
+                self.terminals.insert(sv.session.id.clone(), (*t).clone());
+            }
+        }
+        self.finished = list.iter().filter(|t| !t.live()).cloned().collect();
+        self.others = list
+            .into_iter()
+            .filter(|t| t.live() && !names.iter().any(|n| is(t, n)))
+            .collect();
+    }
+
+    pub fn home(&self) -> &Path {
+        &self.home
+    }
+
+    pub fn bots_dir(&self) -> &Path {
+        &self.bots_dir
+    }
+
+    fn selected(&self) -> Option<String> {
+        match self.layout.focused().1 {
+            Content::Chat(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    fn overlay(&self) -> bool {
+        self.new_task.is_some()
+            || self.picker.is_some()
+            || self.removing.is_some()
+            || self.removing_bot.is_some()
+    }
+
+    /// Reconciles GPUI child views (`ChatView`, `TerminalView`) with `self.layout`.
+    fn sync_views(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let panes = self.layout.all();
+        let weak = cx.entity().downgrade();
+        for (_, _, content) in &panes {
+            match content {
+                Content::Chat(id) if !self.chats.contains_key(id) => {
+                    let (id, weak, client) = (id.clone(), weak.clone(), self.client.clone());
+                    self.chats.insert(id.clone(), cx.new(|cx| ChatView::new(id, None, client, weak, window, cx)));
+                }
+                Content::Subagent { session, tool } if !self.agents.contains_key(&(session.clone(), tool.clone())) => {
+                    let (key, weak, client) = ((session.clone(), tool.clone()), weak.clone(), self.client.clone());
+                    let view = cx.new(|cx| ChatView::new(session.clone(), Some(tool.clone()), client, weak, window, cx));
+                    self.agents.insert(key, view);
+                }
+                Content::Terminal { address, .. } if !self.terms.contains_key(address) => {
+                    let client = self.client.clone();
+                    let view = cx.new(|cx| TerminalView::new(address.clone(), client, cx));
+                    self.terms.insert(address.clone(), view);
+                }
+                _ => {}
+            }
+        }
+        self.chats.retain(|id, _| panes.iter().any(|p| p.2 == Content::Chat(id.clone())));
+        self.agents.retain(|(session, tool), _| {
+            panes.iter().any(|p| matches!(&p.2, Content::Subagent { session: s, tool: t } if s == session && t == tool))
+        });
+        self.terms.retain(|a, _| {
+            panes.iter().any(|p| matches!(&p.2, Content::Terminal { address, .. } if address == a))
+        });
+        if !self.overlay() { self.focus_pane(window, cx) }
+        self.sidebar_over = false;
+        self.mark_seen(window.is_window_active());
+        cx.notify();
+    }
+
+    fn focus_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.layout.focused().1 {
+            Content::Chat(id) => if let Some(chat) = self.chats.get(&id).cloned() {
+                chat.update(cx, |c, cx| c.focus(window, cx))
+            },
+            Content::Terminal { address, .. } => if let Some(t) = self.terms.get(&address) {
+                let handle = t.read(cx).focus.clone();
+                window.focus(&handle, cx)
+            },
+            Content::Subagent { .. } | Content::Empty => window.focus(&self.focus, cx),
+        }
+    }
+
+    fn send_layout(&self, op: LayoutOp) {
+        self.client.send(ClientMsg::Layout(op));
+    }
+
+    fn open(&mut self, task: Option<&Path>, content: Content, _window: &mut Window, _cx: &mut Context<Self>) {
+        self.send_layout(LayoutOp::Open {
+            task: task.map(Path::to_path_buf),
+            content,
+            area: self.layout.area,
+        });
+    }
+
+    fn split(&mut self, dir: Dir, _window: &mut Window, _cx: &mut Context<Self>) {
+        self.send_layout(LayoutOp::Split { dir, area: self.layout.area });
+    }
+
+    fn choose(&mut self, pane: u64, agent: Option<Agent>, _window: &mut Window, _cx: &mut Context<Self>) {
+        self.send_layout(LayoutOp::Choose { pane, agent });
+    }
+
+    fn shell_tab(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
+        self.send_layout(LayoutOp::ShellTab);
+    }
+
+    fn add_terminal(&mut self, task: PathBuf, _window: &mut Window, _cx: &mut Context<Self>) {
+        self.send_layout(LayoutOp::AddTerminal { task, area: self.layout.area });
+    }
+
+    fn open_task(&mut self, task: PathBuf, _window: &mut Window, _cx: &mut Context<Self>) {
+        self.send_layout(LayoutOp::OpenTask { task, area: self.layout.area });
+    }
+
+    fn add_agent(&mut self, task: PathBuf, agent: Option<Agent>, _window: &mut Window, _cx: &mut Context<Self>) {
+        self.send_layout(LayoutOp::AddAgent { task, agent, area: self.layout.area });
+    }
+
+    pub fn open_subagent(&mut self, session: &str, tool: &str, _window: &mut Window, _cx: &mut Context<Self>) {
+        self.send_layout(LayoutOp::OpenSubagent {
+            session: session.into(),
+            tool: tool.into(),
+            area: self.layout.area,
+        });
+    }
+
+    pub(super) fn close(&mut self, what: Closing, confirmed: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let panes = match what {
+            Closing::Pane => vec![self.layout.focused()],
+            Closing::Tab => {
+                let mut p = Vec::new();
+                self.layout.tab().root.panes(&mut p);
+                p
+            }
+        };
+        let chats: Vec<String> = panes
+            .iter()
+            .filter_map(|p| match &p.1 { Content::Chat(id) => Some(id.clone()), _ => None })
+            .collect();
+        if !confirmed && chats.iter().any(|id| self.word(id) == "working") {
+            self.closing = Some(what);
+            window.focus(&self.focus, cx);
+            return cx.notify();
+        }
+        self.closing = None;
+        self.send_layout(LayoutOp::Close { what });
+        cx.notify();
+    }
+
+    fn command_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let k = &ev.keystroke;
+        let m = k.modifiers;
+        if k.key == "escape" && cx.has_active_drag() {
+            cx.stop_active_drag(window);
+            self.drop_at = None;
+        } else if self.sidebar_over && k.key == "escape" {
+            self.sidebar_over = false;
+        } else if self.bot_open && k.key == "escape" {
+            self.adding_bot(false, window, cx);
+        } else if self.image.is_some() {
+            if k.key == "escape" { self.image = None; self.sync_views(window, cx) }
+        } else if let Some(what) = self.closing {
+            match k.key.as_str() {
+                "escape" => { self.closing = None; self.sync_views(window, cx) }
+                "enter" => self.close(what, true, window, cx),
+                _ => {}
+            }
+        } else if let Some(task) = self.removing.clone() {
+            match k.key.as_str() {
+                "escape" => { self.removing = None; self.sync_views(window, cx) }
+                "enter" => self.remove_task(task, window, cx),
+                _ => {}
+            }
+        } else if let Some(name) = self.removing_bot.clone() {
+            match k.key.as_str() {
+                "escape" => { self.removing_bot = None; self.sync_views(window, cx) }
+                "enter" => self.remove_bot(name, window, cx),
+                _ => {}
+            }
+        } else if self.new_task.is_some() {
+            return;
+        } else if let Some(act @ (Act::Palette | Act::ZoomIn | Act::ZoomOut | Act::ZoomReset)) = actions::chord(&actions::stroke(k)) {
+            self.run(act, Target::Focused, window, cx);
+        } else if self.picker.is_some() {
+            return;
+        } else if self.resizing {
+            match actions::after_prefix(&k.key, false) {
+                Some(Act::FocusLeft) => self.send_layout(LayoutOp::Resize { dir: Dir::Right, delta: -0.05 }),
+                Some(Act::FocusRight) => self.send_layout(LayoutOp::Resize { dir: Dir::Right, delta: 0.05 }),
+                Some(Act::FocusUp) => self.send_layout(LayoutOp::Resize { dir: Dir::Down, delta: -0.05 }),
+                Some(Act::FocusDown) => self.send_layout(LayoutOp::Resize { dir: Dir::Down, delta: 0.05 }),
+                _ => self.resizing = false,
+            }
+        } else if self.prefix {
+            self.prefix = false;
+            if let Some(act) = actions::after_prefix(&k.key, m.shift) {
+                self.run(act, Target::Focused, window, cx);
+            } else if !m.shift && k.key.len() == 1 && ("1"..="9").contains(&k.key.as_str()) {
+                self.step_task(0, Some(k.key.parse::<usize>().unwrap() - 1), window, cx);
+            }
+        } else if m.control && !m.shift && !m.alt && k.key == "b" {
+            self.prefix = true;
+        } else if let (pane, Content::Empty) = self.layout.focused()
+            && (k.key == "escape" || matches!(actions::chord(&actions::stroke(k)), Some(Act::ChooseChat | Act::ChooseAntigravity | Act::ChooseTerminal)))
+        {
+            match actions::chord(&actions::stroke(k)) {
+                Some(Act::ChooseChat) => self.choose(pane, Some(Agent::Claude), window, cx),
+                Some(Act::ChooseAntigravity) => self.choose(pane, Some(Agent::Antigravity), window, cx),
+                Some(Act::ChooseTerminal) => self.choose(pane, None, window, cx),
+                _ => self.close(Closing::Pane, false, window, cx),
+            }
+        } else {
+            return;
+        }
+        window.prevent_default();
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    pub fn session_view(&self, id: &str) -> Option<&SessionView> {
+        self.sessions.iter().find(|s| s.session.id == id)
+    }
+
+    pub fn session(&self, id: &str) -> Option<&Session> {
+        self.session_view(id).map(|sv| &sv.session)
+    }
+
+    pub fn status(&self, s: &Session) -> Status {
+        let status = Status::of(self.word(&s.id));
+        match self.terminals.get(&s.id) {
+            Some(t) => unless_seen(
+                status,
+                t,
+                s.seen.as_ref().filter(|(a, _)| *a == t.address).map(|(_, turn)| *turn),
+            ),
+            None => status,
+        }
+    }
+
+    pub fn terminal_status(&self, t: &TerminalInfo) -> Status {
+        unless_seen(Status::of(t.word()), t, self.layout.seen.get(&t.address).copied())
+    }
+
+    fn mark_seen(&mut self, active: bool) {
+        if !active { return }
+        let focused = self.layout.focused().1;
+        match &focused {
+            Content::Chat(id) => {
+                let Some(t) = self.terminals.get(id).filter(|t| t.word() == "done") else { return };
+                if self.session(id).and_then(|s| s.seen.as_ref()) != Some(&(t.address.clone(), t.turn)) {
+                    self.send_layout(LayoutOp::MarkSeen { content: focused });
+                }
+            }
+            Content::Terminal { address, .. } => {
+                let Some(t) = self.others.iter().find(|t| t.address == *address && t.word() == "done") else { return };
+                if self.layout.seen.get(address) != Some(&t.turn) {
+                    self.send_layout(LayoutOp::MarkSeen { content: focused });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn word(&self, id: &str) -> &str {
+        match self.terminals.get(id) {
+            Some(t) if t.live() => t.word(),
+            _ if self.session_view(id).is_some_and(|s| s.starting) => "working",
+            _ if self.session(id).is_some_and(|s| s.title.is_empty()) => "new",
+            _ => "ended",
+        }
+    }
+
+    fn live_or_starting(&self, id: &str) -> bool {
+        self.session_view(id).is_some_and(|s| s.starting)
+            || self.terminals.get(id).is_some_and(|t| t.live())
+    }
+
+    fn has_transcript(&self, id: &str) -> bool {
+        self.session_view(id).is_some_and(|s| s.has_transcript)
+    }
+
+    pub fn in_status(&self, status: Status) -> impl Iterator<Item = &SessionView> {
+        self.sessions.iter().filter(move |s| !s.session.archived && self.status(&s.session) == status)
+    }
+
+    pub fn counts(&self) -> ([usize; 3], usize) {
+        let (mut n, mut all) = ([0; 3], 0);
+        for sv in self.sessions.iter().filter(|s| !s.session.archived) {
+            all += 1;
+            if let Some(i) = Status::URGENT.iter().position(|u| *u == self.status(&sv.session)) {
+                n[i] += 1;
+            }
+        }
+        (n, all)
+    }
+
+    pub(crate) fn select(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let task = self.session(id).map(|s| s.folder().to_path_buf());
+        self.open(task.as_deref(), Content::Chat(id.to_string()), window, cx);
+    }
+
+    pub fn send(&mut self, id: &str, line: String, force: bool, cx: &mut Context<Self>) -> Result<(), String> {
+        if !self.connected {
+            let e = "Not connected to paddock serve; message was not sent".to_string();
+            self.error = Some(e.clone());
+            cx.notify();
+            return Err(e);
+        }
+        if self.session(id).is_none() {
+            let e = "This chat is gone; its message was not sent".to_string();
+            self.error = Some(e.clone());
+            cx.notify();
+            return Err(e);
+        }
+        if !self.listed {
+            let e = "hc has not listed its terminals yet; the message was not sent".to_string();
+            self.error = Some(e.clone());
+            cx.notify();
+            return Err(e);
+        }
+        self.client.send(ClientMsg::SendMessage { session: id.to_string(), line, force });
+        Ok(())
+    }
+
+    pub fn set_option(&mut self, id: &str, option: SessionOption, value: Option<String>, _cx: &mut Context<Self>) {
+        self.client.send(ClientMsg::SetSessionOption { session: id.to_string(), option, value });
+    }
+
+    pub fn set_auto_title(&mut self, id: &str, title: String, _cx: &mut Context<Self>) {
+        self.client.send(ClientMsg::SetAutoTitle { session: id.to_string(), title });
+    }
+
+    pub fn cycle_mode(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(s) = self.session(id) else { return };
+        let modes = s.agent.modes();
+        let i = modes.iter().position(|(m, _)| *m == s.mode.as_deref()).unwrap_or(0);
+        let next = modes[(i + 1) % modes.len()].0.map(String::from);
+        self.set_option(id, SessionOption::Mode, next, cx);
+    }
+
+    pub fn interrupt(&mut self, id: &str, _cx: &mut Context<Self>) {
+        self.client.send(ClientMsg::Interrupt { session: id.to_string() });
+    }
+
+    pub fn resume(&mut self, id: &str, _cx: &mut Context<Self>) {
+        self.client.send(ClientMsg::Resume { session: id.to_string() });
+    }
+
+    fn end(&mut self, id: &str, _cx: &mut Context<Self>) {
+        self.client.send(ClientMsg::End { session: id.to_string() });
+    }
+
+    fn unarchive(&mut self, id: &str, _window: &mut Window, _cx: &mut Context<Self>) {
+        self.client.send(ClientMsg::Unarchive { session: id.to_string() });
+    }
+
+    pub(crate) fn open_bot(&mut self, name: &str, _window: &mut Window, _cx: &mut Context<Self>) {
+        self.send_layout(LayoutOp::OpenBot { name: name.to_string(), area: self.layout.area });
+    }
+
+    fn remove_bot(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.removing_bot = None;
+        self.client.send(ClientMsg::RemoveBot { name });
+        self.sync_views(window, cx);
+    }
+
+    fn create_bot(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.bot_name.read(cx).value().trim().to_string();
+        self.bot_error = None;
+        self.bot_open = false;
+        self.client.send(ClientMsg::CreateBot {
+            name,
+            agent: self.bot_agent,
+            area: self.layout.area,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn adding_bot(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.bot_open = open;
+        self.bot_error = None;
+        if open {
+            self.bot_agent = self.settings.agent;
+            self.bot_name.update(cx, |s, cx| { s.set_value("", window, cx); s.focus(window, cx) });
+        } else {
+            self.sync_views(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn focused_agent(&self, cx: &App) -> Option<(Agent, Option<String>)> {
+        let id = self.selected()?;
+        let s = self.session(&id)?;
+        let model = s.model.clone().or_else(|| {
+            self.chats.get(&id).and_then(|c| c.read(cx).running_model().map(String::from))
+        });
+        Some((s.agent, model))
+    }
+
+    fn tasks(&self) -> Vec<PathBuf> {
+        let mut tasks: Vec<(u64, PathBuf)> = self
+            .tasks
+            .iter()
+            .map(|t| (t.modified_ms, t.path.clone()))
+            .collect();
+        for sv in self.sessions.iter().filter(|s| !s.session.archived && s.session.bot.is_none()) {
+            let at = sv.activity_ms;
+            match tasks.iter_mut().find(|t| t.1 == sv.session.folder()) {
+                Some(t) => t.0 = t.0.max(at),
+                None => tasks.push((at, sv.session.folder().to_path_buf())),
+            }
+        }
+        for task in self.layout.tabs.iter().filter_map(|t| t.task.as_ref()) {
+            if !task.starts_with(&self.bots_dir) && !tasks.iter().any(|t| &t.1 == task) {
+                tasks.push((0, task.clone()));
+            }
+        }
+        tasks.sort_by_key(|t| std::cmp::Reverse(t.0));
+        tasks.into_iter().map(|t| t.1).collect()
+    }
+
+    fn tab_task(&self) -> Option<PathBuf> {
+        self.layout.tab().task.clone().filter(|t| !t.starts_with(&self.bots_dir))
+    }
+
+    fn step_task(&mut self, by: isize, nth: Option<usize>, _window: &mut Window, _cx: &mut Context<Self>) {
+        self.send_layout(LayoutOp::StepTask { by, nth });
+    }
+
+    fn remove_task(&mut self, task: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.removing = None;
+        self.client.send(ClientMsg::RemoveTask { task });
+        self.sync_views(window, cx);
+    }
+
+    fn repo_names(&self, task: &Path) -> Option<Vec<String>> {
+        self.tasks.iter().find(|t| t.path == task).map(|t| t.repos.clone())
+    }
+
+    fn task_worktrees(&self, task: &Path) -> usize {
+        self.tasks.iter().find(|t| t.path == task).map_or(0, |t| t.worktrees)
+    }
+
+    fn theme_names(&self) -> Vec<String> {
+        self.themes.iter().map(|t| t.name.clone()).collect()
+    }
+}
+
+fn terminal_name(session: &Session) -> String {
+    match &session.bot {
+        Some(bot) => format!("bot-{bot}"),
+        None => format!("pd-{}", &session.id[..session.id.len().min(8)]),
+    }
+}
+
+fn unless_seen(status: Status, t: &TerminalInfo, seen: Option<u64>) -> Status {
+    if status == Status::Done && seen.is_some_and(|turn| turn >= t.turn) {
+        Status::Idle
+    } else {
+        status
+    }
+}

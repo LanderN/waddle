@@ -1,0 +1,379 @@
+//! Shared domain models serialized between `paddock serve` and Paddock UI clients.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::agent::Agent;
+use crate::time;
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Session {
+    /// Paddock's id; also claude's session id when it started.
+    pub id: String,
+    /// The first message's first line; empty until one is sent. Once the first turn ends, claude's
+    /// title for the chat.
+    pub title: String,
+    /// Whether claude was asked for its title, which it is once.
+    #[serde(default)]
+    pub titled: bool,
+    /// Where its agent runs; `<machine>:<path>` on another machine.
+    pub cwd: PathBuf,
+    /// The task folder (`~/.paddock/tasks/<task-slug>/`) it belongs to; the task's key.
+    #[serde(default)]
+    pub task: Option<PathBuf>,
+    /// The bot this session runs, if any.
+    #[serde(default)]
+    pub bot: Option<String>,
+    /// Which coding agent runs this session (Claude Code by default).
+    #[serde(default)]
+    pub agent: Agent,
+    pub created_ms: u64,
+    /// The terminal address and turn the owner last looked at; a later finished turn is unread.
+    #[serde(default)]
+    pub seen: Option<(String, u64)>,
+    /// The model, effort and permission mode the owner picked in the composer.
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub mode: Option<String>,
+    /// Archived sessions leave the sidebar.
+    #[serde(default)]
+    pub archived: bool,
+}
+
+impl Session {
+    /// The folder the sidebar lists it under and whose tab shows it.
+    pub fn folder(&self) -> &Path {
+        self.task.as_deref().unwrap_or(&self.cwd)
+    }
+
+    /// The machine it runs on; none for the server's own machine.
+    pub fn machine(&self) -> Option<&str> {
+        time::split_machine(&self.cwd).0
+    }
+}
+
+/// A `Session` enriched with server-side metadata so clients never stat the filesystem.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct SessionView {
+    #[serde(flatten)]
+    pub session: Session,
+    /// Last transcript modification time in Unix ms, or `created_ms`.
+    #[serde(default)]
+    pub activity_ms: u64,
+    /// Whether the session has a transcript on disk to resume from.
+    #[serde(default)]
+    pub has_transcript: bool,
+    /// Whether the server just started this session's bridge and is waiting for hc to list it.
+    #[serde(default)]
+    pub starting: bool,
+}
+
+/// What the composer's dropdowns set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SessionOption {
+    Model,
+    Effort,
+    Mode,
+}
+
+/// What `Close` closes: the focused pane, or the task's whole view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Closing {
+    Pane,
+    Tab,
+}
+
+/// An hc terminal snapshot.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct TerminalInfo {
+    pub address: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    /// "live" or "finished".
+    pub state: String,
+    /// idle, working, done, blocked or error; `hc ls` gives the word, `hc get` an object with it.
+    #[serde(default)]
+    pub status: Option<Value>,
+    /// Turns the program has started; the last one ended when the status is done.
+    #[serde(default)]
+    pub turn: u64,
+    #[serde(default)]
+    pub agent: String,
+    #[serde(default)]
+    pub cwd: PathBuf,
+    /// A finished program's exit code; none when a signal ended it.
+    #[serde(default)]
+    pub exit_code: Option<i64>,
+    /// Why it finished: "exited" on its own, "killed" by `hc kill`.
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+impl TerminalInfo {
+    pub fn live(&self) -> bool {
+        self.state == "live"
+    }
+
+    pub fn machine(&self) -> Option<&str> {
+        self.address.split_once('/').map(|(m, _)| m)
+    }
+
+    pub fn word(&self) -> &str {
+        match &self.status {
+            Some(Value::String(word)) => word,
+            Some(v) => v["state"].as_str().unwrap_or("idle"),
+            None => "idle",
+        }
+    }
+}
+
+/// One task folder (local or on another connected machine).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct TaskInfo {
+    /// Task folder path (`<machine>:<path>` on another machine).
+    pub path: PathBuf,
+    pub repos: Vec<String>,
+    /// Number of worktrees under `~/.worktrees/<slug>/` (0 for remote machines).
+    #[serde(default)]
+    pub worktrees: usize,
+    #[serde(default)]
+    pub modified_ms: u64,
+}
+
+/// A connected remote machine's listing status.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct MachineStatus {
+    pub name: String,
+    pub error: Option<String>,
+}
+
+/// A bot folder on the server.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct BotInfo {
+    pub name: String,
+    pub agent: Agent,
+}
+
+/// A task currently being named/created by `planner`, or one whose naming failed.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct PendingTask {
+    pub id: u64,
+    pub text: String,
+    pub images: Vec<(String, Vec<u8>)>,
+    pub title: String,
+    pub agent: Agent,
+    pub machine: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RepoStatus {
+    pub repo: String,
+    /// The checked-out branch; none on a detached HEAD.
+    pub branch: Option<String>,
+    pub review: Review,
+    /// A link to the repo's main checkout rather than a worktree.
+    pub main: bool,
+    /// The branch is the remote's default (`origin/HEAD`).
+    #[serde(default)]
+    pub on_default: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Review {
+    NoRemote,
+    Unknown,
+    None,
+    Mr { number: u64, state: ReviewState, pipeline: Option<Pipeline>, url: String },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReviewState {
+    Draft,
+    Open,
+    Merged,
+    Closed,
+}
+
+impl ReviewState {
+    pub fn label(self) -> &'static str {
+        match self {
+            ReviewState::Draft => "Draft",
+            ReviewState::Open => "Open",
+            ReviewState::Merged => "Merged",
+            ReviewState::Closed => "Closed",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Pipeline {
+    Running,
+    Passed,
+    Failed,
+    Canceled,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Limit {
+    pub percent: f64,
+    /// Seconds since the epoch; none when untouched (0% used).
+    pub resets_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Usage {
+    pub session: Limit,
+    pub week: Limit,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AgyUsage {
+    pub gemini: Option<Usage>,
+    pub third_party: Option<Usage>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct IssueLabel {
+    pub name: String,
+    /// 0xrrggbb, None when Linear's `#rrggbb` does not parse.
+    pub colour: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Issue {
+    pub title: String,
+    pub project: Option<String>,
+    pub labels: Vec<IssueLabel>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Timer {
+    pub label: String,
+    /// Seconds since the epoch.
+    pub since: i64,
+    pub issue: Option<Issue>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Heavy {
+    pub slots: usize,
+    pub waiting: usize,
+    /// Each running build's command and RAM in bytes.
+    pub builds: Vec<(String, u64)>,
+}
+
+impl Heavy {
+    /// One line per running build, then how many wait.
+    pub fn lines(&self) -> Vec<String> {
+        self.builds
+            .iter()
+            .map(|(cmd, bytes)| format!("{cmd} · {}", time::gb(*bytes)))
+            .chain((self.waiting > 0).then(|| format!("{} waiting for a slot", self.waiting)))
+            .collect()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProbesSnapshot {
+    pub usage: Option<Usage>,
+    pub agy_usage: Option<AgyUsage>,
+    /// None: not known yet; Some(None): no timer running.
+    pub timer: Option<Option<Timer>>,
+    pub heavy: Heavy,
+}
+
+/// A named theme JSON object sent from server to clients (shipped + user overrides).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ThemeDef {
+    pub name: String,
+    pub json: Value,
+}
+
+/// Shared settings synced across clients.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SharedSettings {
+    #[serde(default)]
+    pub agent: Agent,
+    #[serde(default = "default_true")]
+    pub notifications: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for SharedSettings {
+    fn default() -> Self {
+        Self { agent: Agent::Claude, notifications: true }
+    }
+}
+
+/// Where an agent's `paddock split` goes, beside the caller's chat pane.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Split {
+    pub address: String,
+    pub session: Option<String>,
+    pub down: bool,
+}
+
+/// Status of a chat, bot or terminal in the sidebar and status bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Status {
+    Blocked,
+    Done,
+    Working,
+    Idle,
+    Ended,
+}
+
+impl Status {
+    /// Statuses worth counting in the status bar, most urgent first.
+    pub const URGENT: [Status; 3] = [Status::Blocked, Status::Done, Status::Working];
+
+    pub fn of(word: &str) -> Status {
+        match word {
+            "working" => Status::Working,
+            "blocked" | "error" => Status::Blocked,
+            "done" => Status::Done,
+            "idle" => Status::Idle,
+            _ => Status::Ended,
+        }
+    }
+
+    /// Priority for a task card's heading dot: lower is more urgent.
+    pub fn rank(self) -> u8 {
+        match self {
+            Status::Blocked => 0,
+            Status::Done => 1,
+            Status::Working => 2,
+            Status::Idle => 3,
+            Status::Ended => 4,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Status::Blocked => "need you",
+            Status::Done => "done",
+            Status::Working => "working",
+            Status::Idle => "idle",
+            Status::Ended => "ended",
+        }
+    }
+}
+
+/// Notification transition wording, matching Herdr's rules.
+pub fn notify_event(old: Status, new: Status, looking: bool) -> Option<&'static str> {
+    if looking || old == new { return None }
+    match (old, new) {
+        (_, Status::Blocked) => Some("needs attention"),
+        (Status::Working | Status::Blocked, Status::Done) => Some("finished"),
+        _ => None,
+    }
+}

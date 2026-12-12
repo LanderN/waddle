@@ -1,0 +1,1636 @@
+//! Authoritative Paddock server state: owns sessions, synced layout, hc terminals, tasks, bots,
+//! merge-request reviews, probes, themes, transcripts, and server-side ghostty-vt terminals.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use paddock_protocol::agent::Agent;
+use paddock_protocol::chat::image_message;
+use paddock_protocol::layout::{Content, Dir, Layout};
+use paddock_protocol::model::{
+    BotInfo, Closing, MachineStatus, PendingTask, ProbesSnapshot, RepoStatus, Session,
+    SessionOption, SessionView, SharedSettings, Split, Status, TaskInfo, TerminalInfo, ThemeDef,
+    notify_event,
+};
+use paddock_protocol::wire::{ClientMsg, LayoutOp, ServerMsg, Snapshot};
+use serde_json::Value;
+use tokio::sync::Mutex;
+
+use crate::server::terminals::{ClientId, ClientSink, TerminalHub, TerminalTheme};
+use crate::server::transcripts::{TranscriptHub, read_background_tail, transcript_path};
+use crate::{bots, bridge, control, forge, hc, layout, machine, planner, probes, projects, store, titles};
+
+const SHIPPED_THEMES: [(&str, &str); 2] = [
+    ("Paseo Dark", include_str!("../../../../themes/paseo-dark.json")),
+    ("Catppuccin Mocha", include_str!("../../../../themes/catppuccin-mocha.json")),
+];
+
+pub type SharedState = Arc<Mutex<ServerState>>;
+
+pub struct ServerState {
+    next_client: ClientId,
+    clients: HashMap<ClientId, ClientSink>,
+    sessions: Vec<Session>,
+    /// All terminals from the last `hc ls --all --json` (with linked cwds normalized).
+    all_terminals: Vec<TerminalInfo>,
+    /// Matched session_id -> TerminalInfo (live wins over finished).
+    session_terms: HashMap<String, TerminalInfo>,
+    /// Live terminals that are not sessions.
+    others: Vec<TerminalInfo>,
+    /// Finished terminals (for agent split exit codes).
+    finished: Vec<TerminalInfo>,
+    listed: bool,
+    starting: HashMap<String, Instant>,
+    last_status: HashMap<String, Status>,
+    layout: Layout,
+    layout_rev: u64,
+    split_from: HashMap<u64, PathBuf>,
+    folders: Vec<PathBuf>,
+    links: Vec<(PathBuf, PathBuf)>,
+    listings: HashMap<String, Result<machine::Listing, String>>,
+    reviews: HashMap<PathBuf, Vec<RepoStatus>>,
+    looking: HashSet<PathBuf>,
+    bots: Vec<BotInfo>,
+    pending: Vec<PendingTask>,
+    next_pending: u64,
+    probes: ProbesSnapshot,
+    themes: Vec<ThemeDef>,
+    active_theme: String,
+    settings: SharedSettings,
+    _dirty: Arc<AtomicBool>,
+    transcripts: TranscriptHub,
+    term_hub: TerminalHub,
+    rt: tokio::runtime::Handle,
+}
+
+impl ServerState {
+    pub fn new(rt: tokio::runtime::Handle) -> SharedState {
+        let dirty = Arc::new(AtomicBool::new(true));
+        let themes = load_themes();
+        let raw_settings = store::settings();
+        let active_theme = raw_settings["theme"]
+            .as_str()
+            .filter(|n| themes.iter().any(|t| t.name == *n))
+            .unwrap_or("Paseo Dark")
+            .to_string();
+        let settings = SharedSettings {
+            agent: crate::agent::preferred(),
+            notifications: raw_settings["notifications"].as_bool() != Some(false),
+        };
+        let term_theme = resolve_terminal_theme(&themes, &active_theme);
+        let ended_flag = dirty.clone();
+        let term_hub = TerminalHub::new(
+            term_theme,
+            Arc::new(move || ended_flag.store(true, Ordering::Relaxed)),
+            rt.clone(),
+        );
+        let mut st = ServerState {
+            next_client: 1,
+            clients: HashMap::new(),
+            sessions: store::load(),
+            all_terminals: vec![],
+            session_terms: HashMap::new(),
+            others: vec![],
+            finished: vec![],
+            listed: false,
+            starting: HashMap::new(),
+            last_status: HashMap::new(),
+            layout: layout::load(),
+            layout_rev: 1,
+            split_from: HashMap::new(),
+            folders: vec![],
+            links: vec![],
+            listings: HashMap::new(),
+            reviews: HashMap::new(),
+            looking: HashSet::new(),
+            bots: load_bots(),
+            pending: vec![],
+            next_pending: 0,
+            probes: ProbesSnapshot::default(),
+            themes,
+            active_theme,
+            settings,
+            _dirty: dirty.clone(),
+            transcripts: TranscriptHub::new(),
+            term_hub,
+            rt: rt.clone(),
+        };
+        st.load_folders();
+        if let Ok(list) = hc::list() {
+            st.apply_terminals(list);
+        }
+        let shared = Arc::new(Mutex::new(st));
+        spawn_background_loops(shared.clone(), dirty, rt);
+        shared
+    }
+
+    pub fn connect(&mut self, sink: ClientSink) -> ClientId {
+        let id = self.next_client;
+        self.next_client += 1;
+        let snap = self.snapshot();
+        let _ = sink.send(ServerMsg::Snapshot(Box::new(snap)));
+        self.clients.insert(id, sink);
+        id
+    }
+
+    pub fn disconnect(&mut self, client: ClientId) {
+        self.clients.remove(&client);
+        self.transcripts.disconnect(client);
+        self.term_hub.disconnect(client);
+        self.prune_terminals();
+    }
+
+    fn broadcast(&mut self, msg: ServerMsg) {
+        self.clients.retain(|_, tx| tx.send(msg.clone()).is_ok());
+    }
+
+    fn send_to(&self, client: ClientId, msg: ServerMsg) {
+        if let Some(tx) = self.clients.get(&client) {
+            let _ = tx.send(msg);
+        }
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            server_version: env!("CARGO_PKG_VERSION").to_string(),
+            home: store::home(),
+            bots_dir: bots::dir(),
+            layout: self.layout.clone(),
+            layout_rev: self.layout_rev,
+            sessions: self.session_views(),
+            terminals: self.all_terminals.clone(),
+            tasks: self.task_infos(),
+            links: self.links.clone(),
+            machines: self.machine_statuses(),
+            reviews: self.reviews.clone(),
+            bots: self.bots.clone(),
+            pending_tasks: self.pending.clone(),
+            probes: self.probes.clone(),
+            themes: self.themes.clone(),
+            active_theme: self.active_theme.clone(),
+            settings: self.settings.clone(),
+            listed: self.listed,
+        }
+    }
+
+    fn session_views(&self) -> Vec<SessionView> {
+        self.sessions
+            .iter()
+            .map(|s| SessionView {
+                session: s.clone(),
+                activity_ms: session_activity_ms(s),
+                has_transcript: self.has_transcript(s),
+                starting: self.starting.contains_key(&s.id),
+            })
+            .collect()
+    }
+
+    fn task_infos(&self) -> Vec<TaskInfo> {
+        self.folders
+            .iter()
+            .map(|path| {
+                let repos = self.repo_names(path).unwrap_or_default();
+                let worktrees = if machine::split(path).0.is_some() {
+                    0
+                } else {
+                    projects::own_worktrees(path).len()
+                };
+                TaskInfo {
+                    path: path.clone(),
+                    repos,
+                    worktrees,
+                    modified_ms: modified_ms(path),
+                }
+            })
+            .collect()
+    }
+
+    fn machine_statuses(&self) -> Vec<MachineStatus> {
+        let mut out: Vec<MachineStatus> = self
+            .listings
+            .iter()
+            .map(|(name, res)| MachineStatus {
+                name: name.clone(),
+                error: res.as_ref().err().cloned(),
+            })
+            .collect();
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        out
+    }
+
+    fn emit_layout(&mut self) {
+        self.layout_rev += 1;
+        // Forget chats closed before their first message (matching original app::sync).
+        let open_panes = self.layout.all();
+        let before = self.sessions.len();
+        self.sessions.retain(|s| {
+            !s.title.is_empty()
+                || open_panes.iter().any(|p| p.2 == Content::Chat(s.id.clone()))
+        });
+        if self.sessions.len() != before {
+            store::save(&self.sessions);
+            self.emit_sessions();
+        }
+        self.split_from
+            .retain(|pane, _| open_panes.iter().any(|p| p.1 == *pane && p.2 == Content::Empty));
+        layout::save(&self.layout);
+        self.prune_terminals();
+        let msg = ServerMsg::LayoutChanged {
+            rev: self.layout_rev,
+            layout: self.layout.clone(),
+        };
+        self.broadcast(msg);
+    }
+
+    fn emit_sessions(&mut self) {
+        let sessions = self.session_views();
+        self.broadcast(ServerMsg::SessionsChanged { sessions });
+    }
+
+    fn emit_tasks(&mut self) {
+        let tasks = self.task_infos();
+        let links = self.links.clone();
+        let machines = self.machine_statuses();
+        self.broadcast(ServerMsg::TasksChanged { tasks, links, machines });
+    }
+
+    fn emit_bots(&mut self) {
+        self.bots = load_bots();
+        let bots = self.bots.clone();
+        self.broadcast(ServerMsg::BotsChanged { bots });
+    }
+
+    fn emit_pending(&mut self) {
+        let pending = self.pending.clone();
+        self.broadcast(ServerMsg::PendingTasksChanged { pending });
+    }
+
+    fn prune_terminals(&mut self) {
+        let keep: Vec<String> = self
+            .layout
+            .all()
+            .into_iter()
+            .filter_map(|(_, _, c)| match c {
+                Content::Terminal { address, .. } => Some(address),
+                _ => None,
+            })
+            .collect();
+        self.term_hub.retain(&keep);
+    }
+
+    fn load_folders(&mut self) {
+        self.folders = projects::task_folders();
+        self.links = projects::links(&self.folders);
+        for listing in self.listings.values().flatten() {
+            self.folders.extend(listing.tasks.iter().map(|t| t.0.clone()));
+            self.links.extend(listing.links.iter().cloned());
+        }
+    }
+
+    fn repo_names(&self, task: &Path) -> Option<Vec<String>> {
+        let Some(m) = machine::split(task).0 else {
+            return Some(forge::repo_names(task));
+        };
+        let listing = self.listings.get(m)?.as_ref().ok()?;
+        Some(
+            listing
+                .tasks
+                .iter()
+                .find(|t| t.0 == task)
+                .map(|t| t.1.clone())
+                .unwrap_or_default(),
+        )
+    }
+
+    fn state_of(&self, s: &Session) -> Result<PathBuf, String> {
+        match s.machine() {
+            None => Ok(store::state_dir()),
+            Some(m) => match self.listings.get(m) {
+                Some(listing) => listing.as_ref().map(|l| l.state.clone()).map_err(Clone::clone),
+                None => Err(format!("{m} is not connected")),
+            },
+        }
+    }
+
+    fn transcript_of(&self, id: &str) -> Option<PathBuf> {
+        let s = self.session(id)?;
+        Some(transcript_path(&self.state_of(s).ok()?, id))
+    }
+
+    fn has_transcript(&self, s: &Session) -> bool {
+        s.machine().is_some() || store::transcript_path(&s.id).exists()
+    }
+
+    fn session(&self, id: &str) -> Option<&Session> {
+        self.sessions.iter().find(|s| s.id == id)
+    }
+
+    fn live_or_starting(&self, id: &str) -> bool {
+        self.starting.contains_key(id) || self.session_terms.get(id).is_some_and(|t| t.live())
+    }
+
+    fn word(&self, id: &str) -> &str {
+        match self.session_terms.get(id) {
+            Some(t) if t.live() => t.word(),
+            _ if self.starting.contains_key(id) => "working",
+            _ if self.session(id).is_some_and(|s| s.title.is_empty()) => "new",
+            _ => "ended",
+        }
+    }
+
+    fn apply_terminals(&mut self, mut list: Vec<TerminalInfo>) {
+        for t in &mut list {
+            t.cwd = projects::through_links(&t.cwd, &self.links);
+        }
+        self.all_terminals = list.clone();
+        self.session_terms.clear();
+        self.listed = true;
+        let names: Vec<(Option<&str>, String)> = self
+            .sessions
+            .iter()
+            .map(|s| (s.machine(), hc::terminal_name(s)))
+            .collect();
+        let is = |t: &TerminalInfo, (m, name): &(Option<&str>, String)| {
+            t.machine() == *m && t.name.as_deref() == Some(name.as_str())
+        };
+        for (s, name) in self.sessions.iter().zip(&names) {
+            let named: Vec<&TerminalInfo> = list.iter().filter(|t| is(t, name)).collect();
+            if let Some(t) = named.iter().find(|t| t.live()).or(named.first()) {
+                self.session_terms.insert(s.id.clone(), (*t).clone());
+            }
+        }
+        self.finished = list.iter().filter(|t| !t.live()).cloned().collect();
+        self.others = list
+            .into_iter()
+            .filter(|t| t.live() && !names.iter().any(|n| is(t, n)))
+            .collect();
+        let others = &self.others;
+        self.layout.seen.retain(|a, _| others.iter().any(|t| t.address == *a));
+        let terms = &self.session_terms;
+        self.starting
+            .retain(|id, at| !terms.get(id).is_some_and(|t| t.live()) && at.elapsed().as_secs() < 30);
+    }
+
+    fn focused_folder(&self) -> Option<PathBuf> {
+        match self.layout.focused().1 {
+            Content::Chat(id) | Content::Subagent { session: id, .. } => {
+                self.session(&id).map(|s| s.cwd.clone())
+            }
+            Content::Terminal { address, .. } => self
+                .others
+                .iter()
+                .chain(self.session_terms.values())
+                .find(|t| t.address == address)
+                .map(|t| t.cwd.clone()),
+            Content::Empty => None,
+        }
+    }
+
+    fn cwd_in(&self, task: &Path) -> PathBuf {
+        self.focused_folder()
+            .filter(|f| self.layout.tab().task.as_deref() == Some(task) && f.starts_with(task))
+            .unwrap_or_else(|| task.to_path_buf())
+    }
+
+    fn tasks_ordered(&self) -> Vec<PathBuf> {
+        let bots_dir = bots::dir();
+        let mut tasks: Vec<(u64, PathBuf)> = self
+            .folders
+            .iter()
+            .map(|f| (modified_ms(f), f.clone()))
+            .collect();
+        for s in self.sessions.iter().filter(|s| !s.archived && s.bot.is_none()) {
+            let at = session_activity_ms(s);
+            match tasks.iter_mut().find(|t| t.1 == s.folder()) {
+                Some(t) => t.0 = t.0.max(at),
+                None => tasks.push((at, s.folder().to_path_buf())),
+            }
+        }
+        for task in self.layout.tabs.iter().filter_map(|t| t.task.as_ref()) {
+            if !task.starts_with(&bots_dir) && !tasks.iter().any(|t| &t.1 == task) {
+                tasks.push((0, task.clone()));
+            }
+        }
+        tasks.sort_by_key(|t| std::cmp::Reverse(t.0));
+        tasks.into_iter().map(|t| t.1).collect()
+    }
+
+    fn new_chat(&mut self, cwd: PathBuf, task: Option<PathBuf>, agent: Agent) -> String {
+        let session = Session {
+            id: bridge::new_uuid(),
+            title: String::new(),
+            cwd,
+            task,
+            bot: None,
+            agent,
+            created_ms: store::now_ms(),
+            ..Default::default()
+        };
+        let id = session.id.clone();
+        self.sessions.push(session);
+        store::save(&self.sessions);
+        self.emit_sessions();
+        id
+    }
+
+    fn start_session(&mut self, shared: &SharedState, id: &str, first: Option<String>, resume: bool) -> Result<(), String> {
+        let Some(session) = self.session(id).cloned() else { return Ok(()) };
+        let state = self.state_of(&session)?;
+        let first = first.map(|text| (store::session_file(&state, id, "first"), text));
+        self.starting.insert(id.to_string(), Instant::now());
+        self.emit_sessions();
+        let shared = shared.clone();
+        self.rt.spawn(async move {
+            let res = tokio::task::spawn_blocking(move || {
+                if let Some((path, text)) = first {
+                    machine::write(&path, text.as_bytes())?;
+                }
+                hc::start(&session, resume).map(|_| ())
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+            if let Err(e) = res {
+                let mut st = shared.lock().await;
+                st.broadcast(ServerMsg::Error { message: e });
+            }
+        });
+        Ok(())
+    }
+
+    fn start_shell(&mut self, shared: &SharedState, pane: u64, cwd: PathBuf) {
+        let shared = shared.clone();
+        self.rt.spawn(async move {
+            let res = tokio::task::spawn_blocking(move || hc::shell(&cwd))
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+            let mut st = shared.lock().await;
+            match res {
+                Ok(address) => {
+                    st.layout.set(pane, Content::Terminal { address, owned: true, split: false });
+                    st.emit_layout();
+                }
+                Err(e) => st.broadcast(ServerMsg::Error { message: e }),
+            }
+        });
+    }
+
+    fn end_session(&self, shared: &SharedState, id: &str) {
+        if let Some(t) = self.session_terms.get(id).filter(|t| t.live()) {
+            let address = t.address.clone();
+            spawn_hc_bg(shared, &self.rt, move || hc::kill(&address));
+        }
+    }
+
+    fn retire_session(&mut self, shared: &SharedState, id: &str) {
+        self.end_session(shared, id);
+        if let Some(s) = self.sessions.iter_mut().find(|s| s.id == id && s.bot.is_none()) {
+            s.archived = true;
+        }
+        store::save(&self.sessions);
+    }
+
+    fn end_owned(&self, shared: &SharedState, closing: &[(u64, Content)]) {
+        let ids: Vec<u64> = closing.iter().map(|p| p.0).collect();
+        let rest = self.layout.all();
+        for (_, content) in closing {
+            if let Content::Terminal { address, owned: true, .. } = content
+                && !rest.iter().any(|p| {
+                    !ids.contains(&p.1)
+                        && matches!(&p.2, Content::Terminal { address: a, .. } if a == address)
+                })
+            {
+                let address = address.clone();
+                spawn_hc_bg(shared, &self.rt, move || hc::kill(&address));
+            }
+        }
+    }
+
+    fn place_split(&mut self, split: Split) {
+        let session = split.session.as_deref().and_then(|id| self.session(id)).cloned();
+        let shown = session.as_ref().and_then(|s| {
+            self.layout
+                .all()
+                .into_iter()
+                .find(|p| p.2 == Content::Chat(s.id.clone()))
+                .map(|p| p.1)
+        });
+        let pane = match (shown, &session) {
+            (Some(pane), _) => pane,
+            (None, Some(s)) => {
+                self.layout.show_task(s.folder());
+                self.layout.tab().focus
+            }
+            (None, None) => self.layout.tab().focus,
+        };
+        let dir = if split.down { Dir::Down } else { Dir::Right };
+        self.layout.split_beside(
+            pane,
+            dir,
+            Content::Terminal { address: split.address, owned: true, split: true },
+        );
+        self.emit_layout();
+    }
+
+    fn settle_panes(&mut self) {
+        let mut closed = false;
+        for (_, _, content) in self.layout.all() {
+            let Content::Terminal { address, .. } = content else { continue };
+            let Some((true, attached)) = self.term_hub.status(&address) else { continue };
+            if self.others.iter().chain(self.session_terms.values()).any(|t| t.address == address && t.live()) {
+                continue;
+            }
+            if address.split_once('/').is_some_and(|(m, _)| !self.listings.contains_key(m)) {
+                continue;
+            }
+            let exited = self
+                .finished
+                .iter()
+                .any(|t| t.address == address && t.reason.as_deref() == Some("exited"));
+            closed |= self.layout.close_terminal(&address, attached && exited);
+        }
+        if closed {
+            self.emit_layout();
+        }
+    }
+
+    fn name_chats(&mut self, shared: &SharedState) {
+        let ended: Vec<String> = self
+            .sessions
+            .iter()
+            .filter(|s| !s.titled && s.bot.is_none() && !s.title.is_empty())
+            .filter(|s| {
+                self.last_status.get(&s.id).is_some_and(|old| *old != Status::Done)
+                    && Status::of(self.word(&s.id)) == Status::Done
+            })
+            .map(|s| s.id.clone())
+            .collect();
+        for id in ended {
+            let Some(path) = self.transcript_of(&id) else { continue };
+            let s = self.sessions.iter_mut().find(|s| s.id == id).expect("listed");
+            s.titled = true;
+            let in_task = s.task.is_some();
+            let agent = s.agent;
+            store::save(&self.sessions);
+            let shared = shared.clone();
+            self.rt.spawn(async move {
+                let res = tokio::task::spawn_blocking(move || {
+                    let transcript = match machine::split(&path) {
+                        (Some(m), p) => crate::chat::fetch(m, p, 0),
+                        (None, p) => std::fs::read(p).unwrap_or_default(),
+                    };
+                    titles::generate(agent, &transcript, in_task)
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+                if let Ok(title) = res {
+                    let mut st = shared.lock().await;
+                    if let Some(s) = st.sessions.iter_mut().find(|s| s.id == id) {
+                        s.title = title;
+                        store::save(&st.sessions);
+                        st.emit_sessions();
+                    }
+                }
+            });
+        }
+    }
+
+    fn notify_changes(&mut self) {
+        let enabled = self.settings.notifications;
+        let mut notifications = Vec::new();
+        for s in self.sessions.iter().filter(|s| !s.archived) {
+            let new = Status::of(self.word(&s.id));
+            let Some(old) = self.last_status.insert(s.id.clone(), new) else { continue };
+            if let Some(body) = notify_event(old, new, false).filter(|_| enabled) {
+                notifications.push(ServerMsg::Notify {
+                    session: s.id.clone(),
+                    title: s.title.clone(),
+                    body: body.to_string(),
+                });
+            }
+        }
+        for msg in notifications {
+            self.broadcast(msg);
+        }
+    }
+
+    fn review_new_repos(&mut self, shared: &SharedState) {
+        let changed: Vec<PathBuf> = self
+            .reviews
+            .iter()
+            .filter(|(t, _)| !self.looking.contains(*t))
+            .filter(|(t, known)| {
+                self.repo_names(t)
+                    .is_some_and(|names| names != known.iter().map(|r| r.repo.clone()).collect::<Vec<_>>())
+            })
+            .map(|(t, _)| t.clone())
+            .collect();
+        if changed.is_empty() { return }
+        self.looking.extend(changed.iter().cloned());
+        self.spawn_reviews(shared, changed);
+    }
+
+    fn spawn_reviews(&self, shared: &SharedState, tasks: Vec<PathBuf>) {
+        let pairs: Vec<(PathBuf, Vec<String>)> = tasks
+            .into_iter()
+            .map(|t| {
+                let names = self.repo_names(&t).unwrap_or_default();
+                (t, names)
+            })
+            .collect();
+        let shared = shared.clone();
+        self.rt.spawn(async move {
+            for (t, names) in pairs {
+                let t_bg = t.clone();
+                let repos = tokio::task::spawn_blocking(move || machine::reviews(&t_bg, &names))
+                    .await
+                    .unwrap_or_default();
+                let mut st = shared.lock().await;
+                st.looking.remove(&t);
+                st.reviews.insert(t.clone(), repos.clone());
+                st.broadcast(ServerMsg::ReviewsChanged { task: t, repos });
+            }
+        });
+    }
+
+    pub fn handle_client(&mut self, shared: &SharedState, client: ClientId, msg: ClientMsg) {
+        match msg {
+            ClientMsg::Layout(op) => self.handle_layout(shared, op),
+            ClientMsg::SendMessage { session: id, line, force } => {
+                if let Err(e) = self.send_message(shared, &id, line, force) {
+                    self.send_to(client, ServerMsg::Error { message: e });
+                }
+            }
+            ClientMsg::SetSessionOption { session: id, option, value } => {
+                self.set_option(shared, &id, option, value);
+            }
+            ClientMsg::SetAutoTitle { session: id, title } => {
+                if let Some(s) = self.sessions.iter_mut().find(|s| s.id == id && s.bot.is_none())
+                    && !(s.titled && s.title == title)
+                {
+                    s.title = title;
+                    s.titled = true;
+                    store::save(&self.sessions);
+                    self.emit_sessions();
+                }
+            }
+            ClientMsg::Interrupt { session: id } => {
+                if let Some(t) = self.session_terms.get(&id).filter(|t| t.live()) {
+                    let addr = t.address.clone();
+                    spawn_hc_bg(shared, &self.rt, move || hc::interrupt(&addr));
+                }
+            }
+            ClientMsg::Resume { session: id } => {
+                if !self.listed || self.live_or_starting(&id) { return }
+                let Some(resume) = self.session(&id).map(|s| self.has_transcript(s)) else { return };
+                if let Err(e) = self.start_session(shared, &id, None, resume) {
+                    self.send_to(client, ServerMsg::Error { message: e });
+                }
+            }
+            ClientMsg::End { session: id } => self.end_session(shared, &id),
+            ClientMsg::Archive { session: id } => {
+                self.retire_session(shared, &id);
+                for (_, pane, content) in self.layout.all() {
+                    if matches!(&content, Content::Chat(s) | Content::Subagent { session: s, .. } if s == &id) {
+                        self.layout.set(pane, Content::Empty);
+                    }
+                }
+                self.emit_sessions();
+                self.emit_layout();
+            }
+            ClientMsg::Unarchive { session: id } => {
+                if let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) {
+                    s.archived = false;
+                }
+                store::save(&self.sessions);
+                self.emit_sessions();
+                if self.listed && !self.live_or_starting(&id)
+                    && let Some(resume) = self.session(&id).map(|s| self.has_transcript(s))
+                {
+                    let _ = self.start_session(shared, &id, None, resume);
+                }
+                let task = self.session(&id).map(|s| s.folder().to_path_buf());
+                self.open_content(task.as_deref(), Content::Chat(id));
+            }
+            ClientMsg::CreateTask { text, images, agent, machine: on, area } => {
+                self.create_task(shared, text, images, agent, on, area);
+            }
+            ClientMsg::DismissPending { id } => {
+                self.pending.retain(|p| p.id != id);
+                self.emit_pending();
+            }
+            ClientMsg::RemoveTask { task } => {
+                self.remove_task(shared, task);
+            }
+            ClientMsg::CreateBot { name, agent, area } => {
+                match bots::create(&name, agent) {
+                    Ok(_) => {
+                        self.set_preferred_agent(agent);
+                        self.emit_bots();
+                        self.layout.area = area;
+                        self.open_bot(shared, &name);
+                    }
+                    Err(e) => self.send_to(client, ServerMsg::BotError { message: e }),
+                }
+            }
+            ClientMsg::RemoveBot { name } => {
+                self.remove_bot(shared, name);
+            }
+            ClientMsg::SetTheme { name } => {
+                self.themes = load_themes();
+                if self.themes.iter().any(|t| t.name == name) {
+                    self.active_theme = name.clone();
+                    let _ = store::save_setting("theme", name.into());
+                    let tt = resolve_terminal_theme(&self.themes, &self.active_theme);
+                    self.term_hub.set_theme(tt);
+                    let msg = ServerMsg::ThemeChanged {
+                        active: self.active_theme.clone(),
+                        themes: self.themes.clone(),
+                    };
+                    self.broadcast(msg);
+                } else {
+                    self.send_to(client, ServerMsg::Error { message: format!("no theme {name}") });
+                }
+            }
+            ClientMsg::SubscribeTranscript { session, from_offset } => {
+                if let Some(sink) = self.clients.get(&client).cloned() {
+                    self.transcripts.subscribe(session.clone(), client, sink, from_offset);
+                    if let Some(path) = self.transcript_of(&session)
+                        && machine::split(&path).0.is_none()
+                    {
+                        self.transcripts.poll_one(&session, &path);
+                    }
+                }
+            }
+            ClientMsg::UnsubscribeTranscript { session } => {
+                self.transcripts.unsubscribe(&session, client);
+            }
+            ClientMsg::ReadBackgroundOutput { session, task_id, path, lines } => {
+                let sess_machine = self.session(&session).and_then(|s| s.machine().map(String::from));
+                let shared = shared.clone();
+                self.rt.spawn(async move {
+                    let text = tokio::task::spawn_blocking(move || {
+                        read_background_tail(sess_machine.as_deref(), &path, lines)
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    let st = shared.lock().await;
+                    st.send_to(client, ServerMsg::BackgroundOutput { session, task_id, text });
+                });
+            }
+            ClientMsg::TermAttach { address, cols, rows } => {
+                if let Some(sink) = self.clients.get(&client).cloned() {
+                    self.term_hub.attach(address, client, sink, cols, rows);
+                }
+            }
+            ClientMsg::TermDetach { address } => self.term_hub.detach(&address, client),
+            ClientMsg::TermKey { address, event } => self.term_hub.key(&address, client, event),
+            ClientMsg::TermPaste { address, text } => self.term_hub.paste(&address, client, text),
+            ClientMsg::TermResize { address, cols, rows } => self.term_hub.resize(&address, client, cols, rows),
+            ClientMsg::TermScroll { address, delta } => self.term_hub.scroll(&address, client, delta),
+            ClientMsg::TermCopy { address, from, to } => self.term_hub.copy(&address, client, from, to),
+        }
+    }
+
+    fn set_preferred_agent(&mut self, agent: Agent) {
+        if self.settings.agent != agent {
+            self.settings.agent = agent;
+            let _ = crate::agent::set_preferred(agent);
+            let settings = self.settings.clone();
+            self.broadcast(ServerMsg::SettingsChanged { settings });
+        }
+    }
+
+    fn open_content(&mut self, task: Option<&Path>, content: Content) {
+        if let Some(pane) = self.layout.showing(&content) {
+            self.layout.focus(pane);
+        } else {
+            if let Some(task) = task { self.layout.show_task(task) }
+            self.layout.place(content);
+        }
+        self.emit_layout();
+    }
+
+    fn open_bot(&mut self, shared: &SharedState, name: &str) {
+        let existing = self
+            .sessions
+            .iter()
+            .rev()
+            .find(|s| s.bot.as_deref() == Some(name) && !s.archived)
+            .cloned();
+        let id = match existing {
+            Some(s) => {
+                if self.listed && !self.live_or_starting(&s.id) {
+                    let resume = self.has_transcript(&s);
+                    let _ = self.start_session(shared, &s.id, None, resume);
+                }
+                s.id
+            }
+            None => {
+                let session = Session {
+                    id: bridge::new_uuid(),
+                    title: name.into(),
+                    cwd: bots::dir().join(name),
+                    task: None,
+                    bot: Some(name.into()),
+                    agent: bots::agent(name),
+                    created_ms: store::now_ms(),
+                    ..Default::default()
+                };
+                let id = session.id.clone();
+                self.sessions.push(session);
+                store::save(&self.sessions);
+                self.emit_sessions();
+                let _ = self.start_session(shared, &id, None, false);
+                id
+            }
+        };
+        let task = self.session(&id).map(|s| s.folder().to_path_buf());
+        self.open_content(task.as_deref(), Content::Chat(id));
+    }
+
+    fn handle_layout(&mut self, shared: &SharedState, op: LayoutOp) {
+        match op {
+            LayoutOp::Split { dir, area } => {
+                self.layout.area = area;
+                let from = self
+                    .focused_folder()
+                    .or(self.layout.tab().task.clone())
+                    .unwrap_or_else(store::home);
+                let pane = self.layout.split(dir, Content::Empty);
+                self.split_from.insert(pane, from);
+                self.emit_layout();
+            }
+            LayoutOp::Choose { pane, agent } => {
+                let task = self.layout.tab().task.clone();
+                let cwd = self
+                    .split_from
+                    .remove(&pane)
+                    .or(task.clone())
+                    .unwrap_or_else(store::home);
+                let Some(agent) = agent else {
+                    self.start_shell(shared, pane, cwd);
+                    return;
+                };
+                self.set_preferred_agent(agent);
+                let id = self.new_chat(cwd, task, agent);
+                self.layout.set(pane, Content::Chat(id));
+                self.layout.focus(pane);
+                self.emit_layout();
+            }
+            LayoutOp::Open { task, content, area } => {
+                self.layout.area = area;
+                self.open_content(task.as_deref(), content);
+            }
+            LayoutOp::OpenTask { task, area } => {
+                self.layout.area = area;
+                if self.layout.task_focus(&task).is_some() {
+                    self.layout.show_task(&task);
+                    self.emit_layout();
+                    return;
+                }
+                let latest = self
+                    .sessions
+                    .iter()
+                    .filter(|s| !s.archived && s.bot.is_none() && s.folder() == task)
+                    .max_by_key(|s| session_activity_ms(s))
+                    .map(|s| s.id.clone());
+                match latest {
+                    Some(id) => self.open_content(Some(&task), Content::Chat(id)),
+                    None => {
+                        let agent = self.settings.agent;
+                        let id = self.new_chat(self.cwd_in(&task), Some(task.clone()), agent);
+                        self.layout.show_task(&task);
+                        self.layout.place(Content::Chat(id));
+                        self.emit_layout();
+                    }
+                }
+            }
+            LayoutOp::OpenSubagent { session, tool, area } => {
+                self.layout.area = area;
+                let content = Content::Subagent { session: session.clone(), tool };
+                let pane = self.layout.showing(&content).unwrap_or_else(|| {
+                    let chat = self
+                        .layout
+                        .showing(&Content::Chat(session))
+                        .unwrap_or(self.layout.tab().focus);
+                    self.layout.split_beside(chat, Dir::Right, content)
+                });
+                self.layout.focus(pane);
+                self.emit_layout();
+            }
+            LayoutOp::OpenBot { name, area } => {
+                self.layout.area = area;
+                self.open_bot(shared, &name);
+            }
+            LayoutOp::AddAgent { task, agent, area } => {
+                self.layout.area = area;
+                let agent = match agent {
+                    Some(a) => {
+                        self.set_preferred_agent(a);
+                        a
+                    }
+                    None => self.settings.agent,
+                };
+                let id = self.new_chat(self.cwd_in(&task), Some(task.clone()), agent);
+                self.layout.show_task(&task);
+                self.layout.place(Content::Chat(id));
+                self.emit_layout();
+            }
+            LayoutOp::AddTerminal { task, area } => {
+                self.layout.area = area;
+                let cwd = self.cwd_in(&task);
+                self.layout.show_task(&task);
+                let pane = self.layout.place(Content::Empty);
+                self.emit_layout();
+                self.start_shell(shared, pane, cwd);
+            }
+            LayoutOp::ShellTab => {
+                self.layout.new_tab();
+                let pane = self.layout.tab().focus;
+                self.emit_layout();
+                self.start_shell(shared, pane, store::home());
+            }
+            LayoutOp::Focus { pane } => {
+                self.layout.focus(pane);
+                self.emit_layout();
+            }
+            LayoutOp::FocusToward { dx, dy } => {
+                self.layout.focus_toward(dx, dy);
+                self.emit_layout();
+            }
+            LayoutOp::Resize { dir, delta } => {
+                self.layout.resize(dir, delta);
+                self.emit_layout();
+            }
+            LayoutOp::SetRatio { path, ratio } => {
+                self.layout.set_ratio(&path, ratio);
+                self.emit_layout();
+            }
+            LayoutOp::MovePane { pane, target, drop } => {
+                if self.layout.move_pane(pane, target, drop) {
+                    self.emit_layout();
+                }
+            }
+            LayoutOp::StepTask { by, nth } => {
+                let tasks = self.tasks_ordered();
+                if tasks.is_empty() { return }
+                let at = self
+                    .layout
+                    .tab()
+                    .task
+                    .as_ref()
+                    .and_then(|t| tasks.iter().position(|x| x == t));
+                let i = match (nth, at) {
+                    (Some(n), _) if n < tasks.len() => n,
+                    (Some(_), _) => return,
+                    (None, Some(i)) => (i as isize + by).rem_euclid(tasks.len() as isize) as usize,
+                    (None, None) => 0,
+                };
+                self.layout.show_task(&tasks[i]);
+                self.emit_layout();
+            }
+            LayoutOp::Close { what } => {
+                let panes = match what {
+                    Closing::Pane => vec![self.layout.focused()],
+                    Closing::Tab => {
+                        let mut p = Vec::new();
+                        self.layout.tab().root.panes(&mut p);
+                        p
+                    }
+                };
+                let chats: Vec<String> = panes
+                    .iter()
+                    .filter_map(|p| match &p.1 {
+                        Content::Chat(id) => Some(id.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                self.end_owned(shared, &panes);
+                for id in &chats {
+                    self.retire_session(shared, id);
+                }
+                if !chats.is_empty() {
+                    self.emit_sessions();
+                }
+                match what {
+                    Closing::Pane => self.layout.close(),
+                    Closing::Tab => self.layout.close_tab(),
+                }
+                self.emit_layout();
+            }
+            LayoutOp::MarkSeen { content } => match content {
+                Content::Chat(id) => {
+                    let Some(t) = self.session_terms.get(&id).filter(|t| t.word() == "done") else {
+                        return;
+                    };
+                    let seen = Some((t.address.clone(), t.turn));
+                    if let Some(s) = self.sessions.iter_mut().find(|s| s.id == id)
+                        && s.seen != seen
+                    {
+                        s.seen = seen;
+                        store::save(&self.sessions);
+                        self.emit_sessions();
+                    }
+                }
+                Content::Terminal { address, .. } => {
+                    let Some(t) = self
+                        .others
+                        .iter()
+                        .find(|t| t.address == address && t.word() == "done")
+                    else {
+                        return;
+                    };
+                    if self.layout.seen.insert(address, t.turn) != Some(t.turn) {
+                        self.emit_layout();
+                    }
+                }
+                _ => {}
+            },
+        }
+    }
+
+    fn send_message(&mut self, shared: &SharedState, id: &str, line: String, force: bool) -> Result<(), String> {
+        if self.session(id).is_none() {
+            return Err("This chat is gone; its message was not sent".into());
+        }
+        if !self.listed {
+            return Err("hc has not listed its terminals yet; the message was not sent".into());
+        }
+        let mut titled_changed = false;
+        if let Some(s) = self.sessions.iter_mut().find(|s| s.id == id)
+            && s.title.is_empty()
+        {
+            s.title = title_of(&line);
+            store::save(&self.sessions);
+            titled_changed = true;
+        }
+        if titled_changed {
+            self.emit_sessions();
+        }
+        let session = self.session(id).expect("found above").clone();
+        if self.live_or_starting(id) {
+            let name = hc::session_address(&session);
+            let line = if line.len() > 64 * 1024 {
+                let state = self.state_of(&session)?;
+                let path = store::spool_path(&state, id);
+                machine::write(&path, line.as_bytes()).map_err(|e| format!("message not sent: {e}"))?;
+                serde_json::json!({"type": "paddock_file", "path": machine::split(&path).1}).to_string()
+            } else {
+                line
+            };
+            spawn_hc_bg(shared, &self.rt, move || hc::send(&name, &line, force));
+            Ok(())
+        } else {
+            let resume = self.has_transcript(&session);
+            self.start_session(shared, id, Some(line), resume)
+        }
+    }
+
+    fn set_option(&mut self, shared: &SharedState, id: &str, option: SessionOption, value: Option<String>) {
+        let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) else { return };
+        let request = match option {
+            SessionOption::Model => {
+                s.model = value.clone();
+                serde_json::json!({"subtype": "set_model", "model": value.as_deref().unwrap_or("default")})
+            }
+            SessionOption::Effort => {
+                s.effort = value.clone();
+                serde_json::json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": value}})
+            }
+            SessionOption::Mode => {
+                s.mode = value.clone();
+                serde_json::json!({"subtype": "set_permission_mode", "mode": value.as_deref().unwrap_or("default")})
+            }
+        };
+        store::save(&self.sessions);
+        self.emit_sessions();
+        if self.live_or_starting(id) {
+            let line = serde_json::json!({
+                "type": "control_request",
+                "request_id": bridge::new_uuid(),
+                "request": request,
+            });
+            let _ = self.send_message(shared, id, line.to_string(), true);
+        }
+    }
+
+    fn create_task(
+        &mut self,
+        shared: &SharedState,
+        text: String,
+        images: Vec<(String, Vec<u8>)>,
+        agent: Agent,
+        on: Option<String>,
+        area: (f32, f32),
+    ) {
+        self.set_preferred_agent(agent);
+        let taken: Vec<String> = on
+            .as_ref()
+            .and_then(|m| self.listings.get(m)?.as_ref().ok())
+            .map(|l| l.tasks.iter().map(|t| projects::name(&t.0)).collect())
+            .unwrap_or_default();
+        self.next_pending += 1;
+        let id = self.next_pending;
+        let title = text.lines().next().unwrap_or_default().to_string();
+        self.pending.push(PendingTask {
+            id,
+            text: text.clone(),
+            images: images.clone(),
+            title,
+            agent,
+            machine: on.clone(),
+            error: None,
+        });
+        self.emit_pending();
+        let shared = shared.clone();
+        self.rt.spawn(async move {
+            let asked = text.clone();
+            let on_bg = on.clone();
+            let made = tokio::task::spawn_blocking(move || match &on_bg {
+                None => planner::plan(agent, &asked, projects::taken)
+                    .and_then(|slug| projects::create_task(&slug)),
+                Some(m) => planner::plan(agent, &asked, |slug| taken.iter().any(|t| t == slug))
+                    .and_then(|slug| machine::create_task(m, &slug)),
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+            let mut st = shared.lock().await;
+            match made {
+                Ok(dir) => {
+                    st.pending.retain(|p| p.id != id);
+                    st.emit_pending();
+                    if let (Some(m), _) = machine::split(&dir)
+                        && let Some(Ok(listing)) = st.listings.get_mut(m)
+                    {
+                        listing.tasks.push((dir.clone(), vec![]));
+                    }
+                    st.load_folders();
+                    st.reviews.insert(dir.clone(), vec![]);
+                    st.emit_tasks();
+                    st.broadcast(ServerMsg::ReviewsChanged { task: dir.clone(), repos: vec![] });
+                    st.layout.area = area;
+                    let cwd = st.cwd_in(&dir);
+                    let chat_id = st.new_chat(cwd, Some(dir.clone()), agent);
+                    st.layout.show_task(&dir);
+                    st.layout.place(Content::Chat(chat_id.clone()));
+                    st.emit_layout();
+                    let line = if images.is_empty() { text } else { image_message(&text, &images) };
+                    let _ = st.send_message(&shared, &chat_id, line, false);
+                }
+                Err(e) => {
+                    if let Some(p) = st.pending.iter_mut().find(|p| p.id == id) {
+                        p.error = Some(e);
+                    }
+                    st.emit_pending();
+                }
+            }
+        });
+    }
+
+    fn remove_task(&mut self, shared: &SharedState, task: PathBuf) {
+        let ids: Vec<String> = self
+            .sessions
+            .iter()
+            .filter(|s| !s.archived && s.folder() == task)
+            .map(|s| s.id.clone())
+            .collect();
+        for id in &ids {
+            self.retire_session(shared, id);
+            for (_, pane, content) in self.layout.all() {
+                if matches!(&content, Content::Chat(s) | Content::Subagent { session: s, .. } if s == id) {
+                    self.layout.set(pane, Content::Empty);
+                }
+            }
+        }
+        if !ids.is_empty() {
+            self.emit_sessions();
+        }
+        if self.layout.tab().task.as_deref() == Some(&task) || self.layout.task_focus(&task).is_some() {
+            self.layout.show_task(&task);
+            let mut panes = Vec::new();
+            self.layout.tab().root.panes(&mut panes);
+            self.end_owned(shared, &panes);
+            self.layout.close_tab();
+        }
+        self.emit_layout();
+        self.reviews.remove(&task);
+        let gone = task.clone();
+        let shared = shared.clone();
+        self.rt.spawn(async move {
+            let res = tokio::task::spawn_blocking(move || machine::remove_task(&gone))
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+            let mut st = shared.lock().await;
+            match res {
+                Err(e) => st.broadcast(ServerMsg::Error { message: format!("Remove task: {e}") }),
+                Ok(()) => {
+                    for listing in st.listings.values_mut().flatten() {
+                        listing.tasks.retain(|t| t.0 != task);
+                    }
+                }
+            }
+            st.load_folders();
+            st.emit_tasks();
+        });
+    }
+
+    fn remove_bot(&mut self, shared: &SharedState, name: String) {
+        let ids: Vec<String> = self
+            .sessions
+            .iter()
+            .filter(|s| s.bot.as_deref() == Some(&name) && !s.archived)
+            .map(|s| s.id.clone())
+            .collect();
+        let live: Vec<String> = ids
+            .iter()
+            .filter_map(|id| self.session_terms.get(id).filter(|t| t.live()).map(|t| t.address.clone()))
+            .collect();
+        let gone = name.clone();
+        let shared = shared.clone();
+        self.rt.spawn(async move {
+            let res = tokio::task::spawn_blocking(move || {
+                for address in live { hc::kill(&address).ok(); }
+                bots::remove(&gone)
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+            let mut st = shared.lock().await;
+            match res {
+                Err(e) => st.broadcast(ServerMsg::Error { message: format!("Remove bot {name}: {e}") }),
+                Ok(()) => {
+                    for s in st.sessions.iter_mut().filter(|s| ids.contains(&s.id)) {
+                        s.archived = true;
+                    }
+                    store::save(&st.sessions);
+                    for (_, pane, content) in st.layout.all() {
+                        if matches!(&content, Content::Chat(s) | Content::Subagent { session: s, .. } if ids.contains(s)) {
+                            st.layout.set(pane, Content::Empty);
+                        }
+                    }
+                    st.emit_sessions();
+                    st.emit_bots();
+                    st.emit_layout();
+                }
+            }
+        });
+    }
+}
+
+fn spawn_hc_bg(
+    shared: &SharedState,
+    rt: &tokio::runtime::Handle,
+    f: impl FnOnce() -> Result<(), String> + Send + 'static,
+) {
+    let shared = shared.clone();
+    rt.spawn(async move {
+        let res = tokio::task::spawn_blocking(f).await.unwrap_or_else(|e| Err(e.to_string()));
+        if let Err(e) = res {
+            let mut st = shared.lock().await;
+            st.broadcast(ServerMsg::Error { message: e });
+        }
+    });
+}
+
+fn spawn_background_loops(shared: SharedState, dirty: Arc<AtomicBool>, rt: tokio::runtime::Handle) {
+    // 1. hc::watch + control::listen (paddock.sock & relayed remote splits)
+    let (splits_tx, splits_rx) = async_channel::unbounded();
+    let relayed = splits_tx.clone();
+    let flag = dirty.clone();
+    hc::watch(move |event| {
+        flag.store(true, Ordering::Relaxed);
+        if let Some(m) = control::relayed(event) {
+            for split in control::take(&m).unwrap_or_default() {
+                relayed.send_blocking(split).ok();
+            }
+        }
+        true
+    });
+    if let Err(e) = control::listen(splits_tx) {
+        eprintln!("paddock serve: control socket: {e}");
+    }
+    let st_splits = shared.clone();
+    rt.spawn(async move {
+        while let Ok(split) = splits_rx.recv().await {
+            let mut st = st_splits.lock().await;
+            st.place_split(split);
+        }
+    });
+
+    // 2. hc refresh loop (250 ms when dirty, else every 10 s)
+    let st_hc = shared.clone();
+    rt.spawn(async move {
+        let mut ticks = 0u64;
+        loop {
+            ticks += 1;
+            if dirty.swap(false, Ordering::Relaxed) || ticks.is_multiple_of(40) {
+                let list = tokio::task::spawn_blocking(hc::list).await.unwrap_or_else(|e| Err(e.to_string()));
+                let mut st = st_hc.lock().await;
+                let prev_folders = st.folders.clone();
+                let prev_links = st.links.clone();
+                st.load_folders();
+                if st.folders != prev_folders || st.links != prev_links {
+                    st.emit_tasks();
+                }
+                st.review_new_repos(&st_hc);
+                match list {
+                    Ok(list) => {
+                        st.apply_terminals(list);
+                        let terms = st.all_terminals.clone();
+                        let listed = st.listed;
+                        st.broadcast(ServerMsg::TerminalsChanged { terminals: terms, listed });
+                        st.name_chats(&st_hc);
+                        st.notify_changes();
+                        st.settle_panes();
+                    }
+                    Err(e) => st.broadcast(ServerMsg::Error { message: format!("hc: {e}") }),
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    });
+
+    // 3. Connected machines listing (every 10 s)
+    let st_mach = shared.clone();
+    rt.spawn(async move {
+        loop {
+            let listings: Vec<(String, Result<machine::Listing, String>)> =
+                tokio::task::spawn_blocking(|| {
+                    hc::machines()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|m| {
+                            let l = machine::listing(&m);
+                            (m, l)
+                        })
+                        .collect()
+                })
+                .await
+                .unwrap_or_default();
+            {
+                let mut st = st_mach.lock().await;
+                for (m, listing) in &listings {
+                    match (listing, st.listings.get(m)) {
+                        (Err(e), Some(Err(before))) if e == before => {}
+                        (Err(e), _) => st.broadcast(ServerMsg::Error { message: e.clone() }),
+                        (Ok(_), None) => {
+                            let m = m.clone();
+                            spawn_hc_bg(&st_mach, &st.rt, move || control::take(&m).map(|_| ()));
+                        }
+                        _ => {}
+                    }
+                }
+                st.listings = listings.into_iter().collect();
+                st.load_folders();
+                st.emit_tasks();
+                let fresh: Vec<PathBuf> = st
+                    .listings
+                    .values()
+                    .flatten()
+                    .flat_map(|l| l.tasks.iter().map(|t| t.0.clone()))
+                    .filter(|t| !st.reviews.contains_key(t) && !st.looking.contains(t))
+                    .collect();
+                if !fresh.is_empty() {
+                    st.looking.extend(fresh.iter().cloned());
+                    st.spawn_reviews(&st_mach, fresh);
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        }
+    });
+
+    // 4. Forge reviews (at start, then every 2 minutes)
+    let st_rev = shared.clone();
+    rt.spawn(async move {
+        loop {
+            let tasks = {
+                let st = st_rev.lock().await;
+                st.tasks_ordered()
+            };
+            {
+                let st = st_rev.lock().await;
+                st.spawn_reviews(&st_rev, tasks);
+            }
+            tokio::time::sleep(Duration::from_secs(120)).await;
+        }
+    });
+
+    // 5. Transcript tail loop (local every 150 ms, remote every ~600 ms)
+    let st_tr = shared.clone();
+    rt.spawn(async move {
+        let mut tick = 0u64;
+        loop {
+            tick += 1;
+            let active: Vec<(String, PathBuf)> = {
+                let st = st_tr.lock().await;
+                st.transcripts
+                    .active()
+                    .into_iter()
+                    .filter_map(|(id, _)| Some((id.clone(), st.transcript_of(&id)?)))
+                    .collect()
+            };
+            for (id, path) in active {
+                let is_remote = machine::split(&path).0.is_some();
+                if is_remote && !tick.is_multiple_of(4) {
+                    continue;
+                }
+                if is_remote {
+                    // Do remote hc file read off the state lock.
+                    let st_bg = st_tr.clone();
+                    let path_bg = path.clone();
+                    let id_bg = id.clone();
+                    let (m, rp) = match machine::split(&path_bg) {
+                        (Some(m), p) => (m.to_string(), p.to_path_buf()),
+                        _ => continue,
+                    };
+                    let min_off = {
+                        let st = st_bg.lock().await;
+                        st.transcripts.active().into_iter().find(|(s, _)| s == &id_bg).map(|(_, o)| o)
+                    };
+                    if let Some(off) = min_off {
+                        let fetched = tokio::task::spawn_blocking(move || crate::chat::fetch(&m, &rp, off))
+                            .await
+                            .unwrap_or_default();
+                        if !fetched.is_empty() {
+                            let mut st = st_bg.lock().await;
+                            st.transcripts.poll_one(&id_bg, &path_bg);
+                        }
+                    }
+                } else {
+                    let mut st = st_tr.lock().await;
+                    st.transcripts.poll_one(&id, &path);
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+    });
+
+    // 6. Status bar probes (Claude usage, Agy usage, MetroGnome timer, heavy builds)
+    let st_u = shared.clone();
+    rt.spawn(async move {
+        loop {
+            let r = tokio::task::spawn_blocking(probes::usage).await.unwrap_or(Err(0));
+            let wait = match &r { Err(secs) if *secs > 180 => *secs, _ => 180 };
+            if let Ok(u) = r {
+                let mut st = st_u.lock().await;
+                if st.probes.usage.as_ref() != Some(&u) {
+                    st.probes.usage = Some(u);
+                    let probes = st.probes.clone();
+                    st.broadcast(ServerMsg::ProbesChanged { probes });
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(wait)).await;
+        }
+    });
+
+    let st_au = shared.clone();
+    rt.spawn(async move {
+        loop {
+            let r = tokio::task::spawn_blocking(probes::agy_usage).await.unwrap_or(Err(()));
+            if let Ok(u) = r {
+                let mut st = st_au.lock().await;
+                if st.probes.agy_usage.as_ref() != Some(&u) {
+                    st.probes.agy_usage = Some(u);
+                    let probes = st.probes.clone();
+                    st.broadcast(ServerMsg::ProbesChanged { probes });
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(180)).await;
+        }
+    });
+
+    let st_t = shared.clone();
+    rt.spawn(async move {
+        let mut issues: Option<(String, Option<probes::Issue>)> = None;
+        loop {
+            let mut r = tokio::task::spawn_blocking(probes::timer).await.unwrap_or(Err(()));
+            if let Ok(Some(t)) = &mut r && probes::is_issue_key(&t.label) {
+                if issues.as_ref().is_none_or(|(k, _)| *k != t.label) {
+                    let key = t.label.clone();
+                    let key_bg = key.clone();
+                    let issue = tokio::task::spawn_blocking(move || probes::issue(&key_bg))
+                        .await
+                        .ok()
+                        .flatten();
+                    issues = Some((key, issue));
+                }
+                t.issue = issues.as_ref().and_then(|(_, i)| i.clone());
+            }
+            {
+                let mut st = st_t.lock().await;
+                let next = r.ok();
+                if st.probes.timer != next {
+                    st.probes.timer = next;
+                    let probes = st.probes.clone();
+                    st.broadcast(ServerMsg::ProbesChanged { probes });
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        }
+    });
+
+    let st_h = shared.clone();
+    rt.spawn(async move {
+        loop {
+            let h = tokio::task::spawn_blocking(probes::heavy).await.unwrap_or_default();
+            {
+                let mut st = st_h.lock().await;
+                if st.probes.heavy != h {
+                    st.probes.heavy = h;
+                    let probes = st.probes.clone();
+                    st.broadcast(ServerMsg::ProbesChanged { probes });
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(4)).await;
+        }
+    });
+}
+
+fn load_bots() -> Vec<BotInfo> {
+    bots::list()
+        .into_iter()
+        .map(|name| {
+            let agent = bots::agent(&name);
+            BotInfo { name, agent }
+        })
+        .collect()
+}
+
+fn load_themes() -> Vec<ThemeDef> {
+    let mut map: HashMap<String, Value> = HashMap::new();
+    for (name, raw) in SHIPPED_THEMES {
+        if let Ok(v) = serde_json::from_str::<Value>(raw) {
+            map.insert(name.to_string(), v);
+        }
+    }
+    let dir = store::config_dir().join("themes");
+    for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") { continue }
+        let Some(name) = path.file_stem().and_then(|s| s.to_str()).map(String::from) else { continue };
+        if let Ok(text) = std::fs::read_to_string(&path)
+            && let Ok(v) = serde_json::from_str::<Value>(&text)
+        {
+            map.insert(name, v);
+        }
+    }
+    let mut out: Vec<ThemeDef> = map.into_iter().map(|(name, json)| ThemeDef { name, json }).collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+fn resolve_terminal_theme(themes: &[ThemeDef], active: &str) -> TerminalTheme {
+    let default_v: Value = serde_json::from_str(SHIPPED_THEMES[0].1).unwrap_or_default();
+    let hex = |v: &Value, k: &str, fb: u32| -> u32 {
+        v.get(k)
+            .and_then(|x| x.as_str())
+            .and_then(|s| s.strip_prefix('#'))
+            .and_then(|s| u32::from_str_radix(s, 16).ok())
+            .unwrap_or(fb)
+    };
+    let default_pane = hex(&default_v, "pane", 0x0d1016);
+    let default_text = hex(&default_v, "text", 0xd8dee9);
+    let v = themes
+        .iter()
+        .find(|t| t.name == active)
+        .map(|t| &t.json)
+        .unwrap_or(&default_v);
+    TerminalTheme::from_theme_json(v, default_pane, default_text)
+}
+
+fn session_activity_ms(s: &Session) -> u64 {
+    let modified = modified_ms(&store::transcript_path(&s.id));
+    if modified > 0 { modified } else { s.created_ms }
+}
+
+fn modified_ms(path: &Path) -> u64 {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+fn title_of(line: &str) -> String {
+    let text = match serde_json::from_str::<Value>(line) {
+        Ok(v) if v.is_object() => v["message"]["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find_map(|b| b["text"].as_str().map(String::from))
+            .unwrap_or_default(),
+        _ => line.to_string(),
+    };
+    let first: String = text
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(60)
+        .collect();
+    if first.is_empty() { "Image".into() } else { first }
+}

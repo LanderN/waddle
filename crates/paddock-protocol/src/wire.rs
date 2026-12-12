@@ -1,0 +1,237 @@
+//! WebSocket wire protocol between `paddock serve` and Paddock UI clients (native + wasm32).
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use crate::agent::Agent;
+use crate::layout::{Content, Dir, Drop, Layout};
+use crate::model::{
+    BotInfo, Closing, MachineStatus, PendingTask, ProbesSnapshot, RepoStatus, SessionOption,
+    SessionView, SharedSettings, TaskInfo, TerminalInfo, ThemeDef,
+};
+use crate::terminal::{TermFrame, TermKeyEvent};
+
+/// Full initial state pushed immediately upon WebSocket connect.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub server_version: String,
+    pub home: PathBuf,
+    pub bots_dir: PathBuf,
+    pub layout: Layout,
+    pub layout_rev: u64,
+    pub sessions: Vec<SessionView>,
+    pub terminals: Vec<TerminalInfo>,
+    pub tasks: Vec<TaskInfo>,
+    pub links: Vec<(PathBuf, PathBuf)>,
+    pub machines: Vec<MachineStatus>,
+    pub reviews: HashMap<PathBuf, Vec<RepoStatus>>,
+    pub bots: Vec<BotInfo>,
+    pub pending_tasks: Vec<PendingTask>,
+    pub probes: ProbesSnapshot,
+    pub themes: Vec<ThemeDef>,
+    pub active_theme: String,
+    pub settings: SharedSettings,
+    pub listed: bool,
+}
+
+/// Server-to-client WebSocket messages.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ServerMsg {
+    Snapshot(Box<Snapshot>),
+    LayoutChanged {
+        rev: u64,
+        layout: Layout,
+    },
+    SessionsChanged {
+        sessions: Vec<SessionView>,
+    },
+    TerminalsChanged {
+        terminals: Vec<TerminalInfo>,
+        listed: bool,
+    },
+    TasksChanged {
+        tasks: Vec<TaskInfo>,
+        links: Vec<(PathBuf, PathBuf)>,
+        machines: Vec<MachineStatus>,
+    },
+    ReviewsChanged {
+        task: PathBuf,
+        repos: Vec<RepoStatus>,
+    },
+    BotsChanged {
+        bots: Vec<BotInfo>,
+    },
+    PendingTasksChanged {
+        pending: Vec<PendingTask>,
+    },
+    ProbesChanged {
+        probes: ProbesSnapshot,
+    },
+    ThemeChanged {
+        active: String,
+        themes: Vec<ThemeDef>,
+    },
+    SettingsChanged {
+        settings: SharedSettings,
+    },
+    /// Status transition worth notifying if the client isn't actively viewing `session`.
+    Notify {
+        session: String,
+        title: String,
+        body: String,
+    },
+    Error {
+        message: String,
+    },
+    /// Raw UTF-8 JSONL lines appended to a session's transcript.
+    TranscriptChunk {
+        session: String,
+        next_offset: u64,
+        /// When true, client resets its `Transcript` before feeding `data`.
+        reset: bool,
+        data: String,
+    },
+    BackgroundOutput {
+        session: String,
+        task_id: String,
+        text: Option<String>,
+    },
+    TermFrame(TermFrame),
+    TermClipboard {
+        address: String,
+        text: String,
+    },
+    /// Reply to `CreateBot` when validation fails so the popover shows the error inline.
+    BotError {
+        message: String,
+    },
+}
+
+/// High-level synced layout operations sent by clients and executed atomically on the server.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum LayoutOp {
+    Split { dir: Dir, area: (f32, f32) },
+    Choose { pane: u64, agent: Option<Agent> },
+    Open { task: Option<PathBuf>, content: Content, area: (f32, f32) },
+    OpenTask { task: PathBuf, area: (f32, f32) },
+    OpenSubagent { session: String, tool: String, area: (f32, f32) },
+    OpenBot { name: String, area: (f32, f32) },
+    AddAgent { task: PathBuf, agent: Option<Agent>, area: (f32, f32) },
+    AddTerminal { task: PathBuf, area: (f32, f32) },
+    ShellTab,
+    Focus { pane: u64 },
+    FocusToward { dx: f32, dy: f32 },
+    Resize { dir: Dir, delta: f32 },
+    SetRatio { path: Vec<bool>, ratio: f32 },
+    MovePane { pane: u64, target: u64, drop: Drop },
+    StepTask { by: isize, nth: Option<usize> },
+    Close { what: Closing },
+    MarkSeen { content: Content },
+}
+
+/// Client-to-server WebSocket messages.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ClientMsg {
+    Layout(LayoutOp),
+    SendMessage {
+        session: String,
+        line: String,
+        force: bool,
+    },
+    SetSessionOption {
+        session: String,
+        option: SessionOption,
+        value: Option<String>,
+    },
+    SetAutoTitle {
+        session: String,
+        title: String,
+    },
+    Interrupt {
+        session: String,
+    },
+    Resume {
+        session: String,
+    },
+    End {
+        session: String,
+    },
+    Archive {
+        session: String,
+    },
+    Unarchive {
+        session: String,
+    },
+    CreateTask {
+        text: String,
+        images: Vec<(String, Vec<u8>)>,
+        agent: Agent,
+        machine: Option<String>,
+        area: (f32, f32),
+    },
+    DismissPending {
+        id: u64,
+    },
+    RemoveTask {
+        task: PathBuf,
+    },
+    CreateBot {
+        name: String,
+        agent: Agent,
+        area: (f32, f32),
+    },
+    RemoveBot {
+        name: String,
+    },
+    SetTheme {
+        name: String,
+    },
+    SubscribeTranscript {
+        session: String,
+        from_offset: u64,
+    },
+    UnsubscribeTranscript {
+        session: String,
+    },
+    ReadBackgroundOutput {
+        session: String,
+        task_id: String,
+        path: PathBuf,
+        lines: usize,
+    },
+    TermAttach {
+        address: String,
+        cols: u16,
+        rows: u16,
+    },
+    TermDetach {
+        address: String,
+    },
+    TermKey {
+        address: String,
+        event: TermKeyEvent,
+    },
+    TermPaste {
+        address: String,
+        text: String,
+    },
+    TermResize {
+        address: String,
+        cols: u16,
+        rows: u16,
+    },
+    TermScroll {
+        address: String,
+        delta: i32,
+    },
+    TermCopy {
+        address: String,
+        from: (u16, u32),
+        to: (u16, u32),
+    },
+}

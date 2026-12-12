@@ -1,0 +1,475 @@
+//! HTTP + WebSocket server (`paddock serve`) hosting the authoritative state, static WASM UI,
+//! host fonts, bot memory viewer, and client discovery/auto-start for the desktop binary.
+
+pub mod state;
+pub mod terminals;
+pub mod transcripts;
+
+use std::net::{SocketAddr, TcpStream};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Path as AxumPath, State};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Json, Router};
+use futures_util::{SinkExt, StreamExt};
+use gpui_kit::AssetSource;
+use paddock_protocol::wire::ClientMsg;
+use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc;
+use tower_http::services::ServeDir;
+
+use crate::server::state::{ServerState, SharedState};
+use crate::{bots, hc, store};
+
+pub const DEFAULT_HOST: &str = "127.0.0.1";
+pub const DEFAULT_PORT: u16 = 7420;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct ServerInfo {
+    url: String,
+    pid: u32,
+    version: String,
+}
+
+#[derive(Clone)]
+struct AppState {
+    hub: SharedState,
+    fonts: Arc<FontCatalog>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct FontEntry {
+    pub id: String,
+    pub url: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct FontManifest {
+    pub ui_family: String,
+    pub mono_family: String,
+    pub term_family: String,
+    pub files: Vec<FontEntry>,
+}
+
+struct FontCatalog {
+    manifest: FontManifest,
+    paths: Vec<(String, PathBuf)>,
+}
+
+impl FontCatalog {
+    /// Resolves regular/bold/italic font files from the host via `fc-match` so `paddock-web`
+    /// renders with the host's installed fonts (Inter / Noto Sans Mono / MonaspiceNe) or clean
+    /// system fallbacks without checking binary font files into the repo.
+    fn discover() -> Self {
+        let mut seen_paths: Vec<PathBuf> = Vec::new();
+        let mut files = Vec::new();
+        let mut paths = Vec::new();
+
+        let mut add = |pattern: &str, expect_prefix: Option<&str>| -> Option<String> {
+            let out = Command::new("fc-match")
+                .args(["-f", "%{file}\n%{family}\n", pattern])
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+                .ok()?;
+            if !out.status.success() { return None }
+            let text = String::from_utf8_lossy(&out.stdout);
+            let mut lines = text.lines();
+            let file = PathBuf::from(lines.next()?.trim());
+            let family = lines.next()?.split(',').next()?.trim().to_string();
+            if let Some(prefix) = expect_prefix
+                && !family.to_ascii_lowercase().starts_with(&prefix.to_ascii_lowercase())
+            {
+                return None;
+            }
+            if !file.is_file() { return None }
+            // GPUI's cosmic-text / swash loader supports TTF and OTF directly.
+            let ext = file.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+            if ext != "ttf" && ext != "otf" { return None }
+            if !seen_paths.contains(&file) {
+                let id = format!("f{}.{ext}", seen_paths.len());
+                seen_paths.push(file.clone());
+                files.push(FontEntry { id: id.clone(), url: format!("/api/fonts/{id}") });
+                paths.push((id, file));
+            }
+            Some(family)
+        };
+
+        let ui_family = add("Inter:style=Regular", Some("Inter"))
+            .or_else(|| add("sans-serif:style=Regular", None))
+            .unwrap_or_else(|| "Inter".into());
+        for style in ["Medium", "SemiBold", "Bold"] {
+            let _ = add(&format!("{ui_family}:style={style}"), Some(&ui_family));
+        }
+
+        let mono_family = add("Noto Sans Mono:style=Regular", Some("Noto Sans Mono"))
+            .or_else(|| add("monospace:style=Regular", None))
+            .unwrap_or_else(|| "Noto Sans Mono".into());
+        let _ = add(&format!("{mono_family}:style=Bold"), Some(&mono_family));
+
+        let term_family = add("MonaspiceNe Nerd Font Mono:style=Regular", Some("Monaspice"))
+            .unwrap_or_else(|| mono_family.clone());
+        for style in ["Bold", "Italic"] {
+            let _ = add(&format!("{term_family}:style={style}"), Some(&term_family));
+        }
+
+        Self {
+            manifest: FontManifest { ui_family, mono_family, term_family, files },
+            paths,
+        }
+    }
+}
+
+pub fn server_info_path() -> PathBuf {
+    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
+        return PathBuf::from(dir).join("paddock-server.json");
+    }
+    let dir = store::state_dir().join("run");
+    std::fs::create_dir_all(&dir).ok();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).ok();
+    dir.join("paddock-server.json")
+}
+
+/// Resolves the static directory holding the built `paddock-web` bundle.
+fn default_web_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("PADDOCK_WEB_DIR") {
+        let p = PathBuf::from(dir);
+        if p.is_dir() { return Some(p) }
+    }
+    if let Ok(exe) = hc::own_exe() {
+        for ancestor in exe.ancestors().skip(1).take(4) {
+            let candidate = ancestor.join("web-dist");
+            if candidate.is_dir() { return Some(candidate) }
+        }
+    }
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| store::home().join(".local/share"))
+        .join("paddock/web");
+    data.is_dir().then_some(data)
+}
+
+/// Runs `paddock serve [--bind <ip>] [--port <port>] [--web-dir <dir>]`.
+pub fn run(args: &[String]) -> i32 {
+    let mut host = std::env::var("PADDOCK_BIND").unwrap_or_else(|_| DEFAULT_HOST.into());
+    let mut port: u16 = std::env::var("PADDOCK_PORT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(DEFAULT_PORT);
+    let mut web_dir: Option<PathBuf> = None;
+
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--bind" => match it.next() {
+                Some(v) => host = v.clone(),
+                None => { eprintln!("paddock serve: missing --bind value"); return 2 }
+            },
+            "--port" => match it.next().and_then(|v| v.parse().ok()) {
+                Some(v) => port = v,
+                None => { eprintln!("paddock serve: invalid --port value"); return 2 }
+            },
+            "--web-dir" => match it.next() {
+                Some(v) => web_dir = Some(PathBuf::from(v)),
+                None => { eprintln!("paddock serve: missing --web-dir value"); return 2 }
+            },
+            other => {
+                eprintln!("paddock serve: unknown option {other}");
+                return 2;
+            }
+        }
+    }
+
+    let addr: SocketAddr = match format!("{host}:{port}").parse() {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("paddock serve: invalid address {host}:{port}: {e}");
+            return 2;
+        }
+    };
+
+    let rt = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("paddock serve: runtime: {e}");
+            return 1;
+        }
+    };
+
+    rt.block_on(async move {
+        let listener = match tokio::net::TcpListener::bind(addr).await {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("paddock serve: cannot bind {addr}: {e}");
+                return 1;
+            }
+        };
+        let bound = listener.local_addr().unwrap_or(addr);
+        let connect_host = if bound.ip().is_unspecified() { "127.0.0.1".to_string() } else { bound.ip().to_string() };
+        let url = format!("http://{connect_host}:{}", bound.port());
+
+        let info_path = server_info_path();
+        let info = ServerInfo {
+            url: url.clone(),
+            pid: std::process::id(),
+            version: env!("CARGO_PKG_VERSION").to_string(),
+        };
+        if let Ok(json) = serde_json::to_string_pretty(&info) {
+            let _ = std::fs::write(&info_path, json);
+            let _ = std::fs::set_permissions(&info_path, std::fs::Permissions::from_mode(0o600));
+        }
+
+        let hub = ServerState::new(tokio::runtime::Handle::current());
+        let fonts = Arc::new(FontCatalog::discover());
+        let app_state = AppState { hub, fonts };
+
+        let mut router = Router::new()
+            .route("/health", get(health))
+            .route("/ws", get(ws_upgrade))
+            .route("/api/fonts", get(font_manifest))
+            .route("/api/fonts/{id}", get(font_file))
+            .route("/api/bots/{name}/memory", get(bot_memory))
+            .route("/assets/{*path}", get(asset_file))
+            .with_state(app_state);
+
+        if let Some(dir) = web_dir.or_else(default_web_dir) {
+            eprintln!("paddock serve: listening on {url} (web UI from {})", dir.display());
+            router = router.fallback_service(ServeDir::new(dir));
+        } else {
+            eprintln!("paddock serve: listening on {url} (no web-dist directory found)");
+        }
+
+        let shutdown = async {
+            let _ = tokio::signal::ctrl_c().await;
+        };
+
+        let result = axum::serve(listener, router).with_graceful_shutdown(shutdown).await;
+        let _ = std::fs::remove_file(&info_path);
+        match result {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("paddock serve: {e}");
+                1
+            }
+        }
+    })
+}
+
+async fn health() -> impl IntoResponse {
+    Json(serde_json::json!({ "version": env!("CARGO_PKG_VERSION") }))
+}
+
+async fn font_manifest(State(st): State<AppState>) -> impl IntoResponse {
+    Json(st.fonts.manifest.clone())
+}
+
+async fn font_file(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
+    let Some((_, path)) = st.fonts.paths.iter().find(|(fid, _)| fid == &id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Ok(bytes) = tokio::fs::read(path).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let mime = if path.extension().and_then(|e| e.to_str()) == Some("otf") {
+        "font/otf"
+    } else {
+        "font/ttf"
+    };
+    let mut res = bytes.into_response();
+    res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+    res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=86400"));
+    res
+}
+
+async fn asset_file(AxumPath(path): AxumPath<String>) -> Response {
+    if !path.starts_with("icons/") || !path.ends_with(".svg") || path.contains("..") {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    match paddock_ui::AppAssets::default().load(&path) {
+        Ok(Some(bytes)) => {
+            let mut res = bytes.into_owned().into_response();
+            res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("image/svg+xml"));
+            res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=86400"));
+            res
+        }
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn bot_memory(AxumPath(name): AxumPath<String>) -> Response {
+    let valid = !name.is_empty()
+        && name.len() <= 28
+        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    if !valid {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let path = bots::dir().join(&name).join("MEMORY.md");
+    match tokio::fs::read_to_string(&path).await {
+        Ok(text) => ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response(),
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn ws_upgrade(ws: WebSocketUpgrade, State(st): State<AppState>) -> impl IntoResponse {
+    ws.max_message_size(64 * 1024 * 1024)
+        .on_upgrade(move |socket| handle_ws(socket, st.hub))
+}
+
+async fn handle_ws(socket: WebSocket, hub: SharedState) {
+    let (mut ws_tx, mut ws_rx) = socket.split();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let client_id = {
+        let mut st = hub.lock().await;
+        st.connect(tx)
+    };
+
+    let writer = tokio::spawn(async move {
+        while let Some(msg) = rx.recv().await {
+            let Ok(text) = serde_json::to_string(&msg) else { continue };
+            if ws_tx.send(Message::Text(text.into())).await.is_err() {
+                break;
+            }
+        }
+    });
+
+    while let Some(Ok(frame)) = ws_rx.next().await {
+        match frame {
+            Message::Text(text) => {
+                if let Ok(msg) = serde_json::from_str::<ClientMsg>(&text) {
+                    let mut st = hub.lock().await;
+                    st.handle_client(&hub, client_id, msg);
+                }
+            }
+            Message::Close(_) => break,
+            _ => {}
+        }
+    }
+
+    writer.abort();
+    let mut st = hub.lock().await;
+    st.disconnect(client_id);
+}
+
+/// Returns the HTTP base URL of a reachable `paddock serve`, starting a local daemon if none is
+/// running and no explicit URL was given.
+pub fn discover_or_start(explicit_url: Option<&str>) -> Result<String, String> {
+    if let Some(url) = explicit_url {
+        return Ok(url.trim_end_matches('/').to_string());
+    }
+    if let Ok(url) = std::env::var("PADDOCK_URL")
+        && !url.trim().is_empty()
+    {
+        return Ok(url.trim().trim_end_matches('/').to_string());
+    }
+
+    let info_path = server_info_path();
+    if let Ok(text) = std::fs::read_to_string(&info_path)
+        && let Ok(info) = serde_json::from_str::<ServerInfo>(&text)
+        && is_reachable(&info.url)
+    {
+        return Ok(info.url);
+    }
+
+    let default_url = format!("http://{DEFAULT_HOST}:{DEFAULT_PORT}");
+    if is_reachable(&default_url) {
+        return Ok(default_url);
+    }
+
+    // Spawn `paddock serve` detached so it survives closing the desktop window.
+    let exe = hc::own_exe().map_err(|e| format!("paddock exe: {e}"))?;
+    spawn_detached(&exe)?;
+
+    for _ in 0..50 {
+        std::thread::sleep(Duration::from_millis(100));
+        if let Ok(text) = std::fs::read_to_string(&info_path)
+            && let Ok(info) = serde_json::from_str::<ServerInfo>(&text)
+            && is_reachable(&info.url)
+        {
+            return Ok(info.url);
+        }
+        if is_reachable(&default_url) {
+            return Ok(default_url);
+        }
+    }
+    Err(format!("paddock serve did not become ready at {default_url}"))
+}
+
+fn spawn_detached(exe: &Path) -> Result<(), String> {
+    use std::os::unix::process::CommandExt;
+    let mut cmd = Command::new(exe);
+    cmd.arg("serve")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // SAFETY: `setsid` is async-signal-safe and detaches the server into its own session.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    cmd.spawn().map_err(|e| format!("cannot start paddock serve: {e}"))?;
+    Ok(())
+}
+
+fn is_reachable(url: &str) -> bool {
+    let host_port = url
+        .strip_prefix("http://")
+        .or_else(|| url.strip_prefix("https://"))
+        .or_else(|| url.strip_prefix("ws://"))
+        .or_else(|| url.strip_prefix("wss://"))
+        .unwrap_or(url)
+        .split('/')
+        .next()
+        .unwrap_or("");
+    let Ok(addr) = host_port.parse::<SocketAddr>() else { return false };
+    TcpStream::connect_timeout(&addr, Duration::from_millis(150)).is_ok()
+}
+
+/// Converts an HTTP base URL (`http://127.0.0.1:7420`) to its WebSocket URL (`ws://127.0.0.1:7420/ws`).
+pub fn ws_url(base: &str) -> String {
+    let base = base.trim_end_matches('/');
+    if base.starts_with("ws://") || base.starts_with("wss://") {
+        if base.ends_with("/ws") { base.to_string() } else { format!("{base}/ws") }
+    } else if let Some(rest) = base.strip_prefix("https://") {
+        format!("wss://{rest}/ws")
+    } else if let Some(rest) = base.strip_prefix("http://") {
+        format!("ws://{rest}/ws")
+    } else {
+        format!("ws://{base}/ws")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn converts_http_and_https_urls_to_ws() {
+        assert_eq!(ws_url("http://127.0.0.1:7420"), "ws://127.0.0.1:7420/ws");
+        assert_eq!(ws_url("http://127.0.0.1:7420/"), "ws://127.0.0.1:7420/ws");
+        assert_eq!(ws_url("https://eevee.tailnet.ts.net"), "wss://eevee.tailnet.ts.net/ws");
+        assert_eq!(ws_url("ws://127.0.0.1:7420/ws"), "ws://127.0.0.1:7420/ws");
+    }
+
+    #[test]
+    fn font_catalog_discovers_system_fonts() {
+        let cat = FontCatalog::discover();
+        assert!(!cat.manifest.ui_family.is_empty());
+        assert!(!cat.manifest.mono_family.is_empty());
+        assert!(
+            cat.manifest.term_family == cat.manifest.mono_family
+                || cat.manifest.term_family.to_ascii_lowercase().starts_with("monaspice"),
+            "unexpected term_family: {}",
+            cat.manifest.term_family
+        );
+        assert!(!cat.manifest.files.is_empty());
+    }
+}

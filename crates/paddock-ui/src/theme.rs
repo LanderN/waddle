@@ -1,0 +1,365 @@
+//! Paddock's look: the active theme's colour roles, font families, and the gpui-component theme
+//! made from them. Themes are delivered by `paddock serve` as `ThemeDef` JSON values.
+
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, RwLock};
+
+use gpui_kit::component::{Theme as ComponentTheme, ThemeMode};
+use gpui_kit::prelude::*;
+use gpui_kit::{App, BoxShadow, EntityId, Hsla, IntoElement, Pixels, Rems, canvas, point, px, rgb};
+use paddock_protocol::model::{Status, ThemeDef};
+use serde_json::Value;
+
+const SHIPPED_DEFAULT: &str = include_str!("../../../themes/paseo-dark.json");
+
+static UI_FONT: LazyLock<RwLock<String>> = LazyLock::new(|| RwLock::new("Inter".into()));
+static MONO_FONT: LazyLock<RwLock<String>> = LazyLock::new(|| RwLock::new("Noto Sans Mono".into()));
+static TERM_FONT: LazyLock<RwLock<String>> =
+    LazyLock::new(|| RwLock::new("MonaspiceNe Nerd Font Mono".into()));
+
+pub fn set_fonts(ui: String, mono: String, term: String) {
+    *UI_FONT.write().unwrap() = ui;
+    *MONO_FONT.write().unwrap() = mono;
+    *TERM_FONT.write().unwrap() = term;
+}
+
+pub fn font_ui() -> String {
+    UI_FONT.read().unwrap().clone()
+}
+
+pub fn font_mono() -> String {
+    MONO_FONT.read().unwrap().clone()
+}
+
+pub fn font_term() -> String {
+    TERM_FONT.read().unwrap().clone()
+}
+
+macro_rules! roles {
+    ($($role:ident: $what:literal),* $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        pub struct Colors { $(pub $role: Hsla),* }
+
+        impl Colors {
+            fn blank() -> Colors { Colors { $($role: Hsla::default()),* } }
+
+            fn read(v: &Value, base: &Colors) -> Colors {
+                Colors { $($role: v.get(stringify!($role)).and_then(hex).map(c).unwrap_or(base.$role)),* }
+            }
+        }
+
+        $(#[doc = $what] pub fn $role() -> Hsla { ACTIVE.read().unwrap().colors.$role })*
+    };
+}
+
+roles! {
+    sidebar: "The sidebar's and status bar's background.",
+    pane: "A pane's background.",
+    surface: "Raised things: composer, inputs, cards, menus.",
+    code: "Code and inline code.",
+    selected: "A selected or hovered row.",
+    bubble: "The owner's messages.",
+    divider: "Borders and dividers.",
+    text: "Primary text.",
+    secondary: "Labels, project names, an MR's state.",
+    faint: "Times and hints.",
+    success: "Passed, an idle agent.",
+    warning: "Running pipelines, a working agent.",
+    info: "Running tool calls, a finished turn not yet opened.",
+    ok: "A task badge colour.",
+    error: "Failures and errors, an agent waiting on the owner.",
+    primary: "Primary buttons; their text is `pane`.",
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TerminalColors {
+    pub background: u32,
+    pub foreground: u32,
+    pub selection: u32,
+    pub cursor: u32,
+    pub ansi: [u32; 16],
+}
+
+#[derive(Clone, Debug)]
+pub struct Theme {
+    pub name: String,
+    pub colors: Colors,
+    pub terminal: Option<TerminalColors>,
+}
+
+static DEFAULT: LazyLock<Theme> = LazyLock::new(|| {
+    let v: Value = serde_json::from_str(SHIPPED_DEFAULT).expect("shipped theme");
+    read("Paseo Dark", &v, &Theme { name: String::new(), colors: Colors::blank(), terminal: None })
+});
+static ACTIVE: LazyLock<RwLock<Arc<Theme>>> = LazyLock::new(|| RwLock::new(Arc::new(DEFAULT.clone())));
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+fn hex(v: &Value) -> Option<u32> {
+    let s = v.as_str()?.strip_prefix('#')?;
+    (s.len() == 6).then(|| u32::from_str_radix(s, 16).ok()).flatten()
+}
+
+fn read(name: &str, v: &Value, base: &Theme) -> Theme {
+    let t = &v["terminal"];
+    let ansi: Vec<u32> = t["ansi"].as_array().into_iter().flatten().filter_map(hex).collect();
+    let terminal = (|| Some(TerminalColors {
+        background: hex(&t["background"])?,
+        foreground: hex(&t["foreground"])?,
+        selection: hex(&t["selection"])?,
+        cursor: hex(&t["cursor"])?,
+        ansi: ansi.try_into().ok()?,
+    }))();
+    Theme { name: name.to_string(), colors: Colors::read(v, &base.colors), terminal }
+}
+
+pub fn active() -> Arc<Theme> {
+    ACTIVE.read().unwrap().clone()
+}
+
+pub fn generation() -> u64 {
+    GENERATION.load(Ordering::Relaxed)
+}
+
+/// Applies the default theme and `initial_scale` at window startup before the server snapshot arrives.
+pub fn install_default(initial_scale: f32, cx: &mut App) {
+    SCALE.store(clamp_scale(initial_scale).to_bits(), Ordering::Relaxed);
+    apply(DEFAULT.clone(), cx);
+}
+
+/// Applies the active theme from server-supplied `ThemeDef`s.
+pub fn apply_server_theme(active_name: &str, defs: &[ThemeDef], cx: &mut App) {
+    let theme = defs
+        .iter()
+        .find(|d| d.name == active_name)
+        .map(|d| read(&d.name, &d.json, &DEFAULT))
+        .unwrap_or_else(|| DEFAULT.clone());
+    apply(theme, cx);
+}
+
+static SCALE: AtomicU32 = AtomicU32::new(1.0_f32.to_bits());
+
+pub fn scale() -> f32 {
+    f32::from_bits(SCALE.load(Ordering::Relaxed))
+}
+
+fn clamp_scale(scale: f32) -> f32 {
+    scale.clamp(0.7, 2.0)
+}
+
+/// Sets the client-local UI scale and re-applies the GPUI component theme.
+pub fn set_scale(scale: f32, cx: &mut App) -> f32 {
+    let s = (clamp_scale(scale) * 100.).round() / 100.;
+    SCALE.store(s.to_bits(), Ordering::Relaxed);
+    apply((*active()).clone(), cx);
+    s
+}
+
+pub fn c(hex: u32) -> Hsla {
+    rgb(hex).into()
+}
+
+pub fn status_colour(s: Status) -> Hsla {
+    match s {
+        Status::Blocked => error(),
+        Status::Done => info(),
+        Status::Working => warning(),
+        Status::Idle => success(),
+        Status::Ended => faint(),
+    }
+}
+
+pub fn status_wants_owner(s: Status) -> bool {
+    matches!(s, Status::Blocked | Status::Done)
+}
+
+pub fn status_most_urgent(statuses: impl IntoIterator<Item = Status>) -> Status {
+    statuses.into_iter().min_by_key(|s| s.rank()).unwrap_or(Status::Idle)
+}
+
+pub fn status_dot(s: Status) -> gpui_kit::Div {
+    let dot = gpui_kit::div().flex_none().size(DOT).rounded_full();
+    match s {
+        Status::Idle | Status::Ended => dot.border_1().border_color(status_colour(s)),
+        _ => dot.bg(status_colour(s)),
+    }
+}
+
+fn apply(theme: Theme, cx: &mut App) {
+    *ACTIVE.write().unwrap() = Arc::new(theme);
+    GENERATION.fetch_add(1, Ordering::Relaxed);
+    let t = ComponentTheme::global_mut(cx);
+    t.mode = if pane().l < 0.5 { ThemeMode::Dark } else { ThemeMode::Light };
+    t.font_family = font_ui().into();
+    t.font_size = px(REM * scale());
+    t.mono_font_family = font_mono().into();
+    t.mono_font_size = px(13. * scale());
+    t.radius = px(7.);
+    t.radius_lg = px(9.);
+    let k = &mut t.colors;
+    k.background = pane();
+    k.foreground = text();
+    k.muted = surface();
+    k.muted_foreground = secondary();
+    k.border = divider();
+    k.input = divider();
+    k.ring = primary();
+    k.primary = primary();
+    k.primary_hover = primary().opacity(0.9);
+    k.primary_active = primary().opacity(0.8);
+    k.primary_foreground = pane();
+    k.secondary = surface();
+    k.secondary_hover = selected();
+    k.secondary_active = selected();
+    k.secondary_foreground = text();
+    k.accent = selected();
+    k.accent_foreground = text();
+    k.popover = surface();
+    k.popover_foreground = text();
+    k.list = sidebar();
+    k.list_active = selected();
+    k.list_active_border = primary();
+    k.list_hover = selected();
+    k.scrollbar = gpui_kit::transparent_black();
+    k.scrollbar_thumb = divider();
+    k.scrollbar_thumb_hover = faint();
+    k.selection = primary().opacity(0.28);
+    k.caret = text();
+    k.link = primary();
+    k.link_hover = primary();
+    k.link_active = primary();
+    k.danger = error();
+    k.danger_foreground = text();
+    k.warning = warning();
+    k.success = success();
+    cx.refresh_windows();
+}
+
+pub fn scrim() -> Hsla {
+    gpui_kit::hsla(0., 0., 0., 0.55)
+}
+
+pub fn shadow() -> Vec<BoxShadow> {
+    vec![BoxShadow { color: scrim(), offset: point(px(0.), px(12.)), blur_radius: px(32.), spread_radius: px(0.), inset: false }]
+}
+
+pub fn meter(fraction: f32, colour: Hsla) -> gpui_kit::Div {
+    gpui_kit::div().flex_none().w(METER).h(METER_H).rounded_full().bg(selected()).flex()
+        .child(gpui_kit::div().h_full().rounded_full().bg(colour).w(gpui_kit::relative(fraction.clamp(0., 1.))))
+}
+
+pub fn separator() -> gpui_kit::Div {
+    gpui_kit::div().flex_none().w(px(1.)).h(ICON_SM).bg(divider())
+}
+
+pub fn text_width(text: &str, size: Rems, window: &gpui_kit::Window) -> f32 {
+    let run = gpui_kit::TextRun {
+        len: text.len(),
+        font: gpui_kit::font(font_ui()),
+        color: Hsla::default(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window.text_system().shape_line(text.to_string().into(), size.to_pixels(window.rem_size()), &[run], None).width / window.rem_size()
+}
+
+pub fn width_probe(width: std::rc::Rc<std::cell::Cell<f32>>, view: EntityId) -> impl IntoElement {
+    canvas(move |bounds, window, cx| {
+        let w = bounds.size.width / window.rem_size();
+        if (width.get() - w).abs() > 0.1 {
+            width.set(w);
+            cx.notify(view);
+        }
+    }, |_, _, _, _| {}).absolute().size_full()
+}
+
+const REM: f32 = 16.;
+
+const fn r(px: f32) -> Rems {
+    Rems(px / REM)
+}
+
+pub fn terminal_font_size() -> Pixels {
+    px(14.5 * scale())
+}
+
+pub const TEXT: Rems = r(16.);
+pub const TEXT_ROW: Rems = r(15.);
+pub const TEXT_NOTE: Rems = r(12.5);
+pub const TEXT_TINY: Rems = r(11.5);
+
+const SP_HALF: Rems = r(2.);
+const SP_1: Rems = r(4.);
+const SP_1H: Rems = r(6.);
+const SP_2: Rems = r(8.);
+const SP_3: Rems = r(12.);
+const SP_4: Rems = r(16.);
+const SP_6: Rems = r(24.);
+
+pub const ROW_PAD_Y: Rems = SP_2;
+pub const ROW_PAD_X: Rems = SP_3;
+pub const MENU_ROW_PAD_X: Rems = SP_1;
+pub const CARD_ROW_PAD_Y: Rems = SP_1H;
+pub const CARD_ROW_PAD_X: Rems = SP_2;
+pub const CARD_GAP: Rems = SP_1H;
+pub const META_GAP: Rems = SP_1H;
+pub const ROW_GAP: Rems = SP_HALF;
+pub const SUBLINE_GAP: Rems = SP_1;
+pub const LIST_PAD: Rems = SP_1;
+pub const PANEL_PAD: Rems = SP_3;
+pub const CONTENT_PAD: Rems = SP_4;
+pub const NEST: Rems = SP_6;
+pub const CARD_PAD: Rems = SP_6;
+pub const SECTION_GAP: Rems = SP_4;
+pub const PANE_GAP: Rems = SP_2;
+pub const HINT_GAP: Rems = SP_6;
+pub const ICON_GAP: Rems = SP_2;
+pub const TIGHT_GAP: Rems = SP_1;
+
+pub const LINE: Rems = r(23.);
+pub const META_LINE: Rems = r(20.);
+pub const SMALL_ROW: Rems = r(30.);
+pub const CHIP: Rems = r(27.);
+pub const BAR: Rems = r(32.);
+pub const ROW: Rems = r(36.);
+pub const FOOT: Rems = r(46.);
+
+pub const ICON_XS: Rems = r(11.5);
+pub const ICON_SM: Rems = r(14.);
+pub const ICON: Rems = r(16.);
+pub const ICON_LG: Rems = r(18.);
+pub const DOT: Rems = r(8.);
+
+pub const RADIUS_SM: Rems = r(4.5);
+pub const RADIUS: Rems = r(7.);
+pub const RADIUS_LG: Rems = r(9.);
+pub const RADIUS_XL: Rems = r(12.);
+
+pub const SIDEBAR: Rems = r(310.);
+pub const MAIN_MIN: Rems = r(480.);
+pub const INDENT: Rems = r(12. + 18. + 8.);
+pub const DIALOG: Rems = r(500.);
+pub const MODAL: Rems = r(590.);
+pub const MODAL_TOP: Rems = r(110.);
+pub const LIST: Rems = r(410.);
+pub const LIST_SM: Rems = r(275.);
+pub const IMAGE: Rems = r(550.);
+pub const THUMB: Rems = r(64.);
+pub const BOT_TILE: Rems = r(64.);
+pub const AVATAR: Rems = r(28.);
+pub const ENDED_OPACITY: f32 = 0.45;
+pub const POPOVER: Rems = r(240.);
+pub const CHOOSER: Rems = r(320.);
+pub const HEADER_BUTTONS: Rems = r(260.);
+pub const COMPOSER_LABELS: Rems = r(480.);
+pub const FIELD_MAX: Rems = r(480.);
+pub const GRIP_W: Rems = r(32.);
+pub const GRIP_H: Rems = r(4.);
+pub const METER: Rems = r(46.);
+pub const METER_H: Rems = r(5.);
+
+pub fn name_colour(name: &str) -> Hsla {
+    const HUES: [f32; 8] = [0.58, 0.47, 0.33, 0.12, 0.03, 0.92, 0.78, 0.68];
+    let h = HUES[name.bytes().map(usize::from).sum::<usize>() % HUES.len()];
+    gpui_kit::hsla(h, 0.45, 0.42, 1.)
+}
