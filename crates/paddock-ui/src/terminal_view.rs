@@ -5,6 +5,9 @@ use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 
+use gpui_kit::assets::IconName;
+use gpui_kit::component::Icon;
+use gpui_kit::prelude::*;
 use gpui_kit::*;
 use paddock_protocol::terminal::{
     FLAG_BOLD, FLAG_FAINT, FLAG_ITALIC, FLAG_UNDERLINE, Rgb, TermFrame, TermKeyEvent, TermMods,
@@ -13,7 +16,7 @@ use paddock_protocol::terminal::{
 use paddock_protocol::wire::ClientMsg;
 
 use crate::client::Client;
-use crate::theme;
+use crate::{platform, theme};
 
 const LINE_HEIGHT: f32 = 1.25;
 
@@ -34,6 +37,8 @@ pub struct TerminalView {
     selection: Option<((u16, u32), (u16, u32))>,
     dragging: bool,
     scrolled: f32,
+    sticky_ctrl: bool,
+    sticky_alt: bool,
     pub focus: FocusHandle,
 }
 
@@ -54,6 +59,8 @@ impl TerminalView {
             selection: None,
             dragging: false,
             scrolled: 0.,
+            sticky_ctrl: false,
+            sticky_alt: false,
             focus: cx.focus_handle(),
         }
     }
@@ -111,12 +118,15 @@ impl TerminalView {
         }
         if m.platform { return }
         self.selection = None;
+        let ctrl = m.control || std::mem::take(&mut self.sticky_ctrl);
+        let alt = m.alt || std::mem::take(&mut self.sticky_alt);
+        let key = if ctrl || alt { k.key.to_ascii_lowercase() } else { k.key.clone() };
         self.client.send(ClientMsg::TermKey {
             address: self.address.clone(),
             event: TermKeyEvent {
-                key: k.key.clone(),
-                key_char: k.key_char.clone(),
-                mods: TermMods { shift: m.shift, ctrl: m.control, alt: m.alt },
+                key,
+                key_char: if ctrl { None } else { k.key_char.clone() },
+                mods: TermMods { shift: m.shift, ctrl, alt },
                 is_held: ev.is_held,
             },
         });
@@ -183,51 +193,181 @@ impl TerminalView {
             cx.notify();
         }
     }
+    fn take_sticky_mods(&mut self) -> TermMods {
+        TermMods {
+            shift: false,
+            ctrl: std::mem::take(&mut self.sticky_ctrl),
+            alt: std::mem::take(&mut self.sticky_alt),
+        }
+    }
+
+    fn send_named_key(&mut self, key: &str, key_char: Option<&str>, cx: &mut Context<Self>) {
+        self.selection = None;
+        let mods = self.take_sticky_mods();
+        let key = if mods.ctrl || mods.alt { key.to_ascii_lowercase() } else { key.to_string() };
+        self.client.send(ClientMsg::TermKey {
+            address: self.address.clone(),
+            event: TermKeyEvent {
+                key,
+                key_char: if mods.ctrl { None } else { key_char.map(String::from) },
+                mods,
+                is_held: false,
+            },
+        });
+        cx.notify();
+    }
+
     fn send_text_input(&mut self, text: &str) {
         self.selection = None;
         let mut chars = text.chars().peekable();
         while let Some(ch) = chars.next() {
-            let event = match ch {
-                '\r' => {
-                    if chars.peek() == Some(&'\n') {
-                        chars.next();
-                    }
-                    TermKeyEvent {
-                        key: "enter".into(),
-                        key_char: None,
-                        mods: TermMods::default(),
-                        is_held: false,
-                    }
-                }
-                '\n' => TermKeyEvent {
-                    key: "enter".into(),
-                    key_char: None,
-                    mods: TermMods::default(),
-                    is_held: false,
-                },
-                '\t' => TermKeyEvent {
-                    key: "tab".into(),
-                    key_char: None,
-                    mods: TermMods::default(),
-                    is_held: false,
-                },
-                '\x08' | '\x7f' => TermKeyEvent {
-                    key: "backspace".into(),
-                    key_char: None,
-                    mods: TermMods::default(),
-                    is_held: false,
-                },
-                c => {
-                    let s = c.to_string();
-                    TermKeyEvent {
-                        key: s.clone(),
-                        key_char: Some(s),
-                        mods: TermMods::default(),
-                        is_held: false,
-                    }
-                }
-            };
+            let mods = self.take_sticky_mods();
+            let event = char_to_key_event(ch, &mut chars, mods);
             self.client.send(ClientMsg::TermKey { address: self.address.clone(), event });
+        }
+    }
+
+    fn accessory_bar(&self, keyboard_open: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let key_h = rems(1.75);
+        let key_min_w = rems(1.65);
+        let key_px = rems(0.4);
+        let key_gap = rems(0.2);
+        let key_btn = |id: &'static str, label: &'static str, key: &'static str, ch: Option<&'static str>, cx: &mut Context<Self>| {
+            div()
+                .id(id)
+                .h(key_h)
+                .min_w(key_min_w)
+                .px(key_px)
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(theme::RADIUS)
+                .border_1()
+                .border_color(theme::divider())
+                .bg(theme::surface())
+                .text_xs()
+                .font_family(theme::font_mono())
+                .text_color(theme::text())
+                .cursor_pointer()
+                .active(|s| s.bg(theme::selected()))
+                .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
+                    window.focus(&this.focus, cx);
+                    this.send_named_key(key, ch, cx);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }))
+                .child(label)
+        };
+        let mod_btn = |id: &'static str, label: &'static str, on: bool, is_ctrl: bool, cx: &mut Context<Self>| {
+            div()
+                .id(id)
+                .h(key_h)
+                .min_w(key_min_w)
+                .px(key_px)
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(theme::RADIUS)
+                .border_1()
+                .border_color(if on { theme::info() } else { theme::divider() })
+                .bg(if on { theme::selected() } else { theme::surface() })
+                .text_xs()
+                .font_family(theme::font_mono())
+                .text_color(if on { theme::info() } else { theme::text() })
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
+                    window.focus(&this.focus, cx);
+                    if is_ctrl { this.sticky_ctrl = !this.sticky_ctrl } else { this.sticky_alt = !this.sticky_alt }
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    cx.notify();
+                }))
+                .child(label)
+        };
+        let kbd_btn = div()
+            .id("term-kbd-toggle")
+            .h(key_h)
+            .w(key_h)
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(theme::RADIUS)
+            .border_1()
+            .border_color(theme::divider())
+            .bg(theme::surface())
+            .text_color(theme::secondary())
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
+                if keyboard_open {
+                    window.dismiss_virtual_keyboard();
+                } else {
+                    window.focus(&this.focus, cx);
+                    window.request_virtual_keyboard();
+                }
+                window.prevent_default();
+                cx.stop_propagation();
+            }))
+            .child(Icon::new(if keyboard_open { IconName::ChevronDown } else { IconName::ChevronUp }).size(theme::ICON_SM));
+
+        div()
+            .flex_none()
+            .w_full()
+            .py(key_gap)
+            .px(key_gap)
+            .border_t_1()
+            .border_color(theme::divider())
+            .bg(theme::sidebar())
+            .flex()
+            .items_center()
+            .gap(key_gap)
+            .child(
+                div()
+                    .id("term-keys-scroll")
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_x_scroll()
+                    .flex()
+                    .items_center()
+                    .gap(key_gap)
+                    .child(key_btn("tk-esc", "Esc", "escape", None, cx))
+                    .child(key_btn("tk-tab", "Tab", "tab", None, cx))
+                    .child(mod_btn("tk-ctrl", "Ctrl", self.sticky_ctrl, true, cx))
+                    .child(mod_btn("tk-alt", "Alt", self.sticky_alt, false, cx))
+                    .child(key_btn("tk-left", "←", "left", None, cx))
+                    .child(key_btn("tk-down", "↓", "down", None, cx))
+                    .child(key_btn("tk-up", "↑", "up", None, cx))
+                    .child(key_btn("tk-right", "→", "right", None, cx))
+                    .child(key_btn("tk-pipe", "|", "|", Some("|"), cx))
+                    .child(key_btn("tk-slash", "/", "/", Some("/"), cx))
+                    .child(key_btn("tk-dash", "-", "-", Some("-"), cx))
+                    .child(key_btn("tk-tilde", "~", "~", Some("~"), cx))
+                    .child(key_btn("tk-home", "Home", "home", None, cx))
+                    .child(key_btn("tk-end", "End", "end", None, cx))
+                    .child(key_btn("tk-pgup", "PgUp", "pageup", None, cx))
+                    .child(key_btn("tk-pgdn", "PgDn", "pagedown", None, cx)),
+            )
+            .child(kbd_btn)
+    }
+}
+
+fn char_to_key_event(ch: char, chars: &mut std::iter::Peekable<std::str::Chars<'_>>, mods: TermMods) -> TermKeyEvent {
+    match ch {
+        '\r' => {
+            if chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            TermKeyEvent { key: "enter".into(), key_char: None, mods, is_held: false }
+        }
+        '\n' => TermKeyEvent { key: "enter".into(), key_char: None, mods, is_held: false },
+        '\t' => TermKeyEvent { key: "tab".into(), key_char: None, mods, is_held: false },
+        '\x08' | '\x7f' => TermKeyEvent { key: "backspace".into(), key_char: None, mods, is_held: false },
+        c => {
+            let key = if mods.ctrl || mods.alt { c.to_ascii_lowercase().to_string() } else { c.to_string() };
+            let key_char = if mods.ctrl { None } else { Some(c.to_string()) };
+            TermKeyEvent { key, key_char, mods, is_held: false }
         }
     }
 }
@@ -282,12 +422,13 @@ impl EntityInputHandler for TerminalView {
             let removed = range.map(|r| 1usize.saturating_sub(r.start)).unwrap_or(0);
             for _ in 0..removed {
                 self.selection = None;
+                let mods = self.take_sticky_mods();
                 self.client.send(ClientMsg::TermKey {
                     address: self.address.clone(),
                     event: TermKeyEvent {
                         key: "backspace".into(),
                         key_char: None,
-                        mods: TermMods::default(),
+                        mods,
                         is_held: false,
                     },
                 });
@@ -366,27 +507,33 @@ impl Render for TerminalView {
         let input_entity = cx.entity();
         let focus = self.focus.clone();
         let current = self.size;
+        let touch = platform::is_touch(cx);
+        let keyboard_open = (window.viewport_size().height - window.fully_visible_bounds().bottom()) > px(80.);
 
-        div().id("terminal").size_full().bg(theme::pane()).track_focus(&self.focus).cursor_text()
+        div().id("terminal").size_full().flex().flex_col().bg(theme::pane()).track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
-            .on_mouse_move(cx.listener(Self::mouse_move))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
-            .on_scroll(cx.listener(Self::scroll))
-            .child(canvas(
-                move |b, _, cx| {
-                    bounds.set(b);
-                    let cols = (f32::from(b.size.width) / f32::from(cell.width)).floor().max(1.) as u16;
-                    let rows = (f32::from(b.size.height) / f32::from(cell.height)).floor().max(1.) as u16;
-                    if (cols, rows) != current {
-                        cx.defer(move |cx| { entity.update(cx, |v, cx| { v.set_size(cols, rows); cx.notify() }).ok(); });
-                    }
-                },
-                move |b, _, window, cx| {
-                    window.handle_input(&focus, ElementInputHandler::new(b, input_entity.clone()), cx);
-                    paint(b, &rows, cursor, selection, grid_cols, cell, font, font_size, window, cx);
-                },
-            ).size_full())
+            .child(
+                div().flex_1().min_h_0().w_full().cursor_text()
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+                    .on_mouse_move(cx.listener(Self::mouse_move))
+                    .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
+                    .on_scroll(cx.listener(Self::scroll))
+                    .child(canvas(
+                        move |b, _, cx| {
+                            bounds.set(b);
+                            let cols = (f32::from(b.size.width) / f32::from(cell.width)).floor().max(1.) as u16;
+                            let rows = (f32::from(b.size.height) / f32::from(cell.height)).floor().max(1.) as u16;
+                            if (cols, rows) != current {
+                                cx.defer(move |cx| { entity.update(cx, |v, cx| { v.set_size(cols, rows); cx.notify() }).ok(); });
+                            }
+                        },
+                        move |b, _, window, cx| {
+                            window.handle_input(&focus, ElementInputHandler::new(b, input_entity.clone()), cx);
+                            paint(b, &rows, cursor, selection, grid_cols, cell, font, font_size, window, cx);
+                        },
+                    ).size_full()),
+            )
+            .when(touch, |d| d.child(self.accessory_bar(keyboard_open, cx)))
     }
 }
 
@@ -466,5 +613,27 @@ fn paint(
         } else {
             window.paint_quad(outline(at, color, BorderStyle::Solid));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::char_to_key_event;
+    use paddock_protocol::terminal::TermMods;
+
+    #[test]
+    fn sticky_ctrl_lowercases_key_and_drops_key_char() {
+        let mut it = "C".chars().peekable();
+        let ch = it.next().unwrap();
+        let ev = char_to_key_event(ch, &mut it, TermMods { shift: false, ctrl: true, alt: false });
+        assert_eq!(ev.key, "c");
+        assert_eq!(ev.key_char, None);
+        assert!(ev.mods.ctrl);
+
+        let mut crlf = "\r\n".chars().peekable();
+        let ch = crlf.next().unwrap();
+        let enter = char_to_key_event(ch, &mut crlf, TermMods::default());
+        assert_eq!(enter.key, "enter");
+        assert!(crlf.next().is_none());
     }
 }

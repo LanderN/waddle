@@ -29,11 +29,14 @@ impl Render for Nothing {
 
 impl Render for Paddock {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let width = window.viewport_size().width / window.rem_size();
+        let viewport = window.viewport_size();
+        let visible = window.fully_visible_bounds();
+        let bottom_inset = (viewport.height - visible.bottom()).max(px(0.));
+        let width = viewport.width / window.rem_size();
         let roomy = roomy(width);
         self.sidebar_over &= !roomy;
         let beside = roomy && self.sidebar;
-        let height = window.viewport_size().height / window.rem_size();
+        let height = (viewport.height - bottom_inset) / window.rem_size();
         self.layout.area = (
             width - if beside { theme::SIDEBAR.0 } else { 0. } - 2. * theme::PANE_GAP.0,
             height - theme::BAR.0 - 2. * theme::PANE_GAP.0,
@@ -58,7 +61,7 @@ impl Render for Paddock {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(self.sidebar(cx)))
         });
-        div().relative().size_full().flex().flex_col().bg(theme::sidebar()).text_color(theme::text())
+        div().relative().size_full().pb(bottom_inset).flex().flex_col().bg(theme::sidebar()).text_color(theme::text())
             .font_family(theme::font_ui()).text_size(theme::TEXT)
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::command_key))

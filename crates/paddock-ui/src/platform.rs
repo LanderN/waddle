@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use gpui_kit::Window;
+use gpui_kit::{App, OperatingSystem, Window};
 
 pub type NotifyHook = Arc<dyn Fn(String, String, Box<dyn FnOnce() + Send>) + Send + Sync>;
 pub type OpenMemoryHook = Arc<dyn Fn(&str, &Path) + Send + Sync>;
@@ -30,6 +30,23 @@ impl Default for HostHooks {
             save_pref: Arc::new(|_, _| Ok(())),
             save_window_bounds: None,
         }
+    }
+}
+
+/// Whether the current host is a touch-first device (iOS/Android, or a browser with a coarse
+/// primary pointer such as iPadOS Safari in desktop mode).
+pub fn is_touch(cx: &App) -> bool {
+    let mobile_os = matches!(cx.platform_info().os, OperatingSystem::Ios | OperatingSystem::Android);
+    #[cfg(target_family = "wasm")]
+    {
+        mobile_os
+            || web_sys::window()
+                .and_then(|w| w.match_media("(pointer: coarse)").ok().flatten())
+                .is_some_and(|m| m.matches())
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        mobile_os
     }
 }
 
