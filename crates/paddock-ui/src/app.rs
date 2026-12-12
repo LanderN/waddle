@@ -61,6 +61,7 @@ pub struct Paddock {
     themes: Vec<ThemeDef>,
     active_theme: String,
     pub(crate) settings: SharedSettings,
+    pub(crate) available_agents: Vec<Agent>,
     pub(crate) probes: ProbesSnapshot,
     removing: Option<PathBuf>,
     removing_bot: Option<String>,
@@ -169,6 +170,7 @@ impl Paddock {
             themes: vec![],
             active_theme: "Paseo Dark".into(),
             settings: SharedSettings::default(),
+            available_agents: vec![],
             probes: ProbesSnapshot::default(),
             removing: None,
             removing_bot: None,
@@ -342,6 +344,7 @@ impl Paddock {
         self.themes = snap.themes;
         self.active_theme = snap.active_theme;
         self.settings = snap.settings;
+        self.available_agents = snap.available_agents;
         theme::apply_server_theme(&self.active_theme, &self.themes, cx);
         let area = self.layout.area;
         self.layout = snap.layout;
@@ -421,12 +424,14 @@ impl Paddock {
         for (_, _, content) in &panes {
             match content {
                 Content::Chat(id) if !self.chats.contains_key(id) => {
+                    let initial_agent = self.session(id).map(|s| s.agent).unwrap_or_else(|| self.default_agent());
                     let (id, weak, client) = (id.clone(), weak.clone(), self.client.clone());
-                    self.chats.insert(id.clone(), cx.new(|cx| ChatView::new(id, None, client, weak, window, cx)));
+                    self.chats.insert(id.clone(), cx.new(|cx| ChatView::new(id, None, initial_agent, client, weak, window, cx)));
                 }
                 Content::Subagent { session, tool } if !self.agents.contains_key(&(session.clone(), tool.clone())) => {
+                    let initial_agent = self.session(session).map(|s| s.agent).unwrap_or_else(|| self.default_agent());
                     let (key, weak, client) = ((session.clone(), tool.clone()), weak.clone(), self.client.clone());
-                    let view = cx.new(|cx| ChatView::new(session.clone(), Some(tool.clone()), client, weak, window, cx));
+                    let view = cx.new(|cx| ChatView::new(session.clone(), Some(tool.clone()), initial_agent, client, weak, window, cx));
                     self.agents.insert(key, view);
                 }
                 Content::Terminal { address, .. } if !self.terms.contains_key(address) => {
@@ -584,7 +589,13 @@ impl Paddock {
         } else if m.control && !m.shift && !m.alt && k.key == "b" {
             self.prefix = true;
         } else if let (pane, Content::Empty) = self.layout.focused()
-            && (k.key == "escape" || matches!(actions::chord(&actions::stroke(k)), Some(Act::ChooseChat | Act::ChooseAntigravity | Act::ChooseTerminal)))
+            && (k.key == "escape"
+                || matches!(
+                    actions::chord(&actions::stroke(k)),
+                    Some(Act::ChooseTerminal)
+                )
+                || (actions::chord(&actions::stroke(k)) == Some(Act::ChooseChat) && self.has_agent(Agent::Claude))
+                || (actions::chord(&actions::stroke(k)) == Some(Act::ChooseAntigravity) && self.has_agent(Agent::Antigravity)))
         {
             match actions::chord(&actions::stroke(k)) {
                 Some(Act::ChooseChat) => self.choose(pane, Some(Agent::Claude), window, cx),
@@ -709,10 +720,6 @@ impl Paddock {
         self.client.send(ClientMsg::SetSessionOption { session: id.to_string(), option, value });
     }
 
-    pub fn set_auto_title(&mut self, id: &str, title: String, _cx: &mut Context<Self>) {
-        self.client.send(ClientMsg::SetAutoTitle { session: id.to_string(), title });
-    }
-
     pub fn cycle_mode(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(s) = self.session(id) else { return };
         let modes = s.agent.modes();
@@ -759,11 +766,27 @@ impl Paddock {
         cx.notify();
     }
 
+    pub(super) fn has_agent(&self, agent: Agent) -> bool {
+        self.available_agents.contains(&agent)
+    }
+
+    pub(super) fn has_any_agent(&self) -> bool {
+        !self.available_agents.is_empty()
+    }
+
+    pub(super) fn default_agent(&self) -> Agent {
+        if self.has_agent(self.settings.agent) {
+            self.settings.agent
+        } else {
+            self.available_agents.first().copied().unwrap_or(self.settings.agent)
+        }
+    }
+
     pub(super) fn adding_bot(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.bot_open = open;
         self.bot_error = None;
         if open {
-            self.bot_agent = self.settings.agent;
+            self.bot_agent = self.default_agent();
             self.bot_name.update(cx, |s, cx| { s.set_value("", window, cx); s.focus(window, cx) });
         } else {
             self.sync_views(window, cx);

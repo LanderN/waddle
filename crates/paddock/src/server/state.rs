@@ -172,6 +172,7 @@ impl ServerState {
             themes: self.themes.clone(),
             active_theme: self.active_theme.clone(),
             settings: self.settings.clone(),
+            available_agents: crate::agent::installed(),
             listed: self.listed,
         }
     }

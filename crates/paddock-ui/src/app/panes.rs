@@ -282,10 +282,12 @@ impl Paddock {
                 .child(div().flex_1().min_w_0().truncate().child(a.label))
                 .when_some(a.key.map(crate::actions::hint), |d, h| d.child(super::commands::hint(h)))
         };
+        let show_claude = self.has_agent(paddock_protocol::agent::Agent::Claude);
+        let show_agy = self.has_agent(paddock_protocol::agent::Agent::Antigravity);
         div().size_full().p(theme::CONTENT_PAD).flex().flex_col().gap(theme::SECTION_GAP).items_center().justify_center()
             .child(div().w_full().max_w(theme::CHOOSER).flex().flex_col().gap(theme::ICON_GAP)
-                .child(row(Act::ChooseChat, IconName::Bot, cx))
-                .child(row(Act::ChooseAntigravity, IconName::Sparkles, cx))
+                .when(show_claude, |d| d.child(row(Act::ChooseChat, IconName::Bot, cx)))
+                .when(show_agy, |d| d.child(row(Act::ChooseAntigravity, IconName::Sparkles, cx)))
                 .child(row(Act::ChooseTerminal, IconName::SquareTerminal, cx)))
             .child(div().flex().flex_col().gap(theme::TIGHT_GAP).items_center().text_center().text_sm().text_color(theme::faint())
                 .child("Or pick a task, chat or terminal in the sidebar, or start a New task")

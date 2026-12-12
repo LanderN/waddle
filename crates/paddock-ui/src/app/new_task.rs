@@ -24,7 +24,7 @@ pub(super) struct NewTask {
 
 impl Paddock {
     pub(super) fn new_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_new_task(String::new(), vec![], self.settings.agent, None, None, window, cx);
+        self.open_new_task(String::new(), vec![], self.default_agent(), None, None, window, cx);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -156,34 +156,39 @@ impl Paddock {
             .collect()
     }
 
-    fn agent_choice(&self, picked: Agent, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(theme::TIGHT_GAP)
-            .children(Agent::ALL.into_iter().enumerate().map(|(i, a)| {
-                let on = a == picked;
-                div()
-                    .id(("agent-choice", i))
-                    .h(theme::LINE)
-                    .px(theme::ROW_PAD_X)
-                    .rounded(theme::RADIUS_LG)
-                    .flex()
-                    .items_center()
-                    .border_1()
-                    .border_color(theme::divider())
-                    .text_xs()
-                    .cursor_pointer()
-                    .when(on, |d| d.bg(theme::selected()).text_color(theme::text()))
-                    .when(!on, |d| d.text_color(theme::secondary()).hover(|s| s.bg(theme::surface())))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(form) = &mut this.new_task { form.agent = a }
-                        cx.notify();
-                    }))
-                    .child(a.label())
-            }))
-            .into_any_element()
+    fn agent_choice(&self, picked: Agent, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.available_agents.len() <= 1 {
+            return None;
+        }
+        Some(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(theme::TIGHT_GAP)
+                .children(self.available_agents.iter().copied().enumerate().map(|(i, a)| {
+                    let on = a == picked;
+                    div()
+                        .id(("agent-choice", i))
+                        .h(theme::LINE)
+                        .px(theme::ROW_PAD_X)
+                        .rounded(theme::RADIUS_LG)
+                        .flex()
+                        .items_center()
+                        .border_1()
+                        .border_color(theme::divider())
+                        .text_xs()
+                        .cursor_pointer()
+                        .when(on, |d| d.bg(theme::selected()).text_color(theme::text()))
+                        .when(!on, |d| d.text_color(theme::secondary()).hover(|s| s.bg(theme::surface())))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(form) = &mut this.new_task { form.agent = a }
+                            cx.notify();
+                        }))
+                        .child(a.label())
+                }))
+                .into_any_element(),
+        )
     }
 
     fn machine_choice(&self, picked: Option<&str>, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -302,7 +307,7 @@ impl Paddock {
                             })),
                     )
                     .when(!form.images.is_empty(), |d| d.child(div().flex().flex_wrap().gap(theme::ICON_GAP).children(thumbs)))
-                    .child(self.agent_choice(form.agent, cx))
+                    .when_some(self.agent_choice(form.agent, cx), |d, row| d.child(row))
                     .when_some(self.machine_choice(form.machine.as_deref(), cx), |d, row| d.child(row))
                     .when_some(form.error.clone(), |d, e| {
                         d.child(

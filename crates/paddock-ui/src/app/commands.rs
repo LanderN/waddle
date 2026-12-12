@@ -250,14 +250,27 @@ impl Paddock {
     }
 
     fn palette_items(&self) -> Vec<Pick> {
-        let mut acts = vec![
-            Act::NewTask, Act::NewBot, Act::Themes, Act::ZoomIn, Act::ZoomOut, Act::ZoomReset,
+        let mut acts = vec![];
+        if self.has_any_agent() {
+            acts.extend([Act::NewTask, Act::NewBot]);
+        }
+        acts.extend([
+            Act::Themes, Act::ZoomIn, Act::ZoomOut, Act::ZoomReset,
             Act::ShellTab, Act::SplitRight, Act::SplitDown, Act::ClosePane, Act::ZoomPane,
             Act::FocusLeft, Act::FocusRight, Act::FocusUp, Act::FocusDown, Act::ResizeMode,
             Act::NextTab, Act::PrevTab, Act::CloseTab,
-        ];
+        ]);
         if self.tab_task().is_some() {
-            acts.extend([Act::AddAgent, Act::AddClaude, Act::AddAntigravity, Act::AddTerminal, Act::RemoveTask]);
+            if self.has_any_agent() {
+                acts.push(Act::AddAgent);
+            }
+            if self.has_agent(Agent::Claude) {
+                acts.push(Act::AddClaude);
+            }
+            if self.has_agent(Agent::Antigravity) {
+                acts.push(Act::AddAntigravity);
+            }
+            acts.extend([Act::AddTerminal, Act::RemoveTask]);
         }
         if let Some(id) = self.selected() {
             acts.extend(self.session_acts(&id));

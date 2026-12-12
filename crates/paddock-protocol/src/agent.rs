@@ -96,6 +96,11 @@ impl Agent {
         }
     }
 
+    /// CLI executable name looked up on `PATH`.
+    pub fn binary(self) -> &'static str {
+        self.short()
+    }
+
     pub fn other(self) -> Agent {
         match self {
             Agent::Claude => Agent::Antigravity,

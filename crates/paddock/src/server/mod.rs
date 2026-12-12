@@ -121,6 +121,10 @@ impl FontCatalog {
             let _ = add(&format!("{term_family}:style={style}"), Some(&term_family));
         }
 
+        // Include a symbol fallback font for UI glyphs (`⇧`, `⋯`, `↻`) absent from Noto Sans.
+        let _ = add(":charset=21e7", None);
+        let _ = add(":charset=22ef", None);
+
         Self {
             manifest: FontManifest { ui_family, mono_family, term_family, files },
             paths,

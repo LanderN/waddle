@@ -181,7 +181,7 @@ impl Paddock {
             .gap(theme::ROW_GAP)
             .border_b_1()
             .border_color(theme::divider())
-            .child(self.top_row("new-task", IconName::Plus, Act::NewTask, cx))
+            .when(self.has_any_agent(), |d| d.child(self.top_row("new-task", IconName::Plus, Act::NewTask, cx)))
             .child(self.top_row("search", IconName::Search, Act::Palette, cx))
             .child(self.top_row("shell", IconName::SquareTerminal, Act::ShellTab, cx));
         let weak = cx.entity().downgrade();
@@ -257,11 +257,21 @@ impl Paddock {
             Some(slug) => names::task_name(&slug, repos),
             None => names::TaskName { key: None, name: slug.clone() },
         };
-        let other_agent = match self.settings.agent.other() {
-            Agent::Claude => Act::AddClaude,
-            Agent::Antigravity => Act::AddAntigravity,
-        };
-        let mut items: MenuItems = [Act::Open, Act::AddAgent, other_agent, Act::AddTerminal]
+        let mut acts = vec![Act::Open];
+        if self.has_any_agent() {
+            acts.push(Act::AddAgent);
+            let default = self.default_agent();
+            for &a in &self.available_agents {
+                if a != default {
+                    acts.push(match a {
+                        Agent::Claude => Act::AddClaude,
+                        Agent::Antigravity => Act::AddAntigravity,
+                    });
+                }
+            }
+        }
+        acts.push(Act::AddTerminal);
+        let mut items: MenuItems = acts
             .into_iter()
             .map(|a| Some((a, Target::Task(task.to_path_buf()))))
             .collect();
@@ -328,14 +338,16 @@ impl Paddock {
                     .bg(theme::pane())
                     .invisible()
                     .group_hover(group.clone(), |s| s.visible())
-                    .child(link(
-                        SharedString::from(format!("add-agent-{key}")),
-                        "+ agent",
-                        cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.add_agent(agent.clone(), None, window, cx);
-                        }),
-                    ))
+                    .when(self.has_any_agent(), |d| {
+                        d.child(link(
+                            SharedString::from(format!("add-agent-{key}")),
+                            "+ agent",
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.add_agent(agent.clone(), None, window, cx);
+                            }),
+                        ))
+                    })
                     .child(link(
                         SharedString::from(format!("add-terminal-{key}")),
                         "+ terminal",
@@ -414,6 +426,7 @@ impl Paddock {
     }
 
     fn bots_heading(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let agents = self.available_agents.clone();
         let (field, error, picked, weak) = (
             self.bot_name.clone(),
             self.bot_error.clone(),
@@ -434,33 +447,35 @@ impl Paddock {
                 weak.update(cx, |this, cx| this.adding_bot(*open, window, cx)).ok();
             })
             .content(move |_, _, _| {
-                let pills = div().flex().gap(theme::TIGHT_GAP).children(Agent::ALL.into_iter().enumerate().map(|(i, a)| {
-                    let on = a == picked;
-                    let w = weak2.clone();
-                    div()
-                        .id(("bot-agent", i))
-                        .h(theme::LINE)
-                        .px(theme::ROW_PAD_X)
-                        .rounded(theme::RADIUS_LG)
-                        .flex()
-                        .items_center()
-                        .border_1()
-                        .border_color(theme::divider())
-                        .text_xs()
-                        .cursor_pointer()
-                        .when(on, |d| d.bg(theme::selected()).text_color(theme::text()))
-                        .when(!on, |d| d.text_color(theme::secondary()).hover(|s| s.bg(theme::surface())))
-                        .on_click(move |_, _, cx| {
-                            w.update(cx, |this, cx| { this.bot_agent = a; cx.notify() }).ok();
-                        })
-                        .child(a.label())
-                }));
+                let pills = (agents.len() > 1).then(|| {
+                    div().flex().gap(theme::TIGHT_GAP).children(agents.iter().copied().enumerate().map(|(i, a)| {
+                        let on = a == picked;
+                        let w = weak2.clone();
+                        div()
+                            .id(("bot-agent", i))
+                            .h(theme::LINE)
+                            .px(theme::ROW_PAD_X)
+                            .rounded(theme::RADIUS_LG)
+                            .flex()
+                            .items_center()
+                            .border_1()
+                            .border_color(theme::divider())
+                            .text_xs()
+                            .cursor_pointer()
+                            .when(on, |d| d.bg(theme::selected()).text_color(theme::text()))
+                            .when(!on, |d| d.text_color(theme::secondary()).hover(|s| s.bg(theme::surface())))
+                            .on_click(move |_, _, cx| {
+                                w.update(cx, |this, cx| { this.bot_agent = a; cx.notify() }).ok();
+                            })
+                            .child(a.label())
+                    }))
+                });
                 div()
                     .w(theme::POPOVER)
                     .flex()
                     .flex_col()
                     .gap(theme::TIGHT_GAP)
-                    .child(pills)
+                    .children(pills)
                     .child(Input::new(&field).small())
                     .when_some(error.clone(), |d, e| d.child(div().text_xs().text_color(theme::error()).child(e)))
             });
@@ -470,7 +485,7 @@ impl Paddock {
             .justify_between()
             .pr(theme::TIGHT_GAP)
             .child(section("Bots"))
-            .child(div().pt(theme::SECTION_GAP).child(popover))
+            .when(self.has_any_agent(), |d| d.child(div().pt(theme::SECTION_GAP).child(popover)))
     }
 
     fn bot_tile(&self, name: String, selected: Option<&str>, cx: &mut Context<Self>) -> AnyElement {

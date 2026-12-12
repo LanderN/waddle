@@ -33,6 +33,8 @@ pub struct Snapshot {
     pub themes: Vec<ThemeDef>,
     pub active_theme: String,
     pub settings: SharedSettings,
+    #[serde(default)]
+    pub available_agents: Vec<Agent>,
     pub listed: bool,
 }
 

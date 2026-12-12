@@ -88,12 +88,11 @@ fn default_placeholder(agent: Agent) -> &'static str {
 
 impl ChatView {
     /// With `agent`, the view of that subagent.
-    pub fn new(session: String, agent: Option<String>, client: Client, app: WeakEntity<Paddock>,
+    pub fn new(session: String, agent: Option<String>, initial_agent: Agent, client: Client, app: WeakEntity<Paddock>,
         window: &mut Window, cx: &mut Context<Self>) -> Self {
         let transcript = Transcript::new();
         let rows = transcript.view(agent.as_deref()).len() + 1;
         let scroller = cx.new(|cx| MessageScrollerState::new(rows, cx));
-        let initial_agent = app.upgrade().and_then(|a| a.read(cx).session(&session).map(|s| s.agent)).unwrap_or(transcript.agent);
         let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 12)
             .placeholder(default_placeholder(initial_agent))
             .submit_on_enter(true));
@@ -161,8 +160,7 @@ impl ChatView {
                 && self.applied_title.as_deref() != Some(title.as_str())
             {
                 self.applied_title = Some(title.clone());
-                let id = self.session.clone();
-                self.app.update(cx, |app, cx| app.set_auto_title(&id, title, cx)).ok();
+                self.client.send(ClientMsg::SetAutoTitle { session: self.session.clone(), title });
             }
             cx.notify();
         }
