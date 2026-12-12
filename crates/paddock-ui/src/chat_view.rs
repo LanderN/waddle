@@ -630,7 +630,7 @@ impl ChatView {
                 let agent_name = self.session_agent(cx).label();
                 let buttons = |e: &WeakEntity<Self>| {
                     if let Some(opts) = &acp_opts {
-                        return div().flex().flex_wrap().gap(theme::ICON_GAP).items_center()
+                        return div().min_w_0().w_full().flex().flex_wrap().gap(theme::ICON_GAP).items_center()
                             .children(opts.iter().enumerate().map(|(oi, o)| {
                                 let opt_id = str_of(&o["optionId"]);
                                 let kind = str_of(&o["kind"]);
@@ -649,7 +649,7 @@ impl ChatView {
                             e.update(cx, |this, cx| this.answer(&rid, &inp, allow, always, window, cx)).ok();
                         }
                     };
-                    div().flex().flex_wrap().gap(theme::ICON_GAP).items_center()
+                    div().min_w_0().w_full().flex().flex_wrap().gap(theme::ICON_GAP).items_center()
                         .child(button(("allow", ix), if noted { format!("Yes, and tell {agent_name} what to do next").into() } else { "Yes".into() },
                             theme::primary(), mk(true, false)))
                         .when_some(rules.as_ref(), |d, r| d.child(button(("always", ix), always_label(r, &home), theme::surface(), mk(true, true))))
@@ -687,7 +687,7 @@ impl ChatView {
                         .into_any_element();
                 }
                 let (rid, inp) = (request_id.clone(), input.clone());
-                let mut card = div().p(theme::PANEL_PAD).rounded(theme::RADIUS).border_1().border_color(theme::warning()).flex().flex_col().gap(theme::PANEL_PAD);
+                let mut card = div().min_w_0().p(theme::PANEL_PAD).rounded(theme::RADIUS).border_1().border_color(theme::warning()).flex().flex_col().gap(theme::PANEL_PAD);
                 for (qi, q) in input["questions"].as_array().into_iter().flatten().enumerate() {
                     let multi = q["multiSelect"] == true;
                     let picked = self.picked.get(&(ix, qi)).cloned().unwrap_or_default();
@@ -695,13 +695,14 @@ impl ChatView {
                         cx.new(|cx| InputState::new(window, cx).placeholder("Other answer")
                             .autocorrect(true).autocapitalize(Autocapitalize::Sentences))
                     }).clone();
-                    let mut options = div().flex().flex_wrap().gap(theme::ICON_GAP);
+                    let mut options = div().min_w_0().w_full().flex().flex_wrap().gap(theme::ICON_GAP);
                     for (oi, o) in q["options"].as_array().into_iter().flatten().enumerate() {
                         let label = str_of(&o["label"]);
                         let on = picked.contains(&label);
                         let e = entity.clone();
                         let l = label.clone();
-                        options = options.child(div().id(("option", ix * 1000 + qi * 100 + oi)).px(theme::ROW_PAD_X).py(theme::TIGHT_GAP).rounded(theme::RADIUS_SM)
+                        options = options.child(div().id(("option", ix * 1000 + qi * 100 + oi)).min_w_0().max_w_full()
+                            .px(theme::ROW_PAD_X).py(theme::TIGHT_GAP).rounded(theme::RADIUS_SM)
                             .flex().flex_col().cursor_pointer().border_1()
                             .border_color(if on { theme::secondary() } else { theme::divider() })
                             .bg(if on { theme::selected() } else { theme::sidebar() })
@@ -713,16 +714,16 @@ impl ChatView {
                                 else { *p = vec![l.clone()]; }
                                 cx.notify();
                             }).ok(); })
-                            .child(div().text_sm().text_color(theme::text()).child(label.clone()))
+                            .child(div().min_w_0().text_sm().text_color(theme::text()).child(label.clone()))
                             .when(o["description"].as_str().is_some_and(|d| d != label), |d| d.child(
-                                div().text_xs().text_color(theme::faint()).child(str_of(&o["description"])))));
+                                div().min_w_0().text_xs().text_color(theme::faint()).child(str_of(&o["description"])))));
                     }
-                    card = card.child(div().flex().flex_col().gap(theme::ICON_GAP)
+                    card = card.child(div().min_w_0().flex().flex_col().gap(theme::ICON_GAP)
                         .child(div().flex().gap(theme::ICON_GAP).items_center()
                             .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme::warning())
                                 .child(str_of(&q["header"]).to_uppercase()))
                             .when(multi, |d| d.child(div().text_xs().text_color(theme::faint()).child("pick any"))))
-                        .child(div().text_sm().text_color(theme::text()).child(str_of(&q["question"])))
+                        .child(div().min_w_0().text_sm().text_color(theme::text()).child(str_of(&q["question"])))
                         .child(options)
                         .child(div().max_w(theme::FIELD_MAX).child(Input::new(&other))));
                 }
@@ -1414,11 +1415,12 @@ fn image_el(
 /// A text button whose label may wrap.
 fn button(id: impl Into<ElementId>, label: SharedString, bg: Hsla, on_click: impl Fn(&mut Window, &mut App) + 'static) -> Stateful<Div> {
     let fg = if bg == theme::primary() { theme::pane() } else { theme::text() };
-    div().id(id).min_h(theme::CHIP).px(theme::ROW_PAD_X).py(theme::TIGHT_GAP).flex().items_center().rounded(theme::RADIUS_SM)
+    div().id(id).min_w_0().max_w_full().min_h(theme::CHIP).px(theme::ROW_PAD_X).py(theme::TIGHT_GAP)
+        .flex().flex_col().justify_center().rounded(theme::RADIUS_SM)
         .bg(bg).text_color(fg).text_sm().font_weight(FontWeight::MEDIUM).cursor_pointer()
         .hover(|s| s.opacity(0.85))
         .on_click(move |_, window, cx| on_click(window, cx))
-        .child(label)
+        .child(div().min_w_0().child(label))
 }
 
 /// A small text button.
