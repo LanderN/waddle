@@ -761,19 +761,27 @@ impl ChatView {
         let from_static = |list: &[(Option<&str>, &str)]| -> Vec<(Option<String>, String)> {
             list.iter().map(|(v, l)| (v.map(String::from), (*l).to_string())).collect()
         };
+        let active_model = s.model.clone().or_else(|| self.transcript.model.clone());
+        let active_effort = s.effort.clone().or_else(|| self.transcript.effort.clone());
         let models = if self.transcript.models.is_empty() {
             from_static(s.agent.models())
         } else {
-            std::iter::once((None, "Default model".to_string()))
-                .chain(self.transcript.models.iter().map(|(v, l)| (Some(v.clone()), l.clone())))
-                .collect()
+            let live = self.transcript.models.iter().map(|(v, l)| (Some(v.clone()), l.clone()));
+            if active_model.is_some() {
+                live.collect()
+            } else {
+                std::iter::once((None, "Default model".to_string())).chain(live).collect()
+            }
         };
         let efforts = if self.transcript.efforts.is_empty() {
             from_static(s.agent.efforts())
         } else {
-            std::iter::once((None, "Default effort".to_string()))
-                .chain(self.transcript.efforts.iter().map(|(v, l)| (Some(v.clone()), l.clone())))
-                .collect()
+            let live = self.transcript.efforts.iter().map(|(v, l)| (Some(v.clone()), l.clone()));
+            if active_effort.is_some() {
+                live.collect()
+            } else {
+                std::iter::once((None, "Default effort".to_string())).chain(live).collect()
+            }
         };
         let modes = if self.transcript.modes.is_empty() {
             from_static(s.agent.modes())
@@ -787,34 +795,33 @@ impl ChatView {
                 .or_else(|| value.as_deref().map(model_label))
                 .unwrap_or_default()
         };
-        // The model the running agent reports wins over the default's name.
-        let model = match (&s.model, &self.transcript.model) {
-            (None, Some(running)) => models.iter()
-                .find(|(v, _)| v.as_deref() == Some(running.as_str()))
-                .map(|(_, l)| l.clone())
-                .unwrap_or_else(|| model_label(running)),
-            (chosen, _) => label(&models, chosen),
-        };
-        [(SessionOption::Model, "model", IconName::Sparkles, model, models, s.model.clone()),
-         (SessionOption::Effort, "effort", IconName::Brain, label(&efforts, &s.effort), efforts, s.effort.clone()),
-         (SessionOption::Mode, "mode", IconName::ShieldCheck, label(&modes, &s.mode), modes, s.mode.clone())]
-            .into_iter().map(|(option, id, icon, text, list, current)| {
-                let (app, session) = (self.app.clone(), self.session.clone());
-                let button = Button::new(id).ghost().small().icon(icon);
-                let button = if icons_only { button.tooltip(text) } else { button.label(text).dropdown_caret(true) };
-                // A Button never shrinks; capped at a box that does, its label truncates.
-                let button = button.max_w(relative(1.))
-                    .dropdown_menu(move |mut menu, _, _| {
-                        for (value, text) in &list {
-                            let (app, session, value) = (app.clone(), session.clone(), value.clone());
-                            menu = menu.item(PopupMenuItem::new(text.clone()).checked(value == current).on_click(move |_, _, cx| {
-                                app.update(cx, |app, cx| app.set_option(&session, option, value.clone(), cx)).ok();
-                            }));
-                        }
-                        menu
-                    });
-                div().min_w_0().flex_shrink(1.).child(button).into_any_element()
-            }).collect()
+        let model = label(&models, &active_model);
+        let effort = label(&efforts, &active_effort);
+        let mode = label(&modes, &s.mode);
+        let items = [
+            (SessionOption::Model, "model", Some(crate::agent_icon(s.agent)), model, models, active_model, false),
+            (SessionOption::Effort, "effort", icons_only.then(|| Icon::new(IconName::Brain)), effort, efforts, active_effort, true),
+            (SessionOption::Mode, "mode", Some(Icon::new(IconName::ShieldCheck)), mode, modes, s.mode.clone(), true),
+        ];
+        items.into_iter().map(|(option, id, icon, text, list, current, muted)| {
+            let (app, session) = (self.app.clone(), self.session.clone());
+            let mut button = Button::new(id).ghost().xsmall();
+            if let Some(icon) = icon { button = button.icon(icon); }
+            let button = if icons_only { button.tooltip(text) } else { button.label(text) };
+            // A Button never shrinks; capped at a box that does, its label truncates.
+            let button = button.max_w(relative(1.))
+                .when(muted && !icons_only, |b| b.text_color(theme::secondary()))
+                .dropdown_menu(move |mut menu, _, _| {
+                    for (value, text) in &list {
+                        let (app, session, value) = (app.clone(), session.clone(), value.clone());
+                        menu = menu.item(PopupMenuItem::new(text.clone()).checked(value == current).on_click(move |_, _, cx| {
+                            app.update(cx, |app, cx| app.set_option(&session, option, value.clone(), cx)).ok();
+                        }));
+                    }
+                    menu
+                });
+            div().min_w_0().flex_shrink(1.).child(button).into_any_element()
+        }).collect()
     }
 
     /// While subagents run, as in Claude Code: a row for the chat itself in its state's colour,
@@ -945,12 +952,18 @@ impl ChatView {
         let thumbs = self.attachments.iter().enumerate().map(|(i, (mime, bytes))| {
             thumbnail(mime, bytes, i, cx.listener(move |this, _, _, cx| { this.attachments.remove(i); cx.notify() }))
         });
-        let (send, glyph) = if working { ("stop", IconName::Square) } else { ("send", IconName::ArrowUp) };
-        let action = div().id(send).size(theme::BAR).flex_none().rounded_full().flex().items_center().justify_center()
-            .cursor_pointer().bg(if working || !empty { theme::primary() } else { theme::selected() })
-            .hover(|s| s.opacity(0.9))
-            .on_click(cx.listener(move |this, _, window, cx| if working { this.interrupt(cx) } else { this.submit(true, window, cx) }))
-            .child(Icon::new(glyph).size(theme::ICON).text_color(if working || !empty { theme::pane() } else { theme::faint() }));
+        let action = if working {
+            div().id("stop").size(theme::BAR).flex_none().rounded_full().flex().items_center().justify_center()
+                .cursor_pointer().bg(theme::error()).hover(|s| s.opacity(0.9))
+                .on_click(cx.listener(|this, _, _, cx| this.interrupt(cx)))
+                .child(div().size(theme::ICON_SM).rounded(theme::RADIUS_XS).bg(gpui_kit::white()))
+        } else {
+            div().id("send").size(theme::BAR).flex_none().rounded_full().flex().items_center().justify_center()
+                .cursor_pointer().bg(if !empty { theme::primary() } else { theme::selected() })
+                .hover(|s| s.opacity(0.9))
+                .on_click(cx.listener(|this, _, window, cx| this.submit(true, window, cx)))
+                .child(Icon::new(IconName::ArrowUp).size(theme::ICON).text_color(if !empty { theme::pane() } else { theme::faint() }))
+        };
         let commands = self.commands(cx);
         let pick = self.pick.min(commands.len().saturating_sub(1));
         let menu = (!commands.is_empty()).then(|| div().p(theme::TIGHT_GAP).rounded(theme::RADIUS).border_1().border_color(theme::divider())
@@ -964,7 +977,7 @@ impl ChatView {
         div().px(theme::CONTENT_PAD).pb(theme::PANEL_PAD).pt(theme::TIGHT_GAP).flex().flex_col().gap(theme::TIGHT_GAP)
             .when_some(hint, |d, h| d.child(div().px(theme::TIGHT_GAP).text_xs().text_color(theme::warning()).child(h)))
             .children(menu)
-            .child(div().flex().flex_col().gap(theme::ICON_GAP).px(theme::PANEL_PAD).pt(theme::PANEL_PAD).pb(theme::ICON_GAP).rounded(theme::RADIUS_XL).border_1()
+            .child(div().flex().flex_col().gap(theme::TIGHT_GAP).px(theme::PANEL_PAD).py(theme::ICON_GAP).rounded(theme::RADIUS_XL).border_1()
                 .border_color(theme::divider()).bg(theme::surface())
                 .when(!self.attachments.is_empty(), |d| d.child(div().flex().gap(theme::ICON_GAP).children(thumbs)))
                 .child(Textarea::new(&self.input).appearance(false).on_paste(move |item, _, cx| {

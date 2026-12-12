@@ -76,7 +76,7 @@ impl Render for Paddock {
                     .child(self.node(&root, focused, !alone, vec![], cx)))
                 .children(over))
             .child({ let alerts = self.alerts(cx); self.status_bar(alerts, width, window, cx) })
-            .children(overlay)
+            .children(overlay.map(|o| div().absolute().top_0().left_0().right_0().bottom(bottom_inset).child(o)))
     }
 }
 

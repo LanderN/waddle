@@ -39,6 +39,8 @@ pub struct Paddock {
     bots_dir: PathBuf,
     listed: bool,
     sessions: Vec<SessionView>,
+    /// Authoritative terminal list from the server; indexed into `terminals`/`others`/`finished`.
+    all_terminals: Vec<TerminalInfo>,
     /// Each session's terminal, by session id.
     terminals: HashMap<String, TerminalInfo>,
     /// Live terminals that are not sessions.
@@ -151,6 +153,7 @@ impl Paddock {
             bots_dir: PathBuf::from("/"),
             listed: false,
             sessions: vec![],
+            all_terminals: vec![],
             terminals: HashMap::new(),
             others: vec![],
             finished: vec![],
@@ -244,12 +247,14 @@ impl Paddock {
                 self.sessions = sessions;
                 self.rebuild_terminal_index();
                 self.mark_seen(window.is_window_active());
+                self.notify_chats(cx);
                 cx.notify();
             }
             ServerMsg::TerminalsChanged { terminals, listed } => {
                 self.listed = listed;
                 self.set_terminals(terminals);
                 self.mark_seen(window.is_window_active());
+                self.notify_chats(cx);
                 cx.notify();
             }
             ServerMsg::TasksChanged { tasks, links, machines } => {
@@ -362,25 +367,18 @@ impl Paddock {
         self.sync_views(window, cx);
     }
 
+    fn notify_chats(&self, cx: &mut Context<Self>) {
+        for chat in self.chats.values() {
+            chat.update(cx, |_, cx| cx.notify());
+        }
+    }
+
     fn set_terminals(&mut self, list: Vec<TerminalInfo>) {
-        self.finished = list.iter().filter(|t| !t.live()).cloned().collect();
-        self.others = list;
+        self.all_terminals = list;
         self.rebuild_terminal_index();
     }
 
     fn rebuild_terminal_index(&mut self) {
-        let mut all: Vec<TerminalInfo> = self.others.clone();
-        all.extend(self.finished.iter().cloned());
-        all.extend(self.terminals.values().cloned());
-        // Deduplicate by address, preferring live.
-        let mut by_addr: HashMap<String, TerminalInfo> = HashMap::new();
-        for t in all {
-            match by_addr.get(&t.address) {
-                Some(prev) if prev.live() && !t.live() => {}
-                _ => { by_addr.insert(t.address.clone(), t); }
-            }
-        }
-        let list: Vec<TerminalInfo> = by_addr.into_values().collect();
         self.terminals.clear();
         let names: Vec<(Option<&str>, String)> = self
             .sessions
@@ -391,15 +389,17 @@ impl Paddock {
             t.machine() == *m && t.name.as_deref() == Some(name.as_str())
         };
         for (sv, name) in self.sessions.iter().zip(&names) {
-            let named: Vec<&TerminalInfo> = list.iter().filter(|t| is(t, name)).collect();
+            let named: Vec<&TerminalInfo> = self.all_terminals.iter().filter(|t| is(t, name)).collect();
             if let Some(t) = named.iter().find(|t| t.live()).or(named.first()) {
                 self.terminals.insert(sv.session.id.clone(), (*t).clone());
             }
         }
-        self.finished = list.iter().filter(|t| !t.live()).cloned().collect();
-        self.others = list
-            .into_iter()
+        self.finished = self.all_terminals.iter().filter(|t| !t.live()).cloned().collect();
+        self.others = self
+            .all_terminals
+            .iter()
             .filter(|t| t.live() && !names.iter().any(|n| is(t, n)))
+            .cloned()
             .collect();
     }
 

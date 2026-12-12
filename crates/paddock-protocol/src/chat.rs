@@ -130,6 +130,7 @@ pub struct Transcript {
     pub agent: Agent,
     pub title: Option<String>,
     pub model: Option<String>,
+    pub effort: Option<String>,
     pub models: Vec<(String, String)>,
     pub efforts: Vec<(String, String)>,
     pub modes: Vec<(String, String)>,
@@ -461,7 +462,12 @@ impl Transcript {
             if list.is_empty() { continue }
             match item["id"].as_str().or(item["category"].as_str()) {
                 Some("model") => self.models = list,
-                Some("thought_level") => self.efforts = list,
+                Some("thought_level") => {
+                    self.efforts = list;
+                    if let Some(cur) = item["currentValue"].as_str().filter(|s| !s.is_empty()) {
+                        self.effort = Some(cur.into());
+                    }
+                }
                 Some("mode") => self.modes = list,
                 _ => {}
             }
@@ -971,11 +977,12 @@ mod tests {
         t.add(&json!({"type": "system", "subtype": "init", "agent": "antigravity", "model": "gemini-4-neon", "cwd": "/w",
             "config_options": [
                 {"id": "model", "options": [{"value": "gemini-4-neon", "name": "Gemini 4 Neon"}]},
-                {"id": "thought_level", "options": [{"value": "high", "name": "High"}]},
+                {"id": "thought_level", "currentValue": "high", "options": [{"value": "high", "name": "High"}]},
                 {"id": "mode", "options": [{"value": "default", "name": "Default"}, {"value": "auto", "name": "Auto"}]}
             ]}));
         assert_eq!(t.models, vec![("gemini-4-neon".into(), "Gemini 4 Neon".into())]);
         assert_eq!(t.efforts, vec![("high".into(), "High".into())]);
+        assert_eq!(t.effort.as_deref(), Some("high"));
         assert_eq!(t.modes.len(), 2);
         t.add(&json!({"type": "system", "subtype": "commands", "slash_commands": ["plan", "compact"]}));
         assert_eq!(t.commands, vec!["plan", "compact"]);
