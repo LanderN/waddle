@@ -167,6 +167,8 @@ pub struct PendingTask {
     pub images: Vec<(String, Vec<u8>)>,
     pub title: String,
     pub agent: Agent,
+    #[serde(default)]
+    pub mode: Option<String>,
     pub machine: Option<String>,
     pub error: Option<String>,
 }
@@ -300,6 +302,8 @@ pub struct ThemeDef {
 pub struct SharedSettings {
     #[serde(default)]
     pub agent: Agent,
+    #[serde(default)]
+    pub mode: Option<String>,
     #[serde(default = "default_true")]
     pub notifications: bool,
 }
@@ -310,7 +314,7 @@ fn default_true() -> bool {
 
 impl Default for SharedSettings {
     fn default() -> Self {
-        Self { agent: Agent::Claude, notifications: true }
+        Self { agent: Agent::Claude, mode: None, notifications: true }
     }
 }
 

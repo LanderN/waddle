@@ -175,6 +175,8 @@ pub enum ClientMsg {
         text: String,
         images: Vec<(String, Vec<u8>)>,
         agent: Agent,
+        #[serde(default)]
+        mode: Option<String>,
         machine: Option<String>,
         area: (f32, f32),
     },

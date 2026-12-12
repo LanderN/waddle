@@ -128,6 +128,21 @@ impl Agent {
             Agent::Antigravity => &AGY_MODES,
         }
     }
+
+    /// Normalizes a permission mode to this agent's spelling (`None` for default).
+    pub fn normalize_mode(self, mode: Option<&str>) -> Option<String> {
+        match mode.map(str::trim).filter(|m| !m.is_empty()) {
+            None | Some("default") => None,
+            Some("acceptEdits" | "accept-edits") => Some(
+                match self {
+                    Agent::Claude => "acceptEdits",
+                    Agent::Antigravity => "accept-edits",
+                }
+                .into(),
+            ),
+            Some(other) => Some(other.into()),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -143,5 +158,14 @@ mod tests {
         let s: Agent = serde_json::from_str("\"antigravity\"").unwrap();
         assert_eq!(s, Agent::Antigravity);
         assert_eq!(serde_json::to_string(&s).unwrap(), "\"antigravity\"");
+    }
+
+    #[test]
+    fn normalizes_modes_between_agents() {
+        assert_eq!(Agent::Antigravity.normalize_mode(Some("acceptEdits")), Some("accept-edits".into()));
+        assert_eq!(Agent::Claude.normalize_mode(Some("accept-edits")), Some("acceptEdits".into()));
+        assert_eq!(Agent::Antigravity.normalize_mode(Some("auto")), Some("auto".into()));
+        assert_eq!(Agent::Antigravity.normalize_mode(Some("default")), None);
+        assert_eq!(Agent::Claude.normalize_mode(None), None);
     }
 }

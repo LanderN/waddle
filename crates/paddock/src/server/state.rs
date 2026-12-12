@@ -78,6 +78,11 @@ impl ServerState {
             .to_string();
         let settings = SharedSettings {
             agent: crate::agent::preferred(),
+            mode: raw_settings["mode"]
+                .as_str()
+                .map(str::trim)
+                .filter(|m| !m.is_empty() && *m != "default")
+                .map(String::from),
             notifications: raw_settings["notifications"].as_bool() != Some(false),
         };
         let term_theme = resolve_terminal_theme(&themes, &active_theme);
@@ -419,7 +424,7 @@ impl ServerState {
         tasks.into_iter().map(|t| t.1).collect()
     }
 
-    fn new_chat(&mut self, cwd: PathBuf, task: Option<PathBuf>, agent: Agent) -> String {
+    fn new_chat(&mut self, cwd: PathBuf, task: Option<PathBuf>, agent: Agent, mode: Option<&str>) -> String {
         let session = Session {
             id: bridge::new_uuid(),
             title: String::new(),
@@ -427,6 +432,7 @@ impl ServerState {
             task,
             bot: None,
             agent,
+            mode: agent.normalize_mode(mode),
             created_ms: store::now_ms(),
             ..Default::default()
         };
@@ -715,8 +721,8 @@ impl ServerState {
                 let task = self.session(&id).map(|s| s.folder().to_path_buf());
                 self.open_content(task.as_deref(), Content::Chat(id));
             }
-            ClientMsg::CreateTask { text, images, agent, machine: on, area } => {
-                self.create_task(shared, text, images, agent, on, area);
+            ClientMsg::CreateTask { text, images, agent, mode, machine: on, area } => {
+                self.create_task(shared, text, images, agent, mode, on, area);
             }
             ClientMsg::DismissPending { id } => {
                 self.pending.retain(|p| p.id != id);
@@ -806,6 +812,16 @@ impl ServerState {
         }
     }
 
+    fn set_preferred_mode(&mut self, mode: Option<String>) {
+        let mode = mode.filter(|m| !m.is_empty() && m != "default");
+        if self.settings.mode != mode {
+            self.settings.mode = mode.clone();
+            let _ = store::save_setting("mode", mode.map(Into::into).unwrap_or(serde_json::Value::Null));
+            let settings = self.settings.clone();
+            self.broadcast(ServerMsg::SettingsChanged { settings });
+        }
+    }
+
     fn open_content(&mut self, task: Option<&Path>, content: Content) {
         if let Some(pane) = self.layout.showing(&content) {
             self.layout.focus(pane);
@@ -878,7 +894,8 @@ impl ServerState {
                     return;
                 };
                 self.set_preferred_agent(agent);
-                let id = self.new_chat(cwd, task, agent);
+                let mode = self.settings.mode.clone();
+                let id = self.new_chat(cwd, task, agent, mode.as_deref());
                 self.layout.set(pane, Content::Chat(id));
                 self.layout.focus(pane);
                 self.emit_layout();
@@ -904,7 +921,8 @@ impl ServerState {
                     Some(id) => self.open_content(Some(&task), Content::Chat(id)),
                     None => {
                         let agent = self.settings.agent;
-                        let id = self.new_chat(self.cwd_in(&task), Some(task.clone()), agent);
+                        let mode = self.settings.mode.clone();
+                        let id = self.new_chat(self.cwd_in(&task), Some(task.clone()), agent, mode.as_deref());
                         self.layout.show_task(&task);
                         self.layout.place(Content::Chat(id));
                         self.emit_layout();
@@ -937,7 +955,8 @@ impl ServerState {
                     }
                     None => self.settings.agent,
                 };
-                let id = self.new_chat(self.cwd_in(&task), Some(task.clone()), agent);
+                let mode = self.settings.mode.clone();
+                let id = self.new_chat(self.cwd_in(&task), Some(task.clone()), agent, mode.as_deref());
                 self.layout.show_task(&task);
                 self.layout.place(Content::Chat(id));
                 self.emit_layout();
@@ -1094,6 +1113,7 @@ impl ServerState {
 
     fn set_option(&mut self, shared: &SharedState, id: &str, option: SessionOption, value: Option<String>) {
         let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) else { return };
+        let mut preferred_mode = None;
         let request = match option {
             SessionOption::Model => {
                 s.model = value.clone();
@@ -1104,12 +1124,17 @@ impl ServerState {
                 serde_json::json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": value}})
             }
             SessionOption::Mode => {
-                s.mode = value.clone();
-                serde_json::json!({"subtype": "set_permission_mode", "mode": value.as_deref().unwrap_or("default")})
+                let normalized = s.agent.normalize_mode(value.as_deref());
+                s.mode = normalized.clone();
+                preferred_mode = Some(normalized.clone());
+                serde_json::json!({"subtype": "set_permission_mode", "mode": normalized.as_deref().unwrap_or("default")})
             }
         };
         store::save(&self.sessions);
         self.emit_sessions();
+        if let Some(mode) = preferred_mode {
+            self.set_preferred_mode(mode);
+        }
         if self.live_or_starting(id) {
             let line = serde_json::json!({
                 "type": "control_request",
@@ -1120,16 +1145,20 @@ impl ServerState {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn create_task(
         &mut self,
         shared: &SharedState,
         text: String,
         images: Vec<(String, Vec<u8>)>,
         agent: Agent,
+        mode: Option<String>,
         on: Option<String>,
         area: (f32, f32),
     ) {
+        let mode = agent.normalize_mode(mode.as_deref());
         self.set_preferred_agent(agent);
+        self.set_preferred_mode(mode.clone());
         let taken: Vec<String> = on
             .as_ref()
             .and_then(|m| self.listings.get(m)?.as_ref().ok())
@@ -1144,6 +1173,7 @@ impl ServerState {
             images: images.clone(),
             title,
             agent,
+            mode: mode.clone(),
             machine: on.clone(),
             error: None,
         });
@@ -1176,7 +1206,7 @@ impl ServerState {
                     st.broadcast(ServerMsg::ReviewsChanged { task: dir.clone(), repos: vec![] });
                     st.layout.area = area;
                     let cwd = st.cwd_in(&dir);
-                    let chat_id = st.new_chat(cwd, Some(dir.clone()), agent);
+                    let chat_id = st.new_chat(cwd, Some(dir.clone()), agent, mode.as_deref());
                     st.layout.show_task(&dir);
                     st.layout.place(Content::Chat(chat_id.clone()));
                     st.emit_layout();

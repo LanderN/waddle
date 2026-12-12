@@ -17,6 +17,7 @@ pub(super) struct NewTask {
     text: Entity<TextareaState>,
     images: Vec<(String, Vec<u8>)>,
     agent: Agent,
+    mode: Option<String>,
     machine: Option<String>,
     error: Option<String>,
     _subs: Vec<Subscription>,
@@ -24,7 +25,9 @@ pub(super) struct NewTask {
 
 impl Paddock {
     pub(super) fn new_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_new_task(String::new(), vec![], self.default_agent(), None, None, window, cx);
+        let agent = self.default_agent();
+        let mode = agent.normalize_mode(self.settings.mode.as_deref());
+        self.open_new_task(String::new(), vec![], agent, mode, None, None, window, cx);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -33,6 +36,7 @@ impl Paddock {
         text: String,
         images: Vec<(String, Vec<u8>)>,
         agent: Agent,
+        mode: Option<String>,
         machine: Option<String>,
         error: Option<String>,
         window: &mut Window,
@@ -45,7 +49,7 @@ impl Paddock {
             InputEvent::Change => cx.notify(),
             _ => {}
         })];
-        self.new_task = Some(NewTask { text: field, images, agent, machine, error, _subs: subs });
+        self.new_task = Some(NewTask { text: field, images, agent, mode, machine, error, _subs: subs });
         cx.notify();
     }
 
@@ -62,6 +66,7 @@ impl Paddock {
             return cx.notify();
         }
         let agent = form.agent;
+        let mode = form.mode.take();
         let machine = form.machine.take();
         let images = std::mem::take(&mut form.images);
         self.new_task = None;
@@ -69,6 +74,7 @@ impl Paddock {
             text,
             images,
             agent,
+            mode,
             machine,
             area: self.layout.area,
         });
@@ -78,7 +84,7 @@ impl Paddock {
     fn reopen_task(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = self.pending.iter().find(|p| p.id == id && p.error.is_some()).cloned() else { return };
         self.client.send(ClientMsg::DismissPending { id });
-        self.open_new_task(p.text, p.images, p.agent, p.machine, p.error, window, cx);
+        self.open_new_task(p.text, p.images, p.agent, p.mode, p.machine, p.error, window, cx);
     }
 
     pub(super) fn pending_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -183,7 +189,10 @@ impl Paddock {
                         .when(on, |d| d.bg(theme::selected()).text_color(theme::text()))
                         .when(!on, |d| d.text_color(theme::secondary()).hover(|s| s.bg(theme::surface())))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(form) = &mut this.new_task { form.agent = a }
+                            if let Some(form) = &mut this.new_task {
+                                form.agent = a;
+                                form.mode = a.normalize_mode(form.mode.as_deref());
+                            }
                             cx.notify();
                         }))
                         .child(crate::agent_icon(a).size(theme::ICON_SM))
@@ -191,6 +200,38 @@ impl Paddock {
                 }))
                 .into_any_element(),
         )
+    }
+
+    fn mode_choice(&self, agent: Agent, picked: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(theme::TIGHT_GAP)
+            .children(agent.modes().iter().copied().enumerate().map(|(i, (val, label))| {
+                let on = val == picked;
+                div()
+                    .id(("mode-choice", i))
+                    .h(theme::LINE)
+                    .px(theme::ROW_PAD_X)
+                    .rounded(theme::RADIUS_LG)
+                    .flex()
+                    .items_center()
+                    .border_1()
+                    .border_color(theme::divider())
+                    .text_xs()
+                    .cursor_pointer()
+                    .when(on, |d| d.bg(theme::selected()).text_color(theme::text()))
+                    .when(!on, |d| d.text_color(theme::secondary()).hover(|s| s.bg(theme::surface())))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(form) = &mut this.new_task {
+                            form.mode = val.map(String::from);
+                        }
+                        cx.notify();
+                    }))
+                    .child(label)
+            }))
+            .into_any_element()
     }
 
     fn machine_choice(&self, picked: Option<&str>, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -246,7 +287,8 @@ impl Paddock {
         });
         let card = div()
             .id("new-task")
-            .w(theme::MODAL)
+            .w_full()
+            .max_w(theme::MODAL)
             .max_h(relative(0.85))
             .flex()
             .flex_col()
@@ -310,6 +352,7 @@ impl Paddock {
                     )
                     .when(!form.images.is_empty(), |d| d.child(div().flex().flex_wrap().gap(theme::ICON_GAP).children(thumbs)))
                     .when_some(self.agent_choice(form.agent, cx), |d, row| d.child(row))
+                    .child(self.mode_choice(form.agent, form.mode.as_deref(), cx))
                     .when_some(self.machine_choice(form.machine.as_deref(), cx), |d, row| d.child(row))
                     .when_some(form.error.clone(), |d, e| {
                         d.child(
@@ -362,6 +405,7 @@ impl Paddock {
                 .absolute()
                 .inset_0()
                 .occlude()
+                .p(theme::CONTENT_PAD)
                 .flex()
                 .items_center()
                 .justify_center()
