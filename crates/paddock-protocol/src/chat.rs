@@ -19,6 +19,49 @@ pub enum ImageKind {
     Webp,
 }
 
+impl ImageKind {
+    /// Detects the image format from magic header bytes.
+    pub fn sniff(bytes: &[u8]) -> Option<Self> {
+        if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            Some(Self::Png)
+        } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+            Some(Self::Jpeg)
+        } else if bytes.starts_with(b"GIF89a") || bytes.starts_with(b"GIF87a") {
+            Some(Self::Gif)
+        } else if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+            Some(Self::Webp)
+        } else {
+            None
+        }
+    }
+
+    pub fn from_mime(mime: &str) -> Option<Self> {
+        match mime.trim().to_ascii_lowercase().as_str() {
+            "image/png" => Some(Self::Png),
+            "image/jpeg" | "image/jpg" => Some(Self::Jpeg),
+            "image/gif" => Some(Self::Gif),
+            "image/webp" => Some(Self::Webp),
+            _ => None,
+        }
+    }
+
+    pub fn mime(self) -> &'static str {
+        match self {
+            Self::Png => "image/png",
+            Self::Jpeg => "image/jpeg",
+            Self::Gif => "image/gif",
+            Self::Webp => "image/webp",
+        }
+    }
+}
+
+/// Returns the MIME type matching `bytes`'s header when recognized, falling back to `fallback`.
+/// Browsers, clipboards, and filenames can mislabel an image's format (e.g. `image/jpeg` for PNG
+/// bytes), which agent APIs reject if `media_type` disagrees with the payload header.
+pub fn sniff_image_mime<'a>(bytes: &[u8], fallback: &'a str) -> &'a str {
+    ImageKind::sniff(bytes).map(ImageKind::mime).unwrap_or(fallback)
+}
+
 #[derive(Clone, Debug)]
 pub struct ImageBytes {
     pub kind: ImageKind,
@@ -773,14 +816,8 @@ fn text_and_images(content: &Value) -> (String, Vec<ImageBytes>) {
 
 fn image(block: &Value) -> Option<ImageBytes> {
     let src = &block["source"];
-    let kind = match src["media_type"].as_str()? {
-        "image/png" => ImageKind::Png,
-        "image/jpeg" => ImageKind::Jpeg,
-        "image/gif" => ImageKind::Gif,
-        "image/webp" => ImageKind::Webp,
-        _ => return None,
-    };
     let bytes = base64::engine::general_purpose::STANDARD.decode(src["data"].as_str()?).ok()?;
+    let kind = ImageKind::sniff(&bytes).or_else(|| ImageKind::from_mime(src["media_type"].as_str()?))?;
     Some(ImageBytes { kind, bytes: bytes.into() })
 }
 
@@ -791,7 +828,7 @@ pub fn image_message(text: &str, images: &[(String, Vec<u8>)]) -> String {
 pub fn user_message(text: &str, images: &[(String, Vec<u8>)]) -> Value {
     let mut content: Vec<Value> = images.iter().map(|(mime, bytes)| serde_json::json!({
         "type": "image",
-        "source": {"type": "base64", "media_type": mime,
+        "source": {"type": "base64", "media_type": sniff_image_mime(bytes, mime),
             "data": base64::engine::general_purpose::STANDARD.encode(bytes)},
     })).collect();
     if !text.is_empty() { content.push(serde_json::json!({"type": "text", "text": text})) }
@@ -1002,5 +1039,36 @@ mod tests {
         assert_eq!(model_label("gemini-pro-orchestrator-neon"), "Orchestrator (Neon)");
         assert_eq!(tool_target("run_command", &json!({"CommandLine": "cargo test"})), "cargo test");
         assert_eq!(tool_target("read_file", &json!({"Path": "/w/src/a.rs"})), "/w/src/a.rs");
+    }
+
+    #[test]
+    fn sniffs_image_format_over_mismatched_mime() {
+        let png = b"\x89PNG\r\n\x1a\nrest".to_vec();
+        let jpeg = b"\xff\xd8\xff\xe0rest".to_vec();
+        let gif = b"GIF89arest".to_vec();
+        let webp = b"RIFF\x12\x00\x00\x00WEBPrest".to_vec();
+
+        assert_eq!(sniff_image_mime(&png, "image/jpeg"), "image/png");
+        assert_eq!(sniff_image_mime(&jpeg, "image/png"), "image/jpeg");
+        assert_eq!(sniff_image_mime(&gif, "image/png"), "image/gif");
+        assert_eq!(sniff_image_mime(&webp, "image/png"), "image/webp");
+        assert_eq!(sniff_image_mime(b"unknown", "image/png"), "image/png");
+
+        let msg = user_message("shot", &[("image/jpeg".into(), png.clone())]);
+        assert_eq!(msg["message"]["content"][0]["source"]["media_type"], "image/png");
+
+        let mut t = Transcript::new();
+        t.add(&json!({
+            "type": "user",
+            "message": {"role": "user", "content": [{
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": "image/jpeg",
+                    "data": base64::engine::general_purpose::STANDARD.encode(&png),
+                }
+            }]}
+        }));
+        assert!(matches!(&t.items[0], Item::User { images, .. } if images.len() == 1 && images[0].kind == ImageKind::Png));
     }
 }

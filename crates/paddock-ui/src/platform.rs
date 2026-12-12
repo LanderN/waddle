@@ -96,11 +96,10 @@ pub fn local(t: i64) -> (i32, i32, i32) {
 
 /// Normalizes a browser MIME type or filename extension to a supported image MIME type.
 pub fn image_mime(mime: &str, name: &str) -> Option<&'static str> {
+    if let Some(kind) = paddock_protocol::chat::ImageKind::from_mime(mime) {
+        return Some(kind.mime());
+    }
     match mime.trim().to_ascii_lowercase().as_str() {
-        "image/png" => Some("image/png"),
-        "image/jpeg" | "image/jpg" => Some("image/jpeg"),
-        "image/gif" => Some("image/gif"),
-        "image/webp" => Some("image/webp"),
         "" | "application/octet-stream" => match name.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase()).as_deref() {
             Some("png") => Some("image/png"),
             Some("jpg" | "jpeg") => Some("image/jpeg"),
@@ -150,6 +149,7 @@ fn read_image_files(
             {
                 let bytes = js_sys::Uint8Array::new(&ab).to_vec();
                 if !bytes.is_empty() {
+                    let mime = paddock_protocol::chat::sniff_image_mime(&bytes, &mime).to_string();
                     out_c.borrow_mut().push((mime, bytes));
                 }
             }

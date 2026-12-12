@@ -15,7 +15,7 @@ use gpui_kit::*;
 use paddock_protocol::agent::Agent;
 use paddock_protocol::chat::{
     Answer, ImageBytes, ImageKind, Item, Outgoing, PartialKind, Tool, Transcript, image_message,
-    is_file_tool, model_label, tokens, tool_summary, user_message,
+    is_file_tool, model_label, sniff_image_mime, tokens, tool_summary, user_message,
 };
 use paddock_protocol::model::{SessionOption, Status};
 use paddock_protocol::time;
@@ -480,7 +480,10 @@ impl ChatView {
                             "webp" => "image/webp",
                             _ => continue,
                         };
-                        if let Ok(bytes) = std::fs::read(&path) { this.attachments.push((mime.into(), bytes)) }
+                        if let Ok(bytes) = std::fs::read(&path) {
+                            let mime = sniff_image_mime(&bytes, mime);
+                            this.attachments.push((mime.into(), bytes));
+                        }
                     }
                     cx.notify();
                 }).ok();
@@ -1139,20 +1142,21 @@ fn cached_markdown(
 pub fn clipboard_images(item: &ClipboardItem) -> Vec<(String, Vec<u8>)> {
     item.entries().iter().filter_map(|entry| {
         let ClipboardEntry::Image(image) = entry else { return None };
-        let mime = match image.format {
+        let fallback = match image.format {
             ImageFormat::Png => "image/png",
             ImageFormat::Jpeg => "image/jpeg",
             ImageFormat::Gif => "image/gif",
             ImageFormat::Webp => "image/webp",
             _ => return None,
         };
+        let mime = sniff_image_mime(&image.bytes, fallback);
         Some((mime.into(), image.bytes.clone()))
     }).collect()
 }
 
 /// An attached image's thumbnail with a button that runs `remove`.
 pub fn thumbnail(mime: &str, bytes: &[u8], i: usize, remove: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Div {
-    let format = match mime {
+    let format = match sniff_image_mime(bytes, mime) {
         "image/png" => ImageFormat::Png,
         "image/gif" => ImageFormat::Gif,
         "image/webp" => ImageFormat::Webp,
