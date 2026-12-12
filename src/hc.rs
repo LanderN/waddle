@@ -237,6 +237,9 @@ pub fn start(session: &Session, resume: bool) -> Result<String, String> {
     };
     args.extend(env.iter().map(String::as_str));
     args.extend([exe.as_str(), "bridge", "--session", &session.id]);
+    if session.agent != crate::agent::Agent::Claude {
+        args.extend(["--agent", session.agent.id()]);
+    }
     let task = session.task.as_deref().map(|t| machine::split(t).1.to_string_lossy().into_owned());
     if let Some(task) = &task { args.extend(["--task", task]) }
     if resume { args.push("--resume") }

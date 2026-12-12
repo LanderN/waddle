@@ -29,6 +29,9 @@ pub struct Session {
     /// The bot this session runs, if any.
     #[serde(default)]
     pub bot: Option<String>,
+    /// Which coding agent runs this session (Claude Code by default).
+    #[serde(default)]
+    pub agent: crate::agent::Agent,
     pub created_ms: u64,
     /// The terminal address and turn the owner last looked at; a later finished turn is unread.
     #[serde(default)]

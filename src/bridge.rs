@@ -27,11 +27,11 @@ use serde_json::{Value, json};
 use crate::store;
 
 /// The share of the context window after which a bot saves its memory and starts over.
-const BOT_CONTEXT_LIMIT: f64 = 0.7;
-/// Tells claude about `paddock split` (see `control`).
+pub(crate) const BOT_CONTEXT_LIMIT: f64 = 0.7;
+/// Tells the agent about `paddock split` (see `control`).
 const SPLIT_NOTE: &str = "To run something long-running or interactive that the person should see (a dev server, a watcher, a test run, logs), run `paddock split [--place right|down] -- <command> [args…]`: it opens the command in a terminal pane beside this chat and prints its hc address, for `hc read` (while it runs: hc keeps no screen once it exits), `hc wait`, `hc send` and `hc kill`.";
 
-/// Tells claude where a task's repos go, so the sidebar shows them (see `forge::repos`).
+/// Tells the agent where a task's repos go, so the sidebar shows them (see `forge::repos`).
 fn task_note(task: &std::path::Path) -> String {
     let (dir, slug) = (task.display(), crate::projects::name(task));
     format!("{dir} is this task's folder: each repo you work on gets a link here named after the repo, so Paddock's \
@@ -39,17 +39,37 @@ fn task_note(task: &std::path::Path) -> String {
         (~/.worktrees/{slug}/<repo>, per your rules) or at its main checkout.")
 }
 
+/// The system prompt note for a session: `paddock split` and, in a task folder, where links go.
+pub(crate) fn system_note(task: Option<&std::path::Path>) -> String {
+    let task = task.filter(|t| t.parent() == Some(&crate::projects::tasks_dir()));
+    match task {
+        Some(task) => format!("{SPLIT_NOTE}\n\n{}", task_note(task)),
+        None => SPLIT_NOTE.to_string(),
+    }
+}
+
+/// `PATH` with this binary's directory appended so agents can invoke `paddock split`.
+pub(crate) fn path_with_own_exe() -> Option<std::ffi::OsString> {
+    let dir = crate::hc::own_exe().ok()?.parent()?.to_path_buf();
+    let mut paths: Vec<PathBuf> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
+    if !paths.iter().any(|p| p == &dir) { paths.push(dir) }
+    std::env::join_paths(paths).ok()
+}
+
 /// Starts with "[paddock] " so the chat shows it as Paddock's note, not the owner's message.
-const SAVE_MEMORY: &str = "[paddock] Your context is nearly full and you will be restarted with a fresh one after this turn. Update MEMORY.md now with everything you need to keep: open work, decisions, what the owner told you. Reply only \"saved\".";
+pub(crate) const SAVE_MEMORY: &str = "[paddock] Your context is nearly full and you will be restarted with a fresh one after this turn. Update MEMORY.md now with everything you need to keep: open work, decisions, what the owner told you. Reply only \"saved\".";
 
 pub struct Args {
     pub session: String,
+    pub agent: crate::agent::Agent,
     /// The task folder it works in, for the note on where the task's repos go.
     pub task: Option<PathBuf>,
     pub resume: bool,
     pub bot: bool,
-    /// Flags for claude: the model, effort and permission mode picked in the composer.
-    pub claude: Vec<String>,
+    /// Model, effort and permission mode picked in the composer.
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub mode: Option<String>,
 }
 
 enum Event {
@@ -63,6 +83,13 @@ enum Event {
 }
 
 pub fn run(args: Args) -> ! {
+    match args.agent {
+        crate::agent::Agent::Claude => run_claude(args),
+        crate::agent::Agent::Antigravity => crate::bridge_agy::run(args),
+    }
+}
+
+fn run_claude(args: Args) -> ! {
     let transcript = store::transcript_path(&args.session);
     let mut log = std::fs::OpenOptions::new().create(true).append(true).open(&transcript)
         .unwrap_or_else(|e| fail(&format!("cannot open {}: {e}", transcript.display())));
@@ -72,7 +99,7 @@ pub fn run(args: Args) -> ! {
     let _raw = RawMode::enable();
     // Bracketed paste, so a multi-line paste arrives as one message.
     print!("\x1b[?2004h");
-    spawn_input(tx.clone());
+    spawn_input(tx.clone(), Event::Submit, || Event::Interrupt);
 
     let resume_id = if args.resume { last_claude_session(&transcript) } else { None };
     let fresh_id = (!args.resume || resume_id.is_none()).then(|| args.session.clone());
@@ -212,21 +239,14 @@ struct Claude {
 impl Claude {
     fn start(args: &Args, resume: Option<&str>, session_id: Option<&str>, generation: u32, tx: mpsc::Sender<Event>) -> Claude {
         let mut cmd = Command::new("claude");
-        cmd.args(&args.claude);
+        for (flag, val) in [("--model", &args.model), ("--effort", &args.effort), ("--permission-mode", &args.mode)] {
+            if let Some(v) = val { cmd.args([flag, v.as_str()]); }
+        }
         let session = args.session.as_str();
         // `paddock split` from claude's commands: this binary at the end of PATH, and who is calling.
         cmd.env("PADDOCK_SESSION", session);
-        if let Ok(exe) = crate::hc::own_exe()
-            && let Some(dir) = exe.parent() {
-                let mut paths: Vec<PathBuf> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
-                if !paths.iter().any(|p| p == dir) { paths.push(dir.to_path_buf()) }
-                if let Ok(joined) = std::env::join_paths(paths) { cmd.env("PATH", joined); }
-            }
-        let task = args.task.as_ref().filter(|t| t.parent() == Some(&crate::projects::tasks_dir()));
-        let note = match task {
-            Some(task) => format!("{SPLIT_NOTE}\n\n{}", task_note(task)),
-            None => SPLIT_NOTE.to_string(),
-        };
+        if let Some(joined) = path_with_own_exe() { cmd.env("PATH", joined); }
+        let note = system_note(args.task.as_deref());
         cmd.args(["--append-system-prompt", &note]);
         cmd.args(["--output-format", "stream-json", "--verbose", "--input-format", "stream-json",
             "--permission-prompt-tool=stdio", "--setting-sources=user,project,local",
@@ -277,7 +297,7 @@ impl Claude {
 /// What a submitted text becomes on claude's stdin: a stream-json object stays as it is, a
 /// `paddock_file` object is replaced by its file's contents (see `store::spool_path`), and
 /// anything else is a user message.
-fn to_input_line(text: &str) -> String {
+pub(crate) fn to_input_line(text: &str) -> String {
     let trimmed = text.trim();
     if trimmed.starts_with('{')
         && let Ok(v) = serde_json::from_str::<Value>(trimmed)
@@ -298,7 +318,7 @@ fn to_input_line(text: &str) -> String {
 
 /// Gives a user message the uuid claude replays it with, so the chat can tell when claude took
 /// it in; one it already has stays.
-fn stamp(message: &mut Value) -> String {
+pub(crate) fn stamp(message: &mut Value) -> String {
     if message["uuid"].as_str().is_none() {
         message["uuid"] = new_uuid().into();
     }
@@ -307,7 +327,7 @@ fn stamp(message: &mut Value) -> String {
 
 /// The transcript line for a user message written to claude's stdin: the chat shows it as sent
 /// until claude replays it. `queued` names the queued messages it joins.
-fn sent_line(message: &Value, queued: &[String]) -> Value {
+pub(crate) fn sent_line(message: &Value, queued: &[String]) -> Value {
     let mut line = json!({"type": "paddock", "event": "sent", "uuid": message["uuid"], "message": message["message"]});
     if !queued.is_empty() { line["queued"] = queued.into() }
     line
@@ -316,7 +336,7 @@ fn sent_line(message: &Value, queued: &[String]) -> Value {
 /// Empties the queue into one user message, as Claude Code joins its queued messages: every
 /// image, then the texts separated by blank lines. A single message goes as it is. Returns the
 /// message and the uuids of the queued ones.
-fn release(queue: &mut Vec<Value>) -> Option<(Value, Vec<String>)> {
+pub(crate) fn release(queue: &mut Vec<Value>) -> Option<(Value, Vec<String>)> {
     let ids = queue.iter().filter_map(|m| m["uuid"].as_str().map(String::from)).collect();
     if queue.len() <= 1 { return queue.pop().map(|m| (m, ids)) }
     let (mut images, mut texts) = (vec![], vec![]);
@@ -470,7 +490,7 @@ fn show(v: &Value) {
 }
 
 /// A user message's text as the terminal shows it.
-fn summary(v: &Value) -> String {
+pub(crate) fn summary(v: &Value) -> String {
     let mut out = String::new();
     for block in v["message"]["content"].as_array().into_iter().flatten() {
         if block["type"] == "text" {
@@ -484,7 +504,7 @@ fn summary(v: &Value) -> String {
 }
 
 /// Reports the session's state to hc (`hc get`, `hc wait`, Paddock's inbox).
-fn status(state: &str) {
+pub(crate) fn status(state: &str) {
     print!("\x1b]7501;state={state}\x07");
     std::io::stdout().flush().ok();
 }
@@ -499,7 +519,7 @@ fn last_claude_session(transcript: &PathBuf) -> Option<String> {
 
 /// Reads the terminal: plain keys collect into a line submitted on Enter, a bracketed paste is
 /// one block of text, and a lone Esc or ctrl+c interrupts.
-fn spawn_input(tx: mpsc::Sender<Event>) {
+pub(crate) fn spawn_input<E: Send + 'static>(tx: mpsc::Sender<E>, on_submit: fn(String) -> E, on_interrupt: fn() -> E) {
     std::thread::spawn(move || {
         let mut stdin = std::io::stdin();
         let mut buf = [0u8; 65536];
@@ -510,7 +530,7 @@ fn spawn_input(tx: mpsc::Sender<Event>) {
             let n = match stdin.read(&mut buf) { Ok(0) | Err(_) => return, Ok(n) => n };
             let chunk = &buf[..n];
             if !in_paste && pending.is_empty() && (chunk == b"\x1b" || chunk == b"\x03") {
-                tx.send(Event::Interrupt).ok();
+                tx.send(on_interrupt()).ok();
                 continue;
             }
             pending.extend_from_slice(chunk);
@@ -525,7 +545,7 @@ fn spawn_input(tx: mpsc::Sender<Event>) {
                 i += 1;
                 if !in_paste && (c == b'\r' || c == b'\n') {
                     if !line.is_empty() {
-                        tx.send(Event::Submit(String::from_utf8_lossy(&line).into_owned())).ok();
+                        tx.send(on_submit(String::from_utf8_lossy(&line).into_owned())).ok();
                         line.clear();
                     }
                 } else if !in_paste && c == 0x7f {
@@ -541,10 +561,10 @@ fn spawn_input(tx: mpsc::Sender<Event>) {
 
 /// Puts the terminal in raw mode for the bridge's life: no echo, no line editing or line-length
 /// limit, no signals from ctrl+c.
-struct RawMode(Option<libc::termios>);
+pub(crate) struct RawMode(Option<libc::termios>);
 
 impl RawMode {
-    fn enable() -> RawMode {
+    pub(crate) fn enable() -> RawMode {
         unsafe {
             let mut t: libc::termios = std::mem::zeroed();
             if libc::tcgetattr(0, &mut t) != 0 { return RawMode(None) }
@@ -577,7 +597,7 @@ pub fn new_uuid() -> String {
     format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
 }
 
-fn fail(msg: &str) -> ! {
+pub(crate) fn fail(msg: &str) -> ! {
     eprintln!("paddock bridge: {msg}");
     std::process::exit(2)
 }
