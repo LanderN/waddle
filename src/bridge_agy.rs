@@ -708,7 +708,7 @@ pub fn run(args: Args) -> ! {
     let (tx, rx) = mpsc::channel();
     let _raw = RawMode::enable();
     print!("\x1b[?2004h");
-    spawn_input(tx.clone(), |s| Event::Submit(s), || Event::Interrupt);
+    spawn_input(tx.clone(), Event::Submit, || Event::Interrupt);
 
     let mut acp = Acp::start(&args, tx.clone());
     let init_req = acp.request(
@@ -981,8 +981,8 @@ fn unified_hunks(old: &str, new: &str, context: usize) -> Vec<Value> {
 
     // Edit ops across the whole file: (tag: ' ' | '-' | '+', line, old_line_1based, new_line_1based).
     let mut ops: Vec<(char, &str, usize, usize)> = Vec::with_capacity(a.len() + b.len());
-    for i in 0..pre {
-        ops.push((' ', a[i], i + 1, i + 1));
+    for (i, &line) in a.iter().enumerate().take(pre) {
+        ops.push((' ', line, i + 1, i + 1));
     }
     // Guard against huge files: fall back to a single replace hunk when the middle exceeds DP cap.
     if ma.len() * mb.len() > 400_000 {

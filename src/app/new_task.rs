@@ -51,6 +51,7 @@ impl Paddock {
         self.open_new_task(String::new(), vec![], Agent::preferred(), None, None, window, cx);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn open_new_task(&mut self, text: String, images: Vec<(String, Vec<u8>)>, agent: Agent, machine: Option<String>, error: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let field = cx.new(|cx| TextareaState::new(window, cx).auto_grow(5, 14).placeholder("Describe the task"));
         field.update(cx, |s, cx| { s.set_value(text, window, cx); s.focus(window, cx) });
