@@ -42,7 +42,13 @@ impl Paddock {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let field = cx.new(|cx| TextareaState::new(window, cx).auto_grow(5, 14).placeholder("Describe the task"));
+        let field = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(5, 14)
+                .placeholder("Describe the task")
+                .autocorrect(true)
+                .autocapitalize(Autocapitalize::Sentences)
+        });
         field.update(cx, |s, cx| { s.set_value(text, window, cx); s.focus(window, cx) });
         let subs = vec![cx.subscribe_in(&field, window, |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::PressEnter { secondary: true, .. } => this.create_task(window, cx),

@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use gpui_kit::component::input::{IndentInline, Input, InputEvent, InputState, MoveRight, OutdentInline, Textarea, TextareaState};
 use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
-use gpui_kit::component::text::TextView;
+use gpui_kit::component::text::{TextView, TextViewState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use paddock_protocol::agent::Agent;
@@ -40,6 +40,12 @@ use crate::tool_view::{self, Hunk};
 const REJECTED: &str = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file).";
 const REJECTED_NOTE: &str = "Note: The user's next message may contain a correction or preference. Pay close attention — if they explain what went wrong or how they'd prefer you to work, consider saving that to memory for future sessions.";
 
+struct CachedImage {
+    src: Arc<[u8]>,
+    image: Arc<Image>,
+    size: Option<(u32, u32)>,
+}
+
 pub struct ChatView {
     pub session: String,
     /// For a subagent's view: its Agent call's id (see `Transcript::view`).
@@ -56,6 +62,10 @@ pub struct ChatView {
     picked: HashMap<(usize, usize), Vec<String>>,
     /// An open question's free-text answer, by item and question index.
     other: HashMap<(usize, usize), Entity<InputState>>,
+    /// Parsed markdown states cached across virtual-list scrolling, by item index.
+    markdown: HashMap<usize, (String, Entity<TextViewState>, Subscription)>,
+    /// Decoded GPUI image handles and pixel sizes cached across scroll frames, by source slice ptr.
+    images: HashMap<usize, CachedImage>,
     /// The highlighted entry in the command menu (see `commands`).
     pick: usize,
     /// Images pasted into the composer: mime type and bytes.
@@ -95,7 +105,9 @@ impl ChatView {
         let scroller = cx.new(|cx| MessageScrollerState::new(rows, cx));
         let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 12)
             .placeholder(default_placeholder(initial_agent))
-            .submit_on_enter(true));
+            .submit_on_enter(true)
+            .autocorrect(true)
+            .autocapitalize(Autocapitalize::Sentences));
         let subscription = cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, window, cx| {
             match ev {
                 InputEvent::PressEnter { shift: false, secondary } => this.submit(!secondary, window, cx),
@@ -121,7 +133,7 @@ impl ChatView {
         });
         input.update(cx, |s, cx| s.focus(window, cx));
         ChatView { session, agent, app, client, transcript, transcript_offset: 0, scroller, input, open: HashSet::new(), picked: HashMap::new(), pick: 0,
-            other: HashMap::new(), attachments: vec![], width: Default::default(), background_open: false, outputs: HashMap::new(),
+            other: HashMap::new(), markdown: HashMap::new(), images: HashMap::new(), attachments: vec![], width: Default::default(), background_open: false, outputs: HashMap::new(),
             applied_title: None, _tick: tick, _subscription: subscription }
     }
 
@@ -138,6 +150,8 @@ impl ChatView {
             self.open.clear();
             self.picked.clear();
             self.other.clear();
+            self.markdown.clear();
+            self.images.clear();
         }
         self.transcript_offset = next_offset;
         let items = self.transcript.view(self.agent.as_deref());
@@ -362,7 +376,8 @@ impl ChatView {
                 };
                 if let Some(qi) = (0..count).find(|&qi| !answered(self, qi, cx)) {
                     let other = self.other.entry((ix, qi))
-                        .or_insert_with(|| cx.new(|cx| InputState::new(window, cx).placeholder("Other answer"))).clone();
+                        .or_insert_with(|| cx.new(|cx| InputState::new(window, cx).placeholder("Other answer")
+                            .autocorrect(true).autocapitalize(Autocapitalize::Sentences))).clone();
                     other.update(cx, |s, cx| s.set_value(text, window, cx));
                 }
                 if (0..count).all(|qi| answered(self, qi, cx)) {
@@ -483,11 +498,15 @@ impl ChatView {
         }
     }
 
-    fn partial_row(&self, ix: usize, working: bool, rem: Pixels, home: &Path) -> AnyElement {
+    fn partial_row(&mut self, ix: usize, working: bool, rem: Pixels, home: &Path) -> AnyElement {
+        let streaming = self.streaming(ix, working, home);
+        let room = self.image_room(BUBBLE, 2. * theme::PANEL_PAD.0);
         let outbox = self.agent.is_none().then_some(&self.transcript.outbox).into_iter().flatten();
-        div().flex().flex_col().child(self.streaming(ix, working, home))
-            .children(outbox.enumerate().map(|(i, o)| outgoing(o, i, self.app.clone(), self.image_room(BUBBLE, 2. * theme::PANEL_PAD.0), rem)))
-            .into_any_element()
+        let rows: Vec<_> = outbox
+            .enumerate()
+            .map(|(i, o)| outgoing(o, i, &mut self.images, self.app.clone(), room, rem))
+            .collect();
+        div().flex().flex_col().child(streaming).children(rows).into_any_element()
     }
 
     fn streaming(&self, ix: usize, working: bool, home: &Path) -> AnyElement {
@@ -519,15 +538,20 @@ impl ChatView {
 
     fn item_row(&mut self, ix: usize, working: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let home = self.home(cx);
-        let Some(item) = self.transcript.view(self.agent.as_deref()).get(ix) else { return self.partial_row(ix, working, window.rem_size(), &home) };
+        let bubble_room = self.image_room(BUBBLE, 2. * theme::PANEL_PAD.0);
+        let tool_room = self.image_room(1., theme::NEST.0);
+        let rem = window.rem_size();
+        let Some(item) = self.transcript.view(self.agent.as_deref()).get(ix) else { return self.partial_row(ix, working, rem, &home) };
         let entity = cx.entity().downgrade();
         match item {
             Item::User { text, images } => {
                 let (copy, edit) = (text.clone(), text.clone());
+                let imgs: Vec<_> = images.iter().map(|i| image_el(i, &mut self.images, self.app.clone(), bubble_room, rem)).collect();
+                let body = (!text.is_empty()).then(|| cached_markdown(&mut self.markdown, ix, text, cx));
                 div().group("message").px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).flex().flex_col().items_end().child(
                     div().max_w(relative(BUBBLE)).px(theme::PANEL_PAD).py(theme::ICON_GAP).rounded(theme::RADIUS).bg(theme::bubble()).flex().flex_col().gap(theme::ICON_GAP)
-                        .children(images.iter().map(|i| image_el(i.clone(), self.app.clone(), self.image_room(BUBBLE, 2. * theme::PANEL_PAD.0), window.rem_size())))
-                        .when(!text.is_empty(), |d| d.child(TextView::markdown(("user", ix), text.clone()).selectable(true))))
+                        .children(imgs)
+                        .children(body))
                     .when(!text.is_empty(), |d| d.child(message_actions()
                         .child(action(("copy", ix), IconName::Copy, "Copy", move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))))
                         .when(self.agent.is_none(), |d| d.child(action(("edit", ix), IconName::Pencil, "Edit", move |window, cx| {
@@ -537,8 +561,9 @@ impl ChatView {
             }
             Item::Assistant { text } => {
                 let copy = text.clone();
+                let body = cached_markdown(&mut self.markdown, ix, text, cx);
                 div().group("message").px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).flex().flex_col()
-                    .child(TextView::markdown(("assistant", ix), text.clone()).selectable(true))
+                    .child(body)
                     .child(message_actions()
                         .child(action(("copy", ix), IconName::Copy, "Copy", move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone())))))
                     .into_any_element()
@@ -559,7 +584,7 @@ impl ChatView {
                     .when_some(tool.run.as_ref().and_then(|r| r.activity.clone()), |d, p| d.child(div().ml(theme::NEST).text_xs().text_color(theme::faint()).truncate().child(p)))
                     .when_some(tool.denied.clone(), |d, why| d.child(div().ml(theme::NEST).text_xs().text_color(theme::error()).truncate().child(format!("Denied: {why}"))))
                     .when(open, |d| d.child(tool_body(tool, ix, cx)))
-                    .children(tool.images.iter().map(|i| div().pl(theme::NEST).pt(theme::TIGHT_GAP).child(image_el(i.clone(), self.app.clone(), self.image_room(1., theme::NEST.0), window.rem_size()))))
+                    .children(tool.images.iter().map(|i| div().pl(theme::NEST).pt(theme::TIGHT_GAP).child(image_el(i, &mut self.images, self.app.clone(), tool_room, rem))))
                     .into_any_element()
             }
             // A request claude withdrew needs nothing from the owner any more.
@@ -635,7 +660,8 @@ impl ChatView {
                     let multi = q["multiSelect"] == true;
                     let picked = self.picked.get(&(ix, qi)).cloned().unwrap_or_default();
                     let other = self.other.entry((ix, qi)).or_insert_with(|| {
-                        cx.new(|cx| InputState::new(window, cx).placeholder("Other answer"))
+                        cx.new(|cx| InputState::new(window, cx).placeholder("Other answer")
+                            .autocorrect(true).autocapitalize(Autocapitalize::Sentences))
                     }).clone();
                     let mut options = div().flex().flex_wrap().gap(theme::ICON_GAP);
                     for (oi, o) in q["options"].as_array().into_iter().flatten().enumerate() {
@@ -1031,13 +1057,37 @@ impl Drop for ChatView {
 
 /// A message on its way to claude: the owner's bubble, faint, with "Pending" until claude takes it
 /// in or "Queued" until the turn ends.
-fn outgoing(o: &Outgoing, i: usize, app: WeakEntity<Paddock>, room: Rems, rem: Pixels) -> Div {
+fn outgoing(o: &Outgoing, i: usize, images: &mut HashMap<usize, CachedImage>, app: WeakEntity<Paddock>, room: Rems, rem: Pixels) -> Div {
+    let imgs: Vec<_> = o.images.iter().map(|img| image_el(img, images, app.clone(), room, rem)).collect();
     div().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).flex().flex_col().items_end().gap(theme::TIGHT_GAP)
         .child(div().max_w(relative(BUBBLE)).px(theme::PANEL_PAD).py(theme::ICON_GAP).rounded(theme::RADIUS).bg(theme::bubble()).opacity(0.6)
             .flex().flex_col().gap(theme::ICON_GAP)
-            .children(o.images.iter().map(|i| image_el(i.clone(), app.clone(), room, rem)))
+            .children(imgs)
             .when(!o.text.is_empty(), |d| d.child(TextView::markdown(("outgoing", i), o.text.clone()).selectable(true))))
         .child(div().text_xs().text_color(theme::faint()).child(if o.queued { "Queued" } else { "Pending" }))
+}
+
+/// Returns a `TextView` backed by a persistent `TextViewState` cached on `ChatView`, so virtual
+/// list scrolling does not re-parse Markdown or re-run syntax highlighting on every re-entry.
+fn cached_markdown(
+    cache: &mut HashMap<usize, (String, Entity<TextViewState>, Subscription)>,
+    ix: usize,
+    text: &str,
+    cx: &mut Context<ChatView>,
+) -> TextView {
+    if let Some((cached, state, _)) = cache.get_mut(&ix) {
+        if cached != text {
+            cached.clear();
+            cached.push_str(text);
+            state.update(cx, |s, cx| s.set_text(text, cx));
+        }
+        return TextView::new(state).selectable(true);
+    }
+    let state = cx.new(|cx| TextViewState::markdown(text, cx));
+    let sub = cx.observe(&state, |_, _, cx| cx.notify());
+    let view = TextView::new(&state).selectable(true);
+    cache.insert(ix, (text.to_string(), state, sub));
+    view
 }
 
 /// The pasteable images on the clipboard, as (mime type, bytes).
@@ -1276,11 +1326,29 @@ fn to_gpui_image(img_bytes: &ImageBytes) -> Arc<Image> {
     Arc::new(Image::from_bytes(format, img_bytes.bytes.to_vec()))
 }
 
-fn image_el(image: ImageBytes, app: WeakEntity<Paddock>, room: Rems, rem: Pixels) -> impl IntoElement {
-    let image = to_gpui_image(&image);
-    let big = image.clone();
+fn cached_image(cache: &mut HashMap<usize, CachedImage>, img_bytes: &ImageBytes) -> (Arc<Image>, Option<(u32, u32)>) {
+    let key = Arc::as_ptr(&img_bytes.bytes) as *const () as usize;
+    if let Some(hit) = cache.get(&key)
+        && Arc::ptr_eq(&hit.src, &img_bytes.bytes)
+    {
+        return (hit.image.clone(), hit.size);
+    }
+    let image = to_gpui_image(img_bytes);
     let size = image::ImageReader::new(std::io::Cursor::new(&image.bytes)).with_guessed_format().ok()
         .and_then(|r| r.into_dimensions().ok()).filter(|&(w, h)| w > 0 && h > 0);
+    cache.insert(key, CachedImage { src: img_bytes.bytes.clone(), image: image.clone(), size });
+    (image, size)
+}
+
+fn image_el(
+    img_bytes: &ImageBytes,
+    cache: &mut HashMap<usize, CachedImage>,
+    app: WeakEntity<Paddock>,
+    room: Rems,
+    rem: Pixels,
+) -> Stateful<Div> {
+    let (image, size) = cached_image(cache, img_bytes);
+    let big = image.clone();
     let el = match size {
         Some((w, h)) => {
             let (w, h) = (w as f32 / f32::from(rem), h as f32 / f32::from(rem));
