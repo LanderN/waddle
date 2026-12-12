@@ -9,6 +9,15 @@ Work is organised in tasks; bots are pinned in the sidebar, with a status bar be
     cargo build -j 8
     target/debug/paddock
 
+`paddock` connects to a running `paddock serve` daemon (starting one locally if needed, or connecting to `--url <http://host:port>` / `PADDOCK_URL`).
+
+To build and serve the browser UI (`wasm32-unknown-unknown`):
+
+    scripts/build-web.sh
+    target/debug/paddock serve --bind 127.0.0.1 --port 7420
+
+Open `http://127.0.0.1:7420` (or expose it on your tailnet with `tailscale serve --bg http://127.0.0.1:7420`).
+
 `hc`, and `claude` and/or `agy` must be on `PATH`; `glab` and `gh` for merge request status. The first build
 fetches Ghostty and builds libghostty-vt with Zig 0.17 (`zig` on `PATH`). Sessions and terminals
 keep running in hc when Paddock closes; reopen Paddock to get them back in the same panes.
@@ -230,14 +239,17 @@ on another machine),
 
 ## Architecture
 
-One binary, three roles:
+Four crates in one Cargo workspace (ADR-0004):
 
-- `paddock` opens the window.
-- `paddock bridge --session <id> [--agent claude|antigravity] [--task <folder>] [--resume] [--bot] [--model <m>] [--effort <e>] [--permission-mode <p>]`
-  runs inside each session's hc terminal; the last three pass to the agent.
-- `paddock split …` is the agents' command above.
-- `paddock remote tasks | new-task <slug> | remove-task <folder> | reviews <folder>` is how Paddock
-  reads and changes another machine's tasks, through `hc exec` (see `machine.rs`).
+- `crates/paddock-protocol`: shared data models, layout tree, JSONL transcript parser, terminal cell frames, and WebSocket wire protocol (native and `wasm32`).
+- `crates/paddock-ui`: shared GPUI views talking through a WebSocket `Client` and `HostHooks` (native and `wasm32`).
+- `crates/paddock-web`: `wasm32-unknown-unknown` browser entry point hosting `paddock-ui` on GPUI's web canvas.
+- `crates/paddock`: native binary with five roles:
+  - `paddock [--url <url>]` opens the native desktop window (auto-starting `paddock serve` locally when no URL is given).
+  - `paddock serve [--bind <ip>] [--port <port>] [--web-dir <dir>]` runs the authoritative server on top of `hc`, server-side `ghostty-vt`, transcript tailing, `paddock.sock`, and static web UI hosting.
+  - `paddock bridge --session <id> [--agent claude|antigravity] [--task <folder>] [--resume] [--bot] [--model <m>] [--effort <e>] [--permission-mode <p>]` runs inside each session's hc terminal.
+  - `paddock split …` starts an agent split terminal and relays it to `paddock serve`.
+  - `paddock remote tasks | new-task <slug> | remove-task <folder> | reviews <folder>` reads and mutates another machine's tasks through `hc exec`.
 
 | Module | What it does |
 |---|---|
@@ -248,7 +260,8 @@ One binary, three roles:
 | `machine.rs` | Tasks on other machines: the `<machine>:<path>` form of their folders, and `paddock remote …`, run there through `hc exec` to list, make and remove tasks and look up their merge requests. |
 | `control.rs` | `paddock split` and the socket it reaches the window on: `$XDG_RUNTIME_DIR/paddock.sock`, else `run/paddock.sock` (mode 0700) in Paddock's state folder; `PADDOCK_SOCKET` overrides both, and bridges here always get it. A bridge on another machine gets `PADDOCK_RELAY`, and its splits go through the hc document `paddock-splits` on that machine instead. |
 | `attach.rs` | A terminal pane's stream: `hc connect` in framed mode, `terminal.attach` with 10 000 lines of history; output, size changes from hc, keys, replies and resizes. |
-| `terminal_view.rs` | A terminal pane: libghostty-vt (the `ghostty-vt` crate) parses the stream and keeps screen and scrollback; the view draws its cells in GPUI and encodes keys with ghostty's key encoder (kitty keyboard protocol included). |
+| `server/` | Authoritative HTTP/WebSocket daemon (`paddock serve`): owns `sessions.json`, `layout.json`, `paddock.sock`, `hc` polling, server-side `ghostty-vt` terminal actors (`terminals.rs`), JSONL transcript tailing (`transcripts.rs`), host font/icon serving, and desktop discovery/auto-start. |
+| `terminal_view.rs` | A terminal pane in `paddock-ui`: draws server-streamed `TermFrame` cell rows in GPUI and sends key, paste, scroll, resize, and selection requests over WebSocket. |
 | `layout.rs` | Tabs (one per task, by folder) of panes split right or down, focus by direction, resize, close, move (swap, or beside another pane); saved as `layout.json`. A pane shows a chat, a subagent's conversation (session and Agent call id), an hc terminal (by address, and whether it is an agent's split) or nothing; a terminal shows in one pane, and its pane closes when the program ends. |
 | `store.rs` | `$XDG_STATE_HOME/paddock/` (default `~/.local/state/paddock/`): `sessions.json` (every session, with its agent, title and whether titled, its task folder, the turn last read and its composer choices), `layout.json` (tabs and panes, and the turn last read of each terminal that is not a chat), `sessions/<id>.jsonl` (transcripts), `sessions/<id>.first` (a first message the bridge reads once). |
 | `projects.rs` | The task folders under `~/.paddock/tasks` and the checkouts they link to, making a task's empty folder and removing a task. |
@@ -257,10 +270,10 @@ One binary, three roles:
 | `forge.rs` | A task's repos' merge requests and pipelines, from `glab` or `gh`. |
 | `chat.rs` | Reads a transcript into chat items: messages, thinking, tool calls with results, images and a subagent's prompt and messages (by `parent_tool_use_id`, under its Agent call; `view` gives a subagent's view its items), permission requests and questions with their answers or withdrawal, messages sent or queued and not yet taken in (until claude replays them), slash commands as typed, the running subagents and background shell commands (from `task_*` events; a command's output file from its Bash call's `backgroundOutputPath`), `/clear`, restarts, errors, compaction, system events, and anything else as a collapsed item; keeps claude's latest prompt suggestion until the next turn starts or claude starts, exits or restarts. |
 | `actions.rs` | Every action with its label and key: the keymap, menus, palette and hints read it. |
-| `app.rs`, `app/` | The window: tasks, sessions and their terminals, sending (through hc when the terminal is live, else by starting or resuming the session with the message), and placing agent splits. `sidebar.rs`, `panes.rs` (panes, headers, border drags), `commands.rs` (running actions, menus, the palette and theme picker), `new_task.rs` (the New task modal and pending rows). |
+| `app.rs`, `app/` | The GPUI view root in `paddock-ui`: renders tasks, sessions, and terminals from server snapshots and streams, forwarding user actions over WebSocket. `sidebar.rs`, `panes.rs` (panes, headers, border drags), `commands.rs` (running actions, menus, the palette and theme picker), `new_task.rs` (the New task modal and pending rows). |
 | `chat_view.rs` | One chat, or read-only a subagent's: messages (markdown) with Copy and Edit, thinking, tool calls, diffs, images (they shrink with the pane; a click opens one large, closed by Esc, a click outside or the close button), permission and question cards, the running subagents and the background commands' pill and panel above the composer, composer with a menu of claude's slash commands and claude's suggested next message as its placeholder. |
 | `tool_view.rs` | How tool calls read in the chat, after tcode's: a verb and argument per call, and each edit's hunks (claude's `structuredPatch`, else the call's input). |
-| `diff_view.rs` | An edit's hunks as a diff: line-number gutter, removed and added lines tinted, text highlighted with gpui-component's tree-sitter highlighter by the file's extension. |
+| `diff_view.rs` | An edit's hunks as a diff: line-number gutter, removed and added lines tinted, text highlighted with gpui-component's highlighter by the file's extension (`tree-sitter` on native, `syntect` on `wasm32`). |
 | `status_bar.rs`, `probes.rs` | The status bar and its polls: Claude OAuth usage API (token passed to curl on stdin), `agy usage --json`, `tracker.ts status`, the issue's title, project and labels from `metrognome.ts search` (run through deno), heavy-build scopes. |
 | `bots.rs` | Bot folders and the template in `templates/bot/`. |
 | `notify.rs` | Desktop notifications on a session's status changes, through `notify-send`. |
