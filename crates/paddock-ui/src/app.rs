@@ -86,6 +86,8 @@ pub struct Paddock {
     bot_error: Option<String>,
     clicked: async_channel::Sender<String>,
     error: Option<String>,
+    #[cfg(target_family = "wasm")]
+    accepts_paste_images: std::rc::Rc<std::cell::Cell<bool>>,
     placing: Task<()>,
     _tasks: Vec<Task<()>>,
     _subs: Vec<Subscription>,
@@ -145,6 +147,22 @@ impl Paddock {
             }
         }));
 
+        #[cfg(target_family = "wasm")]
+        let accepts_paste_images = std::rc::Rc::new(std::cell::Cell::new(false));
+        #[cfg(target_family = "wasm")]
+        {
+            let (paste_tx, paste_rx) = async_channel::unbounded::<Vec<(String, Vec<u8>)>>();
+            crate::platform::listen_web_paste_images(accepts_paste_images.clone(), move |images| {
+                let _ = paste_tx.try_send(images);
+            });
+            tasks.push(cx.spawn_in(window, async move |this, cx| {
+                while let Ok(images) = paste_rx.recv().await {
+                    let alive = this.update(cx, |this, cx| this.attach_pasted_images(images, cx));
+                    if alive.is_err() { break }
+                }
+            }));
+        }
+
         let mut app = Paddock {
             client,
             hooks,
@@ -195,12 +213,50 @@ impl Paddock {
             bot_error: None,
             clicked,
             error: Some("Connecting to paddock serve…".into()),
+            #[cfg(target_family = "wasm")]
+            accepts_paste_images,
             placing: Task::ready(()),
             _tasks: tasks,
             _subs: subs,
         };
         app.sync_views(window, cx);
         app
+    }
+
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn show_error(&mut self, msg: String, cx: &mut Context<Self>) {
+        self.error = Some(msg);
+        cx.notify();
+    }
+
+    #[cfg(target_family = "wasm")]
+    pub(super) fn accepts_pasted_images(&self) -> bool {
+        if self.new_task.is_some() {
+            return true;
+        }
+        self.picker.is_none()
+            && self.removing.is_none()
+            && self.removing_bot.is_none()
+            && self.closing.is_none()
+            && !self.bot_open
+            && self.image.is_none()
+            && matches!(self.layout.focused().1, Content::Chat(_))
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn attach_pasted_images(&mut self, images: Vec<(String, Vec<u8>)>, cx: &mut Context<Self>) {
+        if images.is_empty() { return }
+        if let Some(form) = &mut self.new_task {
+            form.images.extend(images);
+            cx.notify();
+            return;
+        }
+        if !self.accepts_pasted_images() { return }
+        if let Content::Chat(id) = self.layout.focused().1
+            && let Some(chat) = self.chats.get(&id).cloned()
+        {
+            chat.update(cx, |c, cx| c.attach_images(images, cx));
+        }
     }
 
     fn on_transport(&mut self, ev: TransportEvent, window: &mut Window, cx: &mut Context<Self>) {

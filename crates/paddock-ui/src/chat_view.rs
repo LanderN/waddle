@@ -411,6 +411,13 @@ impl ChatView {
         took
     }
 
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn attach_images(&mut self, images: Vec<(String, Vec<u8>)>, cx: &mut Context<Self>) {
+        if images.is_empty() { return }
+        self.attachments.extend(images);
+        cx.notify();
+    }
+
     /// Attaches images picked in a file dialog.
     fn pick_images(&mut self, cx: &mut Context<Self>) {
         #[cfg(not(target_family = "wasm"))]
@@ -974,23 +981,41 @@ impl ChatView {
                 .when(i == pick, |d| d.bg(theme::selected())).hover(|s| s.bg(theme::selected()))
                 .child(format!("/{c}"))
                 .on_click(cx.listener(move |this, _, window, cx| this.complete(&c, window, cx))))));
+        let composer_box = div().flex().flex_col().gap(theme::TIGHT_GAP).px(theme::PANEL_PAD).py(theme::ICON_GAP).rounded(theme::RADIUS_XL).border_1()
+            .border_color(theme::divider()).bg(theme::surface())
+            .when(!self.attachments.is_empty(), |d| d.child(div().flex().gap(theme::ICON_GAP).children(thumbs)))
+            .child(Textarea::new(&self.input).appearance(false).on_paste(move |item, _, cx| {
+                paste_entity.update(cx, |this, cx| { let took = this.paste(item); cx.notify(); took }).unwrap_or(false)
+            }))
+            .child(div().h(theme::BAR).min_w_0().overflow_hidden().flex().items_center().gap(theme::TIGHT_GAP)
+                .child(div().id("attach").flex_none().size(theme::CHIP).rounded(theme::RADIUS).flex().items_center().justify_center()
+                    .cursor_pointer().hover(|s| s.bg(theme::selected()))
+                    .on_click(cx.listener(|this, _, _, cx| this.pick_images(cx)))
+                    .child(Icon::new(IconName::Plus).size(theme::ICON).text_color(theme::secondary())))
+                .children(self.options(cx))
+                .child(div().flex_1().min_w(theme::TIGHT_GAP))
+                .child(action));
+        #[cfg(target_family = "wasm")]
+        let composer_box = {
+            let input = self.input.clone();
+            let entity = cx.entity().downgrade();
+            let app = self.app.clone();
+            composer_box.capture_action(move |_: &gpui_kit::component::input::Paste, window, cx| {
+                let entity = entity.clone();
+                let app = app.clone();
+                platform::paste_textarea_web(
+                    input.clone(),
+                    window,
+                    cx,
+                    move |images, _, cx| { entity.update(cx, |this, cx| this.attach_images(images, cx)).ok(); },
+                    move |cx| { app.update(cx, |app, cx| app.show_error("Clipboard paste requires HTTPS".into(), cx)).ok(); },
+                );
+            })
+        };
         div().px(theme::CONTENT_PAD).pb(theme::PANEL_PAD).pt(theme::TIGHT_GAP).flex().flex_col().gap(theme::TIGHT_GAP)
             .when_some(hint, |d, h| d.child(div().px(theme::TIGHT_GAP).text_xs().text_color(theme::warning()).child(h)))
             .children(menu)
-            .child(div().flex().flex_col().gap(theme::TIGHT_GAP).px(theme::PANEL_PAD).py(theme::ICON_GAP).rounded(theme::RADIUS_XL).border_1()
-                .border_color(theme::divider()).bg(theme::surface())
-                .when(!self.attachments.is_empty(), |d| d.child(div().flex().gap(theme::ICON_GAP).children(thumbs)))
-                .child(Textarea::new(&self.input).appearance(false).on_paste(move |item, _, cx| {
-                    paste_entity.update(cx, |this, cx| { let took = this.paste(item); cx.notify(); took }).unwrap_or(false)
-                }))
-                .child(div().h(theme::BAR).min_w_0().overflow_hidden().flex().items_center().gap(theme::TIGHT_GAP)
-                    .child(div().id("attach").flex_none().size(theme::CHIP).rounded(theme::RADIUS).flex().items_center().justify_center()
-                        .cursor_pointer().hover(|s| s.bg(theme::selected()))
-                        .on_click(cx.listener(|this, _, _, cx| this.pick_images(cx)))
-                        .child(Icon::new(IconName::Plus).size(theme::ICON).text_color(theme::secondary())))
-                    .children(self.options(cx))
-                    .child(div().flex_1().min_w(theme::TIGHT_GAP))
-                    .child(action)))
+            .child(composer_box)
             .child(crate::status_line::row(&self.transcript, cwd, platform::now_secs(),
                 self.width.get() - 2. * (theme::CONTENT_PAD.0 + theme::TIGHT_GAP.0), window))
     }

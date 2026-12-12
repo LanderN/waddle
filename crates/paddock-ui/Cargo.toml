@@ -25,5 +25,5 @@ uuid = { version = "1", features = ["v4"] }
 gpui-kit = { version = "0.13", default-features = false, features = ["gpui-pre", "component", "assets", "syntect"] }
 js-sys = "0.3"
 wasm-bindgen = "0.2"
-web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlElement", "HtmlInputElement", "FileList", "File", "FileReader", "MediaQueryList", "Storage", "Notification", "NotificationOptions", "NotificationPermission", "Event", "EventTarget"] }
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlElement", "HtmlInputElement", "FileList", "File", "FileReader", "MediaQueryList", "Storage", "Notification", "NotificationOptions", "NotificationPermission", "Event", "EventTarget", "ClipboardEvent", "DataTransfer", "DataTransferItemList", "DataTransferItem"] }
 uuid = { version = "1", features = ["v4", "js"] }

@@ -89,12 +89,84 @@ pub fn local(t: i64) -> (i32, i32, i32) {
     }
 }
 
+/// Normalizes a browser MIME type or filename extension to a supported image MIME type.
+pub fn image_mime(mime: &str, name: &str) -> Option<&'static str> {
+    match mime.trim().to_ascii_lowercase().as_str() {
+        "image/png" => Some("image/png"),
+        "image/jpeg" | "image/jpg" => Some("image/jpeg"),
+        "image/gif" => Some("image/gif"),
+        "image/webp" => Some("image/webp"),
+        "" | "application/octet-stream" => match name.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase()).as_deref() {
+            Some("png") => Some("image/png"),
+            Some("jpg" | "jpeg") => Some("image/jpeg"),
+            Some("gif") => Some("image/gif"),
+            Some("webp") => Some("image/webp"),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Reads browser `File` objects into `(mime, bytes)` pairs and passes the collected list to
+/// `on_done` once every reader finishes.
+#[cfg(target_family = "wasm")]
+fn read_image_files(
+    files: Vec<(String, web_sys::File)>,
+    on_done: impl FnOnce(Vec<(String, Vec<u8>)>) + 'static,
+) {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen::closure::Closure;
+
+    if files.is_empty() { return }
+    type ImageList = Rc<RefCell<Vec<(String, Vec<u8>)>>>;
+    let out: ImageList = Rc::new(RefCell::new(Vec::with_capacity(files.len())));
+    let remaining = Rc::new(RefCell::new(0usize));
+    let on_done = Rc::new(RefCell::new(Some(on_done)));
+
+    let mut started = Vec::with_capacity(files.len());
+    for (mime, file) in files {
+        if let Ok(reader) = web_sys::FileReader::new() {
+            started.push((mime, file, reader));
+        }
+    }
+    if started.is_empty() { return }
+    *remaining.borrow_mut() = started.len();
+
+    for (mime, file, reader) in started {
+        let reader_ref = reader.clone();
+        let out_c = out.clone();
+        let rem_c = remaining.clone();
+        let cb_c = on_done.clone();
+        let onload = Closure::once(move |_ev: web_sys::Event| {
+            if let Ok(val) = reader_ref.result()
+                && let Ok(ab) = val.dyn_into::<js_sys::ArrayBuffer>()
+            {
+                let bytes = js_sys::Uint8Array::new(&ab).to_vec();
+                if !bytes.is_empty() {
+                    out_c.borrow_mut().push((mime, bytes));
+                }
+            }
+            let mut rem = rem_c.borrow_mut();
+            *rem = rem.saturating_sub(1);
+            if *rem == 0
+                && let Some(cb) = cb_c.borrow_mut().take()
+            {
+                let items = std::mem::take(&mut *out_c.borrow_mut());
+                cb(items);
+            }
+        });
+        reader.set_onloadend(Some(onload.as_ref().unchecked_ref()));
+        onload.forget();
+        let _ = reader.read_as_array_buffer(&file);
+    }
+}
+
 /// Opens a browser `<input type="file" accept="image/*" multiple>` picker on wasm and delivers
 /// `(mime, bytes)` pairs via `on_done`.
 #[cfg(target_family = "wasm")]
 pub fn pick_images_web(on_done: impl FnOnce(Vec<(String, Vec<u8>)>) + 'static) {
-    use std::cell::RefCell;
-    use std::rc::Rc;
     use wasm_bindgen::JsCast;
     use wasm_bindgen::closure::Closure;
 
@@ -106,46 +178,139 @@ pub fn pick_images_web(on_done: impl FnOnce(Vec<(String, Vec<u8>)>) + 'static) {
     input.set_accept("image/png,image/jpeg,image/gif,image/webp");
     input.set_multiple(true);
 
-    let on_done = Rc::new(RefCell::new(Some(on_done)));
     let input_ref = input.clone();
     let onchange = Closure::once(move |_ev: web_sys::Event| {
-        let Some(files) = input_ref.files() else { return };
-        let count = files.length();
-        if count == 0 { return }
-        type ImageList = Rc<RefCell<Vec<(String, Vec<u8>)>>>;
-        let out: ImageList = Rc::new(RefCell::new(Vec::new()));
-        let remaining = Rc::new(RefCell::new(count));
-        for i in 0..count {
-            let Some(file) = files.get(i) else { continue };
-            let mime = file.type_();
-            let mime = if mime.is_empty() { "image/png".to_string() } else { mime };
-            let Ok(reader) = web_sys::FileReader::new() else { continue };
-            let reader_ref = reader.clone();
-            let out_c = out.clone();
-            let rem_c = remaining.clone();
-            let cb_c = on_done.clone();
-            let onload = Closure::once(move |_ev: web_sys::Event| {
-                if let Ok(val) = reader_ref.result()
-                    && let Ok(ab) = val.dyn_into::<js_sys::ArrayBuffer>()
-                {
-                    let bytes = js_sys::Uint8Array::new(&ab).to_vec();
-                    out_c.borrow_mut().push((mime, bytes));
-                }
-                let mut rem = rem_c.borrow_mut();
-                *rem = rem.saturating_sub(1);
-                if *rem == 0
-                    && let Some(cb) = cb_c.borrow_mut().take()
-                {
-                    let items = std::mem::take(&mut *out_c.borrow_mut());
-                    cb(items);
-                }
-            });
-            reader.set_onloadend(Some(onload.as_ref().unchecked_ref()));
-            onload.forget();
-            let _ = reader.read_as_array_buffer(&file);
+        let Some(list) = input_ref.files() else { return };
+        let mut files = Vec::new();
+        for i in 0..list.length() {
+            let Some(file) = list.get(i) else { continue };
+            let mime = image_mime(&file.type_(), &file.name()).unwrap_or("image/png").to_string();
+            files.push((mime, file));
         }
+        read_image_files(files, on_done);
     });
     input.set_onchange(Some(onchange.as_ref().unchecked_ref()));
     onchange.forget();
     input.click();
+}
+
+/// Listens for browser DOM `paste` events containing image files (e.g. keyboard paste, Safari
+/// Edit -> Paste, iOS pinch-out) and delivers `(mime, bytes)` pairs while `accepts_images` is true.
+///
+/// `gpui-base`'s `InputBaseState` does not override `EntityInputHandler::paste`, so images pasted
+/// through `gpui-pre-web`'s DOM paste handler are otherwise dropped.
+#[cfg(target_family = "wasm")]
+pub fn listen_web_paste_images(
+    accepts_images: std::rc::Rc<std::cell::Cell<bool>>,
+    on_images: impl Fn(Vec<(String, Vec<u8>)>) + 'static,
+) {
+    use std::rc::Rc;
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen::closure::Closure;
+
+    let Some(window) = web_sys::window() else { return };
+    let on_images = Rc::new(on_images);
+    let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
+        if !accepts_images.get() { return }
+        let Ok(paste) = ev.dyn_into::<web_sys::ClipboardEvent>() else { return };
+        let Some(data) = paste.clipboard_data() else { return };
+
+        // Collect File handles synchronously before the browser clears clipboardData.
+        let mut files = Vec::new();
+        let items = data.items();
+        for i in 0..items.length() {
+            let Some(item) = items.get(i) else { continue };
+            if item.kind() != "file" { continue }
+            let Ok(Some(file)) = item.get_as_file() else { continue };
+            let Some(mime) = image_mime(&item.type_(), &file.name())
+                .or_else(|| image_mime(&file.type_(), &file.name()))
+            else { continue };
+            files.push((mime.to_string(), file));
+        }
+        // WebKit can expose pasted images on `clipboardData.files` when `items` omits them.
+        if files.is_empty()
+            && let Some(list) = data.files()
+        {
+            for i in 0..list.length() {
+                let Some(file) = list.get(i) else { continue };
+                let Some(mime) = image_mime(&file.type_(), &file.name()) else { continue };
+                files.push((mime.to_string(), file));
+            }
+        }
+        if files.is_empty() { return }
+
+        paste.prevent_default();
+        paste.stop_propagation();
+        let on_images = on_images.clone();
+        read_image_files(files, move |images| {
+            if !images.is_empty() {
+                on_images(images);
+            }
+        });
+    });
+    let _ = window.add_event_listener_with_callback_and_bool("paste", cb.as_ref().unchecked_ref(), true);
+    cb.forget();
+}
+
+/// Handles GPUI's `Paste` action on wasm (e.g. iOS Safari's touch edit menu "Paste" button or
+/// `Cmd+V`/`Ctrl+V`), where synchronous `read_from_clipboard()` is always `None`.
+///
+/// Starts `read_from_clipboard_async()` synchronously inside the user activation that dispatched
+/// `Paste`, attaches any clipboard images via `on_images`, and falls back to inserting clipboard
+/// text into `input` when no images are present.
+#[cfg(target_family = "wasm")]
+pub fn paste_textarea_web(
+    input: gpui_kit::Entity<gpui_kit::component::input::TextareaState>,
+    window: &mut Window,
+    cx: &mut App,
+    on_images: impl FnOnce(Vec<(String, Vec<u8>)>, &mut Window, &mut App) + 'static,
+    on_unavailable: impl FnOnce(&mut App) + 'static,
+) {
+    use gpui_kit::Focusable as _;
+
+    cx.stop_propagation();
+    input.update(cx, |s, cx| s.close_edit_menu(cx));
+    let read = cx.read_from_clipboard_async();
+    let before = input.read(cx).value();
+    window
+        .spawn(cx, async move |cx| match read.await {
+            Ok(Some(clipboard)) => {
+                let images = crate::chat_view::clipboard_images(&clipboard);
+                cx.update(|window, cx| {
+                    if !images.is_empty() {
+                        on_images(images, window, cx);
+                    } else if let Some(text) = clipboard.text().filter(|t| !t.is_empty())
+                        && input.read(cx).focus_handle(cx).is_focused(window)
+                        && input.read(cx).value() == before
+                    {
+                        input.update(cx, |s, cx| s.replace(text, window, cx));
+                    }
+                })
+                .ok();
+            }
+            Ok(None) => {}
+            Err(gpui_kit::ClipboardReadError::Unavailable) => {
+                cx.update(|_, cx| on_unavailable(cx)).ok();
+            }
+            Err(_) => {}
+        })
+        .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::image_mime;
+
+    #[test]
+    fn resolves_image_mime_and_extension_fallback() {
+        assert_eq!(image_mime("image/png", ""), Some("image/png"));
+        assert_eq!(image_mime("IMAGE/JPG", ""), Some("image/jpeg"));
+        assert_eq!(image_mime("image/jpeg", ""), Some("image/jpeg"));
+        assert_eq!(image_mime("image/gif", ""), Some("image/gif"));
+        assert_eq!(image_mime("image/webp", ""), Some("image/webp"));
+        assert_eq!(image_mime("", "photo.JPEG"), Some("image/jpeg"));
+        assert_eq!(image_mime("application/octet-stream", "shot.png"), Some("image/png"));
+        assert_eq!(image_mime("text/plain", "shot.png"), None);
+        assert_eq!(image_mime("", "notes.txt"), None);
+    }
 }

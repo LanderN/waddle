@@ -15,7 +15,7 @@ use crate::theme;
 
 pub(super) struct NewTask {
     text: Entity<TextareaState>,
-    images: Vec<(String, Vec<u8>)>,
+    pub(super) images: Vec<(String, Vec<u8>)>,
     agent: Agent,
     mode: Option<String>,
     machine: Option<String>,
@@ -285,6 +285,58 @@ impl Paddock {
                 cx.notify();
             }))
         });
+        let prompt_box = div()
+            .px(theme::PANEL_PAD)
+            .py(theme::ICON_GAP)
+            .rounded(theme::RADIUS_LG)
+            .border_1()
+            .border_color(theme::divider())
+            .text_size(theme::TEXT_ROW)
+            .child(Textarea::new(&form.text).appearance(false).on_paste(move |item, _, cx| {
+                paste_entity
+                    .update(cx, |this, cx| {
+                        let images = clipboard_images(item);
+                        let took = !images.is_empty();
+                        if let Some(form) = &mut this.new_task { form.images.extend(images) }
+                        cx.notify();
+                        took
+                    })
+                    .unwrap_or(false)
+            }));
+        #[cfg(target_family = "wasm")]
+        let prompt_box = {
+            let input = form.text.clone();
+            let entity = cx.entity().downgrade();
+            prompt_box.capture_action(move |_: &gpui_kit::component::input::Paste, window, cx| {
+                let entity = entity.clone();
+                let err_entity = entity.clone();
+                crate::platform::paste_textarea_web(
+                    input.clone(),
+                    window,
+                    cx,
+                    move |images, _, cx| {
+                        entity
+                            .update(cx, |this, cx| {
+                                if let Some(form) = &mut this.new_task {
+                                    form.images.extend(images);
+                                    cx.notify();
+                                }
+                            })
+                            .ok();
+                    },
+                    move |cx| {
+                        err_entity
+                            .update(cx, |this, cx| {
+                                if let Some(form) = &mut this.new_task {
+                                    form.error = Some("Clipboard paste requires HTTPS".into());
+                                    cx.notify();
+                                }
+                            })
+                            .ok();
+                    },
+                );
+            })
+        };
         let card = div()
             .id("new-task")
             .w_full()
@@ -330,26 +382,7 @@ impl Paddock {
                     .flex()
                     .flex_col()
                     .gap(theme::SECTION_GAP)
-                    .child(
-                        div()
-                            .px(theme::PANEL_PAD)
-                            .py(theme::ICON_GAP)
-                            .rounded(theme::RADIUS_LG)
-                            .border_1()
-                            .border_color(theme::divider())
-                            .text_size(theme::TEXT_ROW)
-                            .child(Textarea::new(&form.text).appearance(false).on_paste(move |item, _, cx| {
-                                paste_entity
-                                    .update(cx, |this, cx| {
-                                        let images = clipboard_images(item);
-                                        let took = !images.is_empty();
-                                        if let Some(form) = &mut this.new_task { form.images.extend(images) }
-                                        cx.notify();
-                                        took
-                                    })
-                                    .unwrap_or(false)
-                            })),
-                    )
+                    .child(prompt_box)
                     .when(!form.images.is_empty(), |d| d.child(div().flex().flex_wrap().gap(theme::ICON_GAP).children(thumbs)))
                     .when_some(self.agent_choice(form.agent, cx), |d, row| d.child(row))
                     .child(self.mode_choice(form.agent, form.mode.as_deref(), cx))

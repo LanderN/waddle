@@ -41,6 +41,8 @@ impl Render for Paddock {
             width - if beside { theme::SIDEBAR.0 } else { 0. } - 2. * theme::PANE_GAP.0,
             height - theme::BAR.0 - 2. * theme::PANE_GAP.0,
         );
+        #[cfg(target_family = "wasm")]
+        self.accepts_paste_images.set(self.accepts_pasted_images());
         let focused = self.layout.tab().focus;
         let alone = self.zoomed == Some(focused);
         let root = match alone {
