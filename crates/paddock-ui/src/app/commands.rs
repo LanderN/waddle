@@ -142,11 +142,12 @@ impl Paddock {
             _ => self.tab_task(),
         };
         match act {
-            Act::NewTask => self.new_task(window, cx),
+            Act::NewTask => { self.sidebar_over = false; self.new_task(window, cx) }
             Act::NewBot => self.adding_bot(true, window, cx),
-            Act::Palette => self.toggle_picker(PickerKind::Palette, window, cx),
-            Act::Themes => self.toggle_picker(PickerKind::Themes, window, cx),
+            Act::Palette => { self.sidebar_over = false; self.toggle_picker(PickerKind::Palette, window, cx) }
+            Act::Themes => { self.sidebar_over = false; self.toggle_picker(PickerKind::Themes, window, cx) }
             Act::ZoomIn | Act::ZoomOut | Act::ZoomReset => {
+                self.sidebar_over = false;
                 let next = match act {
                     Act::ZoomIn => theme::scale() + 0.1,
                     Act::ZoomOut => theme::scale() - 0.1,

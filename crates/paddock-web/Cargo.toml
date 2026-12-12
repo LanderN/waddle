@@ -21,6 +21,8 @@ web-sys = { version = "0.3", features = [
     "Window",
     "Document",
     "Element",
+    "Event",
+    "EventTarget",
     "Location",
     "WebSocket",
     "MessageEvent",

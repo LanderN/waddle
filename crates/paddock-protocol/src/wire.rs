@@ -110,6 +110,8 @@ pub enum ServerMsg {
     BotError {
         message: String,
     },
+    /// Application-level keepalive reply to `ClientMsg::Ping`.
+    Pong,
 }
 
 /// High-level synced layout operations sent by clients and executed atomically on the server.
@@ -236,4 +238,6 @@ pub enum ClientMsg {
         from: (u16, u32),
         to: (u16, u32),
     },
+    /// Application-level keepalive probe so browser clients detect half-open sockets.
+    Ping,
 }

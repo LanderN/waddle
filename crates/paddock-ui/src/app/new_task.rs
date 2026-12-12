@@ -175,6 +175,7 @@ impl Paddock {
                         .rounded(theme::RADIUS_LG)
                         .flex()
                         .items_center()
+                        .gap(theme::TIGHT_GAP)
                         .border_1()
                         .border_color(theme::divider())
                         .text_xs()
@@ -185,6 +186,7 @@ impl Paddock {
                             if let Some(form) = &mut this.new_task { form.agent = a }
                             cx.notify();
                         }))
+                        .child(crate::agent_icon(a).size(theme::ICON_SM))
                         .child(a.label())
                 }))
                 .into_any_element(),

@@ -458,6 +458,7 @@ impl Paddock {
                             .rounded(theme::RADIUS_LG)
                             .flex()
                             .items_center()
+                            .gap(theme::TIGHT_GAP)
                             .border_1()
                             .border_color(theme::divider())
                             .text_xs()
@@ -467,6 +468,7 @@ impl Paddock {
                             .on_click(move |_, _, cx| {
                                 w.update(cx, |this, cx| { this.bot_agent = a; cx.notify() }).ok();
                             })
+                            .child(crate::agent_icon(a).size(theme::ICON_SM))
                             .child(a.label())
                     }))
                 });

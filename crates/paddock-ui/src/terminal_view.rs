@@ -2,6 +2,7 @@
 //! sends key, paste, resize, scroll, and copy requests over `Client`.
 
 use std::cell::Cell;
+use std::ops::Range;
 use std::rc::Rc;
 
 use gpui_kit::*;
@@ -141,6 +142,7 @@ impl TerminalView {
 
     fn mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        window.request_virtual_keyboard();
         let cell = self.cell_at(ev.position);
         self.selection = Some((cell, cell));
         self.dragging = true;
@@ -181,6 +183,163 @@ impl TerminalView {
             cx.notify();
         }
     }
+    fn send_text_input(&mut self, text: &str) {
+        self.selection = None;
+        let mut chars = text.chars().peekable();
+        while let Some(ch) = chars.next() {
+            let event = match ch {
+                '\r' => {
+                    if chars.peek() == Some(&'\n') {
+                        chars.next();
+                    }
+                    TermKeyEvent {
+                        key: "enter".into(),
+                        key_char: None,
+                        mods: TermMods::default(),
+                        is_held: false,
+                    }
+                }
+                '\n' => TermKeyEvent {
+                    key: "enter".into(),
+                    key_char: None,
+                    mods: TermMods::default(),
+                    is_held: false,
+                },
+                '\t' => TermKeyEvent {
+                    key: "tab".into(),
+                    key_char: None,
+                    mods: TermMods::default(),
+                    is_held: false,
+                },
+                '\x08' | '\x7f' => TermKeyEvent {
+                    key: "backspace".into(),
+                    key_char: None,
+                    mods: TermMods::default(),
+                    is_held: false,
+                },
+                c => {
+                    let s = c.to_string();
+                    TermKeyEvent {
+                        key: s.clone(),
+                        key_char: Some(s),
+                        mods: TermMods::default(),
+                        is_held: false,
+                    }
+                }
+            };
+            self.client.send(ClientMsg::TermKey { address: self.address.clone(), event });
+        }
+    }
+}
+
+impl EntityInputHandler for TerminalView {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        adjusted_range: &mut Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        // A 1-space sentinel at offset 0 with the caret at 1..1 lets mobile software keyboards
+        // report Backspace as deleting `0..1` instead of being ignored on an empty `<textarea>`.
+        let start = range.start.min(1);
+        let end = range.end.clamp(start, 1);
+        *adjusted_range = Some(start..end);
+        Some(" "[start..end].to_string())
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        Some(UTF16Selection { range: 1..1, reversed: false })
+    }
+
+    fn marked_text_range(&self, _window: &mut Window, _cx: &mut Context<Self>) -> Option<Range<usize>> {
+        None
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
+
+    fn paste(&mut self, item: ClipboardItem, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = item.text() {
+            self.selection = None;
+            self.client.send(ClientMsg::TermPaste { address: self.address.clone(), text });
+            cx.notify();
+        }
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if text.is_empty() {
+            let removed = range.map(|r| 1usize.saturating_sub(r.start)).unwrap_or(0);
+            for _ in 0..removed {
+                self.selection = None;
+                self.client.send(ClientMsg::TermKey {
+                    address: self.address.clone(),
+                    event: TermKeyEvent {
+                        key: "backspace".into(),
+                        key_char: None,
+                        mods: TermMods::default(),
+                        is_held: false,
+                    },
+                });
+            }
+        } else {
+            self.send_text_input(text);
+        }
+        cx.notify();
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        new_text: &str,
+        _new_selected_range: Option<Range<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !new_text.is_empty() {
+            self.replace_text_in_range(range, new_text, window, cx);
+        }
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _range_utf16: Range<usize>,
+        element_bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let (x, y) = self.cursor.unwrap_or((0, 0));
+        Some(Bounds::new(
+            point(
+                element_bounds.origin.x + self.cell.width * f32::from(x),
+                element_bounds.origin.y + self.cell.height * f32::from(y),
+            ),
+            self.cell,
+        ))
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _point: Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        Some(1)
+    }
+
+    fn text_length_utf16(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> Option<usize> {
+        Some(1)
+    }
 }
 
 impl Drop for TerminalView {
@@ -204,6 +363,8 @@ impl Render for TerminalView {
         let cell = self.cell;
         let bounds = self.bounds.clone();
         let entity = cx.entity().downgrade();
+        let input_entity = cx.entity();
+        let focus = self.focus.clone();
         let current = self.size;
 
         div().id("terminal").size_full().bg(theme::pane()).track_focus(&self.focus).cursor_text()
@@ -221,7 +382,10 @@ impl Render for TerminalView {
                         cx.defer(move |cx| { entity.update(cx, |v, cx| { v.set_size(cols, rows); cx.notify() }).ok(); });
                     }
                 },
-                move |b, _, window, cx| paint(b, &rows, cursor, selection, grid_cols, cell, font, font_size, window, cx),
+                move |b, _, window, cx| {
+                    window.handle_input(&focus, ElementInputHandler::new(b, input_entity.clone()), cx);
+                    paint(b, &rows, cursor, selection, grid_cols, cell, font, font_size, window, cx);
+                },
             ).size_full())
     }
 }

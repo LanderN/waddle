@@ -273,12 +273,12 @@ impl Paddock {
     }
 
     fn chooser(&self, pane: u64, cx: &mut Context<Self>) -> AnyElement {
-        let row = |act: Act, icon: IconName, cx: &mut Context<Self>| {
+        let row = |act: Act, icon: Icon, cx: &mut Context<Self>| {
             let a = crate::actions::action(act);
             super::commands::list_row(SharedString::from(format!("{act:?}-{pane}")), false).h(theme::FOOT).items_center()
                 .border_1().border_color(theme::divider()).text_color(theme::text())
                 .on_click(cx.listener(move |this, _, window, cx| this.run(act, Target::Pane(pane), window, cx)))
-                .child(Icon::new(icon).size(theme::ICON_LG).text_color(theme::secondary()))
+                .child(icon.size(theme::ICON_LG).text_color(theme::secondary()))
                 .child(div().flex_1().min_w_0().truncate().child(a.label))
                 .when_some(a.key.map(crate::actions::hint), |d, h| d.child(super::commands::hint(h)))
         };
@@ -286,9 +286,9 @@ impl Paddock {
         let show_agy = self.has_agent(paddock_protocol::agent::Agent::Antigravity);
         div().size_full().p(theme::CONTENT_PAD).flex().flex_col().gap(theme::SECTION_GAP).items_center().justify_center()
             .child(div().w_full().max_w(theme::CHOOSER).flex().flex_col().gap(theme::ICON_GAP)
-                .when(show_claude, |d| d.child(row(Act::ChooseChat, IconName::Bot, cx)))
-                .when(show_agy, |d| d.child(row(Act::ChooseAntigravity, IconName::Sparkles, cx)))
-                .child(row(Act::ChooseTerminal, IconName::SquareTerminal, cx)))
+                .when(show_claude, |d| d.child(row(Act::ChooseChat, crate::agent_icon(paddock_protocol::agent::Agent::Claude), cx)))
+                .when(show_agy, |d| d.child(row(Act::ChooseAntigravity, crate::agent_icon(paddock_protocol::agent::Agent::Antigravity), cx)))
+                .child(row(Act::ChooseTerminal, Icon::new(IconName::SquareTerminal), cx)))
             .child(div().flex().flex_col().gap(theme::TIGHT_GAP).items_center().text_center().text_sm().text_color(theme::faint())
                 .child("Or pick a task, chat or terminal in the sidebar, or start a New task")
                 .child("The ⋯ menu and right-click hold every action; ctrl+shift+p searches them"))

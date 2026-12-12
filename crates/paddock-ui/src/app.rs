@@ -230,6 +230,13 @@ impl Paddock {
                     self.layout = layout;
                     self.layout.area = area;
                     self.layout_rev = rev;
+                    if let Some(z) = self.zoomed {
+                        let mut panes = Vec::new();
+                        self.layout.tab().root.panes(&mut panes);
+                        if !panes.iter().any(|(id, _)| *id == z) {
+                            self.zoomed = None;
+                        }
+                    }
                     self.sync_views(window, cx);
                 }
             }
@@ -322,6 +329,7 @@ impl Paddock {
                     term.update(cx, |t, cx| t.handle_clipboard(text, cx));
                 }
             }
+            ServerMsg::Pong => {}
         }
     }
 

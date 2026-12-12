@@ -338,10 +338,25 @@ async fn handle_ws(socket: WebSocket, hub: SharedState) {
     };
 
     let writer = tokio::spawn(async move {
-        while let Some(msg) = rx.recv().await {
-            let Ok(text) = serde_json::to_string(&msg) else { continue };
-            if ws_tx.send(Message::Text(text.into())).await.is_err() {
-                break;
+        let mut ping = tokio::time::interval(Duration::from_secs(15));
+        ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        ping.tick().await;
+        loop {
+            tokio::select! {
+                msg = rx.recv() => match msg {
+                    Some(msg) => {
+                        let Ok(text) = serde_json::to_string(&msg) else { continue };
+                        if ws_tx.send(Message::Text(text.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    None => break,
+                },
+                _ = ping.tick() => {
+                    if ws_tx.send(Message::Ping(Vec::new().into())).await.is_err() {
+                        break;
+                    }
+                }
             }
         }
     });

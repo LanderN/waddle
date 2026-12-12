@@ -793,6 +793,7 @@ impl ServerState {
             ClientMsg::TermResize { address, cols, rows } => self.term_hub.resize(&address, client, cols, rows),
             ClientMsg::TermScroll { address, delta } => self.term_hub.scroll(&address, client, delta),
             ClientMsg::TermCopy { address, from, to } => self.term_hub.copy(&address, client, from, to),
+            ClientMsg::Ping => self.send_to(client, ServerMsg::Pong),
         }
     }
 
