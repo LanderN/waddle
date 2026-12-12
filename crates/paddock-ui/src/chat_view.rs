@@ -433,6 +433,35 @@ impl ChatView {
         cx.notify();
     }
 
+    /// Attaches any images currently on the clipboard.
+    fn paste_images(&mut self, cx: &mut Context<Self>) {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            if let Some(item) = cx.read_from_clipboard()
+                && self.paste(&item)
+            {
+                cx.notify();
+            }
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let read = cx.read_from_clipboard_async();
+            cx.spawn(async move |this, cx| match read.await {
+                Ok(Some(clipboard)) => {
+                    let images = clipboard_images(&clipboard);
+                    this.update(cx, |this, cx| this.attach_images(images, cx)).ok();
+                }
+                Ok(None) => {}
+                Err(ClipboardReadError::Unavailable) => {
+                    this.update(cx, |this, cx| {
+                        this.app.update(cx, |app, cx| app.show_error("Clipboard paste requires HTTPS".into(), cx)).ok();
+                    }).ok();
+                }
+                Err(_) => {}
+            }).detach();
+        }
+    }
+
     /// Attaches images picked in a file dialog.
     fn pick_images(&mut self, cx: &mut Context<Self>) {
         #[cfg(not(target_family = "wasm"))]
@@ -1007,6 +1036,24 @@ impl ChatView {
                 .when(i == pick, |d| d.bg(theme::selected())).hover(|s| s.bg(theme::selected()))
                 .child(format!("/{c}"))
                 .on_click(cx.listener(move |this, _, window, cx| this.complete(&c, window, cx))))));
+        let attach = {
+            let pick_entity = cx.entity().downgrade();
+            let paste_btn_entity = cx.entity().downgrade();
+            Button::new("attach")
+                .ghost()
+                .xsmall()
+                .icon(Icon::new(IconName::Plus).size(theme::ICON).text_color(theme::secondary()))
+                .dropdown_menu(move |menu, _, _| {
+                    let pick_entity = pick_entity.clone();
+                    let paste_btn_entity = paste_btn_entity.clone();
+                    menu.item(PopupMenuItem::new("Add image").icon(IconName::ImagePlus).on_click(move |_, _, cx| {
+                        pick_entity.update(cx, |this, cx| this.pick_images(cx)).ok();
+                    }))
+                    .item(PopupMenuItem::new("Paste image").icon(IconName::ClipboardPaste).on_click(move |_, _, cx| {
+                        paste_btn_entity.update(cx, |this, cx| this.paste_images(cx)).ok();
+                    }))
+                })
+        };
         let composer_box = div().flex().flex_col().gap(theme::TIGHT_GAP).px(theme::PANEL_PAD).py(theme::ICON_GAP).rounded(theme::RADIUS_XL).border_1()
             .border_color(theme::divider()).bg(theme::surface())
             .when(!self.attachments.is_empty(), |d| d.child(div().flex().gap(theme::ICON_GAP).children(thumbs)))
@@ -1014,10 +1061,7 @@ impl ChatView {
                 paste_entity.update(cx, |this, cx| { let took = this.paste(item); cx.notify(); took }).unwrap_or(false)
             }))
             .child(div().h(theme::BAR).min_w_0().overflow_hidden().flex().items_center().gap(theme::TIGHT_GAP)
-                .child(div().id("attach").flex_none().size(theme::CHIP).rounded(theme::RADIUS).flex().items_center().justify_center()
-                    .cursor_pointer().hover(|s| s.bg(theme::selected()))
-                    .on_click(cx.listener(|this, _, _, cx| this.pick_images(cx)))
-                    .child(Icon::new(IconName::Plus).size(theme::ICON).text_color(theme::secondary())))
+                .child(div().flex_none().child(attach))
                 .children(self.options(cx))
                 .child(div().flex_1().min_w(theme::TIGHT_GAP))
                 .child(action));
