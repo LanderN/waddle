@@ -95,8 +95,8 @@ impl Paddock {
         cx.spawn_in(window, async move |this, cx| {
             let asked = text.clone();
             let made = cx.background_executor().spawn(async move { match &on {
-                None => planner::plan(&asked, projects::taken).and_then(|slug| projects::create_task(&slug)),
-                Some(m) => planner::plan(&asked, |slug| taken.iter().any(|t| t == slug)).and_then(|slug| machine::create_task(m, &slug)),
+                None => planner::plan(agent, &asked, projects::taken).and_then(|slug| projects::create_task(&slug)),
+                Some(m) => planner::plan(agent, &asked, |slug| taken.iter().any(|t| t == slug)).and_then(|slug| machine::create_task(m, &slug)),
             }}).await;
             this.update_in(cx, |this, window, cx| match made {
                 Ok(dir) => {

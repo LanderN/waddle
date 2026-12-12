@@ -10,8 +10,9 @@ use gpui_kit::component::Sizable;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use crate::agent::Agent;
 use crate::app::Paddock;
-use crate::probes::{self, Heavy, Timer, Usage};
+use crate::probes::{self, AgyUsage, Heavy, Timer, Usage};
 use crate::{store, theme};
 
 const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -19,13 +20,14 @@ const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 #[derive(Default)]
 pub struct Probes {
     usage: Option<Usage>,
+    agy_usage: Option<AgyUsage>,
     /// None: not known yet; Some(None): no timer running.
     timer: Option<Option<Timer>>,
     heavy: Heavy,
 }
 
-/// Starts the polls: usage every 3 minutes (longer when rate-limited), the timer every 30 s,
-/// heavy builds every 4 s.
+/// Starts the polls: Claude and Antigravity usage every 3 minutes (longer when rate-limited),
+/// the timer every 30 s, heavy builds every 4 s.
 pub fn start(cx: &mut Context<Paddock>) -> Vec<Task<()>> {
     vec![
         cx.spawn(async move |this, cx| loop {
@@ -33,6 +35,11 @@ pub fn start(cx: &mut Context<Paddock>) -> Vec<Task<()>> {
             let wait = match &r { Err(secs) if *secs > 180 => *secs, _ => 180 };
             if this.update(cx, |this, cx| { if let Ok(u) = r { this.probes.usage = Some(u) } cx.notify() }).is_err() { break }
             cx.background_executor().timer(Duration::from_secs(wait)).await;
+        }),
+        cx.spawn(async move |this, cx| loop {
+            let r = cx.background_executor().spawn(async { probes::agy_usage() }).await;
+            if this.update(cx, |this, cx| { if let Ok(u) = r { this.probes.agy_usage = Some(u) } cx.notify() }).is_err() { break }
+            cx.background_executor().timer(Duration::from_secs(180)).await;
         }),
         cx.spawn(async move |this, cx| {
             // The issue of the last issue key seen, looked up once per key.
@@ -81,17 +88,29 @@ impl Paddock {
         let clock = format!("{} {hour:02}:{min:02}", DAYS[wday as usize]);
         let heavy = heavy_chip(&p.heavy, &w);
         let timer = timer_chip(&p.timer, now, &w);
-        let usage = p.usage.as_ref().map(|u| {
-            let (_, sh, sm) = probes::local(u.session.resets_at);
-            let (wd, _, _) = probes::local(u.week.resets_at);
-            (("5H", u.session.percent, format!("{sh:02}:{sm:02}")), ("WK", u.week.percent, DAYS[wd as usize].to_uppercase()))
+        let active_usage = match self.focused_agent(cx) {
+            Some((Agent::Claude, _)) => p.usage.as_ref(),
+            Some((Agent::Antigravity, model)) => p.agy_usage.as_ref().and_then(|u| {
+                let is_3p = model.as_deref().is_some_and(|m| m.starts_with("claude-") || m.starts_with("gpt-"));
+                if is_3p { u.third_party.as_ref().or(u.gemini.as_ref()) } else { u.gemini.as_ref().or(u.third_party.as_ref()) }
+            }),
+            None => match Agent::preferred() {
+                Agent::Claude => p.usage.as_ref().or_else(|| p.agy_usage.as_ref().and_then(|u| u.gemini.as_ref())),
+                Agent::Antigravity => p.agy_usage.as_ref().and_then(|u| u.gemini.as_ref()).or(p.usage.as_ref()),
+            },
+        };
+        let usage = active_usage.map(|u| {
+            let s_reset = u.session.resets_at.map(|t| { let (_, sh, sm) = probes::local(t); format!("{sh:02}:{sm:02}") }).unwrap_or_default();
+            let w_reset = u.week.resets_at.map(|t| { let (wd, _, _) = probes::local(t); DAYS[wd as usize].to_uppercase() }).unwrap_or_default();
+            (("5H", u.session.percent, s_reset), ("WK", u.week.percent, w_reset))
         });
         // Each item's width with the gap before it, most important first; the 5-hour meter
         // carries the divider in front of the usage.
         let gap = theme::ICON_GAP.0;
         let divider = px(1.) / window.rem_size() + gap;
         let meter_w = |(label, percent, reset): &(&str, f64, String)| {
-            gap + w(label) + w(&format!("{percent:.0}%")) + w(reset) + theme::METER.0 + 3. * theme::TIGHT_GAP.0
+            let reset_w = if reset.is_empty() { 0. } else { theme::TIGHT_GAP.0 + w(reset) };
+            gap + w(label) + w(&format!("{percent:.0}%")) + reset_w + theme::METER.0 + 2. * theme::TIGHT_GAP.0
         };
         let mut wanted = vec![gap + divider + w(&clock)];
         wanted.extend(timer.as_ref().map(|(_, t)| gap + t));
@@ -263,7 +282,7 @@ fn meter(label: &'static str, percent: f64, reset: String) -> impl IntoElement {
         .child(label)
         .child(theme::meter(used, color))
         .child(div().text_color(theme::secondary()).child(format!("{percent:.0}%")))
-        .child(reset)
+        .when(!reset.is_empty(), |d| d.child(reset))
 }
 
 #[cfg(test)]

@@ -165,6 +165,11 @@ impl ChatView {
             applied_title: None, _poll: poll, _subscription: subscription }
     }
 
+    /// The model reported by the running agent, if any.
+    pub fn running_model(&self) -> Option<&str> {
+        self.transcript.model.as_deref()
+    }
+
     /// A subagent view's title: its Agent call's description.
     pub fn title(&self) -> Option<String> {
         let tool = self.transcript.subagent(self.agent.as_deref()?)?;

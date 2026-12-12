@@ -1,28 +1,43 @@
-//! Names a new task from the person's description: a one-shot `claude -p` answers with a slug in
-//! JSON that matches a schema.
+//! Names a new task from the person's description: a one-shot `claude -p` or `agy -p` answers
+//! with a slug in JSON that matches a schema, falling back to the other CLI when the first fails.
 
 use std::process::Command;
 
 use serde_json::{Value, json};
 
+use crate::agent::Agent;
 use crate::projects;
 
-const MODEL: &str = "claude-sonnet-5-5";
+const CLAUDE_MODEL: &str = "claude-sonnet-5-5";
+const AGY_MODEL: &str = "gemini-4-hydrogen";
 const SYSTEM: &str = "You name a coding task from its description. Answer only through the JSON schema.";
 
-/// Asks claude for the task's slug, then checks it against the task folders `taken` (see `check`).
-pub fn plan(text: &str, taken: impl Fn(&str) -> bool) -> Result<String, String> {
+/// Asks `agent` (falling back to the other CLI) for the task's slug, then checks it against the
+/// task folders `taken` (see `check`).
+pub fn plan(agent: Agent, text: &str, taken: impl Fn(&str) -> bool) -> Result<String, String> {
     let prompt = format!("Task description:\n{text}\n\nGive a short kebab-case slug for the task's folder and \
         branch. When the description names a ticket key such as COR-1545, the slug starts with it.");
     let schema = json!({
         "type": "object", "additionalProperties": false, "required": ["slug"],
         "properties": {"slug": {"type": "string", "description": "kebab-case, a few words, ticket key first"}},
     });
-    check(&ask(MODEL, SYSTEM, &prompt, &schema)?, taken)
+    check(&ask_with_fallback(agent, CLAUDE_MODEL, AGY_MODEL, SYSTEM, &prompt, &schema)?, taken)
+}
+
+/// Runs a one-shot structured JSON prompt using `agent`, falling back to the other CLI on failure.
+pub fn ask_with_fallback(agent: Agent, claude_model: &str, agy_model: &str, system: &str, prompt: &str, schema: &Value) -> Result<Value, String> {
+    let run = |a: Agent| match a {
+        Agent::Claude => ask_claude(claude_model, system, prompt, schema),
+        Agent::Antigravity => ask_agy(agy_model, system, prompt, schema),
+    };
+    match run(agent) {
+        Ok(v) => Ok(v),
+        Err(first) => run(agent.other()).map_err(|_| first),
+    }
 }
 
 /// A one-shot `claude -p` with `model`: its answer to `prompt`, a JSON value matching `schema`.
-pub fn ask(model: &str, system: &str, prompt: &str, schema: &Value) -> Result<Value, String> {
+fn ask_claude(model: &str, system: &str, prompt: &str, schema: &Value) -> Result<Value, String> {
     // No tools, MCP servers or settings: the prompt is all it needs, and it stays a cent or so.
     let out = Command::new("claude")
         .args(["-p", "--model", model, "--output-format", "json", "--no-session-persistence", "--tools", "",
@@ -36,7 +51,34 @@ pub fn ask(model: &str, system: &str, prompt: &str, schema: &Value) -> Result<Va
     Ok(reply["structured_output"].clone())
 }
 
-/// Turns claude's answer into a slug: cleaned and, while `taken`, with `-2`, `-3`, ….
+/// A one-shot `agy -p` with `model`: its answer to `prompt`, a JSON value matching `schema`.
+fn ask_agy(model: &str, system: &str, prompt: &str, schema: &Value) -> Result<Value, String> {
+    let full = format!("{system}\n\n{prompt}");
+    let out = Command::new("agy")
+        .args(["-p", "--model", model, "--effort", "low", "--output-format", "json",
+            "--disable-slash-commands", "--json-schema"])
+        .arg(schema.to_string()).arg(&full)
+        .current_dir(std::env::temp_dir())
+        .output().map_err(|e| format!("agy: {e}"))?;
+    parse_agy_reply(&out.stdout, &out.stderr)
+}
+
+fn parse_agy_reply(stdout: &[u8], stderr: &[u8]) -> Result<Value, String> {
+    let reply: Value = serde_json::from_slice(stdout)
+        .map_err(|_| format!("agy: {}", String::from_utf8_lossy(stderr).trim()))?;
+    if reply["status"] != "SUCCESS" {
+        let why = reply["error"].as_str().or(reply["status"].as_str()).unwrap_or("no answer");
+        return Err(format!("agy: {why}"));
+    }
+    if !reply["structured_output"].is_null() {
+        return Ok(reply["structured_output"].clone());
+    }
+    reply["response"].as_str()
+        .and_then(|s| serde_json::from_str(s).ok())
+        .ok_or_else(|| "agy: missing structured output".into())
+}
+
+/// Turns the answer into a slug: cleaned and, while `taken`, with `-2`, `-3`, ….
 fn check(answer: &Value, taken: impl Fn(&str) -> bool) -> Result<String, String> {
     let base = projects::slug(answer["slug"].as_str().unwrap_or_default());
     if base.is_empty() { return Err(format!("the answer has no name: {answer}")) }
@@ -58,5 +100,13 @@ mod tests {
         let taken = |slug: &str| slug == "cor-1545-camera-dhcp" || slug == "cor-1545-camera-dhcp-2";
         assert_eq!(check(&json!({"slug": "COR-1545 Camera DHCP!"}), taken).unwrap(), "cor-1545-camera-dhcp-3");
         assert!(check(&json!({"slug": "!!"}), |_| false).is_err());
+    }
+
+    #[test]
+    fn parses_agy_json_schema_reply() {
+        let ok = br#"{"status":"SUCCESS","structured_output":{"slug":"cor-42-fix-timeout"}}"#;
+        assert_eq!(parse_agy_reply(ok, b"").unwrap(), json!({"slug": "cor-42-fix-timeout"}));
+        let err = br#"{"status":"ERROR","error":"bad model"}"#;
+        assert!(parse_agy_reply(err, b"").unwrap_err().contains("bad model"));
     }
 }

@@ -749,13 +749,14 @@ impl Paddock {
             let s = self.sessions.iter_mut().find(|s| s.id == id).expect("listed above");
             s.titled = true;
             let in_task = s.task.is_some();
+            let agent = s.agent;
             store::save(&self.sessions);
             let title = cx.background_executor().spawn(async move {
                 let transcript = match machine::split(&path) {
                     (Some(m), path) => crate::chat::fetch(m, path, 0),
                     (None, path) => std::fs::read(path).unwrap_or_default(),
                 };
-                crate::titles::generate(&transcript, in_task)
+                crate::titles::generate(agent, &transcript, in_task)
             });
             cx.spawn(async move |this, cx| {
                 let Ok(title) = title.await else { return };
@@ -1108,6 +1109,14 @@ impl Paddock {
 
     pub fn session(&self, id: &str) -> Option<&Session> {
         self.sessions.iter().find(|s| s.id == id)
+    }
+
+    /// The focused chat's agent and active model, if a chat pane has the focus.
+    pub fn focused_agent(&self, cx: &App) -> Option<(Agent, Option<String>)> {
+        let id = self.selected()?;
+        let s = self.session(&id)?;
+        let model = s.model.clone().or_else(|| self.chats.get(&id).and_then(|c| c.read(cx).running_model().map(String::from)));
+        Some((s.agent, model))
     }
 
     /// The task folders the sidebar lists, latest activity first: every folder under

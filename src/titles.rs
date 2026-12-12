@@ -1,16 +1,23 @@
-//! Names a chat once its first turn has ended: a one-shot `claude -p` (see `planner::ask`) reads
-//! the first message and claude's first reply and answers with a short title.
+//! Names a chat once its first turn has ended: uses an agent-provided title (such as Antigravity's
+//! `session_info_update`) when the transcript carries one, else asks `claude -p` / `agy -p` (see
+//! `planner::ask_with_fallback`) from the first exchange.
 
 use serde_json::{Value, json};
 
-const MODEL: &str = "claude-haiku-5-5";
+use crate::agent::Agent;
+
+const CLAUDE_MODEL: &str = "claude-haiku-5-5";
+const AGY_MODEL: &str = "gemini-4-hydrogen";
 const SYSTEM: &str = "You title a chat with a coding agent from its first exchange. Answer only through the JSON schema.";
 /// Characters of the message and of the reply the prompt quotes.
 const CAP: usize = 2000;
 
 /// A title for the chat whose transcript (the JSONL its bridge writes) is `transcript`; none
 /// before its first turn has a result.
-pub fn generate(transcript: &[u8], in_task: bool) -> Result<String, String> {
+pub fn generate(agent: Agent, transcript: &[u8], in_task: bool) -> Result<String, String> {
+    if let Some(title) = agent_title(transcript) {
+        return Ok(title);
+    }
     let (message, reply) = first_exchange(transcript).ok_or("the first turn has not ended")?;
     let task = if in_task { " The chat belongs to a task named after its repo or ticket: leave that name out." } else { "" };
     let prompt = format!("First message:\n{message}\n\nThe agent's reply:\n{reply}\n\nGive the chat a short title, 3 to 7 \
@@ -19,10 +26,18 @@ pub fn generate(transcript: &[u8], in_task: bool) -> Result<String, String> {
         "type": "object", "additionalProperties": false, "required": ["title"],
         "properties": {"title": {"type": "string", "description": "3 to 7 words, sentence case"}},
     });
-    let answer = crate::planner::ask(MODEL, SYSTEM, &prompt, &schema)?;
+    let answer = crate::planner::ask_with_fallback(agent, CLAUDE_MODEL, AGY_MODEL, SYSTEM, &prompt, &schema)?;
     let title = answer["title"].as_str().unwrap_or_default().trim().trim_matches(['"', '\'']).trim_end_matches('.').trim();
     if title.is_empty() { return Err(format!("the answer has no title: {answer}")) }
     Ok(title.to_string())
+}
+
+/// The latest title the agent itself emitted into the transcript (`paddock/title`).
+fn agent_title(transcript: &[u8]) -> Option<String> {
+    transcript.split(|&b| b == b'\n').rev()
+        .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+        .find(|v| v["type"] == "paddock" && v["event"] == "title")
+        .and_then(|v| v["title"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(String::from))
 }
 
 /// The first message's text and the first turn's result, each trimmed and cut to `CAP`
@@ -72,5 +87,11 @@ mod tests {
         let (message, reply) = first_exchange(transcript.as_bytes()).unwrap();
         assert_eq!(message, "Fix the build");
         assert_eq!(reply.len(), CAP);
+    }
+
+    #[test]
+    fn prefers_agent_reported_title_from_transcript() {
+        let transcript = format!("{}\n", json!({"type": "paddock", "event": "title", "title": "Fix login timeout"}));
+        assert_eq!(generate(Agent::Antigravity, transcript.as_bytes(), true).unwrap(), "Fix login timeout");
     }
 }

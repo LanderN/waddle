@@ -11,14 +11,20 @@ use crate::store::home;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Limit {
     pub percent: f64,
-    /// Seconds since the epoch.
-    pub resets_at: i64,
+    /// Seconds since the epoch; none when untouched (0% used).
+    pub resets_at: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Usage {
     pub session: Limit,
     pub week: Limit,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AgyUsage {
+    pub gemini: Option<Usage>,
+    pub third_party: Option<Usage>,
 }
 
 /// Plan usage from the OAuth usage API with the stored login. Err carries a retry-after in
@@ -39,9 +45,44 @@ pub fn usage() -> Result<Usage, u64> {
     let v: Value = serde_json::from_str(body).map_err(|_| 0u64)?;
     let limit = |kind: &str| v["limits"].as_array()?.iter().find(|l| l["kind"] == kind).and_then(|l| Some(Limit {
         percent: l["percent_precise"].as_f64().or(l["percent"].as_f64())?,
-        resets_at: parse_utc(l["resets_at"].as_str()?)?,
+        resets_at: l["resets_at"].as_str().and_then(parse_utc),
     }));
     Ok(Usage { session: limit("session").ok_or(0u64)?, week: limit("weekly_all").ok_or(0u64)? })
+}
+
+/// Antigravity quota usage from `agy usage --json`.
+pub fn agy_usage() -> Result<AgyUsage, ()> {
+    let out = Command::new("agy").args(["usage", "--json"])
+        .stdin(Stdio::null()).stderr(Stdio::null()).output().map_err(|_| ())?;
+    if !out.status.success() { return Err(()) }
+    parse_agy_usage(&serde_json::from_slice(&out.stdout).map_err(|_| ())?).ok_or(())
+}
+
+fn parse_agy_usage(v: &Value) -> Option<AgyUsage> {
+    if v["status"] != "SUCCESS" { return None }
+    let groups = v["command"]["data"]["groups"].as_array()?;
+    let bucket_usage = |group: &Value| -> Option<Usage> {
+        let buckets = group["buckets"].as_array()?;
+        let find = |window: &str| {
+            let b = buckets.iter().find(|b| b["window"] == window)?;
+            let remaining = b["remaining_fraction"].as_f64()?;
+            Some(Limit {
+                percent: ((1.0 - remaining) * 100.0).clamp(0.0, 100.0),
+                resets_at: b["reset_time"].as_str().and_then(parse_utc),
+            })
+        };
+        Some(Usage { session: find("5h")?, week: find("weekly")? })
+    };
+    let mut out = AgyUsage::default();
+    for g in groups {
+        let name = g["name"].as_str().unwrap_or("").to_ascii_lowercase();
+        if name.contains("gemini") {
+            out.gemini = bucket_usage(g);
+        } else if name.contains("claude") || name.contains("gpt") {
+            out.third_party = bucket_usage(g);
+        }
+    }
+    (out.gemini.is_some() || out.third_party.is_some()).then_some(out)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -250,5 +291,30 @@ mod tests {
     fn parses_systemctl_show() {
         let out = "Description=[systemd-run] /usr/bin/cargo build -j 8\nMemoryCurrent=1073741824\n\nMemoryCurrent=5\nDescription=bitbake core-image\n";
         assert_eq!(parse_show(out), vec![("cargo build -j 8".into(), 1073741824), ("bitbake core-image".into(), 5)]);
+    }
+
+    #[test]
+    fn parses_agy_usage_json() {
+        let raw: Value = serde_json::from_str(r#"{
+            "status": "SUCCESS",
+            "command": {"name": "usage", "data": {"groups": [
+                {"name": "Gemini Models", "buckets": [
+                    {"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.8, "reset_time": "2026-12-13T12:34:30Z"},
+                    {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.85, "reset_time": "2026-12-12T17:23:55Z"}
+                ]},
+                {"name": "Claude and GPT models", "buckets": [
+                    {"id": "3p-weekly", "window": "weekly", "remaining_fraction": 1},
+                    {"id": "3p-5h", "window": "5h", "remaining_fraction": 1}
+                ]}
+            ]}}
+        }"#).unwrap();
+        let u = parse_agy_usage(&raw).unwrap();
+        let gem = u.gemini.unwrap();
+        assert!((gem.session.percent - 15.0).abs() < 0.01);
+        assert!((gem.week.percent - 20.0).abs() < 0.01);
+        assert!(gem.session.resets_at.is_some());
+        let tp = u.third_party.unwrap();
+        assert_eq!(tp.session.percent, 0.0);
+        assert_eq!(tp.session.resets_at, None);
     }
 }
