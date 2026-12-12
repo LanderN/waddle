@@ -30,6 +30,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::actions::{self, Act};
+use crate::agent::Agent;
 use crate::chat_view::ChatView;
 use crate::forge::RepoStatus;
 use crate::hc::{self, Terminal};
@@ -118,8 +119,9 @@ pub struct Paddock {
     /// Each pane's width in rems (see `theme::width_probe`).
     widths: std::cell::RefCell<HashMap<u64, std::rc::Rc<std::cell::Cell<f32>>>>,
     focus: FocusHandle,
-    /// The New bot popover's name field, whether it is open, and why the last name failed.
+    /// The New bot popover's name field, chosen agent, whether it is open, and why the last name failed.
     bot_name: Entity<InputState>,
+    bot_agent: Agent,
     bot_open: bool,
     bot_error: Option<String>,
     pub probes: Probes,
@@ -185,7 +187,7 @@ impl Paddock {
             removing: None, removing_bot: None, dragged: false, pending: vec![], next_pending: 0,
             prefix: false, resizing: false, zoomed: None,
             sidebar: store::settings()["sidebar"].as_bool().unwrap_or(true), sidebar_over: false, show_archived: HashSet::new(), closing: None, image: None, drop_at: None, split_from: HashMap::new(), widths: Default::default(), focus: cx.focus_handle(),
-            bot_name, bot_open: false, bot_error: None, probes: Probes::default(), error: theme_error, placing: Task::ready(()), finished: vec![], dirty: news, _tasks: vec![refresh], _subs: vec![sub],
+            bot_name, bot_agent: Agent::preferred(), bot_open: false, bot_error: None, probes: Probes::default(), error: theme_error, placing: Task::ready(()), finished: vec![], dirty: news, _tasks: vec![refresh], _subs: vec![sub],
         };
         app.load_folders();
         // Listed before the window takes input, so a message or a resume finds the terminals that
@@ -359,14 +361,15 @@ impl Paddock {
         self.sync(window, cx);
     }
 
-    /// Fills an empty pane of the active tab from its chooser with a new chat or a shell, in the
-    /// folder the pane was split from, else the tab's task folder, else `~`. The chat belongs to
-    /// the tab's task.
-    fn choose(&mut self, pane: u64, chat: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// Fills an empty pane of the active tab from its chooser with a new chat (`Some(agent)`) or
+    /// a shell (`None`), in the folder the pane was split from, else the tab's task folder, else
+    /// `~`. The chat belongs to the tab's task.
+    fn choose(&mut self, pane: u64, agent: Option<Agent>, window: &mut Window, cx: &mut Context<Self>) {
         let task = self.layout.tab().task.clone();
         let cwd = self.split_from.remove(&pane).or(task.clone()).unwrap_or_else(store::home);
-        if !chat { return self.start_shell(pane, cwd, window, cx) }
-        let id = self.new_chat(cwd, task);
+        let Some(agent) = agent else { return self.start_shell(pane, cwd, window, cx) };
+        Agent::set_preferred(agent).ok();
+        let id = self.new_chat(cwd, task, agent);
         self.layout.set(pane, Content::Chat(id));
         self.layout.focus(pane);
         self.sync(window, cx);
@@ -399,15 +402,15 @@ impl Paddock {
             .max_by_key(|s| activity(s)).map(|s| s.id.clone());
         match latest {
             Some(id) => self.open(Some(&task), Content::Chat(id), window, cx),
-            None => { self.add_agent(task, window, cx); }
+            None => { self.add_agent(task, None, window, cx); }
         }
     }
 
-    /// A new chat with an empty composer; its claude starts with the first message (see `send`).
+    /// A new chat with an empty composer; its bridge starts with the first message (see `send`).
     /// Returns its session id.
-    fn new_chat(&mut self, cwd: PathBuf, task: Option<PathBuf>) -> String {
+    fn new_chat(&mut self, cwd: PathBuf, task: Option<PathBuf>, agent: Agent) -> String {
         let session = Session {
-            id: crate::bridge::new_uuid(), title: String::new(), cwd, task, bot: None, created_ms: store::now_ms(), ..Default::default()
+            id: crate::bridge::new_uuid(), title: String::new(), cwd, task, bot: None, agent, created_ms: store::now_ms(), ..Default::default()
         };
         let id = session.id.clone();
         self.sessions.push(session);
@@ -415,9 +418,14 @@ impl Paddock {
         id
     }
 
-    /// A new chat in the task, in its tab (see `new_chat`).
-    fn add_agent(&mut self, task: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> String {
-        let id = self.new_chat(self.cwd_in(&task), Some(task.clone()));
+    /// A new chat in the task, in its tab (see `new_chat`). `None` uses the last-picked agent;
+    /// `Some(agent)` uses and remembers that agent.
+    fn add_agent(&mut self, task: PathBuf, agent: Option<Agent>, window: &mut Window, cx: &mut Context<Self>) -> String {
+        let agent = match agent {
+            Some(a) => { Agent::set_preferred(a).ok(); a }
+            None => Agent::preferred(),
+        };
+        let id = self.new_chat(self.cwd_in(&task), Some(task.clone()), agent);
         self.fresh_pane(&task, Content::Chat(id.clone()));
         self.sync(window, cx);
         id
@@ -563,11 +571,12 @@ impl Paddock {
         } else if m.control && !m.shift && !m.alt && k.key == "b" {
             self.prefix = true;
         } else if let (pane, Content::Empty) = self.layout.focused()
-            && (k.key == "escape" || matches!(actions::chord(&actions::stroke(k)), Some(Act::ChooseChat | Act::ChooseTerminal))) {
+            && (k.key == "escape" || matches!(actions::chord(&actions::stroke(k)), Some(Act::ChooseChat | Act::ChooseAntigravity | Act::ChooseTerminal))) {
             // An empty pane's chooser takes its keys, and Esc closes the pane.
             match actions::chord(&actions::stroke(k)) {
-                Some(Act::ChooseChat) => self.choose(pane, true, window, cx),
-                Some(Act::ChooseTerminal) => self.choose(pane, false, window, cx),
+                Some(Act::ChooseChat) => self.choose(pane, Some(Agent::Claude), window, cx),
+                Some(Act::ChooseAntigravity) => self.choose(pane, Some(Agent::Antigravity), window, cx),
+                Some(Act::ChooseTerminal) => self.choose(pane, None, window, cx),
                 _ => self.close(Closing::Pane, false, window, cx),
             }
         } else {
@@ -1018,7 +1027,7 @@ impl Paddock {
             None => {
                 let session = Session {
                     id: crate::bridge::new_uuid(), title: name.into(), cwd: bots::dir().join(name), task: None,
-                    bot: Some(name.into()), created_ms: store::now_ms(), ..Default::default()
+                    bot: Some(name.into()), agent: bots::agent(name), created_ms: store::now_ms(), ..Default::default()
                 };
                 let id = session.id.clone();
                 self.launch(session, cx);
@@ -1064,8 +1073,9 @@ impl Paddock {
 
     fn create_bot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.bot_name.read(cx).value().trim().to_string();
-        match bots::create(&name) {
+        match bots::create(&name, self.bot_agent) {
             Ok(_) => {
+                Agent::set_preferred(self.bot_agent).ok();
                 self.bot_open = false;
                 self.open_bot(&name, window, cx);
             }
@@ -1077,8 +1087,12 @@ impl Paddock {
     pub(super) fn adding_bot(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.bot_open = open;
         self.bot_error = None;
-        if open { self.bot_name.update(cx, |s, cx| { s.set_value("", window, cx); s.focus(window, cx) }) }
-        else { self.sync(window, cx) }
+        if open {
+            self.bot_agent = Agent::preferred();
+            self.bot_name.update(cx, |s, cx| { s.set_value("", window, cx); s.focus(window, cx) });
+        } else {
+            self.sync(window, cx);
+        }
         cx.notify();
     }
 

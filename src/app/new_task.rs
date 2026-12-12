@@ -11,6 +11,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::Paddock;
+use crate::agent::Agent;
 use crate::chat::image_message;
 use crate::chat_view::{clipboard_images, thumbnail};
 use crate::{machine, planner, projects, theme};
@@ -20,6 +21,8 @@ pub(super) struct NewTask {
     text: Entity<TextareaState>,
     /// Pasted images, as (mime type, bytes).
     images: Vec<(String, Vec<u8>)>,
+    /// Which coding agent runs the task's initial chat.
+    agent: Agent,
     /// The machine to make it on; none for this one.
     machine: Option<String>,
     /// Why the last try failed.
@@ -36,6 +39,8 @@ pub(super) struct Pending {
     images: Vec<(String, Vec<u8>)>,
     /// The description's first line.
     title: String,
+    /// The agent chosen for the task, kept with the description.
+    agent: Agent,
     /// The machine it is made on, kept with the description.
     machine: Option<String>,
     error: Option<String>,
@@ -43,10 +48,10 @@ pub(super) struct Pending {
 
 impl Paddock {
     pub(super) fn new_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_new_task(String::new(), vec![], None, None, window, cx);
+        self.open_new_task(String::new(), vec![], Agent::preferred(), None, None, window, cx);
     }
 
-    fn open_new_task(&mut self, text: String, images: Vec<(String, Vec<u8>)>, machine: Option<String>, error: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_new_task(&mut self, text: String, images: Vec<(String, Vec<u8>)>, agent: Agent, machine: Option<String>, error: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let field = cx.new(|cx| TextareaState::new(window, cx).auto_grow(5, 14).placeholder("Describe the task"));
         field.update(cx, |s, cx| { s.set_value(text, window, cx); s.focus(window, cx) });
         let subs = vec![cx.subscribe_in(&field, window, |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
@@ -55,7 +60,7 @@ impl Paddock {
             InputEvent::Change => cx.notify(),
             _ => {}
         })];
-        self.new_task = Some(NewTask { text: field, images, machine, error, _subs: subs });
+        self.new_task = Some(NewTask { text: field, images, agent, machine, error, _subs: subs });
         cx.notify();
     }
 
@@ -74,8 +79,10 @@ impl Paddock {
             form.error = Some("Describe the task".into());
             return cx.notify();
         }
+        let agent = form.agent;
         let on = form.machine.take();
         let images = std::mem::take(&mut form.images);
+        Agent::set_preferred(agent).ok();
         // The task folders on that machine, for the planner to name the new one apart.
         let taken: Vec<String> = on.as_ref().and_then(|m| self.listings.get(m)?.as_ref().ok())
             .map(|l| l.tasks.iter().map(|t| projects::name(&t.0)).collect()).unwrap_or_default();
@@ -83,7 +90,7 @@ impl Paddock {
         self.next_pending += 1;
         let id = self.next_pending;
         let title = text.lines().next().unwrap_or_default().to_string();
-        self.pending.push(Pending { id, text: text.clone(), images: images.clone(), title, machine: on.clone(), error: None });
+        self.pending.push(Pending { id, text: text.clone(), images: images.clone(), title, agent, machine: on.clone(), error: None });
         self.sync(window, cx);
         cx.spawn_in(window, async move |this, cx| {
             let asked = text.clone();
@@ -99,7 +106,7 @@ impl Paddock {
                         && let Some(Ok(listing)) = this.listings.get_mut(m) { listing.tasks.push((dir.clone(), vec![])) }
                     this.load_folders();
                     this.reviews.insert(dir.clone(), vec![]);
-                    let chat = this.add_agent(dir, window, cx);
+                    let chat = this.add_agent(dir, Some(agent), window, cx);
                     let line = if images.is_empty() { text } else { image_message(&text, &images) };
                     this.send(&chat, line, false, cx).ok();
                 }
@@ -117,7 +124,7 @@ impl Paddock {
     fn reopen_task(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(i) = self.pending.iter().position(|p| p.id == id && p.error.is_some()) else { return };
         let p = self.pending.remove(i);
-        self.open_new_task(p.text, p.images, p.machine, p.error, window, cx);
+        self.open_new_task(p.text, p.images, p.agent, p.machine, p.error, window, cx);
     }
 
     /// The pending rows, under the listed tasks.
@@ -154,6 +161,22 @@ impl Paddock {
                     .child(Icon::new(IconName::Close).size(theme::ICON_SM).text_color(theme::secondary()))))
                 .into_any_element()
         }).collect()
+    }
+
+    /// The agent picker pills (Claude / Antigravity).
+    fn agent_choice(&self, picked: Agent, cx: &mut Context<Self>) -> AnyElement {
+        div().flex().flex_wrap().items_center().gap(theme::TIGHT_GAP).children(Agent::ALL.into_iter().enumerate().map(|(i, a)| {
+            let on = a == picked;
+            div().id(("agent-choice", i)).h(theme::LINE).px(theme::ROW_PAD_X).rounded(theme::RADIUS_LG).flex().items_center()
+                .border_1().border_color(theme::divider()).text_xs().cursor_pointer()
+                .when(on, |d| d.bg(theme::selected()).text_color(theme::text()))
+                .when(!on, |d| d.text_color(theme::secondary()).hover(|s| s.bg(theme::surface())))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(form) = &mut this.new_task { form.agent = a }
+                    cx.notify();
+                }))
+                .child(a.label())
+        })).into_any_element()
     }
 
     /// The machines a task can be made on, this one first, while another is connected.
@@ -213,6 +236,7 @@ impl Paddock {
                         }).unwrap_or(false)
                     })))
                 .when(!form.images.is_empty(), |d| d.child(div().flex().flex_wrap().gap(theme::ICON_GAP).children(thumbs)))
+                .child(self.agent_choice(form.agent, cx))
                 .when_some(self.machine_choice(form.machine.as_deref(), cx), |d, row| d.child(row))
                 .when_some(form.error.clone(), |d, e| d.child(div().px(theme::PANEL_PAD).py(theme::ICON_GAP).rounded(theme::RADIUS_LG).border_1()
                     .border_color(theme::error().opacity(0.3)).bg(theme::error().opacity(0.1))

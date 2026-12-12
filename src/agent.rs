@@ -65,6 +65,8 @@ const AGY_MODES: [(Option<&str>, &str); 4] = [
 ];
 
 impl Agent {
+    pub const ALL: [Agent; 2] = [Agent::Claude, Agent::Antigravity];
+
     pub fn id(self) -> &'static str {
         match self {
             Agent::Claude => "claude",
@@ -85,6 +87,29 @@ impl Agent {
             Agent::Claude => "Claude",
             Agent::Antigravity => "Antigravity",
         }
+    }
+
+    pub fn short(self) -> &'static str {
+        match self {
+            Agent::Claude => "claude",
+            Agent::Antigravity => "agy",
+        }
+    }
+
+    pub fn other(self) -> Agent {
+        match self {
+            Agent::Claude => Agent::Antigravity,
+            Agent::Antigravity => Agent::Claude,
+        }
+    }
+
+    /// The last-picked default agent from `settings.json`, or Claude if unset.
+    pub fn preferred() -> Agent {
+        crate::store::settings()["agent"].as_str().and_then(Agent::parse).unwrap_or(Agent::Claude)
+    }
+
+    pub fn set_preferred(agent: Agent) -> Result<(), String> {
+        crate::store::save_setting("agent", agent.id().into())
     }
 
     pub fn models(self) -> &'static [(Option<&'static str>, &'static str)] {

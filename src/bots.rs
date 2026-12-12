@@ -11,6 +11,7 @@ use std::path::PathBuf;
 const SOUL: &str = include_str!("../templates/bot/SOUL.md");
 const MEMORY: &str = include_str!("../templates/bot/MEMORY.md");
 const CLAUDE: &str = include_str!("../templates/bot/CLAUDE.md");
+const AGENTS: &str = include_str!("../templates/bot/AGENTS.md");
 
 pub fn dir() -> PathBuf {
     crate::store::config_dir().join("bots")
@@ -43,19 +44,29 @@ pub fn remove(name: &str) -> Result<(), String> {
     Err(failure)
 }
 
+/// Which agent backend a bot uses (`agent` file in its folder, defaulting to Claude).
+pub fn agent(name: &str) -> crate::agent::Agent {
+    std::fs::read_to_string(dir().join(name).join("agent")).ok()
+        .and_then(|s| crate::agent::Agent::parse(&s))
+        .unwrap_or(crate::agent::Agent::Claude)
+}
+
 /// Creates a bot's folder from the template; an existing file is left alone.
-pub fn create(name: &str) -> Result<PathBuf, String> {
+pub fn create(name: &str, agent: crate::agent::Agent) -> Result<PathBuf, String> {
     let valid = !name.is_empty() && name.len() <= 28
         && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
     if !valid { return Err("a bot name is a-z, 0-9 and -".into()) }
     let folder = dir().join(name);
     if folder.join("SOUL.md").exists() { return Err(format!("{name} already exists")) }
     std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
-    for (file, text) in [("SOUL.md", SOUL), ("MEMORY.md", MEMORY), ("CLAUDE.md", CLAUDE)] {
+    for (file, text) in [("SOUL.md", SOUL), ("MEMORY.md", MEMORY), ("CLAUDE.md", CLAUDE), ("AGENTS.md", AGENTS)] {
         let path = folder.join(file);
         if !path.exists() {
             std::fs::write(&path, text.replace("{name}", name)).map_err(|e| e.to_string())?;
         }
+    }
+    if agent != crate::agent::Agent::Claude {
+        std::fs::write(folder.join("agent"), format!("{}\n", agent.id())).map_err(|e| e.to_string())?;
     }
     Ok(folder)
 }

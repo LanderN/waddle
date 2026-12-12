@@ -16,6 +16,7 @@ use gpui_kit::*;
 use super::commands::{MenuItems, fill_menu, hint, list_row, lit_row};
 use super::{Paddock, Target, names};
 use crate::actions::{self, Act};
+use crate::agent::Agent;
 use crate::forge::{Pipeline, Review, State};
 use crate::hc::Terminal;
 use crate::layout::Content;
@@ -63,8 +64,9 @@ impl Paddock {
                 let mut items: MenuItems = vec![Some((Act::Open, Target::Session(s.id.clone())))];
                 items.extend(self.session_acts(&s.id).into_iter().map(|a| Some((a, Target::Session(s.id.clone())))));
                 let id = s.id.clone();
+                let badge = (s.agent != Agent::Claude).then(|| s.agent.short());
                 rows.push(self.row(format!("chat-{}", s.id), selected.as_deref() == Some(&s.id), true, status, title,
-                    store::ago(&store::transcript_path(&s.id)), place, items, cx, move |this, window, cx| this.select(&id, window, cx)));
+                    badge, store::ago(&store::transcript_path(&s.id)), place, items, cx, move |this, window, cx| this.select(&id, window, cx)));
             }
             for t in terminals {
                 rows.push(self.terminal_row(t, Some((task.clone(), &repos)), shown.as_deref(), cx));
@@ -128,7 +130,11 @@ impl Paddock {
             Some(slug) => names::task_name(&slug, repos),
             None => names::TaskName { key: None, name: slug.clone() },
         };
-        let mut items: MenuItems = [Act::Open, Act::AddAgent, Act::AddTerminal].into_iter()
+        let other_agent = match Agent::preferred().other() {
+            Agent::Claude => Act::AddClaude,
+            Agent::Antigravity => Act::AddAntigravity,
+        };
+        let mut items: MenuItems = [Act::Open, Act::AddAgent, other_agent, Act::AddTerminal].into_iter()
             .map(|a| Some((a, Target::Task(task.to_path_buf())))).collect();
         items.extend([None, Some((Act::RemoveTask, Target::Task(task.to_path_buf())))]);
         let (show, agent, terminal) = (task.to_path_buf(), task.to_path_buf(), task.to_path_buf());
@@ -154,7 +160,7 @@ impl Paddock {
             .child(div().absolute().right(theme::TIGHT_GAP).h_full().flex().items_center().pl(theme::ICON_GAP).bg(theme::pane())
                 .invisible().group_hover(group.clone(), |s| s.visible())
                 .child(link(SharedString::from(format!("add-agent-{key}")), "+ agent",
-                    cx.listener(move |this, _, window, cx| { cx.stop_propagation(); this.add_agent(agent.clone(), window, cx); })))
+                    cx.listener(move |this, _, window, cx| { cx.stop_propagation(); this.add_agent(agent.clone(), None, window, cx); })))
                 .child(link(SharedString::from(format!("add-terminal-{key}")), "+ terminal",
                     cx.listener(move |this, _, window, cx| { cx.stop_propagation(); this.add_terminal(terminal.clone(), window, cx) })))
                 .child(more(&group, format!("task-menu-{key}"), weak, items)))
@@ -207,17 +213,31 @@ impl Paddock {
         }).collect()
     }
 
-    /// "Bots" and a "+" that opens the New bot popover: a name field, its error, Enter creates.
+    /// "Bots" and a "+" that opens the New bot popover: agent toggle, name field, error, Enter creates.
     fn bots_heading(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (field, error, weak) = (self.bot_name.clone(), self.bot_error.clone(), cx.entity().downgrade());
+        let (field, error, picked, weak) = (self.bot_name.clone(), self.bot_error.clone(), self.bot_agent, cx.entity().downgrade());
+        let weak2 = weak.clone();
         let popover = Popover::new("new-bot").open(self.bot_open)
             .trigger(Button::new("new-bot-button").ghost().xsmall()
                 .icon(Icon::new(IconName::Plus).size(theme::ICON_SM).text_color(theme::faint()))
                 .tooltip(actions::action(Act::NewBot).label))
             .on_open_change(move |open, window, cx| { weak.update(cx, |this, cx| this.adding_bot(*open, window, cx)).ok(); })
-            .content(move |_, _, _| div().w(theme::POPOVER).flex().flex_col().gap(theme::TIGHT_GAP)
-                .child(Input::new(&field).small())
-                .when_some(error.clone(), |d, e| d.child(div().text_xs().text_color(theme::error()).child(e))));
+            .content(move |_, _, _| {
+                let pills = div().flex().gap(theme::TIGHT_GAP).children(Agent::ALL.into_iter().enumerate().map(|(i, a)| {
+                    let on = a == picked;
+                    let w = weak2.clone();
+                    div().id(("bot-agent", i)).h(theme::LINE).px(theme::ROW_PAD_X).rounded(theme::RADIUS_LG).flex().items_center()
+                        .border_1().border_color(theme::divider()).text_xs().cursor_pointer()
+                        .when(on, |d| d.bg(theme::selected()).text_color(theme::text()))
+                        .when(!on, |d| d.text_color(theme::secondary()).hover(|s| s.bg(theme::surface())))
+                        .on_click(move |_, _, cx| { w.update(cx, |this, cx| { this.bot_agent = a; cx.notify() }).ok(); })
+                        .child(a.label())
+                }));
+                div().w(theme::POPOVER).flex().flex_col().gap(theme::TIGHT_GAP)
+                    .child(pills)
+                    .child(Input::new(&field).small())
+                    .when_some(error.clone(), |d, e| d.child(div().text_xs().text_color(theme::error()).child(e)))
+            });
         div().flex().items_center().justify_between().pr(theme::TIGHT_GAP)
             .child(section("Bots"))
             .child(div().pt(theme::SECTION_GAP).child(popover))
@@ -302,16 +322,16 @@ impl Paddock {
         let in_card = task.is_some();
         let target = Target::Terminal(t.address.clone(), task.map(|t| t.0));
         let open = target.clone();
-        self.row(format!("term-{}", t.address), shown == Some(t.address.as_str()), in_card, self.terminal_status(t), title(None, name), None,
+        self.row(format!("term-{}", t.address), shown == Some(t.address.as_str()), in_card, self.terminal_status(t), title(None, name), None, None,
             place.filter(|p| !p.is_empty()), vec![Some((Act::Open, target))], cx,
             move |this, window, cx| this.run(Act::Open, open.clone(), window, cx))
     }
 
     /// A row: status dot, title (bold while the owner has something to look at, see
-    /// `theme::Status`) and a muted note on the right (a time), an optional second line,
-    /// its menu on hover and right-click. `in_card`: in a task card (see `card_row`).
+    /// `theme::Status`), an optional tag, and a muted note on the right (a time), an optional
+    /// second line, its menu on hover and right-click. `in_card`: in a task card (see `card_row`).
     #[allow(clippy::too_many_arguments)]
-    fn row(&self, id: String, on: bool, in_card: bool, status: theme::Status, title: StyledText, right: Option<String>, note: Option<String>,
+    fn row(&self, id: String, on: bool, in_card: bool, status: theme::Status, title: StyledText, badge: Option<&'static str>, right: Option<String>, note: Option<String>,
         items: MenuItems, cx: &mut Context<Self>, click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> AnyElement {
         let waiting = status.wants_owner();
         let group = SharedString::from(id.clone());
@@ -325,6 +345,7 @@ impl Paddock {
                 .child(div().h(theme::LINE).flex().items_center().gap(theme::ICON_GAP)
                     .child(div().flex_1().min_w_0().truncate().text_sm().when(waiting, |d| d.font_weight(FontWeight::SEMIBOLD))
                         .text_color(if on || waiting { theme::text() } else { theme::secondary() }).child(title))
+                    .when_some(badge, |d, b| d.child(tag(b.into())))
                     .when_some(right, |d, r| d.child(div().flex_none().text_xs().text_color(theme::faint()).child(r))))
                 .when_some(note, |d, n| d.child(div().truncate().text_xs().text_color(theme::faint()).child(n))))
             .child(more(&group, format!("{id}-menu"), weak, items))

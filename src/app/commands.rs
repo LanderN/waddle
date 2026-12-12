@@ -13,6 +13,7 @@ use gpui_kit::*;
 
 use super::{Closing, Paddock};
 use crate::actions::{self, Act};
+use crate::agent::Agent;
 use crate::layout::Dir;
 use crate::theme;
 
@@ -137,8 +138,13 @@ impl Paddock {
             Act::SplitRight => self.split(Dir::Right, window, cx),
             Act::ShellTab => self.shell_tab(window, cx),
             Act::SplitDown => self.split(Dir::Down, window, cx),
-            Act::ChooseChat | Act::ChooseTerminal => if let (pane, crate::layout::Content::Empty) = self.layout.focused() {
-                self.choose(pane, act == Act::ChooseChat, window, cx)
+            Act::ChooseChat | Act::ChooseAntigravity | Act::ChooseTerminal => if let (pane, crate::layout::Content::Empty) = self.layout.focused() {
+                let agent = match act {
+                    Act::ChooseChat => Some(Agent::Claude),
+                    Act::ChooseAntigravity => Some(Agent::Antigravity),
+                    _ => None,
+                };
+                self.choose(pane, agent, window, cx)
             },
             Act::ClosePane => self.close(Closing::Pane, false, window, cx),
             Act::ZoomPane => {
@@ -154,7 +160,9 @@ impl Paddock {
             Act::NextTab => self.step_task(1, None, window, cx),
             Act::PrevTab => self.step_task(-1, None, window, cx),
             Act::CloseTab => self.close(Closing::Tab, false, window, cx),
-            Act::AddAgent => if let Some(t) = task { { self.add_agent(t, window, cx); } },
+            Act::AddAgent => if let Some(t) = task { { self.add_agent(t, None, window, cx); } },
+            Act::AddClaude => if let Some(t) = task { { self.add_agent(t, Some(Agent::Claude), window, cx); } },
+            Act::AddAntigravity => if let Some(t) = task { { self.add_agent(t, Some(Agent::Antigravity), window, cx); } },
             Act::AddTerminal => if let Some(t) = task { self.add_terminal(t, window, cx) },
             Act::RemoveTask => if let Some(t) = task {
                 // The window takes the keys: Enter removes, Esc cancels (see `command_key`).
@@ -207,7 +215,7 @@ impl Paddock {
         let mut acts = vec![Act::NewTask, Act::NewBot, Act::Themes, Act::ZoomIn, Act::ZoomOut, Act::ZoomReset, Act::ShellTab, Act::SplitRight, Act::SplitDown, Act::ClosePane, Act::ZoomPane,
             Act::FocusLeft, Act::FocusRight, Act::FocusUp, Act::FocusDown, Act::ResizeMode,
             Act::NextTab, Act::PrevTab, Act::CloseTab];
-        if self.tab_task().is_some() { acts.extend([Act::AddAgent, Act::AddTerminal, Act::RemoveTask]) }
+        if self.tab_task().is_some() { acts.extend([Act::AddAgent, Act::AddClaude, Act::AddAntigravity, Act::AddTerminal, Act::RemoveTask]) }
         if let Some(id) = self.selected() { acts.extend(self.session_acts(&id)) }
         acts.into_iter().map(|act| {
             let a = actions::action(act);
@@ -287,7 +295,7 @@ impl Paddock {
     /// Asks before closing a chat that is mid-turn (see `Paddock::close`).
     pub(super) fn closing_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let what = self.closing?;
-        Some(dialog("Claude is still working. Close and stop it?".into(), String::new(), "Close",
+        Some(dialog("An agent is still working. Close and stop it?".into(), String::new(), "Close",
             cx.listener(move |this, _, window, cx| this.close(what, true, window, cx)),
             cx.listener(|this, _: &(), window, cx| { this.closing = None; this.sync(window, cx) })))
     }

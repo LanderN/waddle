@@ -291,6 +291,7 @@ impl Paddock {
         div().size_full().p(theme::CONTENT_PAD).flex().flex_col().gap(theme::SECTION_GAP).items_center().justify_center()
             .child(div().w_full().max_w(theme::CHOOSER).flex().flex_col().gap(theme::ICON_GAP)
                 .child(row(Act::ChooseChat, IconName::Bot, cx))
+                .child(row(Act::ChooseAntigravity, IconName::Sparkles, cx))
                 .child(row(Act::ChooseTerminal, IconName::SquareTerminal, cx)))
             .child(div().flex().flex_col().gap(theme::TIGHT_GAP).items_center().text_center().text_sm().text_color(theme::faint())
                 .child("Or pick a task, chat or terminal in the sidebar, or start a New task")
