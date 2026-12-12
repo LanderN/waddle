@@ -32,14 +32,16 @@ impl Render for Paddock {
         let viewport = window.viewport_size();
         let visible = window.fully_visible_bounds();
         let bottom_inset = (viewport.height - visible.bottom()).max(px(0.));
+        let keyboard_open = crate::platform::touch_keyboard_open(window, cx);
         let width = viewport.width / window.rem_size();
         let roomy = roomy(width);
         self.sidebar_over &= !roomy;
         let beside = roomy && self.sidebar;
         let height = (viewport.height - bottom_inset) / window.rem_size();
+        let bar_h = if keyboard_open { 0. } else { theme::BAR.0 };
         self.layout.area = (
             width - if beside { theme::SIDEBAR.0 } else { 0. } - 2. * theme::PANE_GAP.0,
-            height - theme::BAR.0 - 2. * theme::PANE_GAP.0,
+            height - bar_h - 2. * theme::PANE_GAP.0,
         );
         #[cfg(target_family = "wasm")]
         self.accepts_paste_images.set(self.accepts_pasted_images());
@@ -74,10 +76,10 @@ impl Render for Paddock {
             }))
             .child(div().relative().flex_1().min_h_0().flex()
                 .when(beside, |d| d.child(self.sidebar(cx)))
-                .child(div().flex_1().min_w_0().min_h_0().flex().p(theme::PANE_GAP)
+                .child(div().flex_1().min_w_0().min_h_0().flex().p(theme::PANE_GAP).when(keyboard_open, |d| d.pb_0())
                     .child(self.node(&root, focused, !alone, vec![], cx)))
                 .children(over))
-            .child({ let alerts = self.alerts(cx); self.status_bar(alerts, width, window, cx) })
+            .when(!keyboard_open, |d| d.child({ let alerts = self.alerts(cx); self.status_bar(alerts, width, window, cx) }))
             .children(overlay.map(|o| div().absolute().top_0().left_0().right_0().bottom(bottom_inset).child(o)))
     }
 }

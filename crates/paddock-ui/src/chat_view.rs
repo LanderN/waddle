@@ -1082,12 +1082,13 @@ impl ChatView {
                 );
             })
         };
-        div().px(theme::CONTENT_PAD).pb(theme::PANEL_PAD).pt(theme::TIGHT_GAP).flex().flex_col().gap(theme::TIGHT_GAP)
+        let keyboard_open = platform::touch_keyboard_open(window, cx);
+        div().px(theme::CONTENT_PAD).pb(if keyboard_open { theme::TIGHT_GAP } else { theme::PANEL_PAD }).pt(theme::TIGHT_GAP).flex().flex_col().gap(theme::TIGHT_GAP)
             .when_some(hint, |d, h| d.child(div().px(theme::TIGHT_GAP).text_xs().text_color(theme::warning()).child(h)))
             .children(menu)
             .child(composer_box)
-            .child(crate::status_line::row(&self.transcript, cwd, platform::now_secs(),
-                self.width.get() - 2. * (theme::CONTENT_PAD.0 + theme::TIGHT_GAP.0), window))
+            .when(!keyboard_open, |d| d.child(crate::status_line::row(&self.transcript, cwd, platform::now_secs(),
+                self.width.get() - 2. * (theme::CONTENT_PAD.0 + theme::TIGHT_GAP.0), window)))
     }
 }
 
