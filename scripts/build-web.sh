@@ -27,5 +27,6 @@ if [[ $profile == release ]] && command -v wasm-opt >/dev/null; then
     "$out/paddock_web_bg.wasm" -o "$out/paddock_web_bg.wasm"
 fi
 
-cp "$root/crates/paddock-web/web/index.html" "$out/index.html"
+cp "$root/crates/paddock-web/web/"* "$out/"
+cp "$root/assets/paddock.svg" "$out/icon.svg"
 echo "Built web UI into $out" >&2
