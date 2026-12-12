@@ -17,17 +17,18 @@ pub struct Look {
 
 pub fn look(name: &str) -> Look {
     let (icon, running, done) = match name {
-        "Bash" => (IconName::SquareTerminal, "Running", "Ran"),
-        "Read" => (IconName::FileText, "Reading", "Read"),
-        "Edit" | "MultiEdit" | "NotebookEdit" => (IconName::FilePen, "Editing", "Edited"),
-        "Write" => (IconName::FilePlus, "Writing", "Wrote"),
-        "Grep" => (IconName::Search, "Searching", "Searched"),
-        "Glob" => (IconName::FolderSearch, "Finding", "Found"),
-        "WebFetch" => (IconName::Globe, "Fetching", "Fetched"),
-        "WebSearch" => (IconName::Globe, "Searching the web", "Searched the web"),
+        "Bash" | "run_command" => (IconName::SquareTerminal, "Running", "Ran"),
+        "Read" | "read_file" => (IconName::FileText, "Reading", "Read"),
+        "Edit" | "MultiEdit" | "NotebookEdit" | "edit_file" => (IconName::FilePen, "Editing", "Edited"),
+        "Write" | "write_file" | "write_to_file" => (IconName::FilePlus, "Writing", "Wrote"),
+        "Grep" | "grep_search" => (IconName::Search, "Searching", "Searched"),
+        "Glob" | "find_by_name" | "list_dir" => (IconName::FolderSearch, "Finding", "Found"),
+        "WebFetch" | "read_url_content" => (IconName::Globe, "Fetching", "Fetched"),
+        "WebSearch" | "search_web" => (IconName::Globe, "Searching the web", "Searched the web"),
         "ToolSearch" => (IconName::Search, "Loading tools", "Loaded tools"),
         "Skill" => (IconName::Sparkles, "Launching skill", "Launched skill"),
-        "TodoWrite" => (IconName::ListTodo, "Updating todos", "Updated todos"),
+        "TodoWrite" | "update_steps" => (IconName::ListTodo, "Updating todos", "Updated todos"),
+        "invoke_subagent" => (IconName::Bot, "Running subagent", "Ran subagent"),
         _ => (IconName::Wrench, "Calling", "Called"),
     };
     Look { icon, running, done }
@@ -39,6 +40,11 @@ pub fn subject(name: &str) -> String {
         Some((server, tool)) => format!("{server} · {tool}"),
         None => name.to_string(),
     }
+}
+
+/// A file path from either Claude Code (`file_path`/`notebook_path`) or Antigravity (`Path`).
+pub fn file_path(input: &serde_json::Value) -> Option<&str> {
+    input["file_path"].as_str().or(input["notebook_path"].as_str()).or(input["Path"].as_str())
 }
 
 /// True for the calls Paddock shows as their own card: a subagent's.
@@ -56,9 +62,17 @@ pub fn edit_stats(tool: &Tool) -> Option<(&str, usize, usize)> {
             .fold((0, 0), |(a, r), e| (a + lines(&e["new_string"]), r + lines(&e["old_string"]))),
         "Write" => (lines(&i["content"]), 0),
         "NotebookEdit" => (lines(&i["new_source"]), 0),
+        "edit_file" => {
+            if let Some(edits) = i["Edits"].as_array() {
+                edits.iter().fold((0, 0), |(a, r), e| (a + lines(&e["Replacement"]), r + lines(&e["Target"])))
+            } else {
+                (lines(&i["Replacement"]), lines(&i["Target"]))
+            }
+        }
+        "write_file" | "write_to_file" => (lines(&i["Content"]), 0),
         _ => return None,
     };
-    let path = i["file_path"].as_str().or(i["notebook_path"].as_str())?;
+    let path = file_path(i)?;
     Some((path, added, removed))
 }
 
@@ -85,11 +99,17 @@ pub fn hunks(tool: &Tool) -> Vec<Hunk> {
 pub fn input_hunks(name: &str, input: &serde_json::Value) -> Vec<Hunk> {
     let lines = |v: &serde_json::Value, sign: char| v.as_str().unwrap_or("").lines().map(|l| format!("{sign}{l}")).collect::<Vec<_>>();
     let replace = |e: &serde_json::Value| Hunk { start: None, lines: [lines(&e["old_string"], '-'), lines(&e["new_string"], '+')].concat() };
+    let agy_replace = |e: &serde_json::Value| Hunk { start: None, lines: [lines(&e["Target"], '-'), lines(&e["Replacement"], '+')].concat() };
     match name {
         "Edit" => vec![replace(input)],
         "MultiEdit" => input["edits"].as_array().into_iter().flatten().map(replace).collect(),
         "Write" => vec![Hunk { start: Some((0, 1)), lines: lines(&input["content"], '+') }],
         "NotebookEdit" => vec![Hunk { start: None, lines: lines(&input["new_source"], '+') }],
+        "edit_file" => match input["Edits"].as_array() {
+            Some(edits) => edits.iter().map(agy_replace).collect(),
+            None => vec![agy_replace(input)],
+        },
+        "write_file" | "write_to_file" => vec![Hunk { start: Some((0, 1)), lines: lines(&input["Content"], '+') }],
         _ => vec![],
     }
 }
@@ -130,5 +150,11 @@ mod tests {
         assert_eq!(hunks_of(1), vec![Hunk { start: Some((3, 3)), lines: lines(&[" a", " b", "+c"]) }]);
         assert_eq!(short_path("/w/src/a.rs", Some(Path::new("/w"))), "src/a.rs");
         assert_eq!(subject("mcp__hc__read"), "hc · read");
+        let agy_edit = json!({"Path": "/w/src/b.rs", "Target": "old", "Replacement": "new1\nnew2"});
+        let Item::Tool(t) = tool("edit_file", agy_edit, Some("ok"), false) else { unreachable!() };
+        assert_eq!(edit_stats(&t), Some(("/w/src/b.rs", 2, 1)));
+        assert_eq!(hunks(&t), vec![Hunk { start: None, lines: lines(&["-old", "+new1", "+new2"]) }]);
+        assert_eq!(look("run_command").done, "Ran");
+        assert_eq!(look("read_file").done, "Read");
     }
 }

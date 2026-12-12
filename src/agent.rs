@@ -10,6 +10,60 @@ pub enum Agent {
     Antigravity,
 }
 
+const CLAUDE_MODELS: [(Option<&str>, &str); 5] = [
+    (None, "Default model"),
+    (Some("opus"), "Opus"),
+    (Some("sonnet"), "Sonnet"),
+    (Some("haiku"), "Haiku"),
+    (Some("fable"), "Fable"),
+];
+
+const CLAUDE_EFFORTS: [(Option<&str>, &str); 6] = [
+    (None, "Default effort"),
+    (Some("low"), "Low"),
+    (Some("medium"), "Medium"),
+    (Some("high"), "High"),
+    (Some("xhigh"), "Extra high"),
+    (Some("max"), "Max"),
+];
+
+/// Permission modes in Shift+Tab's order. `bypassPermissions` needs claude started with it, so it
+/// is not offered.
+const CLAUDE_MODES: [(Option<&str>, &str); 4] = [
+    (None, "Ask before edits"),
+    (Some("acceptEdits"), "Accept edits"),
+    (Some("plan"), "Plan mode"),
+    (Some("auto"), "Auto mode"),
+];
+
+/// Fallback lists before `agy acp` sends its live `configOptions`.
+const AGY_MODELS: [(Option<&str>, &str); 9] = [
+    (None, "Default model"),
+    (Some("gemini-4-neon"), "Gemini 4 Neon"),
+    (Some("gemini-4-carbon"), "Gemini 4 Carbon"),
+    (Some("gemini-4-hydrogen"), "Gemini 4 Hydrogen"),
+    (Some("gemini-pro-orchestrator-neon"), "Orchestrator (Neon)"),
+    (Some("gemini-pro-orchestrator"), "Orchestrator (Carbon)"),
+    (Some("gemini-pro-orchestrator-argon"), "Orchestrator (Argon)"),
+    (Some("claude-opus-5-5"), "Claude Opus 5.5"),
+    (Some("claude-sonnet-5-5"), "Claude Sonnet 5.5"),
+];
+
+const AGY_EFFORTS: [(Option<&str>, &str); 5] = [
+    (None, "Default effort"),
+    (Some("low"), "Low"),
+    (Some("medium"), "Medium"),
+    (Some("high"), "High"),
+    (Some("xhigh"), "Extra high"),
+];
+
+const AGY_MODES: [(Option<&str>, &str); 4] = [
+    (None, "Default"),
+    (Some("accept-edits"), "Accept edits"),
+    (Some("auto"), "Auto"),
+    (Some("plan"), "Plan"),
+];
+
 impl Agent {
     pub fn id(self) -> &'static str {
         match self {
@@ -23,6 +77,34 @@ impl Agent {
             "claude" => Some(Agent::Claude),
             "antigravity" | "agy" => Some(Agent::Antigravity),
             _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Agent::Claude => "Claude",
+            Agent::Antigravity => "Antigravity",
+        }
+    }
+
+    pub fn models(self) -> &'static [(Option<&'static str>, &'static str)] {
+        match self {
+            Agent::Claude => &CLAUDE_MODELS,
+            Agent::Antigravity => &AGY_MODELS,
+        }
+    }
+
+    pub fn efforts(self) -> &'static [(Option<&'static str>, &'static str)] {
+        match self {
+            Agent::Claude => &CLAUDE_EFFORTS,
+            Agent::Antigravity => &AGY_EFFORTS,
+        }
+    }
+
+    pub fn modes(self) -> &'static [(Option<&'static str>, &'static str)] {
+        match self {
+            Agent::Claude => &CLAUDE_MODES,
+            Agent::Antigravity => &AGY_MODES,
         }
     }
 }

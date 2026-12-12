@@ -941,11 +941,22 @@ impl Paddock {
         cx.notify();
     }
 
-    /// Shift+Tab: the next permission mode, in Claude Code's order.
+    /// Applies an agent-reported title (such as Antigravity's `session_info_update`) to a chat.
+    pub fn set_auto_title(&mut self, id: &str, title: String, cx: &mut Context<Self>) {
+        let Some(s) = self.sessions.iter_mut().find(|s| s.id == id && s.bot.is_none()) else { return };
+        if s.titled && s.title == title { return }
+        s.title = title;
+        s.titled = true;
+        store::save(&self.sessions);
+        cx.notify();
+    }
+
+    /// Shift+Tab: the next permission mode for the session's agent.
     pub fn cycle_mode(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(s) = self.session(id) else { return };
-        let i = MODES.iter().position(|(m, _)| *m == s.mode.as_deref()).unwrap_or(0);
-        let next = MODES[(i + 1) % MODES.len()].0.map(String::from);
+        let modes = s.agent.modes();
+        let i = modes.iter().position(|(m, _)| *m == s.mode.as_deref()).unwrap_or(0);
+        let next = modes[(i + 1) % modes.len()].0.map(String::from);
         self.set_option(id, SessionOption::Mode, next, cx);
     }
 
@@ -1161,17 +1172,6 @@ pub(super) enum Closing { Pane, Tab }
 /// What the composer's dropdowns set (see `Paddock::set_option`).
 #[derive(Clone, Copy, PartialEq)]
 pub enum SessionOption { Model, Effort, Mode }
-
-/// The models the composer offers, by Claude Code's aliases; `None` is its default.
-pub const MODELS: [(Option<&str>, &str); 5] =
-    [(None, "Default model"), (Some("opus"), "Opus"), (Some("sonnet"), "Sonnet"), (Some("haiku"), "Haiku"), (Some("fable"), "Fable")];
-/// Effort levels, as `claude --effort` takes them.
-pub const EFFORTS: [(Option<&str>, &str); 6] = [(None, "Default effort"), (Some("low"), "Low"), (Some("medium"), "Medium"),
-    (Some("high"), "High"), (Some("xhigh"), "Extra high"), (Some("max"), "Max")];
-/// Permission modes in Shift+Tab's order. `bypassPermissions` needs claude started with it, so it
-/// is not offered.
-pub const MODES: [(Option<&str>, &str); 4] =
-    [(None, "Ask before edits"), (Some("acceptEdits"), "Accept edits"), (Some("plan"), "Plan mode"), (Some("auto"), "Auto mode")];
 
 /// A finished turn counts as idle once the owner has looked at that turn (`seen`) or a later one.
 fn unless_seen(status: theme::Status, t: &Terminal, seen: Option<u64>) -> theme::Status {

@@ -15,9 +15,10 @@ pub enum Item {
     Thinking { text: String },
     Tool(Tool),
     /// A permission request; an AskUserQuestion request is a `Question` instead.
-    Permission { request_id: String, tool: String, input: Value, suggestions: Value, answer: Answer },
+    Permission { request_id: String, tool: String, input: Value, suggestions: Value, options: Value, answer: Answer },
     /// AskUserQuestion's questions; `answers` is what the owner sent, by question text.
-    Question { request_id: String, input: Value, answer: Answer, answers: Value },
+    /// `acp_prompt`: Antigravity ends the turn when asking and expects the answer in the next prompt.
+    Question { request_id: String, input: Value, answer: Answer, answers: Value, acp_prompt: bool },
     /// A bot's claude restarted with a fresh context.
     Restarted,
     /// A turn that ended in an error or was interrupted.
@@ -133,9 +134,17 @@ pub struct Transcript {
     /// Whether the running bridge holds `paddock_queue` messages: its latest `started` line says
     /// `queue`. An older bridge passes the line to claude, which drops it.
     pub bridge_queues: bool,
-    /// The model claude last started with.
+    /// The agent backend this transcript comes from (Claude by default).
+    pub agent: crate::agent::Agent,
+    /// Auto-generated title reported by the agent (e.g. Antigravity's `session_info_update`).
+    pub title: Option<String>,
+    /// The model the agent last started with.
     pub model: Option<String>,
-    /// The folder claude last started in.
+    /// Live model, effort and mode choices reported by ACP `configOptions`; empty for Claude.
+    pub models: Vec<(String, String)>,
+    pub efforts: Vec<(String, String)>,
+    pub modes: Vec<(String, String)>,
+    /// The folder the agent last started in.
     pub cwd: Option<PathBuf>,
     /// The slash commands claude last listed: its own and the skills'.
     pub commands: Vec<String>,
@@ -227,6 +236,9 @@ impl Transcript {
     fn add(&mut self, v: &Value) {
         let at = v["written_at"].as_str().and_then(crate::probes::parse_utc);
         if v["type"] == "paddock" {
+            if let Some(a) = v["agent"].as_str().and_then(crate::agent::Agent::parse) {
+                self.agent = a;
+            }
             match v["event"].as_str() {
                 Some("started" | "restarted") => { self.started = None; self.awaiting_start = true }
                 Some("exited") => { self.started = None; self.awaiting_start = false }
@@ -255,13 +267,20 @@ impl Transcript {
                 let request_id = v["request_id"].as_str().unwrap_or("").to_string();
                 self.permissions.insert(request_id.clone(), self.items.len());
                 self.items.push(if r["tool_name"] == "AskUserQuestion" {
-                    Item::Question { request_id, input: r["input"].clone(), answer: Answer::Pending, answers: Value::Null }
+                    Item::Question {
+                        request_id,
+                        input: r["input"].clone(),
+                        answer: Answer::Pending,
+                        answers: Value::Null,
+                        acp_prompt: r["acp_prompt"] == true,
+                    }
                 } else {
                     Item::Permission {
                         request_id,
                         tool: r["tool_name"].as_str().unwrap_or("?").into(),
                         input: r["input"].clone(),
                         suggestions: r["permission_suggestions"].clone(),
+                        options: r["acp_options"].clone(),
                         answer: Answer::Pending,
                     }
                 });
@@ -280,7 +299,7 @@ impl Transcript {
                 self.touch(i);
                 let decided = match &r["response"] {
                     d if d["behavior"] != "allow" => Answer::Denied,
-                    d if d["updatedPermissions"].as_array().is_some_and(|u| !u.is_empty()) => Answer::AlwaysAllowed,
+                    d if d["kind"] == "allow_always" || d["updatedPermissions"].as_array().is_some_and(|u| !u.is_empty()) => Answer::AlwaysAllowed,
                     _ => Answer::Allowed,
                 };
                 match &mut self.items[i] {
@@ -345,11 +364,37 @@ impl Transcript {
             Some("system") => {
                 match v["subtype"].as_str() {
                     Some("init") => {
+                        if let Some(a) = v["agent"].as_str().and_then(crate::agent::Agent::parse) {
+                            self.agent = a;
+                        }
                         self.model = v["model"].as_str().map(String::from);
                         self.cwd = v["cwd"].as_str().map(PathBuf::from);
+                        let cmds: Vec<String> = v["slash_commands"].as_array().into_iter().flatten()
+                            .filter_map(|c| c.as_str().map(String::from)).collect();
+                        if !cmds.is_empty() || self.agent == crate::agent::Agent::Claude {
+                            self.commands = cmds;
+                        }
+                        self.apply_config_options(&v["config_options"]);
+                        // Agent setup, again after each command: read, not shown.
+                        return;
+                    }
+                    Some("commands") => {
                         self.commands = v["slash_commands"].as_array().into_iter().flatten()
                             .filter_map(|c| c.as_str().map(String::from)).collect();
-                        // claude's setup, again after each command: read, not shown.
+                        return;
+                    }
+                    Some("config_options") => {
+                        self.apply_config_options(&v["config_options"]);
+                        if let Some(m) = v["model"].as_str() { self.model = Some(m.into()) }
+                        return;
+                    }
+                    Some("usage") => {
+                        if let (Some(used), Some(window)) = (v["used"].as_u64(), v["window"].as_u64())
+                            && window > 0
+                        {
+                            self.last_used = used;
+                            self.context = Some((used, window));
+                        }
                         return;
                     }
                     // A subagent's (or background command's) life: shown on its call, not as notes.
@@ -417,13 +462,17 @@ impl Transcript {
             Some("rate_limit_event" | "tool_progress" | "command_lifecycle") => {}
             Some("result") => {
                 self.partial = Partial::default();
-                // A turn that ends leaves no request open.
+                // A turn that ends leaves no request open (except Antigravity's `ask_question`,
+                // which ends the turn and waits for the answer in the next prompt).
                 for i in 0..self.items.len() {
-                    if let Item::Permission { answer, .. } | Item::Question { answer, .. } = &mut self.items[i]
-                        && *answer == Answer::Pending
-                    {
-                        *answer = Answer::Withdrawn;
-                        self.touch(i);
+                    match &mut self.items[i] {
+                        Item::Permission { answer, .. } | Item::Question { answer, acp_prompt: false, .. }
+                            if *answer == Answer::Pending =>
+                        {
+                            *answer = Answer::Withdrawn;
+                            self.touch(i);
+                        }
+                        _ => {}
                     }
                 }
                 let window = v["modelUsage"].as_object()
@@ -447,6 +496,11 @@ impl Transcript {
                 // A sent message goes to claude before the queued ones.
                 let at = if queued { self.outbox.len() } else { self.outbox.iter().position(|o| o.queued).unwrap_or(self.outbox.len()) };
                 self.outbox.insert(at, Outgoing { uuid, text, images, queued });
+            }
+            Some("paddock") if v["event"] == "title" => {
+                if let Some(title) = v["title"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
+                    self.title = Some(title.to_string());
+                }
             }
             Some("paddock") if v["event"] == "command" => {
                 let text = v["text"].as_str().unwrap_or("").to_string();
@@ -474,6 +528,26 @@ impl Transcript {
             }
             Some(kind) => self.fold(kind, v),
             None => self.fold("line", v),
+        }
+    }
+
+    /// Reads ACP `configOptions` into `models`, `efforts`, and `modes`.
+    fn apply_config_options(&mut self, options: &Value) {
+        let Some(arr) = options.as_array() else { return };
+        let pairs = |item: &Value| -> Vec<(String, String)> {
+            item["options"].as_array().into_iter().flatten()
+                .filter_map(|o| Some((o["value"].as_str()?.into(), o["name"].as_str()?.into())))
+                .collect()
+        };
+        for item in arr {
+            let list = pairs(item);
+            if list.is_empty() { continue }
+            match item["id"].as_str().or(item["category"].as_str()) {
+                Some("model") => self.models = list,
+                Some("thought_level") => self.efforts = list,
+                Some("mode") => self.modes = list,
+                _ => {}
+            }
         }
     }
 
@@ -746,6 +820,15 @@ impl Transcript {
             self.command = None;
             return;
         }
+        // A new user message sent directly supersedes any open ACP `ask_question` card.
+        for i in 0..self.items.len() {
+            if let Item::Question { answer, acp_prompt: true, .. } = &mut self.items[i]
+                && *answer == Answer::Pending
+            {
+                *answer = Answer::Withdrawn;
+                self.touch(i);
+            }
+        }
         self.items.push(Item::User { text, images });
     }
 }
@@ -824,16 +907,27 @@ pub fn user_message(text: &str, images: &[(String, Vec<u8>)]) -> Value {
     serde_json::json!({"type": "user", "message": {"role": "user", "content": content}})
 }
 
-/// A model id as Claude Code names it: `claude-opus-5-5[1m]` → `Opus 5.5`.
+/// A model id as the composer shows it: `claude-opus-5-5[1m]` → `Opus 5.5`,
+/// `gemini-4-neon-high` → `Gemini 4 Neon`.
 pub fn model_label(id: &str) -> String {
     let id = id.split('[').next().unwrap_or(id);
-    let mut parts = id.strip_prefix("claude-").unwrap_or(id).split('-');
-    let family = parts.next().unwrap_or("");
-    // A trailing date is not part of the version.
-    let version: Vec<&str> = parts.filter(|p| p.len() <= 2).collect();
-    let mut name: String = family.chars().take(1).flat_map(char::to_uppercase).chain(family.chars().skip(1)).collect();
-    if !version.is_empty() { name = format!("{name} {}", version.join(".")) }
-    name
+    if let Some(rest) = id.strip_prefix("claude-") {
+        let mut parts = rest.split('-');
+        let family = parts.next().unwrap_or("");
+        // A trailing date or effort suffix is not part of the version.
+        let version: Vec<&str> = parts.filter(|p| p.len() <= 2 && p.bytes().all(|b| b.is_ascii_digit())).collect();
+        let mut name: String = family.chars().take(1).flat_map(char::to_uppercase).chain(family.chars().skip(1)).collect();
+        if !version.is_empty() { name = format!("{name} {}", version.join(".")) }
+        return name;
+    }
+    if let Some(rest) = id.strip_prefix("gemini-pro-orchestrator") {
+        let tier = rest.strip_prefix('-').unwrap_or("carbon");
+        let tier: String = tier.chars().take(1).flat_map(char::to_uppercase).chain(tier.chars().skip(1)).collect();
+        return format!("Orchestrator ({tier})");
+    }
+    let parts: Vec<&str> = id.split('-').filter(|p| !matches!(*p, "low" | "medium" | "high" | "xhigh" | "max")).collect();
+    parts.into_iter().map(|p| p.chars().take(1).flat_map(char::to_uppercase).chain(p.chars().skip(1)).collect::<String>())
+        .collect::<Vec<_>>().join(" ")
 }
 
 /// The one-line gist of a tool call: its command, file or pattern.
@@ -842,17 +936,27 @@ pub fn tool_summary(name: &str, input: &Value) -> String {
     if is_file_tool(name) { crate::store::tilde(std::path::Path::new(&target)) } else { target }
 }
 
-/// What a tool call works on, as claude wrote it: the first line of its command, file path or
-/// pattern, cut at 120 characters.
+/// What a tool call works on: the first line of its command, file path or pattern, cut at 120
+/// characters.
 pub fn tool_target(name: &str, input: &Value) -> String {
     let field = |k: &str| input[k].as_str();
     let s = match name {
         "Bash" => field("command"),
-        _ if is_file_tool(name) => field("file_path"),
+        "run_command" => field("CommandLine"),
+        _ if is_file_tool(name) => crate::tool_view::file_path(input),
         "Grep" | "Glob" => field("pattern"),
+        "grep_search" => field("Query").or(field("Pattern")),
+        "find_by_name" => field("Pattern").or(field("SearchDirectory")),
+        "list_dir" => field("DirectoryPath").or(field("Path")),
         "WebFetch" => field("url"),
-        "WebSearch" => field("query"),
+        "read_url_content" => field("Url").or(field("url")),
+        "WebSearch" | "search_web" => field("query"),
         "Task" | "Agent" => field("description"),
+        "invoke_subagent" => field("Role").or(field("TypeName")).or(field("Prompt")),
+        "send_message" => field("Message").or(field("Recipient")),
+        "call_mcp_tool" => field("ToolName").or(field("ServerName")),
+        "manage_task" => field("Action"),
+        "schedule" => field("Prompt"),
         "Skill" => field("skill"),
         _ => input.as_object().and_then(|o| o.values().find_map(|v| v.as_str())),
     }.unwrap_or_default();
@@ -861,7 +965,8 @@ pub fn tool_target(name: &str, input: &Value) -> String {
 }
 
 pub fn is_file_tool(name: &str) -> bool {
-    matches!(name, "Read" | "Edit" | "Write" | "MultiEdit" | "NotebookEdit")
+    matches!(name, "Read" | "Edit" | "Write" | "MultiEdit" | "NotebookEdit"
+        | "read_file" | "edit_file" | "write_file" | "write_to_file")
 }
 
 /// The whole lines of `path` on `machine` from line `from` (counted from 0), through hc; none
@@ -1144,5 +1249,40 @@ mod tests {
         t.add(&json!({"type": "assistant", "message": {"content": [
             {"type": "tool_use", "id": "e1", "name": "Edit", "input": {"file_path": "/w/src/chat.rs"}}]}}));
         assert!(t.partial.kind == PartialKind::Text && t.partial.text.is_empty());
+    }
+
+    #[test]
+    fn reads_antigravity_transcript_events_and_acp_questions() {
+        let mut t = Transcript::default();
+        t.add(&json!({"type": "paddock", "event": "started", "agent": "antigravity", "queue": true}));
+        assert_eq!(t.agent, crate::agent::Agent::Antigravity);
+        t.add(&json!({"type": "system", "subtype": "init", "agent": "antigravity", "model": "gemini-4-neon", "cwd": "/w",
+            "config_options": [
+                {"id": "model", "options": [{"value": "gemini-4-neon", "name": "Gemini 4 Neon"}]},
+                {"id": "thought_level", "options": [{"value": "high", "name": "High"}]},
+                {"id": "mode", "options": [{"value": "default", "name": "Default"}, {"value": "auto", "name": "Auto"}]}
+            ]}));
+        assert_eq!(t.models, vec![("gemini-4-neon".into(), "Gemini 4 Neon".into())]);
+        assert_eq!(t.efforts, vec![("high".into(), "High".into())]);
+        assert_eq!(t.modes.len(), 2);
+        t.add(&json!({"type": "system", "subtype": "commands", "slash_commands": ["plan", "compact"]}));
+        assert_eq!(t.commands, vec!["plan", "compact"]);
+        t.add(&json!({"type": "system", "subtype": "usage", "used": 14000, "window": 1048576}));
+        assert_eq!(t.context, Some((14000, 1048576)));
+        t.add(&json!({"type": "paddock", "event": "title", "title": "Fix login timeout"}));
+        assert_eq!(t.title.as_deref(), Some("Fix login timeout"));
+        // ACP `ask_question` stays pending across `result`, and withdraws if a plain user message arrives.
+        t.add(&json!({"type": "control_request", "request_id": "aq1", "request": {
+            "subtype": "can_use_tool", "tool_name": "AskUserQuestion", "acp_prompt": true,
+            "input": {"questions": [{"question": "Color?", "options": [{"label": "Blue", "description": "Blue"}]}]}
+        }}));
+        t.add(&json!({"type": "result", "subtype": "success", "is_error": false, "result": ""}));
+        assert!(matches!(&t.items[0], Item::Question { answer: Answer::Pending, acp_prompt: true, .. }));
+        t.add(&json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "Blue"}]}}));
+        assert!(matches!(&t.items[0], Item::Question { answer: Answer::Withdrawn, .. }));
+        assert_eq!(model_label("gemini-4-neon-high"), "Gemini 4 Neon");
+        assert_eq!(model_label("gemini-pro-orchestrator-neon"), "Orchestrator (Neon)");
+        assert_eq!(tool_target("run_command", &json!({"CommandLine": "cargo test"})), "cargo test");
+        assert_eq!(tool_target("read_file", &json!({"Path": "/w/src/a.rs"})), "/w/src/a.rs");
     }
 }

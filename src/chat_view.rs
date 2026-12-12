@@ -13,7 +13,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::Value;
 
-use crate::app::{EFFORTS, MODELS, MODES, Paddock, SessionOption};
+use crate::agent::Agent;
+use crate::app::{Paddock, SessionOption};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
@@ -55,6 +56,8 @@ pub struct ChatView {
     /// The last lines of each background command's output, by task id, reread each second
     /// while the panel is open.
     outputs: HashMap<String, String>,
+    /// The last auto-title applied from the transcript, to avoid redundant saves.
+    applied_title: Option<String>,
     _poll: Task<()>,
     _subscription: Subscription,
 }
@@ -62,10 +65,15 @@ pub struct ChatView {
 /// How many lines of a background command's output its panel shows.
 const OUTPUT_LINES: usize = 10;
 
-/// The composer's placeholder when claude suggests nothing.
-const PLACEHOLDER: &str = "Message Claude";
 /// The composer's placeholder while the chat is ended (see `ChatView::ended`).
 const RESUME_PLACEHOLDER: &str = "Send to resume";
+
+fn default_placeholder(agent: Agent) -> &'static str {
+    match agent {
+        Agent::Claude => "Message Claude",
+        Agent::Antigravity => "Message Antigravity",
+    }
+}
 
 impl ChatView {
     /// `transcript` is where its bridge writes (see `Paddock::transcript_of`); none until known.
@@ -75,8 +83,9 @@ impl ChatView {
         let transcript = Transcript::open(transcript);
         let rows = transcript.view(agent.as_deref()).len() + 1;
         let scroller = cx.new(|cx| MessageScrollerState::new(rows, cx));
+        let initial_agent = app.upgrade().and_then(|a| a.read(cx).session(&session).map(|s| s.agent)).unwrap_or(transcript.agent);
         let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 12)
-            .placeholder(PLACEHOLDER)
+            .placeholder(default_placeholder(initial_agent))
             .submit_on_enter(true));
         let subscription = cx.subscribe_in(&input, window, |this: &mut Self, _, ev: &InputEvent, window, cx| {
             match ev {
@@ -127,6 +136,14 @@ impl ChatView {
                         if after > before { s.append(after - before, cx); }
                         s.remeasure_items(from..after + 1, cx);
                     });
+                    if this.agent.is_none()
+                        && let Some(title) = this.transcript.title.clone()
+                        && this.applied_title.as_deref() != Some(title.as_str())
+                    {
+                        this.applied_title = Some(title.clone());
+                        let id = this.session.clone();
+                        this.app.update(cx, |app, cx| app.set_auto_title(&id, title, cx)).ok();
+                    }
                     cx.notify();
                 }
                 if this.transcript.background().is_empty() { this.background_open = false }
@@ -145,7 +162,7 @@ impl ChatView {
         input.update(cx, |s, cx| s.focus(window, cx));
         ChatView { session, agent, app, transcript, scroller, input, open: HashSet::new(), picked: HashMap::new(), pick: 0,
             other: HashMap::new(), attachments: vec![], width: Default::default(), background_open: false, outputs: HashMap::new(),
-            _poll: poll, _subscription: subscription }
+            applied_title: None, _poll: poll, _subscription: subscription }
     }
 
     /// A subagent view's title: its Agent call's description.
@@ -167,6 +184,11 @@ impl ChatView {
     fn pending(&self) -> Option<usize> {
         self.transcript.items.iter().rposition(|i| matches!(i,
             Item::Permission { answer: Answer::Pending, .. } | Item::Question { answer: Answer::Pending, .. }))
+    }
+
+    /// Which agent backend this chat uses.
+    fn session_agent(&self, cx: &App) -> Agent {
+        self.app.upgrade().and_then(|a| a.read(cx).session(&self.session).map(|s| s.agent)).unwrap_or(self.transcript.agent)
     }
 
     /// The chat's status, as its sidebar dot shows it.
@@ -275,16 +297,42 @@ impl ChatView {
         }
     }
 
+    /// Answers an ACP permission request by selecting one of its native options.
+    fn answer_acp(&mut self, request_id: &str, option_id: &str, kind: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let allow = matches!(kind, "allow_once" | "allow_always");
+        let response = serde_json::json!({
+            "behavior": if allow { "allow" } else { "deny" },
+            "optionId": option_id,
+            "kind": kind,
+        });
+        self.respond(request_id, response, cx);
+        let note = self.input.read(cx).value().trim().to_string();
+        if allow && !note.is_empty() {
+            let id = self.session.clone();
+            let queued = serde_json::json!({"type": "paddock_queue", "message": user_message(&note, &[])}).to_string();
+            if self.app.update(cx, |app, cx| app.send(&id, queued, true, cx)).is_ok_and(|sent| sent.is_ok()) {
+                self.input.update(cx, |s, cx| s.set_value("", window, cx));
+            }
+        }
+    }
+
     /// Typed text for a pending request. A permission is denied with the text as what to do
     /// instead, worded as Claude Code's "No, and tell Claude what to do differently". For a
     /// question it is the typed answer ("Type something else") of the first question still
     /// unanswered; the answers go once every question has one.
     fn answer_by_typing(&mut self, ix: usize, text: String, window: &mut Window, cx: &mut Context<Self>) {
         match &self.transcript.items[ix] {
-            Item::Permission { request_id, .. } => {
+            Item::Permission { request_id, options, .. } => {
                 let rid = request_id.clone();
-                let message = format!("{REJECTED} To tell you how to proceed, the user said:\n{text}\n\n{REJECTED_NOTE}");
-                self.respond(&rid, serde_json::json!({"behavior": "deny", "message": message}), cx);
+                if options.as_array().is_some_and(|o| !o.is_empty()) {
+                    self.respond(&rid, serde_json::json!({"behavior": "deny"}), cx);
+                    let id = self.session.clone();
+                    let queued = serde_json::json!({"type": "paddock_queue", "message": user_message(&text, &[])}).to_string();
+                    self.app.update(cx, |app, cx| app.send(&id, queued, true, cx).ok()).ok();
+                } else {
+                    let message = format!("{REJECTED} To tell you how to proceed, the user said:\n{text}\n\n{REJECTED_NOTE}");
+                    self.respond(&rid, serde_json::json!({"behavior": "deny", "message": message}), cx);
+                }
             }
             Item::Question { request_id, input, .. } => {
                 let (rid, input) = (request_id.clone(), input.clone());
@@ -421,7 +469,7 @@ impl ChatView {
                 let verb = if look.done == "Called" { format!("{} {}", look.running, tool_view::subject(name)) } else { look.running.to_string() };
                 // As the finished call's header shows it (see `tool_header`).
                 let target = if is_file_tool(name) { tool_view::short_path(&p.text, self.transcript.cwd.as_deref()) } else { p.text.clone() };
-                let mono = is_file_tool(name) || matches!(name.as_str(), "Bash" | "Grep" | "Glob");
+                let mono = is_file_tool(name) || matches!(name.as_str(), "Bash" | "run_command" | "Grep" | "Glob" | "grep_search" | "find_by_name" | "list_dir");
                 row.child(div().px(theme::TIGHT_GAP).flex().gap(theme::ICON_GAP).items_center().text_sm()
                     .child(div().flex_none().w(theme::ICON).flex().justify_center().child(Spinner::new().color(theme::info())))
                     .child(div().flex_none().text_color(theme::secondary()).font_weight(FontWeight::MEDIUM).child(verb))
@@ -478,11 +526,26 @@ impl ChatView {
             // A request claude withdrew needs nothing from the owner any more.
             Item::Permission { answer: Answer::Withdrawn, .. } | Item::Question { answer: Answer::Withdrawn, .. } =>
                 div().into_any_element(),
-            Item::Permission { request_id, tool, input, suggestions, answer } => {
+            Item::Permission { request_id, tool, input, suggestions, options, answer } => {
                 let rules = suggestions.as_array().filter(|s| !s.is_empty()).map(|_| suggestions.clone());
+                let acp_opts = options.as_array().filter(|o| !o.is_empty()).cloned();
                 let pending = *answer == Answer::Pending;
                 let noted = !self.input.read(cx).value().trim().is_empty();
+                let agent_name = self.session_agent(cx).label();
                 let buttons = |e: &WeakEntity<Self>| {
+                    if let Some(opts) = &acp_opts {
+                        return div().flex().flex_wrap().gap(theme::ICON_GAP).items_center()
+                            .children(opts.iter().enumerate().map(|(oi, o)| {
+                                let opt_id = str_of(&o["optionId"]);
+                                let kind = str_of(&o["kind"]);
+                                let label = str_of(&o["name"]);
+                                let bg = if kind == "allow_once" { theme::primary() } else { theme::surface() };
+                                let (e, rid) = (e.clone(), request_id.clone());
+                                button(("acp-opt", ix * 16 + oi), label.into(), bg, move |window, cx| {
+                                    e.update(cx, |this, cx| this.answer_acp(&rid, &opt_id, &kind, window, cx)).ok();
+                                })
+                            }));
+                    }
                     let mk = |allow: bool, always: bool| {
                         let (e, rid, inp, rules) = (e.clone(), request_id.clone(), input.clone(), rules.clone());
                         move |window: &mut Window, cx: &mut App| {
@@ -491,7 +554,7 @@ impl ChatView {
                         }
                     };
                     div().flex().flex_wrap().gap(theme::ICON_GAP).items_center()
-                        .child(button(("allow", ix), if noted { "Yes, and tell Claude what to do next".into() } else { "Yes".into() },
+                        .child(button(("allow", ix), if noted { format!("Yes, and tell {agent_name} what to do next").into() } else { "Yes".into() },
                             theme::primary(), mk(true, false)))
                         .when_some(rules.as_ref(), |d, r| d.child(button(("always", ix), always_label(r), theme::surface(), mk(true, true))))
                         .child(button(("deny", ix), "No".into(), theme::surface(), mk(false, false)))
@@ -514,7 +577,7 @@ impl ChatView {
                         .child(format!("Don't ask again: {}", describe_rules(r))))))
                     .into_any_element()
             }
-            Item::Question { request_id, input, answer, answers } => {
+            Item::Question { request_id, input, answer, answers, .. } => {
                 if *answer != Answer::Pending {
                     let lines: Vec<String> = answers.as_object().into_iter().flatten().map(|(q, a)| {
                         let a = match a { Value::Array(v) => v.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", "),
@@ -614,7 +677,8 @@ impl Render for ChatView {
             None => status == theme::Status::Working,
         };
         let ended = self.ended(cx);
-        let placeholder = if ended { RESUME_PLACEHOLDER } else { self.transcript.suggestion.as_deref().unwrap_or(PLACEHOLDER) };
+        let fallback = default_placeholder(self.session_agent(cx));
+        let placeholder = if ended { RESUME_PLACEHOLDER } else { self.transcript.suggestion.as_deref().unwrap_or(fallback) };
         if self.agent.is_none() && self.input.read(cx).presentation().placeholder().as_ref() != placeholder {
             let placeholder = placeholder.to_string();
             self.input.update(cx, |s, cx| s.set_placeholder(placeholder, window, cx));
@@ -662,19 +726,47 @@ impl ChatView {
         let icons_only = self.width.get() < theme::COMPOSER_LABELS.0;
         let Some(app) = self.app.upgrade() else { return vec![] };
         let Some(s) = app.read(cx).session(&self.session).cloned() else { return vec![] };
-        let label = |list: &[(Option<&str>, &'static str)], value: &Option<String>| {
-            list.iter().find(|(v, _)| *v == value.as_deref()).map_or("", |(_, l)| *l).to_string()
+        let from_static = |list: &[(Option<&str>, &str)]| -> Vec<(Option<String>, String)> {
+            list.iter().map(|(v, l)| (v.map(String::from), (*l).to_string())).collect()
         };
-        // The model claude reports wins over the default's name.
+        let models = if self.transcript.models.is_empty() {
+            from_static(s.agent.models())
+        } else {
+            std::iter::once((None, "Default model".to_string()))
+                .chain(self.transcript.models.iter().map(|(v, l)| (Some(v.clone()), l.clone())))
+                .collect()
+        };
+        let efforts = if self.transcript.efforts.is_empty() {
+            from_static(s.agent.efforts())
+        } else {
+            std::iter::once((None, "Default effort".to_string()))
+                .chain(self.transcript.efforts.iter().map(|(v, l)| (Some(v.clone()), l.clone())))
+                .collect()
+        };
+        let modes = if self.transcript.modes.is_empty() {
+            from_static(s.agent.modes())
+        } else {
+            self.transcript.modes.iter()
+                .map(|(v, l)| ((v != "default").then(|| v.clone()), l.clone()))
+                .collect()
+        };
+        let label = |list: &[(Option<String>, String)], value: &Option<String>| -> String {
+            list.iter().find(|(v, _)| v == value).map(|(_, l)| l.clone())
+                .or_else(|| value.as_deref().map(model_label))
+                .unwrap_or_default()
+        };
+        // The model the running agent reports wins over the default's name.
         let model = match (&s.model, &self.transcript.model) {
-            (None, Some(running)) => model_label(running),
-            (chosen, _) => label(&MODELS, chosen),
+            (None, Some(running)) => models.iter()
+                .find(|(v, _)| v.as_deref() == Some(running.as_str()))
+                .map(|(_, l)| l.clone())
+                .unwrap_or_else(|| model_label(running)),
+            (chosen, _) => label(&models, chosen),
         };
-        [(SessionOption::Model, "model", IconName::Sparkles, model, &MODELS[..], s.model.clone()),
-         (SessionOption::Effort, "effort", IconName::Brain, label(&EFFORTS, &s.effort), &EFFORTS[..], s.effort.clone()),
-         (SessionOption::Mode, "mode", IconName::ShieldCheck, label(&MODES, &s.mode), &MODES[..], s.mode.clone())]
+        [(SessionOption::Model, "model", IconName::Sparkles, model, models, s.model.clone()),
+         (SessionOption::Effort, "effort", IconName::Brain, label(&efforts, &s.effort), efforts, s.effort.clone()),
+         (SessionOption::Mode, "mode", IconName::ShieldCheck, label(&modes, &s.mode), modes, s.mode.clone())]
             .into_iter().map(|(option, id, icon, text, list, current)| {
-                let list: Vec<(Option<String>, &'static str)> = list.iter().map(|(v, l)| (v.map(String::from), *l)).collect();
                 let (app, session) = (self.app.clone(), self.session.clone());
                 let button = Button::new(id).ghost().small().icon(icon);
                 let button = if icons_only { button.tooltip(text) } else { button.label(text).dropdown_caret(true) };
@@ -683,7 +775,7 @@ impl ChatView {
                     .dropdown_menu(move |mut menu, _, _| {
                         for (value, text) in &list {
                             let (app, session, value) = (app.clone(), session.clone(), value.clone());
-                            menu = menu.item(PopupMenuItem::new(*text).checked(value == current).on_click(move |_, _, cx| {
+                            menu = menu.item(PopupMenuItem::new(text.clone()).checked(value == current).on_click(move |_, _, cx| {
                                 app.update(cx, |app, cx| app.set_option(&session, option, value.clone(), cx)).ok();
                             }));
                         }
@@ -810,9 +902,10 @@ impl ChatView {
         let cwd = self.transcript.cwd.as_deref().map(crate::store::tilde).or_else(|| self.app.upgrade()
             .and_then(|app| app.read(cx).session(&self.session).map(|s| crate::store::tilde(&s.cwd)))).unwrap_or_default();
         let empty = self.input.read(cx).value().trim().is_empty() && self.attachments.is_empty();
+        let agent_name = self.session_agent(cx).label();
         let hint = self.pending().map(|ix| match &self.transcript.items[ix] {
-            Item::Question { .. } => "Enter sends what you type as your answer",
-            _ => "Enter says No and tells Claude what to do instead; Yes sends it as what to do next",
+            Item::Question { .. } => "Enter sends what you type as your answer".to_string(),
+            _ => format!("Enter says No and tells {agent_name} what to do instead; Yes sends it as what to do next"),
         });
         let thumbs = self.attachments.iter().enumerate().map(|(i, (mime, bytes))| {
             thumbnail(mime, bytes, i, cx.listener(move |this, _, _, cx| { this.attachments.remove(i); cx.notify() }))
@@ -925,12 +1018,14 @@ fn mono(text: String, color: Hsla) -> Div {
 fn tool_input(name: &str, input: &Value, hunks: &[Hunk], cx: &App) -> Div {
     let body = div().flex().flex_col().gap(theme::TIGHT_GAP);
     if !hunks.is_empty() {
-        let path = input["file_path"].as_str().or(input["notebook_path"].as_str()).unwrap_or("");
+        let path = tool_view::file_path(input).unwrap_or("");
         return body.child(diff_view::diff(path, hunks, 1000, cx));
     }
     let text = match name {
         "Bash" => str_of(&input["command"]),
+        "run_command" => str_of(&input["CommandLine"]),
         "Agent" | "Task" => str_of(&input["prompt"]),
+        "invoke_subagent" => str_of(&input["Prompt"]),
         _ => serde_json::to_string_pretty(input).unwrap_or_default(),
     };
     body.child(mono(clip(&text, 40), theme::secondary()))
@@ -969,12 +1064,19 @@ fn tool_header(tool: &Tool, ix: usize, entity: WeakEntity<ChatView>, cwd: Option
     } else {
         Icon::new(if tool_view::is_agent(tool) { IconName::Bot } else { look.icon }).size(theme::ICON_XS).text_color(mark(tool)).into_any_element()
     };
-    let path = || tool.input["file_path"].as_str().or(tool.input["notebook_path"].as_str()).map(|p| tool_view::short_path(p, cwd));
+    let path = || tool_view::file_path(&tool.input).map(|p| tool_view::short_path(p, cwd));
     let (verb, subject, argument, mono): (SharedString, _, _, _) = match tool.name.as_str() {
         _ if tool_view::is_agent(tool) => (tool.name.clone().into(), None, Some(tool_summary(&tool.name, &tool.input)), false),
-        "Bash" => (look.done.into(), None, Some(tool_summary("Bash", &tool.input)), true),
-        "Read" | "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => (look.done.into(), None, path(), true),
-        "Grep" | "Glob" => (look.done.into(), None, Some(tool_summary(&tool.name, &tool.input)), true),
+        "Bash" | "run_command" => (look.done.into(), None, Some(tool_summary(&tool.name, &tool.input)), true),
+        "Read" | "Edit" | "MultiEdit" | "Write" | "NotebookEdit" | "read_file" | "edit_file" | "write_file" | "write_to_file" =>
+            (look.done.into(), None, path(), true),
+        "Grep" | "Glob" | "grep_search" | "find_by_name" | "list_dir" => (look.done.into(), None, Some(tool_summary(&tool.name, &tool.input)), true),
+        "call_mcp_tool" => {
+            let server = tool.input["ServerName"].as_str().unwrap_or("");
+            let name = tool.input["ToolName"].as_str().unwrap_or("mcp");
+            let subj = if server.is_empty() { name.to_string() } else { format!("{server} · {name}") };
+            (look.done.into(), Some(subj), None, false)
+        }
         _ if look.done == "Called" => (look.done.into(), Some(tool_view::subject(&tool.name)), Some(tool_summary(&tool.name, &tool.input)), false),
         _ => (look.done.into(), None, Some(tool_summary(&tool.name, &tool.input)), false),
     };
