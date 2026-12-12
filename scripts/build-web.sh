@@ -23,7 +23,8 @@ wasm-bindgen \
   "$root/target/wasm32-unknown-unknown/$profile/paddock_web.wasm"
 
 if [[ $profile == release ]] && command -v wasm-opt >/dev/null; then
-  wasm-opt -O3 "$out/paddock_web_bg.wasm" -o "$out/paddock_web_bg.wasm"
+  wasm-opt -O3 --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-multivalue --enable-reference-types \
+    "$out/paddock_web_bg.wasm" -o "$out/paddock_web_bg.wasm"
 fi
 
 cp "$root/crates/paddock-web/web/index.html" "$out/index.html"

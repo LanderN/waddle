@@ -21,8 +21,10 @@
       display: flex;
       align-items: center;
       justify-content: center;
+      padding: 24px;
+      text-align: center;
       font-size: 14px;
-      opacity: 0.7;
+      opacity: 0.75;
       pointer-events: none;
     }
   </style>
@@ -30,17 +32,18 @@
 <body>
   <div id="loading">Loading Paddock…</div>
   <script type="module">
+    const showError = (msg) => {
+      const el = document.getElementById("loading");
+      if (el) el.textContent = "Failed to load Paddock: " + msg;
+    };
+    window.addEventListener("error", (ev) => showError(ev.message || ev.error));
+    window.addEventListener("unhandledrejection", (ev) => showError(ev.reason));
+
     import init from "./paddock_web.js";
-    init()
-      .then(() => {
-        const el = document.getElementById("loading");
-        if (el) el.remove();
-      })
-      .catch((err) => {
-        console.error("Failed to start Paddock:", err);
-        const el = document.getElementById("loading");
-        if (el) el.textContent = "Failed to load Paddock: " + err;
-      });
+    init().catch((err) => {
+      console.error("Failed to start Paddock:", err);
+      showError(err);
+    });
   </script>
 </body>
 </html>

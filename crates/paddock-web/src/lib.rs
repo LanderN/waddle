@@ -33,17 +33,20 @@ struct FontManifest {
 pub fn start() {
     gpui_kit::platform::web_init();
     spawn_local(async {
-        let (fonts, manifest) = load_fonts().await;
+        let base = current_base_url();
+        set_loading_status("Loading fonts…");
+        let (fonts, manifest) = load_fonts(&base).await;
         if let Some(m) = manifest {
             paddock_ui::theme::set_fonts(m.ui_family, m.mono_family, m.term_family);
         }
-        let origin = current_origin();
-        let ws_url = current_ws_url();
+
+        set_loading_status("Initializing renderer…");
+        let ws_url = current_ws_url(&base);
         let client = transport::connect(ws_url);
-        let hooks = web_hooks();
+        let hooks = web_hooks(base.clone());
 
         gpui_kit::platform::single_threaded_web()
-            .with_assets(AppAssets::new(origin))
+            .with_assets(AppAssets::new(base))
             .run(move |cx| {
                 if !fonts.is_empty() {
                     let _ = cx.text_system().add_fonts(fonts);
@@ -51,6 +54,7 @@ pub fn start() {
                 gpui_kit::init(cx);
                 let (client, hooks) = (client.clone(), hooks.clone());
                 gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                    remove_loading();
                     cx.new(|cx| Paddock::new(client, hooks, window, cx))
                 })
                 .detach();
@@ -58,27 +62,63 @@ pub fn start() {
     });
 }
 
-fn current_origin() -> String {
-    web_sys::window()
-        .and_then(|w| w.location().origin().ok())
-        .filter(|o| !o.is_empty() && o != "null")
-        .unwrap_or_else(|| "http://127.0.0.1:7420".into())
+fn set_loading_status(msg: &str) {
+    if let Some(el) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.get_element_by_id("loading"))
+    {
+        el.set_text_content(Some(msg));
+    }
 }
 
-fn current_ws_url() -> String {
+fn remove_loading() {
+    if let Some(el) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.get_element_by_id("loading"))
+    {
+        el.remove();
+    }
+}
+
+/// Base HTTP URL without trailing slash (e.g. `http://100.98.128.86:7420` or
+/// `https://host.ts.net/paddock`), so API, asset, and WebSocket paths work both at root and under
+/// a reverse-proxy subpath.
+fn current_base_url() -> String {
     let Some(window) = web_sys::window() else {
-        return "ws://127.0.0.1:7420/ws".into();
+        return "http://127.0.0.1:7420".into();
     };
     let loc = window.location();
-    let proto = loc.protocol().unwrap_or_else(|_| "http:".into());
-    let host = loc.host().unwrap_or_else(|_| "127.0.0.1:7420".into());
-    let scheme = if proto == "https:" { "wss" } else { "ws" };
-    format!("{scheme}://{host}/ws")
+    let origin = loc
+        .origin()
+        .ok()
+        .filter(|o| !o.is_empty() && o != "null")
+        .unwrap_or_else(|| "http://127.0.0.1:7420".into());
+    let pathname = loc.pathname().unwrap_or_default();
+    let dir = match pathname.rsplit_once('/') {
+        Some((prefix, _)) => prefix,
+        None => "",
+    };
+    format!("{}{}", origin.trim_end_matches('/'), dir.trim_end_matches('/'))
 }
 
-async fn load_fonts() -> (Vec<Cow<'static, [u8]>>, Option<FontManifest>) {
+fn current_ws_url(base: &str) -> String {
+    if let Some(rest) = base.strip_prefix("https://") {
+        format!("wss://{rest}/ws")
+    } else if let Some(rest) = base.strip_prefix("http://") {
+        format!("ws://{rest}/ws")
+    } else {
+        format!("ws://{base}/ws")
+    }
+}
+
+fn join_base(base: &str, path: &str) -> String {
+    let rel = path.trim_start_matches('/');
+    format!("{}/{rel}", base.trim_end_matches('/'))
+}
+
+async fn load_fonts(base: &str) -> (Vec<Cow<'static, [u8]>>, Option<FontManifest>) {
     let Some(window) = web_sys::window() else { return (vec![], None) };
-    let Ok(resp_val) = JsFuture::from(window.fetch_with_str("/api/fonts")).await else {
+    let Ok(resp_val) = JsFuture::from(window.fetch_with_str(&join_base(base, "api/fonts"))).await else {
         return (vec![], None);
     };
     let Ok(resp) = resp_val.dyn_into::<web_sys::Response>() else { return (vec![], None) };
@@ -88,9 +128,15 @@ async fn load_fonts() -> (Vec<Cow<'static, [u8]>>, Option<FontManifest>) {
     let Some(text) = text_val.as_string() else { return (vec![], None) };
     let Ok(manifest) = serde_json::from_str::<FontManifest>(&text) else { return (vec![], None) };
 
-    let mut bytes_list = Vec::new();
-    for entry in &manifest.files {
-        if let Ok(r_val) = JsFuture::from(window.fetch_with_str(&entry.url)).await
+    // Kick off all font downloads in parallel, then await their responses.
+    let fetches: Vec<_> = manifest
+        .files
+        .iter()
+        .map(|entry| JsFuture::from(window.fetch_with_str(&join_base(base, &entry.url))))
+        .collect();
+    let mut bytes_list = Vec::with_capacity(fetches.len());
+    for fut in fetches {
+        if let Ok(r_val) = fut.await
             && let Ok(r) = r_val.dyn_into::<web_sys::Response>()
             && r.ok()
             && let Ok(ab_promise) = r.array_buffer()
@@ -105,18 +151,22 @@ async fn load_fonts() -> (Vec<Cow<'static, [u8]>>, Option<FontManifest>) {
     (bytes_list, Some(manifest))
 }
 
-fn web_hooks() -> HostHooks {
+fn web_hooks(base: String) -> HostHooks {
     HostHooks {
         notify: Arc::new(|title, body, _clicked| {
-            if web_sys::Notification::permission() == web_sys::NotificationPermission::Granted {
+            let has_notif = web_sys::window()
+                .and_then(|w| js_sys::Reflect::has(w.as_ref(), &JsValue::from_str("Notification")).ok())
+                .unwrap_or(false);
+            if has_notif && web_sys::Notification::permission() == web_sys::NotificationPermission::Granted {
                 let opts = web_sys::NotificationOptions::new();
                 opts.set_body(&body);
                 let _ = web_sys::Notification::new_with_options(&title, &opts);
             }
         }),
-        open_memory: Arc::new(|bot, _path| {
+        open_memory: Arc::new(move |bot, _path| {
             if let Some(window) = web_sys::window() {
-                let _ = window.open_with_url_and_target(&format!("/api/bots/{bot}/memory"), "_blank");
+                let url = join_base(&base, &format!("api/bots/{bot}/memory"));
+                let _ = window.open_with_url_and_target(&url, "_blank");
             }
         }),
         load_pref: Arc::new(|key| {

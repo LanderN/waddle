@@ -23,6 +23,7 @@ use gpui_kit::AssetSource;
 use paddock_protocol::wire::ClientMsg;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
+use tower_http::compression::CompressionLayer;
 use tower_http::services::ServeDir;
 
 use crate::server::state::{ServerState, SharedState};
@@ -237,6 +238,7 @@ pub fn run(args: &[String]) -> i32 {
             .route("/api/fonts/{id}", get(font_file))
             .route("/api/bots/{name}/memory", get(bot_memory))
             .route("/assets/{*path}", get(asset_file))
+            .route("/favicon.ico", get(|| async { StatusCode::NO_CONTENT }))
             .with_state(app_state);
 
         if let Some(dir) = web_dir.or_else(default_web_dir) {
@@ -245,6 +247,7 @@ pub fn run(args: &[String]) -> i32 {
         } else {
             eprintln!("paddock serve: listening on {url} (no web-dist directory found)");
         }
+        let router = router.layer(CompressionLayer::new());
 
         let shutdown = async {
             let _ = tokio::signal::ctrl_c().await;
