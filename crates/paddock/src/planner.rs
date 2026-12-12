@@ -55,12 +55,22 @@ fn ask_claude(model: &str, system: &str, prompt: &str, schema: &Value) -> Result
 fn ask_agy(model: &str, system: &str, prompt: &str, schema: &Value) -> Result<Value, String> {
     let full = format!("{system}\n\n{prompt}");
     let out = Command::new("agy")
-        .args(["-p", "--model", model, "--effort", "low", "--output-format", "json",
-            "--disable-slash-commands", "--json-schema"])
-        .arg(schema.to_string()).arg(&full)
+        .args(agy_args(model, &full, &schema.to_string()))
         .current_dir(std::env::temp_dir())
         .output().map_err(|e| format!("agy: {e}"))?;
     parse_agy_reply(&out.stdout, &out.stderr)
+}
+
+fn agy_args(model: &str, prompt: &str, schema: &str) -> Vec<String> {
+    // `agy` takes the prompt as `-p`'s flag value; attaching `=` prevents other flags from being consumed.
+    vec![
+        "--model".into(), model.into(),
+        "--effort".into(), "low".into(),
+        "--output-format".into(), "json".into(),
+        "--disable-slash-commands".into(),
+        "--json-schema".into(), schema.into(),
+        format!("-p={prompt}"),
+    ]
 }
 
 fn parse_agy_reply(stdout: &[u8], stderr: &[u8]) -> Result<Value, String> {
@@ -108,5 +118,13 @@ mod tests {
         assert_eq!(parse_agy_reply(ok, b"").unwrap(), json!({"slug": "cor-42-fix-timeout"}));
         let err = br#"{"status":"ERROR","error":"bad model"}"#;
         assert!(parse_agy_reply(err, b"").unwrap_err().contains("bad model"));
+    }
+
+    #[test]
+    fn agy_attaches_prompt_to_print_flag() {
+        let args = agy_args("gemini-4-hydrogen", "name this task", "{}");
+        assert!(args.contains(&"-p=name this task".to_string()));
+        assert!(!args.contains(&"-p".to_string()));
+        assert!(args.windows(2).any(|w| w == ["--model", "gemini-4-hydrogen"]));
     }
 }
