@@ -21,7 +21,7 @@ pub fn tasks_dir() -> PathBuf {
 }
 
 /// Where the owner's rules put a task's worktrees: `~/.worktrees/<task-slug>`.
-fn worktrees_of(task: &Path) -> PathBuf {
+pub(crate) fn worktrees_of(task: &Path) -> PathBuf {
     crate::store::home().join(".worktrees").join(name(task))
 }
 

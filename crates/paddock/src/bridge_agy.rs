@@ -38,6 +38,9 @@ impl Acp {
     fn start(args: &Args, tx: mpsc::Sender<Event>) -> Acp {
         let mut cmd = Command::new("agy");
         cmd.arg("acp");
+        for dir in add_dirs(args.task.as_deref()) {
+            cmd.arg("--add-dir").arg(dir);
+        }
         cmd.env("PADDOCK_SESSION", &args.session);
         if let Some(joined) = path_with_own_exe() {
             cmd.env("PATH", joined);
@@ -85,6 +88,27 @@ impl Acp {
     fn wait(&mut self) -> i32 {
         self.child.wait().ok().and_then(|s| s.code()).unwrap_or(1)
     }
+}
+
+/// Extra workspace directories passed via `agy acp --add-dir` for a task folder: the task's
+/// worktree root (`~/.worktrees/<slug>`, where Auto mode otherwise prompts on hidden paths) plus
+/// any repo links already present in the task folder.
+fn add_dirs(task: Option<&std::path::Path>) -> Vec<PathBuf> {
+    let Some(task) = task.filter(|t| t.parent() == Some(&crate::projects::tasks_dir())) else {
+        return vec![];
+    };
+    add_dirs_for(task, crate::projects::worktrees_of(task))
+}
+
+fn add_dirs_for(task: &std::path::Path, worktrees: PathBuf) -> Vec<PathBuf> {
+    let wt_canon = std::fs::canonicalize(&worktrees).unwrap_or_else(|_| worktrees.clone());
+    let mut dirs = vec![worktrees];
+    for (real, _) in crate::projects::links(std::slice::from_ref(&task.to_path_buf())) {
+        if !real.starts_with(&wt_canon) && !dirs.contains(&real) {
+            dirs.push(real);
+        }
+    }
+    dirs
 }
 
 /// System prompt note for Antigravity: `paddock split`, task folder link rule, and for a bot the
@@ -1137,5 +1161,24 @@ mod tests {
         assert_eq!(resolve_permission_outcome(&json!({"behavior": "allow", "updatedPermissions": [1]}), &opts), json!({"outcome": "selected", "optionId": "always"}));
         assert_eq!(resolve_permission_outcome(&json!({"behavior": "deny"}), &opts), json!({"outcome": "selected", "optionId": "deny"}));
         assert_eq!(resolve_permission_outcome(&json!({"optionId": "always"}), &opts), json!({"outcome": "selected", "optionId": "always"}));
+    }
+
+    #[test]
+    fn add_dirs_includes_worktree_root_and_external_links() {
+        let root = std::env::temp_dir().join(format!("paddock-add-dirs-{}", std::process::id()));
+        let (task, wts, own_repo, ext_repo) = (
+            root.join("tasks/my-task"),
+            root.join("worktrees/my-task"),
+            root.join("worktrees/my-task/alpha"),
+            root.join("dev/beta"),
+        );
+        std::fs::create_dir_all(&task).unwrap();
+        std::fs::create_dir_all(own_repo.join(".git")).unwrap();
+        std::fs::create_dir_all(ext_repo.join(".git")).unwrap();
+        std::os::unix::fs::symlink(&own_repo, task.join("alpha")).unwrap();
+        std::os::unix::fs::symlink(&ext_repo, task.join("beta")).unwrap();
+        let dirs = add_dirs_for(&task, wts.clone());
+        assert_eq!(dirs, vec![wts, std::fs::canonicalize(&ext_repo).unwrap()]);
+        std::fs::remove_dir_all(&root).ok();
     }
 }
