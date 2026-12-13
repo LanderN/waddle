@@ -48,21 +48,60 @@ pub(crate) fn system_note(task: Option<&std::path::Path>) -> String {
     }
 }
 
-/// Extra workspace directories for a task folder: its worktree root (`~/.worktrees/<slug>`) plus
-/// any repo links already present in the task folder.
-pub(crate) fn task_dirs(task: Option<&std::path::Path>) -> Vec<PathBuf> {
-    let Some(task) = task.filter(|t| t.parent() == Some(&crate::projects::tasks_dir())) else {
-        return vec![];
+/// Expands a leading `~` or `~/` against `home`; ignores empty and relative paths.
+fn expand_dir(raw: &str, home: &std::path::Path) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    let path = if trimmed == "~" {
+        home.to_path_buf()
+    } else if let Some(rest) = trimmed.strip_prefix("~/") {
+        home.join(rest)
+    } else {
+        PathBuf::from(trimmed)
     };
-    task_dirs_for(task, crate::projects::worktrees_of(task))
+    path.is_absolute().then_some(path)
 }
 
-fn task_dirs_for(task: &std::path::Path, worktrees: PathBuf) -> Vec<PathBuf> {
-    let wt_canon = std::fs::canonicalize(&worktrees).unwrap_or_else(|_| worktrees.clone());
-    let mut dirs = vec![worktrees];
-    for (real, _) in crate::projects::links(std::slice::from_ref(&task.to_path_buf())) {
-        if !real.starts_with(&wt_canon) && !dirs.contains(&real) {
+/// Configured `add_dirs` from `settings.json`, tilde-expanded, existing directories only, deduplicated.
+fn configured_add_dirs(settings: &Value, home: &std::path::Path) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for raw in settings["add_dirs"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        let Some(path) = expand_dir(raw, home) else { continue };
+        if !path.is_dir() {
+            continue;
+        }
+        let real = std::fs::canonicalize(&path).unwrap_or(path);
+        if !dirs.iter().any(|d| real.starts_with(d)) {
+            dirs.retain(|d| !d.starts_with(&real));
             dirs.push(real);
+        }
+    }
+    dirs
+}
+
+/// Extra workspace directories for a session: `add_dirs` from `settings.json` plus, in a task
+/// folder, its worktree root (`~/.worktrees/<slug>`) and any repo links already in the folder.
+pub(crate) fn extra_dirs(task: Option<&std::path::Path>) -> Vec<PathBuf> {
+    let configured = configured_add_dirs(&crate::store::settings(), &crate::store::home());
+    let task = task.filter(|t| t.parent() == Some(&crate::projects::tasks_dir()));
+    let worktrees = task.map(crate::projects::worktrees_of);
+    extra_dirs_for(task, worktrees, configured)
+}
+
+fn extra_dirs_for(task: Option<&std::path::Path>, worktrees: Option<PathBuf>, mut dirs: Vec<PathBuf>) -> Vec<PathBuf> {
+    if let (Some(task), Some(worktrees)) = (task, worktrees) {
+        let wt_canon = std::fs::canonicalize(&worktrees).unwrap_or_else(|_| worktrees.clone());
+        if !dirs.iter().any(|d| wt_canon.starts_with(d)) {
+            dirs.push(worktrees);
+        }
+        let mut links: Vec<PathBuf> = crate::projects::links(std::slice::from_ref(&task.to_path_buf()))
+            .into_iter()
+            .map(|(real, _)| real)
+            .collect();
+        links.sort();
+        for real in links {
+            if !real.starts_with(&wt_canon) && !dirs.iter().any(|d| real.starts_with(d)) {
+                dirs.push(real);
+            }
         }
     }
     dirs
@@ -743,21 +782,57 @@ mod tests {
     }
 
     #[test]
-    fn task_dirs_includes_worktree_root_and_external_links() {
-        let root = std::env::temp_dir().join(format!("paddock-task-dirs-{}", std::process::id()));
-        let (task, wts, own_repo, ext_repo) = (
+    fn extra_dirs_merges_configured_add_dirs_worktrees_and_external_links() {
+        let root = std::env::temp_dir().join(format!("paddock-extra-dirs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (home, task, wts, own_repo, ext_repo, other_repo) = (
+            root.join("home"),
             root.join("tasks/my-task"),
-            root.join("worktrees/my-task"),
-            root.join("worktrees/my-task/alpha"),
-            root.join("dev/beta"),
+            root.join("home/.worktrees/my-task"),
+            root.join("home/.worktrees/my-task/alpha"),
+            root.join("home/dev/beta"),
+            root.join("other/gamma"),
         );
         std::fs::create_dir_all(&task).unwrap();
         std::fs::create_dir_all(own_repo.join(".git")).unwrap();
         std::fs::create_dir_all(ext_repo.join(".git")).unwrap();
+        std::fs::create_dir_all(other_repo.join(".git")).unwrap();
         std::os::unix::fs::symlink(&own_repo, task.join("alpha")).unwrap();
         std::os::unix::fs::symlink(&ext_repo, task.join("beta")).unwrap();
-        let dirs = task_dirs_for(&task, wts.clone());
-        assert_eq!(dirs, vec![wts, std::fs::canonicalize(&ext_repo).unwrap()]);
+        std::os::unix::fs::symlink(&other_repo, task.join("gamma")).unwrap();
+
+        // Without configured add_dirs: worktree root + external links.
+        assert_eq!(
+            extra_dirs_for(Some(&task), Some(wts.clone()), vec![]),
+            vec![
+                wts.clone(),
+                std::fs::canonicalize(&ext_repo).unwrap(),
+                std::fs::canonicalize(&other_repo).unwrap(),
+            ]
+        );
+
+        // Configured add_dirs expands `~`, drops missing/relative entries, deduplicates parent/child,
+        // and covers matching worktree roots and repo links.
+        let settings = json!({
+            "add_dirs": [
+                "~/dev/beta",
+                "~/dev",
+                "~/.worktrees",
+                "~/missing",
+                "relative/path",
+                42
+            ]
+        });
+        let configured = configured_add_dirs(&settings, &home);
+        let dev_canon = std::fs::canonicalize(home.join("dev")).unwrap();
+        let wts_root_canon = std::fs::canonicalize(home.join(".worktrees")).unwrap();
+        assert_eq!(configured, vec![dev_canon.clone(), wts_root_canon.clone()]);
+        assert_eq!(
+            extra_dirs_for(Some(&task), Some(wts), configured.clone()),
+            vec![dev_canon.clone(), wts_root_canon.clone(), std::fs::canonicalize(&other_repo).unwrap()]
+        );
+        assert_eq!(extra_dirs_for(None, None, configured), vec![dev_canon, wts_root_canon]);
+
         std::fs::remove_dir_all(&root).ok();
     }
 }

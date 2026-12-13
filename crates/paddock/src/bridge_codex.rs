@@ -12,9 +12,9 @@ use serde_json::{Value, json};
 
 use crate::agent::Agent;
 use crate::bridge::{
-    Args, BOT_CONTEXT_LIMIT, RawMode, SAVE_MEMORY, drop_queued, fail, last_session_id, new_uuid,
-    path_with_own_exe, release, sent_line, spawn_input, stamp, status, summary,
-    system_note_with_bot, take_queued, task_dirs, to_input_line,
+    Args, BOT_CONTEXT_LIMIT, RawMode, SAVE_MEMORY, drop_queued, extra_dirs, fail, last_session_id,
+    new_uuid, path_with_own_exe, release, sent_line, spawn_input, stamp, status, summary,
+    system_note_with_bot, take_queued, to_input_line,
 };
 use crate::store;
 
@@ -321,7 +321,7 @@ impl State {
         if let Some(e) = self.effort.as_deref().or_else(|| self.default_effort_for_current_model()) {
             params["effort"] = e.into();
         }
-        let extra_roots = task_dirs(self.args.task.as_deref());
+        let extra_roots = extra_dirs(self.args.task.as_deref());
         apply_turn_mode(
             &mut params,
             self.mode.as_deref(),

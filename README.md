@@ -190,7 +190,10 @@ included). Menus and the palette show each action's key on the right.
   sends Claude Code's rejection and stops the turn. A request claude withdraws disappears. With a
   message typed in the composer, Yes becomes "Yes, and tell Claude what to do next" and sends the
   message right after the approval; Enter instead denies with the message as what Claude should
-  do instead ("No, and tell Claude what to do differently").
+  do instead ("No, and tell Claude what to do differently"). `"add_dirs"` in
+  `~/.config/paddock/settings.json` (a list of absolute or `~/` directory paths) adds extra
+  workspace directories to Antigravity (`--add-dir`) and Codex (`writableRoots`) sessions, alongside
+  each task's worktree root and linked repos.
 - **Questions** (AskUserQuestion): option buttons per question (several for a multi-select one)
   and a free-text answer; Send answers or Skip. A message typed while a question is open is the
   free-text answer to the first unanswered question; the answers go once each question has one.

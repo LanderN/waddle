@@ -10,9 +10,9 @@ use std::sync::mpsc;
 use serde_json::{Value, json};
 
 use crate::bridge::{
-    Args, BOT_CONTEXT_LIMIT, RawMode, SAVE_MEMORY, drop_queued, fail, last_session_id, new_uuid,
-    path_with_own_exe, release, sent_line, spawn_input, stamp, status, summary,
-    system_note_with_bot, take_queued, task_dirs, to_input_line,
+    Args, BOT_CONTEXT_LIMIT, RawMode, SAVE_MEMORY, drop_queued, extra_dirs, fail, last_session_id,
+    new_uuid, path_with_own_exe, release, sent_line, spawn_input, stamp, status, summary,
+    system_note_with_bot, take_queued, to_input_line,
 };
 use crate::store;
 
@@ -38,7 +38,7 @@ impl Acp {
     fn start(args: &Args, tx: mpsc::Sender<Event>) -> Acp {
         let mut cmd = Command::new("agy");
         cmd.arg("acp");
-        for dir in task_dirs(args.task.as_deref()) {
+        for dir in extra_dirs(args.task.as_deref()) {
             cmd.arg("--add-dir").arg(dir);
         }
         cmd.env("PADDOCK_SESSION", &args.session);
