@@ -10,9 +10,9 @@ use std::sync::mpsc;
 use serde_json::{Value, json};
 
 use crate::bridge::{
-    Args, BOT_CONTEXT_LIMIT, RawMode, SAVE_MEMORY, drop_queued, fail, new_uuid, path_with_own_exe,
-    release, sent_line, spawn_input, stamp, status, summary, system_note, take_queued,
-    to_input_line,
+    Args, BOT_CONTEXT_LIMIT, RawMode, SAVE_MEMORY, drop_queued, fail, last_session_id, new_uuid,
+    path_with_own_exe, release, sent_line, spawn_input, stamp, status, summary,
+    system_note_with_bot, take_queued, task_dirs, to_input_line,
 };
 use crate::store;
 
@@ -38,7 +38,7 @@ impl Acp {
     fn start(args: &Args, tx: mpsc::Sender<Event>) -> Acp {
         let mut cmd = Command::new("agy");
         cmd.arg("acp");
-        for dir in add_dirs(args.task.as_deref()) {
+        for dir in task_dirs(args.task.as_deref()) {
             cmd.arg("--add-dir").arg(dir);
         }
         cmd.env("PADDOCK_SESSION", &args.session);
@@ -90,54 +90,6 @@ impl Acp {
     }
 }
 
-/// Extra workspace directories passed via `agy acp --add-dir` for a task folder: the task's
-/// worktree root (`~/.worktrees/<slug>`, where Auto mode otherwise prompts on hidden paths) plus
-/// any repo links already present in the task folder.
-fn add_dirs(task: Option<&std::path::Path>) -> Vec<PathBuf> {
-    let Some(task) = task.filter(|t| t.parent() == Some(&crate::projects::tasks_dir())) else {
-        return vec![];
-    };
-    add_dirs_for(task, crate::projects::worktrees_of(task))
-}
-
-fn add_dirs_for(task: &std::path::Path, worktrees: PathBuf) -> Vec<PathBuf> {
-    let wt_canon = std::fs::canonicalize(&worktrees).unwrap_or_else(|_| worktrees.clone());
-    let mut dirs = vec![worktrees];
-    for (real, _) in crate::projects::links(std::slice::from_ref(&task.to_path_buf())) {
-        if !real.starts_with(&wt_canon) && !dirs.contains(&real) {
-            dirs.push(real);
-        }
-    }
-    dirs
-}
-
-/// System prompt note for Antigravity: `paddock split`, task folder link rule, and for a bot the
-/// contents of `SOUL.md` and `MEMORY.md` (Antigravity does not expand `@file` imports inline).
-fn agy_system_note(args: &Args) -> String {
-    let mut note = system_note(args.task.as_deref());
-    if args.bot {
-        let cwd = std::env::current_dir().unwrap_or_default();
-        if let Ok(soul) = std::fs::read_to_string(cwd.join("SOUL.md"))
-            && !soul.trim().is_empty()
-        {
-            note.push_str("\n\n");
-            note.push_str(soul.trim());
-        }
-        if let Ok(memory) = std::fs::read_to_string(cwd.join("MEMORY.md"))
-            && !memory.trim().is_empty()
-        {
-            note.push_str("\n\n");
-            note.push_str(memory.trim());
-        }
-        note.push_str(
-            "\n\nYour context is restarted when it fills up; only `SOUL.md` and `MEMORY.md` (in this folder) carry over. \
-             Keep `MEMORY.md` current: open work, decisions, and what the owner told you. Edit it as things change, not only \
-             when asked, and keep it short. Never edit `SOUL.md` unless the owner asks.",
-        );
-    }
-    note
-}
-
 /// Builds a `session/new` or `session/resume` params object.
 fn session_params(cwd: &str, note: &str, resume_id: Option<&str>) -> Value {
     let mut params = json!({
@@ -153,20 +105,11 @@ fn session_params(cwd: &str, note: &str, resume_id: Option<&str>) -> Value {
 
 /// Starts a fresh or resumed ACP session on the running server.
 fn open_session(acp: &mut Acp, cwd: &str, args: &Args, resume_id: Option<&str>) -> (u64, bool) {
-    let note = agy_system_note(args);
+    let note = system_note_with_bot(args);
     match resume_id {
         Some(id) => (acp.request("session/resume", session_params(cwd, &note, Some(id))), true),
         None => (acp.request("session/new", session_params(cwd, &note, None)), false),
     }
-}
-
-/// Last ACP session id in the transcript, for `session/resume`.
-fn last_session_id(transcript: &PathBuf) -> Option<String> {
-    let text = std::fs::read_to_string(transcript).ok()?;
-    text.lines()
-        .rev()
-        .filter(|l| l.contains("\"subtype\":\"init\"") || l.contains("\"event\":\"restarted\""))
-        .find_map(|l| serde_json::from_str::<Value>(l).ok()?["session_id"].as_str().map(String::from))
 }
 
 struct State {
@@ -1161,24 +1104,5 @@ mod tests {
         assert_eq!(resolve_permission_outcome(&json!({"behavior": "allow", "updatedPermissions": [1]}), &opts), json!({"outcome": "selected", "optionId": "always"}));
         assert_eq!(resolve_permission_outcome(&json!({"behavior": "deny"}), &opts), json!({"outcome": "selected", "optionId": "deny"}));
         assert_eq!(resolve_permission_outcome(&json!({"optionId": "always"}), &opts), json!({"outcome": "selected", "optionId": "always"}));
-    }
-
-    #[test]
-    fn add_dirs_includes_worktree_root_and_external_links() {
-        let root = std::env::temp_dir().join(format!("paddock-add-dirs-{}", std::process::id()));
-        let (task, wts, own_repo, ext_repo) = (
-            root.join("tasks/my-task"),
-            root.join("worktrees/my-task"),
-            root.join("worktrees/my-task/alpha"),
-            root.join("dev/beta"),
-        );
-        std::fs::create_dir_all(&task).unwrap();
-        std::fs::create_dir_all(own_repo.join(".git")).unwrap();
-        std::fs::create_dir_all(ext_repo.join(".git")).unwrap();
-        std::os::unix::fs::symlink(&own_repo, task.join("alpha")).unwrap();
-        std::os::unix::fs::symlink(&ext_repo, task.join("beta")).unwrap();
-        let dirs = add_dirs_for(&task, wts.clone());
-        assert_eq!(dirs, vec![wts, std::fs::canonicalize(&ext_repo).unwrap()]);
-        std::fs::remove_dir_all(&root).ok();
     }
 }

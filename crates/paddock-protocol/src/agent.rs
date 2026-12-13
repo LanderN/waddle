@@ -1,4 +1,4 @@
-//! Supported coding agent backends: Claude Code and Antigravity (`agy acp`).
+//! Supported coding agent backends: Claude Code, Antigravity (`agy acp`), and Codex (`codex app-server`).
 
 use serde::{Deserialize, Serialize};
 
@@ -8,6 +8,7 @@ pub enum Agent {
     #[default]
     Claude,
     Antigravity,
+    Codex,
 }
 
 const CLAUDE_MODELS: [(Option<&str>, &str); 5] = [
@@ -64,13 +65,38 @@ const AGY_MODES: [(Option<&str>, &str); 4] = [
     (Some("plan"), "Plan"),
 ];
 
+/// Fallback lists before `codex app-server` responds to `model/list`.
+const CODEX_MODELS: [(Option<&str>, &str); 3] = [
+    (None, "Default model"),
+    (Some("gpt-6-luna"), "GPT-6-Luna"),
+    (Some("gpt-5.6-luna"), "GPT-5.6-Luna"),
+];
+
+const CODEX_EFFORTS: [(Option<&str>, &str); 6] = [
+    (None, "Default effort"),
+    (Some("low"), "Low"),
+    (Some("medium"), "Medium"),
+    (Some("high"), "High"),
+    (Some("xhigh"), "Extra high"),
+    (Some("max"), "Max"),
+];
+
+const CODEX_MODES: [(Option<&str>, &str); 5] = [
+    (None, "Default"),
+    (Some("on-request"), "Ask"),
+    (Some("auto"), "Auto"),
+    (Some("read-only"), "Read-only"),
+    (Some("full-access"), "Full access"),
+];
+
 impl Agent {
-    pub const ALL: [Agent; 2] = [Agent::Claude, Agent::Antigravity];
+    pub const ALL: [Agent; 3] = [Agent::Claude, Agent::Antigravity, Agent::Codex];
 
     pub fn id(self) -> &'static str {
         match self {
             Agent::Claude => "claude",
             Agent::Antigravity => "antigravity",
+            Agent::Codex => "codex",
         }
     }
 
@@ -78,6 +104,7 @@ impl Agent {
         match s.trim().to_ascii_lowercase().as_str() {
             "claude" => Some(Agent::Claude),
             "antigravity" | "agy" => Some(Agent::Antigravity),
+            "codex" => Some(Agent::Codex),
             _ => None,
         }
     }
@@ -86,6 +113,7 @@ impl Agent {
         match self {
             Agent::Claude => "Claude",
             Agent::Antigravity => "Antigravity",
+            Agent::Codex => "Codex",
         }
     }
 
@@ -93,6 +121,7 @@ impl Agent {
         match self {
             Agent::Claude => "claude",
             Agent::Antigravity => "agy",
+            Agent::Codex => "codex",
         }
     }
 
@@ -101,17 +130,11 @@ impl Agent {
         self.short()
     }
 
-    pub fn other(self) -> Agent {
-        match self {
-            Agent::Claude => Agent::Antigravity,
-            Agent::Antigravity => Agent::Claude,
-        }
-    }
-
     pub fn models(self) -> &'static [(Option<&'static str>, &'static str)] {
         match self {
             Agent::Claude => &CLAUDE_MODELS,
             Agent::Antigravity => &AGY_MODELS,
+            Agent::Codex => &CODEX_MODELS,
         }
     }
 
@@ -119,6 +142,7 @@ impl Agent {
         match self {
             Agent::Claude => &CLAUDE_EFFORTS,
             Agent::Antigravity => &AGY_EFFORTS,
+            Agent::Codex => &CODEX_EFFORTS,
         }
     }
 
@@ -126,6 +150,7 @@ impl Agent {
         match self {
             Agent::Claude => &CLAUDE_MODES,
             Agent::Antigravity => &AGY_MODES,
+            Agent::Codex => &CODEX_MODES,
         }
     }
 
@@ -137,10 +162,27 @@ impl Agent {
                 match self {
                     Agent::Claude => "acceptEdits",
                     Agent::Antigravity => "accept-edits",
+                    Agent::Codex => "auto",
                 }
                 .into(),
             ),
-            Some(other) => Some(other.into()),
+            Some("auto") => Some("auto".into()),
+            Some("plan" | "read-only") => Some(
+                match self {
+                    Agent::Claude | Agent::Antigravity => "plan",
+                    Agent::Codex => "read-only",
+                }
+                .into(),
+            ),
+            Some("on-request") => (self == Agent::Codex).then(|| "on-request".into()),
+            Some("full-access") => (self == Agent::Codex).then(|| "full-access".into()),
+            Some(other) => {
+                if self.modes().iter().any(|(m, _)| *m == Some(other)) {
+                    Some(other.into())
+                } else {
+                    None
+                }
+            }
         }
     }
 
@@ -161,16 +203,27 @@ mod tests {
         assert_eq!(Agent::parse("claude"), Some(Agent::Claude));
         assert_eq!(Agent::parse("antigravity"), Some(Agent::Antigravity));
         assert_eq!(Agent::parse("agy"), Some(Agent::Antigravity));
+        assert_eq!(Agent::parse("codex"), Some(Agent::Codex));
         assert_eq!(Agent::parse("unknown"), None);
         let s: Agent = serde_json::from_str("\"antigravity\"").unwrap();
         assert_eq!(s, Agent::Antigravity);
         assert_eq!(serde_json::to_string(&s).unwrap(), "\"antigravity\"");
+        let c: Agent = serde_json::from_str("\"codex\"").unwrap();
+        assert_eq!(c, Agent::Codex);
+        assert_eq!(serde_json::to_string(&c).unwrap(), "\"codex\"");
     }
 
     #[test]
     fn normalizes_modes_between_agents() {
         assert_eq!(Agent::Antigravity.normalize_mode(Some("acceptEdits")), Some("accept-edits".into()));
         assert_eq!(Agent::Claude.normalize_mode(Some("accept-edits")), Some("acceptEdits".into()));
+        assert_eq!(Agent::Codex.normalize_mode(Some("acceptEdits")), Some("auto".into()));
+        assert_eq!(Agent::Codex.normalize_mode(Some("plan")), Some("read-only".into()));
+        assert_eq!(Agent::Claude.normalize_mode(Some("read-only")), Some("plan".into()));
+        assert_eq!(Agent::Codex.normalize_mode(Some("on-request")), Some("on-request".into()));
+        assert_eq!(Agent::Claude.normalize_mode(Some("on-request")), None);
+        assert_eq!(Agent::Codex.normalize_mode(Some("full-access")), Some("full-access".into()));
+        assert_eq!(Agent::Antigravity.normalize_mode(Some("full-access")), None);
         assert_eq!(Agent::Antigravity.normalize_mode(Some("auto")), Some("auto".into()));
         assert_eq!(Agent::Antigravity.normalize_mode(Some("default")), None);
         assert_eq!(Agent::Claude.normalize_mode(None), None);
@@ -182,5 +235,7 @@ mod tests {
         assert_eq!(Agent::Claude.next_mode(Some("auto")), None);
         assert_eq!(Agent::Antigravity.next_mode(None), Some("accept-edits".into()));
         assert_eq!(Agent::Antigravity.next_mode(Some("plan")), None);
+        assert_eq!(Agent::Codex.next_mode(None), Some("on-request".into()));
+        assert_eq!(Agent::Codex.next_mode(Some("full-access")), None);
     }
 }

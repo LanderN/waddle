@@ -48,6 +48,52 @@ pub(crate) fn system_note(task: Option<&std::path::Path>) -> String {
     }
 }
 
+/// Extra workspace directories for a task folder: its worktree root (`~/.worktrees/<slug>`) plus
+/// any repo links already present in the task folder.
+pub(crate) fn task_dirs(task: Option<&std::path::Path>) -> Vec<PathBuf> {
+    let Some(task) = task.filter(|t| t.parent() == Some(&crate::projects::tasks_dir())) else {
+        return vec![];
+    };
+    task_dirs_for(task, crate::projects::worktrees_of(task))
+}
+
+fn task_dirs_for(task: &std::path::Path, worktrees: PathBuf) -> Vec<PathBuf> {
+    let wt_canon = std::fs::canonicalize(&worktrees).unwrap_or_else(|_| worktrees.clone());
+    let mut dirs = vec![worktrees];
+    for (real, _) in crate::projects::links(std::slice::from_ref(&task.to_path_buf())) {
+        if !real.starts_with(&wt_canon) && !dirs.contains(&real) {
+            dirs.push(real);
+        }
+    }
+    dirs
+}
+
+/// System prompt note including bot `SOUL.md` / `MEMORY.md` inline (for agents that don't expand `@file` imports).
+pub(crate) fn system_note_with_bot(args: &Args) -> String {
+    let mut note = system_note(args.task.as_deref());
+    if args.bot {
+        let cwd = std::env::current_dir().unwrap_or_default();
+        if let Ok(soul) = std::fs::read_to_string(cwd.join("SOUL.md"))
+            && !soul.trim().is_empty()
+        {
+            note.push_str("\n\n");
+            note.push_str(soul.trim());
+        }
+        if let Ok(memory) = std::fs::read_to_string(cwd.join("MEMORY.md"))
+            && !memory.trim().is_empty()
+        {
+            note.push_str("\n\n");
+            note.push_str(memory.trim());
+        }
+        note.push_str(
+            "\n\nYour context is restarted when it fills up; only `SOUL.md` and `MEMORY.md` (in this folder) carry over. \
+             Keep `MEMORY.md` current: open work, decisions, and what the owner told you. Edit it as things change, not only \
+             when asked, and keep it short. Never edit `SOUL.md` unless the owner asks.",
+        );
+    }
+    note
+}
+
 /// `PATH` with this binary's directory appended so agents can invoke `paddock split`.
 pub(crate) fn path_with_own_exe() -> Option<std::ffi::OsString> {
     let dir = crate::hc::own_exe().ok()?.parent()?.to_path_buf();
@@ -86,6 +132,7 @@ pub fn run(args: Args) -> ! {
     match args.agent {
         crate::agent::Agent::Claude => run_claude(args),
         crate::agent::Agent::Antigravity => crate::bridge_agy::run(args),
+        crate::agent::Agent::Codex => crate::bridge_codex::run(args),
     }
 }
 
@@ -101,7 +148,7 @@ fn run_claude(args: Args) -> ! {
     print!("\x1b[?2004h");
     spawn_input(tx.clone(), Event::Submit, || Event::Interrupt);
 
-    let resume_id = if args.resume { last_claude_session(&transcript) } else { None };
+    let resume_id = if args.resume { last_session_id(&transcript) } else { None };
     let fresh_id = (!args.resume || resume_id.is_none()).then(|| args.session.clone());
     let mut generation = 0;
     let mut claude = Claude::start(&args, resume_id.as_deref(), fresh_id.as_deref(), generation, tx.clone());
@@ -535,8 +582,8 @@ pub(crate) fn status(state: &str) {
     std::io::stdout().flush().ok();
 }
 
-/// claude's own session id from the transcript's last init or restart line, for `--resume`.
-fn last_claude_session(transcript: &PathBuf) -> Option<String> {
+/// Last agent session/thread id from the transcript's last init or restart line, for resume.
+pub(crate) fn last_session_id(transcript: &PathBuf) -> Option<String> {
     let text = std::fs::read_to_string(transcript).ok()?;
     text.lines().rev()
         .filter(|l| l.contains("\"subtype\":\"init\"") || l.contains("\"event\":\"restarted\""))
@@ -693,5 +740,24 @@ mod tests {
         keep(start("Agent"));
         assert_eq!(keep(input(r#"{"subagent_type": "Explore", "description": "Fix bridge"#)), None);
         assert_eq!(keep(input(r#" start", "prompt": "Go."}"#)).as_deref(), Some(r#"{"type":"delta","target":"Fix bridge start"}"#));
+    }
+
+    #[test]
+    fn task_dirs_includes_worktree_root_and_external_links() {
+        let root = std::env::temp_dir().join(format!("paddock-task-dirs-{}", std::process::id()));
+        let (task, wts, own_repo, ext_repo) = (
+            root.join("tasks/my-task"),
+            root.join("worktrees/my-task"),
+            root.join("worktrees/my-task/alpha"),
+            root.join("dev/beta"),
+        );
+        std::fs::create_dir_all(&task).unwrap();
+        std::fs::create_dir_all(own_repo.join(".git")).unwrap();
+        std::fs::create_dir_all(ext_repo.join(".git")).unwrap();
+        std::os::unix::fs::symlink(&own_repo, task.join("alpha")).unwrap();
+        std::os::unix::fs::symlink(&ext_repo, task.join("beta")).unwrap();
+        let dirs = task_dirs_for(&task, wts.clone());
+        assert_eq!(dirs, vec![wts, std::fs::canonicalize(&ext_repo).unwrap()]);
+        std::fs::remove_dir_all(&root).ok();
     }
 }

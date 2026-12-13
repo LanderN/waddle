@@ -397,6 +397,13 @@ impl Transcript {
                         }
                         return;
                     }
+                    Some("todos") => {
+                        let parsed = parse_todos("update_steps", v);
+                        if !parsed.is_empty() {
+                            self.todos = parsed;
+                        }
+                        return;
+                    }
                     Some(subtype) if subtype.starts_with("task_") => {
                         let known = v["task_id"].as_str().and_then(|t| self.tasks.get(t)).cloned();
                         let tool = known.unwrap_or_else(|| v["tool_use_id"].as_str().unwrap_or("").into());
@@ -886,8 +893,13 @@ pub fn model_label(id: &str) -> String {
         return format!("Orchestrator ({tier})");
     }
     let parts: Vec<&str> = id.split('-').filter(|p| !matches!(*p, "low" | "medium" | "high" | "xhigh" | "max")).collect();
-    parts.into_iter().map(|p| p.chars().take(1).flat_map(char::to_uppercase).chain(p.chars().skip(1)).collect::<String>())
-        .collect::<Vec<_>>().join(" ")
+    parts.into_iter().map(|p| {
+        if p.eq_ignore_ascii_case("gpt") {
+            "GPT".to_string()
+        } else {
+            p.chars().take(1).flat_map(char::to_uppercase).chain(p.chars().skip(1)).collect::<String>()
+        }
+    }).collect::<Vec<_>>().join(" ")
 }
 
 pub fn is_agent_name(name: &str) -> bool {
@@ -981,7 +993,68 @@ pub fn tool_target(name: &str, input: &Value) -> String {
 
 pub fn is_file_tool(name: &str) -> bool {
     matches!(name, "Read" | "Edit" | "Write" | "MultiEdit" | "NotebookEdit"
-        | "read_file" | "edit_file" | "write_file" | "write_to_file")
+        | "read_file" | "edit_file" | "write_file" | "write_to_file" | "apply_patch")
+}
+
+/// Parses a unified diff string into `structuredPatch` hunks (`[{oldStart, newStart, lines}]`).
+pub fn parse_unified_diff(diff: &str) -> Vec<Value> {
+    let mut hunks = Vec::new();
+    let mut cur_start: Option<(usize, usize)> = None;
+    let mut cur_lines: Vec<String> = Vec::new();
+
+    let flush = |start: &mut Option<(usize, usize)>, lines: &mut Vec<String>, out: &mut Vec<Value>| {
+        if let Some((old_start, new_start)) = start.take()
+            && !lines.is_empty()
+        {
+            out.push(serde_json::json!({
+                "oldStart": old_start,
+                "newStart": new_start,
+                "lines": std::mem::take(lines),
+            }));
+        }
+        lines.clear();
+    };
+
+    for line in diff.lines() {
+        if let Some(rest) = line.strip_prefix("@@ ")
+            && let Some(header) = rest.split(" @@").next()
+            && let Some((old_start, new_start)) = parse_hunk_header(header)
+        {
+            flush(&mut cur_start, &mut cur_lines, &mut hunks);
+            cur_start = Some((old_start, new_start));
+            continue;
+        }
+        if cur_start.is_some() {
+            if line.starts_with(' ') || line.starts_with('+') || line.starts_with('-') {
+                cur_lines.push(line.to_string());
+            } else if line.starts_with('\\') {
+                continue;
+            }
+        }
+    }
+    flush(&mut cur_start, &mut cur_lines, &mut hunks);
+
+    if hunks.is_empty() {
+        let raw: Vec<String> = diff
+            .lines()
+            .filter(|l| !l.starts_with("--- ") && !l.starts_with("+++ "))
+            .filter(|l| l.starts_with(' ') || l.starts_with('+') || l.starts_with('-'))
+            .map(String::from)
+            .collect();
+        if !raw.is_empty() {
+            hunks.push(serde_json::json!({"oldStart": 1, "newStart": 1, "lines": raw}));
+        }
+    }
+    hunks
+}
+
+fn parse_hunk_header(header: &str) -> Option<(usize, usize)> {
+    let mut parts = header.split_whitespace();
+    let old = parts.next()?.strip_prefix('-')?;
+    let new = parts.next()?.strip_prefix('+')?;
+    let old_start = old.split(',').next()?.parse().ok()?;
+    let new_start = new.split(',').next()?.parse().ok()?;
+    Some((old_start, new_start))
 }
 
 /// The last `n` lines of `text`, each as a terminal leaves it after `\r` rewrites.

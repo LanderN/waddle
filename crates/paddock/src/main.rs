@@ -6,6 +6,7 @@ mod attach;
 mod bots;
 mod bridge;
 mod bridge_agy;
+mod bridge_codex;
 mod chat;
 mod control;
 mod desktop;
@@ -38,7 +39,7 @@ fn main() {
         let flag = |name: &str| args.iter().any(|a| a == name);
         let value = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
         let session = value("--session").unwrap_or_else(|| {
-            eprintln!("usage: paddock bridge --session <id> [--agent claude|antigravity] [--task <folder>] [--resume] [--bot]");
+            eprintln!("usage: paddock bridge --session <id> [--agent claude|antigravity|codex] [--task <folder>] [--resume] [--bot]");
             std::process::exit(2)
         });
         let agent = match value("--agent") {
