@@ -280,7 +280,7 @@ pub fn paste_textarea_web(
     window
         .spawn(cx, async move |cx| match read.await {
             Ok(Some(clipboard)) => {
-                let images = crate::chat_view::clipboard_images(&clipboard);
+                let images = crate::composer::clipboard_images(&clipboard);
                 cx.update(|window, cx| {
                     if !images.is_empty() {
                         on_images(images, window, cx);

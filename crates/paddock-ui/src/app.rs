@@ -786,9 +786,7 @@ impl Paddock {
 
     pub fn cycle_mode(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(s) = self.session(id) else { return };
-        let modes = s.agent.modes();
-        let i = modes.iter().position(|(m, _)| *m == s.mode.as_deref()).unwrap_or(0);
-        let next = modes[(i + 1) % modes.len()].0.map(String::from);
+        let next = s.agent.next_mode(s.mode.as_deref());
         self.set_option(id, SessionOption::Mode, next, cx);
     }
 

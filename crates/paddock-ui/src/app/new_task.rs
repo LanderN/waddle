@@ -3,22 +3,26 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
-use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::component::input::{InputEvent, OutdentInline, TextareaState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use paddock_protocol::agent::Agent;
+use paddock_protocol::model::SessionOption;
 use paddock_protocol::wire::ClientMsg;
 
 use super::Paddock;
-use crate::chat_view::{clipboard_images, thumbnail};
+use crate::composer::{self, OptionChoices};
 use crate::theme;
 
 pub(super) struct NewTask {
     text: Entity<TextareaState>,
     pub(super) images: Vec<(String, Vec<u8>)>,
     agent: Agent,
+    model: Option<String>,
+    effort: Option<String>,
     mode: Option<String>,
     machine: Option<String>,
+    width: std::rc::Rc<std::cell::Cell<f32>>,
     error: Option<String>,
     _subs: Vec<Subscription>,
 }
@@ -27,7 +31,7 @@ impl Paddock {
     pub(super) fn new_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let agent = self.default_agent();
         let mode = agent.normalize_mode(self.settings.mode.as_deref());
-        self.open_new_task(String::new(), vec![], agent, mode, None, None, window, cx);
+        self.open_new_task(String::new(), vec![], agent, None, None, mode, None, None, window, cx);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -36,6 +40,8 @@ impl Paddock {
         text: String,
         images: Vec<(String, Vec<u8>)>,
         agent: Agent,
+        model: Option<String>,
+        effort: Option<String>,
         mode: Option<String>,
         machine: Option<String>,
         error: Option<String>,
@@ -52,10 +58,27 @@ impl Paddock {
         field.update(cx, |s, cx| { s.set_value(text, window, cx); s.focus(window, cx) });
         let subs = vec![cx.subscribe_in(&field, window, |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::PressEnter { secondary: true, .. } => this.create_task(window, cx),
-            InputEvent::Change => cx.notify(),
+            InputEvent::Change => {
+                if let Some(form) = &mut this.new_task && form.error.as_deref() == Some("Describe the task") {
+                    form.error = None;
+                }
+                cx.notify();
+            }
             _ => {}
         })];
-        self.new_task = Some(NewTask { text: field, images, agent, mode, machine, error, _subs: subs });
+        let initial_width = (window.viewport_size().width / window.rem_size()).min(theme::MODAL.0);
+        self.new_task = Some(NewTask {
+            text: field,
+            images,
+            agent,
+            model,
+            effort,
+            mode,
+            machine,
+            width: std::rc::Rc::new(std::cell::Cell::new(initial_width)),
+            error,
+            _subs: subs,
+        });
         cx.notify();
     }
 
@@ -72,6 +95,8 @@ impl Paddock {
             return cx.notify();
         }
         let agent = form.agent;
+        let model = form.model.take();
+        let effort = form.effort.take();
         let mode = form.mode.take();
         let machine = form.machine.take();
         let images = std::mem::take(&mut form.images);
@@ -80,6 +105,8 @@ impl Paddock {
             text,
             images,
             agent,
+            model,
+            effort,
             mode,
             machine,
             area: self.layout.area,
@@ -90,7 +117,7 @@ impl Paddock {
     fn reopen_task(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = self.pending.iter().find(|p| p.id == id && p.error.is_some()).cloned() else { return };
         self.client.send(ClientMsg::DismissPending { id });
-        self.open_new_task(p.text, p.images, p.agent, p.mode, p.machine, p.error, window, cx);
+        self.open_new_task(p.text, p.images, p.agent, p.model, p.effort, p.mode, p.machine, p.error, window, cx);
     }
 
     pub(super) fn pending_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -198,8 +225,14 @@ impl Paddock {
                         .when(on, |d| d.bg(theme::selected()).text_color(theme::text()))
                         .when(!on, |d| d.text_color(theme::secondary()).hover(|s| s.bg(theme::surface())))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(form) = &mut this.new_task {
+                            if let Some(form) = &mut this.new_task && form.agent != a {
                                 form.agent = a;
+                                if !form.model.as_deref().is_some_and(|m| a.models().iter().any(|(v, _)| *v == Some(m))) {
+                                    form.model = None;
+                                }
+                                if !form.effort.as_deref().is_some_and(|e| a.efforts().iter().any(|(v, _)| *v == Some(e))) {
+                                    form.effort = None;
+                                }
                                 form.mode = a.normalize_mode(form.mode.as_deref());
                             }
                             cx.notify();
@@ -209,39 +242,6 @@ impl Paddock {
                 }))
                 .into_any_element(),
         )
-    }
-
-    fn mode_choice(&self, agent: Agent, picked: Option<&str>, touch: bool, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(if touch { theme::ICON_GAP } else { theme::TIGHT_GAP })
-            .children(agent.modes().iter().copied().enumerate().map(|(i, (val, label))| {
-                let on = val == picked;
-                div()
-                    .id(("mode-choice", i))
-                    .h(if touch { theme::TOUCH_SM } else { theme::LINE })
-                    .px(if touch { theme::CONTENT_PAD } else { theme::ROW_PAD_X })
-                    .rounded(theme::RADIUS_LG)
-                    .flex()
-                    .items_center()
-                    .border_1()
-                    .border_color(theme::divider())
-                    .when(touch, |d| d.text_sm())
-                    .when(!touch, |d| d.text_xs())
-                    .cursor_pointer()
-                    .when(on, |d| d.bg(theme::selected()).text_color(theme::text()))
-                    .when(!on, |d| d.text_color(theme::secondary()).hover(|s| s.bg(theme::surface())))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(form) = &mut this.new_task {
-                            form.mode = val.map(String::from);
-                        }
-                        cx.notify();
-                    }))
-                    .child(label)
-            }))
-            .into_any_element()
     }
 
     fn machine_choice(&self, picked: Option<&str>, touch: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -290,67 +290,99 @@ impl Paddock {
     pub(super) fn new_task_modal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let form = self.new_task.as_ref()?;
         let touch = crate::platform::is_touch(cx);
-        let paste_entity = cx.entity().downgrade();
-        let thumbs = form.images.iter().enumerate().map(|(i, (mime, bytes))| {
-            thumbnail(mime, bytes, i, touch, cx.listener(move |this, _, _, cx| {
-                if let Some(form) = &mut this.new_task { form.images.remove(i); }
-                cx.notify();
-            }))
-        });
-        let prompt_box = div()
-            .px(theme::PANEL_PAD)
-            .py(theme::ICON_GAP)
-            .rounded(theme::RADIUS_LG)
-            .border_1()
-            .border_color(theme::divider())
-            .text_size(theme::TEXT_ROW)
-            .child(Textarea::new(&form.text).appearance(false).on_paste(move |item, _, cx| {
-                paste_entity
+        let empty = form.text.read(cx).value().trim().is_empty();
+        let icons_only = form.width.get() < theme::COMPOSER_LABELS.0;
+        let choices = OptionChoices::from_agent(
+            form.agent,
+            form.model.clone(),
+            form.effort.clone(),
+            form.mode.clone(),
+        );
+        let action = composer::send_button(
+            "new-task-send",
+            !empty,
+            touch,
+            Some("Create task  Ctrl ↵"),
+            cx.listener(|this, _, window, cx| this.create_task(window, cx)),
+        );
+        let img_entity = cx.entity().downgrade();
+        let rem_entity = cx.entity().downgrade();
+        let err_entity = cx.entity().downgrade();
+        let opt_entity = cx.entity().downgrade();
+        let composer_box = composer::card(
+            "new-task",
+            &form.text,
+            &form.images,
+            Some(choices),
+            icons_only,
+            touch,
+            action,
+            move |images, cx| {
+                img_entity
                     .update(cx, |this, cx| {
-                        let images = clipboard_images(item);
-                        let took = !images.is_empty();
-                        if let Some(form) = &mut this.new_task { form.images.extend(images) }
-                        cx.notify();
-                        took
+                        if let Some(form) = &mut this.new_task {
+                            form.images.extend(images);
+                            cx.notify();
+                        }
                     })
-                    .unwrap_or(false)
-            }));
-        #[cfg(target_family = "wasm")]
-        let prompt_box = {
-            let input = form.text.clone();
-            let entity = cx.entity().downgrade();
-            prompt_box.capture_action(move |_: &gpui_kit::component::input::Paste, window, cx| {
-                let entity = entity.clone();
-                let err_entity = entity.clone();
-                crate::platform::paste_textarea_web(
-                    input.clone(),
-                    window,
-                    cx,
-                    move |images, _, cx| {
-                        entity
-                            .update(cx, |this, cx| {
-                                if let Some(form) = &mut this.new_task {
-                                    form.images.extend(images);
-                                    cx.notify();
-                                }
-                            })
-                            .ok();
-                    },
-                    move |cx| {
-                        err_entity
-                            .update(cx, |this, cx| {
-                                if let Some(form) = &mut this.new_task {
-                                    form.error = Some("Clipboard paste requires HTTPS".into());
-                                    cx.notify();
-                                }
-                            })
-                            .ok();
-                    },
-                );
-            })
+                    .ok();
+            },
+            move |i, cx| {
+                rem_entity
+                    .update(cx, |this, cx| {
+                        if let Some(form) = &mut this.new_task && i < form.images.len() {
+                            form.images.remove(i);
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+            },
+            move |cx| {
+                err_entity
+                    .update(cx, |this, cx| {
+                        if let Some(form) = &mut this.new_task {
+                            form.error = Some("Clipboard paste requires HTTPS".into());
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+            },
+            move |option, value, cx| {
+                opt_entity
+                    .update(cx, |this, cx| {
+                        if let Some(form) = &mut this.new_task {
+                            match option {
+                                SessionOption::Model => form.model = value,
+                                SessionOption::Effort => form.effort = value,
+                                SessionOption::Mode => form.mode = form.agent.normalize_mode(value.as_deref()),
+                            }
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+            },
+        );
+        let selectors = match (
+            self.agent_choice(form.agent, touch, cx),
+            self.machine_choice(form.machine.as_deref(), touch, cx),
+        ) {
+            (Some(a), Some(m)) => Some(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(theme::ICON_GAP)
+                    .child(a)
+                    .child(m)
+                    .into_any_element(),
+            ),
+            (Some(row), None) | (None, Some(row)) => Some(row),
+            (None, None) => None,
         };
         let card = div()
             .id("new-task")
+            .relative()
             .w_full()
             .max_w(theme::MODAL)
             .max_h(relative(if touch { 0.92 } else { 0.85 }))
@@ -363,9 +395,17 @@ impl Paddock {
             .border_color(theme::divider())
             .bg(theme::pane())
             .shadow(theme::shadow())
+            .child(theme::width_probe(form.width.clone(), cx.entity_id()))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key == "escape" { this.close_new_task(window, cx) }
+            }))
+            .capture_action(cx.listener(|this, _: &OutdentInline, _, cx| {
+                if let Some(form) = &mut this.new_task {
+                    form.mode = form.agent.next_mode(form.mode.as_deref());
+                    cx.notify();
+                }
+                cx.stop_propagation();
             }))
             .child(
                 div()
@@ -395,11 +435,8 @@ impl Paddock {
                     .flex()
                     .flex_col()
                     .gap(theme::SECTION_GAP)
-                    .child(prompt_box)
-                    .when(!form.images.is_empty(), |d| d.child(div().flex().flex_wrap().gap(theme::ICON_GAP).children(thumbs)))
-                    .when_some(self.agent_choice(form.agent, touch, cx), |d, row| d.child(row))
-                    .child(self.mode_choice(form.agent, form.mode.as_deref(), touch, cx))
-                    .when_some(self.machine_choice(form.machine.as_deref(), touch, cx), |d, row| d.child(row))
+                    .when_some(selectors, |d, row| d.child(row))
+                    .child(composer_box)
                     .when_some(form.error.clone(), |d, e| {
                         d.child(
                             div()
@@ -414,39 +451,6 @@ impl Paddock {
                                 .child(e),
                         )
                     }),
-            )
-            .child(
-                div().flex().justify_end().child(
-                    div()
-                        .id("create-task")
-                        .h(if touch { theme::TOUCH } else { theme::ROW })
-                        .px(if touch { theme::CONTENT_PAD } else { theme::ROW_PAD_X })
-                        .rounded(theme::RADIUS_LG)
-                        .flex()
-                        .items_center()
-                        .gap(theme::TIGHT_GAP)
-                        .bg(theme::primary())
-                        .text_color(theme::pane())
-                        .when(touch, |d| d.text_sm())
-                        .when(!touch, |d| d.text_xs())
-                        .font_weight(FontWeight::MEDIUM)
-                        .cursor_pointer()
-                        .hover(|s| s.opacity(0.9))
-                        .on_click(cx.listener(|this, _, window, cx| this.create_task(window, cx)))
-                        .child("Create task")
-                        .when(!touch, |d| {
-                            d.child(
-                                div()
-                                    .ml(theme::TIGHT_GAP)
-                                    .px(theme::TIGHT_GAP)
-                                    .rounded(theme::RADIUS_SM)
-                                    .border_1()
-                                    .border_color(theme::pane().opacity(0.25))
-                                    .text_size(theme::TEXT_TINY)
-                                    .child("Ctrl ↵"),
-                            )
-                        }),
-                ),
             );
         Some(
             div()

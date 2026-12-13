@@ -57,9 +57,10 @@ included). Menus and the palette show each action's key on the right.
   `~/.worktrees/<task-slug>/` (`git worktree remove`, which stops at one with uncommitted changes)
   and that folder once empty, then its links and its folder. Branches and main checkouts stay as
   they are.
-- **New task**: describe the task in words (Enter makes a new line; `Ctrl+Enter` or Create task
-  creates it; `Ctrl+V` pastes images from the clipboard, sent with the text, as in a chat) and pick
-  Claude or Antigravity (remembered as the default for `+ agent` and new tasks in `settings.json`).
+- **New task**: describe the task in the composer (Enter makes a new line; `Ctrl+Enter` or the send
+  button creates it; `+` or `Ctrl+V` attaches images, sent with the text, as in a chat), pick
+  Claude or Antigravity (remembered as the default for `+ agent` and new tasks in `settings.json`),
+  and pick the model, effort and permission mode (or `Shift+Tab` to step through modes).
   The modal closes at once and a row in the sidebar shows the progress while
   `claude -p` (`claude-sonnet-5-5`) or `agy -p` (`gemini-4-hydrogen`, falling back to the other CLI)
   names it: a kebab-case
@@ -271,6 +272,7 @@ Four crates in one Cargo workspace (ADR-0004):
 | `chat.rs` | Reads a transcript into chat items: messages, thinking, tool calls with results, images and a subagent's prompt and messages (by `parent_tool_use_id`, under its Agent call; `view` gives a subagent's view its items), permission requests and questions with their answers or withdrawal, messages sent or queued and not yet taken in (until claude replays them), slash commands as typed, the running subagents and background shell commands (from `task_*` events; a command's output file from its Bash call's `backgroundOutputPath`), `/clear`, restarts, errors, compaction, system events, and anything else as a collapsed item; keeps claude's latest prompt suggestion until the next turn starts or claude starts, exits or restarts. |
 | `actions.rs` | Every action with its label and key: the keymap, menus, palette and hints read it. |
 | `app.rs`, `app/` | The GPUI view root in `paddock-ui`: renders tasks, sessions, and terminals from server snapshots and streams, forwarding user actions over WebSocket. `sidebar.rs`, `panes.rs` (panes, headers, border drags), `commands.rs` (running actions, menus, the palette and theme picker), `new_task.rs` (the New task modal and pending rows). |
+| `composer.rs` | Shared composer card for `chat_view.rs` and `new_task.rs`: image thumbnails, paste and `+` attach menu, model/effort/permission-mode dropdowns, and send/stop button. |
 | `chat_view.rs` | One chat, or read-only a subagent's: messages (markdown) with Copy and Edit, thinking, tool calls, diffs, images (they shrink with the pane; a click opens one large, closed by Esc, a click outside or the close button), permission and question cards, the running subagents and the background commands' pill and panel above the composer, composer with a menu of claude's slash commands and claude's suggested next message as its placeholder. |
 | `tool_view.rs` | How tool calls read in the chat, after tcode's: a verb and argument per call, and each edit's hunks (claude's `structuredPatch`, else the call's input). |
 | `diff_view.rs` | An edit's hunks as a diff: line-number gutter, removed and added lines tinted, text highlighted with gpui-component's highlighter by the file's extension (`tree-sitter` on native, `syntect` on `wasm32`). |

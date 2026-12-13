@@ -168,6 +168,10 @@ pub struct PendingTask {
     pub title: String,
     pub agent: Agent,
     #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default)]
     pub mode: Option<String>,
     pub machine: Option<String>,
     pub error: Option<String>,

@@ -143,6 +143,13 @@ impl Agent {
             Some(other) => Some(other.into()),
         }
     }
+
+    /// Steps to the next permission mode in Shift+Tab's order.
+    pub fn next_mode(self, current: Option<&str>) -> Option<String> {
+        let modes = self.modes();
+        let i = modes.iter().position(|(m, _)| *m == current).unwrap_or(0);
+        modes[(i + 1) % modes.len()].0.map(String::from)
+    }
 }
 
 #[cfg(test)]
@@ -167,5 +174,13 @@ mod tests {
         assert_eq!(Agent::Antigravity.normalize_mode(Some("auto")), Some("auto".into()));
         assert_eq!(Agent::Antigravity.normalize_mode(Some("default")), None);
         assert_eq!(Agent::Claude.normalize_mode(None), None);
+    }
+
+    #[test]
+    fn cycles_modes_in_order() {
+        assert_eq!(Agent::Claude.next_mode(None), Some("acceptEdits".into()));
+        assert_eq!(Agent::Claude.next_mode(Some("auto")), None);
+        assert_eq!(Agent::Antigravity.next_mode(None), Some("accept-edits".into()));
+        assert_eq!(Agent::Antigravity.next_mode(Some("plan")), None);
     }
 }

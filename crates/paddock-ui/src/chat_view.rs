@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui_kit::component::input::{IndentInline, Input, InputEvent, InputState, MoveRight, OutdentInline, Textarea, TextareaState};
+use gpui_kit::component::input::{IndentInline, Input, InputEvent, InputState, MoveRight, OutdentInline, TextareaState};
 use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
 use gpui_kit::component::text::{TextView, TextViewState};
 use gpui_kit::prelude::*;
@@ -15,19 +15,19 @@ use gpui_kit::*;
 use paddock_protocol::agent::Agent;
 use paddock_protocol::chat::{
     Answer, ImageBytes, ImageKind, Item, Outgoing, PartialKind, Todo, TodoStatus, Tool, Transcript,
-    image_message, is_file_tool, model_label, parse_todos, sniff_image_mime, todo_summary, tokens,
+    image_message, is_file_tool, parse_todos, todo_summary, tokens,
     tool_summary, user_message,
 };
-use paddock_protocol::model::{SessionOption, Status};
+use paddock_protocol::model::Status;
 use paddock_protocol::time;
 use paddock_protocol::wire::ClientMsg;
 use serde_json::Value;
 
 use crate::app::Paddock;
 use crate::client::Client;
+use crate::composer::{self, OptionChoices};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
@@ -461,89 +461,10 @@ impl ChatView {
         self.app.update(cx, |app, cx| app.send(&id, line, true, cx).ok()).ok();
     }
 
-    fn paste(&mut self, item: &ClipboardItem) -> bool {
-        let images = clipboard_images(item);
-        let took = !images.is_empty();
-        self.attachments.extend(images);
-        took
-    }
-
-    #[cfg(target_family = "wasm")]
     pub(crate) fn attach_images(&mut self, images: Vec<(String, Vec<u8>)>, cx: &mut Context<Self>) {
         if images.is_empty() { return }
         self.attachments.extend(images);
         cx.notify();
-    }
-
-    /// Attaches any images currently on the clipboard.
-    fn paste_images(&mut self, cx: &mut Context<Self>) {
-        #[cfg(not(target_family = "wasm"))]
-        {
-            if let Some(item) = cx.read_from_clipboard()
-                && self.paste(&item)
-            {
-                cx.notify();
-            }
-        }
-        #[cfg(target_family = "wasm")]
-        {
-            let read = cx.read_from_clipboard_async();
-            cx.spawn(async move |this, cx| match read.await {
-                Ok(Some(clipboard)) => {
-                    let images = clipboard_images(&clipboard);
-                    this.update(cx, |this, cx| this.attach_images(images, cx)).ok();
-                }
-                Ok(None) => {}
-                Err(ClipboardReadError::Unavailable) => {
-                    this.update(cx, |this, cx| {
-                        this.app.update(cx, |app, cx| app.show_error("Clipboard paste requires HTTPS".into(), cx)).ok();
-                    }).ok();
-                }
-                Err(_) => {}
-            }).detach();
-        }
-    }
-
-    /// Attaches images picked in a file dialog.
-    fn pick_images(&mut self, cx: &mut Context<Self>) {
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let picked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true,
-                prompt: Some("Attach images".into()) });
-            cx.spawn(async move |this, cx| {
-                let Ok(Ok(Some(paths))) = picked.await else { return };
-                this.update(cx, |this, cx| {
-                    for path in paths {
-                        let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-                        let mime = match ext.as_str() {
-                            "png" => "image/png",
-                            "jpg" | "jpeg" => "image/jpeg",
-                            "gif" => "image/gif",
-                            "webp" => "image/webp",
-                            _ => continue,
-                        };
-                        if let Ok(bytes) = std::fs::read(&path) {
-                            let mime = sniff_image_mime(&bytes, mime);
-                            this.attachments.push((mime.into(), bytes));
-                        }
-                    }
-                    cx.notify();
-                }).ok();
-            }).detach();
-        }
-        #[cfg(target_family = "wasm")]
-        {
-            let (tx, rx) = async_channel::bounded::<Vec<(String, Vec<u8>)>>(1);
-            platform::pick_images_web(move |items| { let _ = tx.try_send(items); });
-            cx.spawn(async move |this, cx| {
-                if let Ok(items) = rx.recv().await {
-                    this.update(cx, |this, cx| {
-                        this.attachments.extend(items);
-                        cx.notify();
-                    }).ok();
-                }
-            }).detach();
-        }
     }
 
     /// Opens or closes an item. A subagent's call in the chat opens its view instead (see
@@ -864,81 +785,21 @@ impl Render for ChatView {
 }
 
 impl ChatView {
-    /// The composer, after Paseo's: one card with the images, the text, and a toolbar to attach
-    /// images, see the model, and send or stop.
-    /// The model, effort and permission-mode dropdowns: what the session runs with, changed on
-    /// the running claude (see `Paddock::set_option`). They shrink with the pane: their labels
-    /// truncate, then below `theme::COMPOSER_LABELS` only the icons show, the label in a tooltip.
-    fn options(&self, touch: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let icons_only = self.width.get() < theme::COMPOSER_LABELS.0;
-        let Some(app) = self.app.upgrade() else { return vec![] };
-        let Some(s) = app.read(cx).session(&self.session).cloned() else { return vec![] };
-        let from_static = |list: &[(Option<&str>, &str)]| -> Vec<(Option<String>, String)> {
-            list.iter().map(|(v, l)| (v.map(String::from), (*l).to_string())).collect()
-        };
+    /// Model, effort and permission-mode options for the composer (see `composer::card`).
+    fn option_choices(&self, cx: &App) -> Option<OptionChoices> {
+        let app = self.app.upgrade()?;
+        let s = app.read(cx).session(&self.session).cloned()?;
         let active_model = s.model.clone().or_else(|| self.transcript.model.clone());
         let active_effort = s.effort.clone().or_else(|| self.transcript.effort.clone());
-        let models = if self.transcript.models.is_empty() {
-            from_static(s.agent.models())
-        } else {
-            let live = self.transcript.models.iter().map(|(v, l)| (Some(v.clone()), l.clone()));
-            if active_model.is_some() {
-                live.collect()
-            } else {
-                std::iter::once((None, "Default model".to_string())).chain(live).collect()
-            }
-        };
-        let efforts = if self.transcript.efforts.is_empty() {
-            from_static(s.agent.efforts())
-        } else {
-            let live = self.transcript.efforts.iter().map(|(v, l)| (Some(v.clone()), l.clone()));
-            if active_effort.is_some() {
-                live.collect()
-            } else {
-                std::iter::once((None, "Default effort".to_string())).chain(live).collect()
-            }
-        };
-        let modes = if self.transcript.modes.is_empty() {
-            from_static(s.agent.modes())
-        } else {
-            self.transcript.modes.iter()
-                .map(|(v, l)| ((v != "default").then(|| v.clone()), l.clone()))
-                .collect()
-        };
-        let label = |list: &[(Option<String>, String)], value: &Option<String>| -> String {
-            list.iter().find(|(v, _)| v == value).map(|(_, l)| l.clone())
-                .or_else(|| value.as_deref().map(model_label))
-                .unwrap_or_default()
-        };
-        let model = label(&models, &active_model);
-        let effort = label(&efforts, &active_effort);
-        let mode = label(&modes, &s.mode);
-        let items = [
-            (SessionOption::Model, "model", Some(crate::agent_icon(s.agent)), model, models, active_model, false),
-            (SessionOption::Effort, "effort", icons_only.then(|| Icon::new(IconName::Brain)), effort, efforts, active_effort, true),
-            (SessionOption::Mode, "mode", Some(Icon::new(IconName::ShieldCheck)), mode, modes, s.mode.clone(), true),
-        ];
-        items.into_iter().map(|(option, id, icon, text, list, current, muted)| {
-            let (app, session) = (self.app.clone(), self.session.clone());
-            let mut button = Button::new(id).ghost().xsmall()
-                .when(touch && icons_only, |b| b.size(theme::TOUCH_SM))
-                .when(touch && !icons_only, |b| b.h(theme::TOUCH_SM).px(theme::TIGHT_GAP));
-            if let Some(icon) = icon { button = button.icon(icon); }
-            let button = if icons_only { button.tooltip(text) } else { button.label(text) };
-            // A Button never shrinks; capped at a box that does, its label truncates.
-            let button = button.max_w(relative(1.))
-                .when(muted && !icons_only, |b| b.text_color(theme::secondary()))
-                .dropdown_menu(move |mut menu, _, _| {
-                    for (value, text) in &list {
-                        let (app, session, value) = (app.clone(), session.clone(), value.clone());
-                        menu = menu.item(menu_item(text.clone(), touch).checked(value == current).on_click(move |_, _, cx| {
-                            app.update(cx, |app, cx| app.set_option(&session, option, value.clone(), cx)).ok();
-                        }));
-                    }
-                    menu
-                });
-            div().min_w_0().flex_shrink(1.).child(button).into_any_element()
-        }).collect()
+        Some(OptionChoices::from_live(
+            s.agent,
+            active_model,
+            active_effort,
+            s.mode,
+            &self.transcript.models,
+            &self.transcript.efforts,
+            &self.transcript.modes,
+        ))
     }
 
     /// While subagents run, as in Claude Code: a row for the chat itself in its state's colour,
@@ -1108,7 +969,6 @@ impl ChatView {
 
     fn composer(&self, working: bool, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let touch = platform::is_touch(cx);
-        let paste_entity = cx.entity().downgrade();
         let home = self.home(cx);
         let cwd = self.transcript.cwd.as_deref().map(|p| time::tilde(p, &home)).or_else(|| self.app.upgrade()
             .and_then(|app| app.read(cx).session(&self.session).map(|s| time::tilde(&s.cwd, &home)))).unwrap_or_default();
@@ -1118,21 +978,10 @@ impl ChatView {
             Item::Question { .. } => "Enter sends what you type as your answer".to_string(),
             _ => format!("Enter says No and tells {agent_name} what to do instead; Yes sends it as what to do next"),
         });
-        let thumbs = self.attachments.iter().enumerate().map(|(i, (mime, bytes))| {
-            thumbnail(mime, bytes, i, touch, cx.listener(move |this, _, _, cx| { this.attachments.remove(i); cx.notify() }))
-        });
-        let action_size = if touch { theme::TOUCH_SM } else { theme::BAR };
         let action = if working && empty {
-            div().id("stop").size(action_size).flex_none().rounded_full().flex().items_center().justify_center()
-                .cursor_pointer().bg(theme::error()).hover(|s| s.opacity(0.9))
-                .on_click(cx.listener(|this, _, _, cx| this.interrupt(cx)))
-                .child(div().size(theme::ICON_SM).rounded(theme::RADIUS_XS).bg(gpui_kit::white()))
+            composer::stop_button("stop", touch, cx.listener(|this, _, _, cx| this.interrupt(cx)))
         } else {
-            div().id("send").size(action_size).flex_none().rounded_full().flex().items_center().justify_center()
-                .cursor_pointer().bg(if !empty { theme::primary() } else { theme::selected() })
-                .hover(|s| s.opacity(0.9))
-                .on_click(cx.listener(|this, _, window, cx| this.submit(true, window, cx)))
-                .child(Icon::new(IconName::ArrowUp).size(if touch { theme::ICON_LG } else { theme::ICON }).text_color(if !empty { theme::pane() } else { theme::faint() }))
+            composer::send_button("send", !empty, touch, None, cx.listener(|this, _, window, cx| this.submit(true, window, cx)))
         };
         let commands = self.commands(cx);
         let pick = self.pick.min(commands.len().saturating_sub(1));
@@ -1145,53 +994,44 @@ impl ChatView {
                 .when(i == pick, |d| d.bg(theme::selected())).hover(|s| s.bg(theme::selected()))
                 .child(format!("/{c}"))
                 .on_click(cx.listener(move |this, _, window, cx| this.complete(&c, window, cx))))));
-        let attach = {
-            let pick_entity = cx.entity().downgrade();
-            let paste_btn_entity = cx.entity().downgrade();
-            Button::new("attach")
-                .ghost()
-                .when(!touch, |b| b.xsmall())
-                .when(touch, |b| b.size(theme::TOUCH_SM))
-                .icon(Icon::new(IconName::Plus).size(if touch { theme::ICON_LG } else { theme::ICON }).text_color(theme::secondary()))
-                .dropdown_menu(move |menu, _, _| {
-                    let pick_entity = pick_entity.clone();
-                    let paste_btn_entity = paste_btn_entity.clone();
-                    menu.item(menu_item("Add image", touch).icon(IconName::ImagePlus).on_click(move |_, _, cx| {
-                        pick_entity.update(cx, |this, cx| this.pick_images(cx)).ok();
-                    }))
-                    .item(menu_item("Paste image", touch).icon(IconName::ClipboardPaste).on_click(move |_, _, cx| {
-                        paste_btn_entity.update(cx, |this, cx| this.paste_images(cx)).ok();
-                    }))
-                })
-        };
-        let composer_box = div().flex().flex_col().gap(theme::TIGHT_GAP).px(theme::PANEL_PAD).py(theme::ICON_GAP).rounded(theme::RADIUS_XL).border_1()
-            .border_color(theme::divider()).bg(theme::surface())
-            .when(!self.attachments.is_empty(), |d| d.child(div().flex().gap(theme::ICON_GAP).children(thumbs)))
-            .child(Textarea::new(&self.input).appearance(false).on_paste(move |item, _, cx| {
-                paste_entity.update(cx, |this, cx| { let took = this.paste(item); cx.notify(); took }).unwrap_or(false)
-            }))
-            .child(div().h(if touch { theme::TOUCH } else { theme::BAR }).min_w_0().overflow_hidden().flex().items_center().gap(theme::TIGHT_GAP)
-                .child(div().flex_none().child(attach))
-                .children(self.options(touch, cx))
-                .child(div().flex_1().min_w(theme::TIGHT_GAP))
-                .child(action));
-        #[cfg(target_family = "wasm")]
-        let composer_box = {
-            let input = self.input.clone();
-            let entity = cx.entity().downgrade();
-            let app = self.app.clone();
-            composer_box.capture_action(move |_: &gpui_kit::component::input::Paste, window, cx| {
-                let entity = entity.clone();
-                let app = app.clone();
-                platform::paste_textarea_web(
-                    input.clone(),
-                    window,
-                    cx,
-                    move |images, _, cx| { entity.update(cx, |this, cx| this.attach_images(images, cx)).ok(); },
-                    move |cx| { app.update(cx, |app, cx| app.show_error("Clipboard paste requires HTTPS".into(), cx)).ok(); },
-                );
-            })
-        };
+        let icons_only = self.width.get() < theme::COMPOSER_LABELS.0;
+        let choices = self.option_choices(cx);
+        let on_images_entity = cx.entity().downgrade();
+        let on_remove_entity = cx.entity().downgrade();
+        let err_app = self.app.clone();
+        let opt_app = self.app.clone();
+        let opt_session = self.session.clone();
+        let composer_box = composer::card(
+            "chat",
+            &self.input,
+            &self.attachments,
+            choices,
+            icons_only,
+            touch,
+            action,
+            move |images, cx| {
+                on_images_entity.update(cx, |this, cx| this.attach_images(images, cx)).ok();
+            },
+            move |i, cx| {
+                on_remove_entity
+                    .update(cx, |this, cx| {
+                        if i < this.attachments.len() {
+                            this.attachments.remove(i);
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+            },
+            move |cx| {
+                #[cfg(target_family = "wasm")]
+                err_app.update(cx, |app, cx| app.show_error("Clipboard paste requires HTTPS".into(), cx)).ok();
+                #[cfg(not(target_family = "wasm"))]
+                let _ = (&err_app, cx);
+            },
+            move |option, value, cx| {
+                opt_app.update(cx, |app, cx| app.set_option(&opt_session, option, value, cx)).ok();
+            },
+        );
         let keyboard_open = platform::touch_keyboard_open(window, cx);
         div().px(theme::CONTENT_PAD).pb(if keyboard_open { theme::TIGHT_GAP } else { theme::PANEL_PAD }).pt(theme::TIGHT_GAP).flex().flex_col().gap(theme::TIGHT_GAP)
             .when_some(hint, |d, h| d.child(div().px(theme::TIGHT_GAP).text_xs().text_color(theme::warning()).child(h)))
@@ -1281,39 +1121,6 @@ fn cached_markdown(
     view
 }
 
-/// The pasteable images on the clipboard, as (mime type, bytes).
-pub fn clipboard_images(item: &ClipboardItem) -> Vec<(String, Vec<u8>)> {
-    item.entries().iter().filter_map(|entry| {
-        let ClipboardEntry::Image(image) = entry else { return None };
-        let fallback = match image.format {
-            ImageFormat::Png => "image/png",
-            ImageFormat::Jpeg => "image/jpeg",
-            ImageFormat::Gif => "image/gif",
-            ImageFormat::Webp => "image/webp",
-            _ => return None,
-        };
-        let mime = sniff_image_mime(&image.bytes, fallback);
-        Some((mime.into(), image.bytes.clone()))
-    }).collect()
-}
-
-/// An attached image's thumbnail with a button that runs `remove`.
-pub fn thumbnail(mime: &str, bytes: &[u8], i: usize, touch: bool, remove: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Div {
-    let format = match sniff_image_mime(bytes, mime) {
-        "image/png" => ImageFormat::Png,
-        "image/gif" => ImageFormat::Gif,
-        "image/webp" => ImageFormat::Webp,
-        _ => ImageFormat::Jpeg,
-    };
-    div().relative().size(if touch { rems(4.75) } else { theme::THUMB }).rounded(theme::RADIUS).overflow_hidden().border_1().border_color(theme::divider())
-        .child(img(Arc::new(Image::from_bytes(format, bytes.to_vec()))).size_full().object_fit(ObjectFit::Cover))
-        .child(div().id(("remove-image", i)).absolute().top(theme::TIGHT_GAP).right(theme::TIGHT_GAP)
-            .size(if touch { theme::AVATAR } else { theme::ICON_LG }).rounded_full()
-            .bg(theme::scrim()).flex().items_center().justify_center().cursor_pointer()
-            .on_click(remove)
-            .child(Icon::new(IconName::Close).size(if touch { theme::ICON_SM } else { theme::ICON_XS }).text_color(theme::text())))
-}
-
 /// A subagent's time as Claude Code shows it: `45s`, `3m 5s`, `1h 2m`.
 fn elapsed(secs: i64) -> String {
     let secs = secs.max(0);
@@ -1394,17 +1201,6 @@ fn action(id: (&'static str, usize), icon: IconName, tooltip: &'static str, touc
         .when(!touch, |b| b.xsmall())
         .when(touch, |b| b.size(theme::ROW))
         .icon(icon).tooltip(tooltip).on_click(move |_, window, cx| on_click(window, cx))
-}
-
-fn menu_item(label: impl Into<SharedString>, touch: bool) -> PopupMenuItem {
-    let label: SharedString = label.into();
-    if touch {
-        PopupMenuItem::element(move |_, _| {
-            div().h(theme::TOUCH).flex().items_center().text_color(theme::text()).child(label.clone())
-        })
-    } else {
-        PopupMenuItem::new(label)
-    }
 }
 
 /// A clickable row that opens an item: its glyph, a verb, a name, and an argument in mono or plain.

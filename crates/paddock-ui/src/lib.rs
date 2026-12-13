@@ -4,6 +4,7 @@ pub mod actions;
 pub mod app;
 pub mod chat_view;
 pub mod client;
+pub mod composer;
 pub mod diff_view;
 pub mod platform;
 pub mod status_bar;

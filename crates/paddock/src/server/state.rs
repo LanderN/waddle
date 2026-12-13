@@ -424,7 +424,15 @@ impl ServerState {
         tasks.into_iter().map(|t| t.1).collect()
     }
 
-    fn new_chat(&mut self, cwd: PathBuf, task: Option<PathBuf>, agent: Agent, mode: Option<&str>) -> String {
+    fn new_chat(
+        &mut self,
+        cwd: PathBuf,
+        task: Option<PathBuf>,
+        agent: Agent,
+        model: Option<String>,
+        effort: Option<String>,
+        mode: Option<&str>,
+    ) -> String {
         let session = Session {
             id: bridge::new_uuid(),
             title: String::new(),
@@ -432,6 +440,8 @@ impl ServerState {
             task,
             bot: None,
             agent,
+            model,
+            effort,
             mode: agent.normalize_mode(mode),
             created_ms: store::now_ms(),
             ..Default::default()
@@ -721,8 +731,8 @@ impl ServerState {
                 let task = self.session(&id).map(|s| s.folder().to_path_buf());
                 self.open_content(task.as_deref(), Content::Chat(id));
             }
-            ClientMsg::CreateTask { text, images, agent, mode, machine: on, area } => {
-                self.create_task(shared, text, images, agent, mode, on, area);
+            ClientMsg::CreateTask { text, images, agent, model, effort, mode, machine: on, area } => {
+                self.create_task(shared, text, images, agent, model, effort, mode, on, area);
             }
             ClientMsg::DismissPending { id } => {
                 self.pending.retain(|p| p.id != id);
@@ -895,7 +905,7 @@ impl ServerState {
                 };
                 self.set_preferred_agent(agent);
                 let mode = self.settings.mode.clone();
-                let id = self.new_chat(cwd, task, agent, mode.as_deref());
+                let id = self.new_chat(cwd, task, agent, None, None, mode.as_deref());
                 self.layout.set(pane, Content::Chat(id));
                 self.layout.focus(pane);
                 self.emit_layout();
@@ -922,7 +932,7 @@ impl ServerState {
                     None => {
                         let agent = self.settings.agent;
                         let mode = self.settings.mode.clone();
-                        let id = self.new_chat(self.cwd_in(&task), Some(task.clone()), agent, mode.as_deref());
+                        let id = self.new_chat(self.cwd_in(&task), Some(task.clone()), agent, None, None, mode.as_deref());
                         self.layout.show_task(&task);
                         self.layout.place(Content::Chat(id));
                         self.emit_layout();
@@ -956,7 +966,7 @@ impl ServerState {
                     None => self.settings.agent,
                 };
                 let mode = self.settings.mode.clone();
-                let id = self.new_chat(self.cwd_in(&task), Some(task.clone()), agent, mode.as_deref());
+                let id = self.new_chat(self.cwd_in(&task), Some(task.clone()), agent, None, None, mode.as_deref());
                 self.layout.show_task(&task);
                 self.layout.place(Content::Chat(id));
                 self.emit_layout();
@@ -1152,10 +1162,15 @@ impl ServerState {
         text: String,
         images: Vec<(String, Vec<u8>)>,
         agent: Agent,
+        model: Option<String>,
+        effort: Option<String>,
         mode: Option<String>,
         on: Option<String>,
         area: (f32, f32),
     ) {
+        let clean = |v: Option<String>| v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && s != "default");
+        let model = clean(model);
+        let effort = clean(effort);
         let mode = agent.normalize_mode(mode.as_deref());
         self.set_preferred_agent(agent);
         self.set_preferred_mode(mode.clone());
@@ -1173,6 +1188,8 @@ impl ServerState {
             images: images.clone(),
             title,
             agent,
+            model: model.clone(),
+            effort: effort.clone(),
             mode: mode.clone(),
             machine: on.clone(),
             error: None,
@@ -1206,7 +1223,7 @@ impl ServerState {
                     st.broadcast(ServerMsg::ReviewsChanged { task: dir.clone(), repos: vec![] });
                     st.layout.area = area;
                     let cwd = st.cwd_in(&dir);
-                    let chat_id = st.new_chat(cwd, Some(dir.clone()), agent, mode.as_deref());
+                    let chat_id = st.new_chat(cwd, Some(dir.clone()), agent, model, effort, mode.as_deref());
                     st.layout.show_task(&dir);
                     st.layout.place(Content::Chat(chat_id.clone()));
                     st.emit_layout();
