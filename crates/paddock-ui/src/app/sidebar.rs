@@ -375,7 +375,6 @@ impl Paddock {
 
     fn review_lines(&self, task: &Path, repo_names: &[String], touch: bool) -> Vec<AnyElement> {
         let Some(repos) = self.reviews.get(task) else { return vec![] };
-        let several = repos.len() > 1;
         let slug = task_slug(task, &self.home).unwrap_or_default();
         repos
             .iter()
@@ -394,9 +393,9 @@ impl Paddock {
                     .text_xs()
                     .text_color(theme::faint());
                 line = match &r.review {
-                    Review::NoRemote => line.h(theme::META_LINE).when(several, |d| d.child(repo)).child("no remote").children(branch),
-                    Review::Unknown => line.h(theme::META_LINE).when(several, |d| d.child(repo)).child("?").children(branch),
-                    Review::None => line.h(theme::META_LINE).when(several, |d| d.child(repo)).child("no MR").children(branch),
+                    Review::NoRemote => line.h(theme::META_LINE).child(repo).child(div().flex_none().child("no remote")).children(branch),
+                    Review::Unknown => line.h(theme::META_LINE).child(repo).child(div().flex_none().child("?")).children(branch),
+                    Review::None => line.h(theme::META_LINE).child(repo).child(div().flex_none().child("no MR")).children(branch),
                     Review::Mr { number, state, pipeline, url } => {
                         let icon = match state {
                             State::Draft => IconName::GitPullRequestDraft,
@@ -409,7 +408,7 @@ impl Paddock {
                             .cursor_pointer()
                             .hover(|s| s.text_color(theme::secondary()))
                             .on_click(move |_, _, cx| cx.open_url(&url))
-                            .when(several, |d| d.child(repo))
+                            .child(repo)
                             .child(
                                 div()
                                     .flex_none()
