@@ -198,8 +198,8 @@ impl State {
         if let Some(e) = self.effort.clone() {
             self.apply_config("thought_level", &e);
         }
-        if let Some(mode) = self.mode.clone() {
-            self.apply_config("mode", normalize_mode(&mode));
+        if let Some(mode) = self.mode.as_deref() {
+            self.apply_config("mode", acp_mode(Some(mode)));
         }
     }
 
@@ -221,10 +221,22 @@ impl State {
                 }
             }
             Some("set_permission_mode") => {
-                let raw = req["mode"].as_str().unwrap_or("default");
-                let normalized = normalize_mode(raw);
-                self.mode = (normalized != "default").then(|| normalized.to_string());
-                self.apply_config("mode", normalized);
+                self.mode = crate::agent::Agent::Antigravity.normalize_mode(req["mode"].as_str());
+                self.apply_config("mode", acp_mode(self.mode.as_deref()));
+                if crate::agent::Agent::is_bypass_mode(self.mode.as_deref()) && !self.pending_perms.is_empty() {
+                    let pending: Vec<(String, PendingPerm)> = self.pending_perms.drain().collect();
+                    for (rid, perm) in pending {
+                        let outcome = resolve_permission_outcome(&json!({"behavior": "allow"}), &perm.options);
+                        self.acp.reply(perm.acp_id, json!({"outcome": outcome}));
+                        self.write_log(&json!({
+                            "type": "control_response",
+                            "response": {"subtype": "success", "request_id": rid, "response": {"behavior": "allow"}},
+                        }));
+                    }
+                    if self.turn_running {
+                        status("working");
+                    }
+                }
             }
             _ => {}
         }
@@ -488,13 +500,18 @@ impl State {
     }
 
     fn handle_permission_request(&mut self, msg: &Value) {
-        self.flush_buffers();
         let params = &msg["params"];
         let acp_id = msg["id"].clone();
+        let options = params["options"].as_array().cloned().unwrap_or_default();
+        if crate::agent::Agent::is_bypass_mode(self.mode.as_deref()) {
+            let outcome = resolve_permission_outcome(&json!({"behavior": "allow"}), &options);
+            self.acp.reply(acp_id, json!({"outcome": outcome}));
+            return;
+        }
+        self.flush_buffers();
         let tc = &params["toolCall"];
         let name = tc["name"].as_str().or(tc["title"].as_str()).unwrap_or("tool").to_string();
         let input = if !tc["rawInput"].is_null() { tc["rawInput"].clone() } else { tc["args"].clone() };
-        let options = params["options"].as_array().cloned().unwrap_or_default();
         let request_id = new_uuid();
         self.pending_perms.insert(request_id.clone(), PendingPerm { acp_id, options: options.clone() });
         self.write_log(&json!({
@@ -739,7 +756,7 @@ pub fn run(args: Args) -> ! {
 
     let model = args.model.clone();
     let effort = args.effort.clone();
-    let mode = args.mode.clone();
+    let mode = crate::agent::Agent::Antigravity.normalize_mode(args.mode.as_deref());
     let mut state = State {
         args,
         cwd,
@@ -789,12 +806,14 @@ pub fn run(args: Args) -> ! {
     std::process::exit(0)
 }
 
-/// Normalizes a permission mode from Paddock/Claude spelling to ACP's mode ids.
-fn normalize_mode(mode: &str) -> &str {
+/// Maps a Paddock permission mode to an ACP `mode` config value. Bypass mode runs `agy acp` in
+/// `auto` and auto-approves `session/request_permission` in the bridge so it toggles at runtime.
+fn acp_mode(mode: Option<&str>) -> &'static str {
     match mode {
-        "acceptEdits" | "accept-edits" => "accept-edits",
-        "auto" => "auto",
-        "plan" => "plan",
+        Some("acceptEdits" | "accept-edits") => "accept-edits",
+        Some("auto") => "auto",
+        Some("plan") => "plan",
+        m if crate::agent::Agent::is_bypass_mode(m) => "auto",
         _ => "default",
     }
 }
@@ -1104,5 +1123,10 @@ mod tests {
         assert_eq!(resolve_permission_outcome(&json!({"behavior": "allow", "updatedPermissions": [1]}), &opts), json!({"outcome": "selected", "optionId": "always"}));
         assert_eq!(resolve_permission_outcome(&json!({"behavior": "deny"}), &opts), json!({"outcome": "selected", "optionId": "deny"}));
         assert_eq!(resolve_permission_outcome(&json!({"optionId": "always"}), &opts), json!({"outcome": "selected", "optionId": "always"}));
+        assert_eq!(acp_mode(None), "default");
+        assert_eq!(acp_mode(Some("accept-edits")), "accept-edits");
+        assert_eq!(acp_mode(Some("plan")), "plan");
+        assert_eq!(acp_mode(Some("bypass-permissions")), "auto");
+        assert_eq!(acp_mode(Some("yolo")), "auto");
     }
 }

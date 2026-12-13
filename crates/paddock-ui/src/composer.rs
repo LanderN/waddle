@@ -81,10 +81,16 @@ impl OptionChoices {
         let modes = if live_modes.is_empty() {
             from_static(agent.modes())
         } else {
-            live_modes
+            let mut modes: Vec<(Option<String>, String)> = live_modes
                 .iter()
                 .map(|(v, l)| ((v != "default").then(|| v.clone()), l.clone()))
-                .collect()
+                .collect();
+            if !modes.iter().any(|(v, _)| Agent::is_bypass_mode(v.as_deref()))
+                && let Some((v, l)) = agent.modes().iter().find(|(v, _)| Agent::is_bypass_mode(*v))
+            {
+                modes.push((v.map(String::from), (*l).to_string()));
+            }
+            modes
         };
         Self { agent, model, effort, mode, models, efforts, modes }
     }
@@ -213,14 +219,20 @@ fn options(
     let model = label(&choices.models, &choices.model);
     let effort = label(&choices.efforts, &choices.effort);
     let mode = label(&choices.modes, &choices.mode);
+    let bypass = Agent::is_bypass_mode(choices.mode.as_deref());
+    let mode_icon = if bypass {
+        Icon::new(IconName::ShieldAlert).text_color(theme::warning())
+    } else {
+        Icon::new(IconName::ShieldCheck)
+    };
     let items = [
-        (SessionOption::Model, "model", Some(crate::agent_icon(choices.agent)), model, choices.models, choices.model, false),
-        (SessionOption::Effort, "effort", icons_only.then(|| Icon::new(IconName::Brain)), effort, choices.efforts, choices.effort, true),
-        (SessionOption::Mode, "mode", Some(Icon::new(IconName::ShieldCheck)), mode, choices.modes, choices.mode, true),
+        (SessionOption::Model, "model", Some(crate::agent_icon(choices.agent)), model, choices.models, choices.model, false, false),
+        (SessionOption::Effort, "effort", icons_only.then(|| Icon::new(IconName::Brain)), effort, choices.efforts, choices.effort, true, false),
+        (SessionOption::Mode, "mode", Some(mode_icon), mode, choices.modes, choices.mode, !bypass, bypass),
     ];
     items
         .into_iter()
-        .map(|(option, kind, icon, text, list, current, muted)| {
+        .map(|(option, kind, icon, text, list, current, muted, warn)| {
             let on_pick = on_pick.clone();
             let mut button = Button::new(SharedString::from(format!("{id_prefix}-{kind}")))
                 .ghost()
@@ -234,6 +246,7 @@ fn options(
             // A Button never shrinks; capped at a box that does, its label truncates.
             let button = button
                 .max_w(relative(1.))
+                .when(warn, |b| b.text_color(theme::warning()))
                 .when(muted && !icons_only, |b| b.text_color(theme::secondary()))
                 .dropdown_menu(move |mut menu, _, _| {
                     for (value, text) in &list {
@@ -490,6 +503,13 @@ mod tests {
         assert_eq!(live.models[0], (None, "Default model".into()));
         assert_eq!(live.models[1], (Some("gemini-4-neon".into()), "Gemini 4 Neon".into()));
         assert_eq!(live.efforts, vec![(Some("high".into()), "High".into())]);
-        assert_eq!(live.modes, vec![(None, "Default".into()), (Some("auto".into()), "Auto".into())]);
+        assert_eq!(
+            live.modes,
+            vec![
+                (None, "Default".into()),
+                (Some("auto".into()), "Auto".into()),
+                (Some("bypass-permissions".into()), "Bypass permissions".into()),
+            ]
+        );
     }
 }

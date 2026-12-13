@@ -28,13 +28,13 @@ const CLAUDE_EFFORTS: [(Option<&str>, &str); 6] = [
     (Some("max"), "Max"),
 ];
 
-/// Permission modes in Shift+Tab's order. `bypassPermissions` needs claude started with it, so it
-/// is not offered.
-const CLAUDE_MODES: [(Option<&str>, &str); 4] = [
+/// Permission modes in Shift+Tab's order.
+const CLAUDE_MODES: [(Option<&str>, &str); 5] = [
     (None, "Ask before edits"),
     (Some("acceptEdits"), "Accept edits"),
     (Some("plan"), "Plan mode"),
     (Some("auto"), "Auto mode"),
+    (Some("bypassPermissions"), "Bypass permissions"),
 ];
 
 /// Fallback lists before `agy acp` sends its live `configOptions`.
@@ -58,11 +58,12 @@ const AGY_EFFORTS: [(Option<&str>, &str); 5] = [
     (Some("xhigh"), "Extra high"),
 ];
 
-const AGY_MODES: [(Option<&str>, &str); 4] = [
+const AGY_MODES: [(Option<&str>, &str); 5] = [
     (None, "Default"),
     (Some("accept-edits"), "Accept edits"),
     (Some("auto"), "Auto"),
     (Some("plan"), "Plan"),
+    (Some("bypass-permissions"), "Bypass permissions"),
 ];
 
 /// Fallback lists before `codex app-server` responds to `model/list`.
@@ -154,6 +155,14 @@ impl Agent {
         }
     }
 
+    /// Whether `mode` skips permission prompts (Claude `bypassPermissions`, Antigravity `bypass-permissions`, Codex `full-access`).
+    pub fn is_bypass_mode(mode: Option<&str>) -> bool {
+        matches!(
+            mode.map(str::trim),
+            Some("bypassPermissions" | "bypass-permissions" | "bypass" | "full-access" | "yolo")
+        )
+    }
+
     /// Normalizes a permission mode to this agent's spelling (`None` for default).
     pub fn normalize_mode(self, mode: Option<&str>) -> Option<String> {
         match mode.map(str::trim).filter(|m| !m.is_empty()) {
@@ -175,7 +184,14 @@ impl Agent {
                 .into(),
             ),
             Some("on-request") => (self == Agent::Codex).then(|| "on-request".into()),
-            Some("full-access") => (self == Agent::Codex).then(|| "full-access".into()),
+            Some("bypassPermissions" | "bypass-permissions" | "bypass" | "full-access" | "yolo") => Some(
+                match self {
+                    Agent::Claude => "bypassPermissions",
+                    Agent::Antigravity => "bypass-permissions",
+                    Agent::Codex => "full-access",
+                }
+                .into(),
+            ),
             Some(other) => {
                 if self.modes().iter().any(|(m, _)| *m == Some(other)) {
                     Some(other.into())
@@ -223,7 +239,15 @@ mod tests {
         assert_eq!(Agent::Codex.normalize_mode(Some("on-request")), Some("on-request".into()));
         assert_eq!(Agent::Claude.normalize_mode(Some("on-request")), None);
         assert_eq!(Agent::Codex.normalize_mode(Some("full-access")), Some("full-access".into()));
-        assert_eq!(Agent::Antigravity.normalize_mode(Some("full-access")), None);
+        assert_eq!(Agent::Claude.normalize_mode(Some("full-access")), Some("bypassPermissions".into()));
+        assert_eq!(Agent::Antigravity.normalize_mode(Some("full-access")), Some("bypass-permissions".into()));
+        assert_eq!(Agent::Codex.normalize_mode(Some("bypassPermissions")), Some("full-access".into()));
+        assert_eq!(Agent::Antigravity.normalize_mode(Some("yolo")), Some("bypass-permissions".into()));
+        assert_eq!(Agent::Claude.normalize_mode(Some("bypass-permissions")), Some("bypassPermissions".into()));
+        assert!(Agent::is_bypass_mode(Some("bypassPermissions")));
+        assert!(Agent::is_bypass_mode(Some("bypass-permissions")));
+        assert!(Agent::is_bypass_mode(Some("full-access")));
+        assert!(!Agent::is_bypass_mode(Some("auto")));
         assert_eq!(Agent::Antigravity.normalize_mode(Some("auto")), Some("auto".into()));
         assert_eq!(Agent::Antigravity.normalize_mode(Some("default")), None);
         assert_eq!(Agent::Claude.normalize_mode(None), None);
@@ -232,9 +256,11 @@ mod tests {
     #[test]
     fn cycles_modes_in_order() {
         assert_eq!(Agent::Claude.next_mode(None), Some("acceptEdits".into()));
-        assert_eq!(Agent::Claude.next_mode(Some("auto")), None);
+        assert_eq!(Agent::Claude.next_mode(Some("auto")), Some("bypassPermissions".into()));
+        assert_eq!(Agent::Claude.next_mode(Some("bypassPermissions")), None);
         assert_eq!(Agent::Antigravity.next_mode(None), Some("accept-edits".into()));
-        assert_eq!(Agent::Antigravity.next_mode(Some("plan")), None);
+        assert_eq!(Agent::Antigravity.next_mode(Some("plan")), Some("bypass-permissions".into()));
+        assert_eq!(Agent::Antigravity.next_mode(Some("bypass-permissions")), None);
         assert_eq!(Agent::Codex.next_mode(None), Some("on-request".into()));
         assert_eq!(Agent::Codex.next_mode(Some("full-access")), None);
     }

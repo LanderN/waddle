@@ -255,9 +255,44 @@ impl State {
             }
             Some("set_permission_mode") => {
                 self.mode = Agent::Codex.normalize_mode(req["mode"].as_str());
+                if Agent::is_bypass_mode(self.mode.as_deref()) {
+                    self.approve_pending_requests();
+                }
                 self.emit_config_options();
             }
             _ => {}
+        }
+    }
+
+    fn approve_pending_requests(&mut self) {
+        let ids: Vec<String> = self
+            .pending_requests
+            .iter()
+            .filter(|(_, req)| !matches!(req, PendingRequest::UserInput { .. }))
+            .map(|(id, _)| id.clone())
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        for rid in ids {
+            let Some(pending) = self.pending_requests.remove(&rid) else { continue };
+            match pending {
+                PendingRequest::CommandApproval { server_id, .. }
+                | PendingRequest::FileChangeApproval { server_id } => {
+                    self.server.reply(server_id, json!({"decision": "accept"}));
+                }
+                PendingRequest::PermissionsApproval { server_id, permissions } => {
+                    self.server.reply(server_id, json!({"permissions": permissions, "scope": "turn"}));
+                }
+                PendingRequest::UserInput { .. } => unreachable!(),
+            }
+            self.write_log(&json!({
+                "type": "control_response",
+                "response": {"subtype": "success", "request_id": rid, "response": {"behavior": "allow"}},
+            }));
+        }
+        if self.pending_requests.is_empty() && self.turn_running {
+            status("working");
         }
     }
 
@@ -741,6 +776,19 @@ impl State {
         {
             self.reject_stale_server_request(method, server_id);
             return;
+        }
+        if Agent::is_bypass_mode(self.mode.as_deref()) {
+            match method {
+                "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
+                    self.server.reply(server_id, json!({"decision": "accept"}));
+                    return;
+                }
+                "item/permissions/requestApproval" => {
+                    self.server.reply(server_id, json!({"permissions": params["permissions"], "scope": "turn"}));
+                    return;
+                }
+                _ => {}
+            }
         }
         match method {
             "item/commandExecution/requestApproval" => {
@@ -1958,6 +2006,15 @@ mod tests {
         let mut auto_p = json!({});
         apply_turn_mode(&mut auto_p, Some("auto"), &[PathBuf::from("/tmp/wt")], None, None);
         assert_eq!(auto_p["sandboxPolicy"]["writableRoots"], json!(["/tmp/wt"]));
+
+        let mut full_thread = json!({});
+        apply_thread_mode(&mut full_thread, Some("full-access"));
+        assert_eq!(full_thread["approvalPolicy"], "never");
+        assert_eq!(full_thread["sandbox"], "danger-full-access");
+        let mut full_turn = json!({});
+        apply_turn_mode(&mut full_turn, Some("full-access"), &[], None, None);
+        assert_eq!(full_turn["approvalPolicy"], "never");
+        assert_eq!(full_turn["sandboxPolicy"]["type"], "dangerFullAccess");
 
         // Switching back to Default restores captured defaults and merges task writableRoots.
         let default_approval = json!("on-request");

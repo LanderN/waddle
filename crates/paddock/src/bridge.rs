@@ -175,7 +175,7 @@ pub fn run(args: Args) -> ! {
     }
 }
 
-fn run_claude(args: Args) -> ! {
+fn run_claude(mut args: Args) -> ! {
     let transcript = store::transcript_path(&args.session);
     let mut log = std::fs::OpenOptions::new().create(true).append(true).open(&transcript)
         .unwrap_or_else(|e| fail(&format!("cannot open {}: {e}", transcript.display())));
@@ -249,6 +249,9 @@ fn run_claude(args: Args) -> ! {
                 } else if v["type"] == "user" {
                     stamp(&mut v);
                     writeln!(log, "{}", sent_line(&v, &[])).ok();
+                }
+                if v["type"] == "control_request" && v["request"]["subtype"] == "set_permission_mode" {
+                    args.mode = crate::agent::Agent::Claude.normalize_mode(v["request"]["mode"].as_str());
                 }
                 if v["type"] == "control_response" || v["type"] == "user" {
                     status("working");
@@ -340,9 +343,10 @@ struct Claude {
 impl Claude {
     fn start(args: &Args, resume: Option<&str>, session_id: Option<&str>, generation: u32, tx: mpsc::Sender<Event>) -> Claude {
         let mut cmd = Command::new("claude");
-        for (flag, val) in [("--model", &args.model), ("--effort", &args.effort), ("--permission-mode", &args.mode)] {
+        for (flag, val) in [("--model", &args.model), ("--effort", &args.effort)] {
             if let Some(v) = val { cmd.args([flag, v.as_str()]); }
         }
+        cmd.args(claude_permission_args(args.mode.as_deref(), unsafe { libc::geteuid() } == 0));
         let session = args.session.as_str();
         // `paddock split` from claude's commands: this binary at the end of PATH, and who is calling.
         cmd.env("PADDOCK_SESSION", session);
@@ -393,6 +397,21 @@ impl Claude {
     fn wait(&mut self) -> i32 {
         self.child.wait().ok().and_then(|s| s.code()).unwrap_or(1)
     }
+}
+
+/// CLI permission flags for `claude`: enables runtime switching into `bypassPermissions`
+/// (except under root unless explicitly requested, since Claude refuses the flag for root).
+fn claude_permission_args(mode: Option<&str>, is_root: bool) -> Vec<String> {
+    let mode = crate::agent::Agent::Claude.normalize_mode(mode);
+    let mut out = Vec::new();
+    if !is_root || mode.as_deref() == Some("bypassPermissions") {
+        out.push("--allow-dangerously-skip-permissions".into());
+    }
+    if let Some(m) = mode {
+        out.push("--permission-mode".into());
+        out.push(m);
+    }
+    out
 }
 
 /// What a submitted text becomes on claude's stdin: a stream-json object stays as it is, a
@@ -834,5 +853,23 @@ mod tests {
         assert_eq!(extra_dirs_for(None, None, configured), vec![dev_canon, wts_root_canon]);
 
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn builds_claude_permission_args() {
+        assert_eq!(claude_permission_args(None, false), vec!["--allow-dangerously-skip-permissions"]);
+        assert_eq!(claude_permission_args(None, true), Vec::<String>::new());
+        assert_eq!(
+            claude_permission_args(Some("yolo"), false),
+            vec!["--allow-dangerously-skip-permissions", "--permission-mode", "bypassPermissions"]
+        );
+        assert_eq!(
+            claude_permission_args(Some("full-access"), true),
+            vec!["--allow-dangerously-skip-permissions", "--permission-mode", "bypassPermissions"]
+        );
+        assert_eq!(
+            claude_permission_args(Some("plan"), false),
+            vec!["--allow-dangerously-skip-permissions", "--permission-mode", "plan"]
+        );
     }
 }
