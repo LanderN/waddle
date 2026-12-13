@@ -1,6 +1,7 @@
 //! Names a chat once its first turn has ended: uses an agent-provided title (such as Antigravity's
-//! `session_info_update`) when the transcript carries one, else asks `claude -p` / `agy -p` (see
-//! `planner::ask_with_fallback`) from the first exchange.
+//! `session_info_update` or Codex's `thread/name/updated`) when the transcript carries one, else
+//! asks `claude -p`, `agy -p`, or `codex exec` (see `planner::ask_with_fallback`) from the first
+//! exchange.
 
 use serde_json::{Value, json};
 

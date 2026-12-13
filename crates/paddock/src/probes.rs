@@ -1,12 +1,14 @@
 //! The status bar's probes, each a blocking call run off the UI thread: Claude plan usage, the
 //! MetroGnome timer and local heavy builds.
 
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
-pub use paddock_protocol::model::{AgyUsage, Heavy, Issue, IssueLabel as Label, Limit, Timer, Usage};
+pub use paddock_protocol::model::{AgyUsage, CodexLimit, CodexUsage, Heavy, Issue, IssueLabel as Label, Limit, Timer, Usage};
 pub use paddock_protocol::time::{is_issue_key, parse_utc};
 
 use crate::store::home;
@@ -67,6 +69,91 @@ fn parse_agy_usage(v: &Value) -> Option<AgyUsage> {
         }
     }
     (out.gemini.is_some() || out.third_party.is_some()).then_some(out)
+}
+
+/// Codex quota usage from `codex app-server --stdio` (`account/rateLimits/read`).
+pub fn codex_usage() -> Result<CodexUsage, ()> {
+    let mut child = Command::new("codex")
+        .args(["app-server", "--stdio"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| ())?;
+    let mut stdin = child.stdin.take().ok_or(())?;
+    let stdout = child.stdout.take().ok_or(())?;
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            let Ok(line) = line else { break };
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+
+    let init = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "clientInfo": {"name": "paddock-probe", "version": env!("CARGO_PKG_VERSION")},
+            "capabilities": null,
+        }
+    });
+    let mut result = Err(());
+    if writeln!(stdin, "{init}").is_ok() && stdin.flush().is_ok() {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut sent_read = false;
+        while let Some(rem) = deadline.checked_duration_since(Instant::now()) {
+            let Ok(line) = rx.recv_timeout(rem) else { break };
+            let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+            if msg["id"] == 1 && !sent_read {
+                if msg.get("error").is_some() {
+                    break;
+                }
+                sent_read = true;
+                let initialized = json!({"jsonrpc": "2.0", "method": "initialized", "params": {}});
+                let read = json!({"jsonrpc": "2.0", "id": 2, "method": "account/rateLimits/read", "params": {}});
+                if writeln!(stdin, "{initialized}\n{read}").is_err() || stdin.flush().is_err() {
+                    break;
+                }
+            } else if msg["id"] == 2 {
+                result = parse_codex_usage(&msg["result"]).ok_or(());
+                break;
+            }
+        }
+    }
+    drop(stdin);
+    let _ = child.kill();
+    let _ = child.wait();
+    result
+}
+
+fn parse_codex_usage(v: &Value) -> Option<CodexUsage> {
+    let snap = v["rateLimitsByLimitId"]
+        .get("codex")
+        .filter(|s| !s.is_null())
+        .unwrap_or(&v["rateLimits"]);
+    let parse_window = |w: &Value, default_label: &str, default_multi_day: bool| -> Option<CodexLimit> {
+        if w.is_null() {
+            return None;
+        }
+        let percent = w["usedPercent"].as_f64()?.clamp(0.0, 100.0);
+        let resets_at = w["resetsAt"].as_i64();
+        let (label, multi_day) = match w["windowDurationMins"].as_u64() {
+            Some(m) if m >= 40_320 => ("MO".to_string(), true),
+            Some(10_080) => ("WK".to_string(), true),
+            Some(m) if m >= 1440 => (format!("{}D", m / 1440), true),
+            Some(m) if m >= 60 => (format!("{}H", m / 60), false),
+            Some(m) if m > 0 => (format!("{m}M"), false),
+            _ => (default_label.to_string(), default_multi_day),
+        };
+        Some(CodexLimit { label, limit: Limit { percent, resets_at }, multi_day })
+    };
+    let primary = parse_window(&snap["primary"], "5H", false);
+    let secondary = parse_window(&snap["secondary"], "WK", true);
+    (primary.is_some() || secondary.is_some()).then_some(CodexUsage { primary, secondary })
 }
 
 /// The running MetroGnome timer from the fill-timesheet skill's `tracker.ts status`:
@@ -212,5 +299,31 @@ mod tests {
         let tp = u.third_party.unwrap();
         assert_eq!(tp.session.percent, 0.0);
         assert_eq!(tp.session.resets_at, None);
+    }
+
+    #[test]
+    fn parses_codex_rate_limits() {
+        let plus: Value = serde_json::from_str(r#"{
+            "rateLimits": {
+                "primary": {"usedPercent": 18, "windowDurationMins": 300, "resetsAt": 1796825116},
+                "secondary": {"usedPercent": 42, "windowDurationMins": 10080, "resetsAt": 1797400000}
+            }
+        }"#).unwrap();
+        let u = parse_codex_usage(&plus).unwrap();
+        let p = u.primary.unwrap();
+        assert_eq!((p.label.as_str(), p.limit.percent, p.multi_day), ("5H", 18.0, false));
+        let s = u.secondary.unwrap();
+        assert_eq!((s.label.as_str(), s.limit.percent, s.multi_day), ("WK", 42.0, true));
+
+        let monthly: Value = serde_json::from_str(r#"{
+            "rateLimits": {
+                "primary": {"usedPercent": 2, "windowDurationMins": 43200, "resetsAt": 1798958360},
+                "secondary": null
+            }
+        }"#).unwrap();
+        let u2 = parse_codex_usage(&monthly).unwrap();
+        assert_eq!(u2.primary.as_ref().unwrap().label, "MO");
+        assert!(u2.primary.as_ref().unwrap().multi_day);
+        assert!(u2.secondary.is_none());
     }
 }

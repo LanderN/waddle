@@ -1,5 +1,6 @@
-//! Names a new task from the person's description: a one-shot `claude -p` or `agy -p` answers
-//! with a slug in JSON that matches a schema, falling back to the other CLI when the first fails.
+//! Names a new task from the person's description: a one-shot `claude -p`, `agy -p`, or
+//! `codex exec` answers with a slug in JSON that matches a schema, falling back to other CLIs when
+//! the first fails.
 
 use std::process::Command;
 
@@ -24,16 +25,23 @@ pub fn plan(agent: Agent, text: &str, taken: impl Fn(&str) -> bool) -> Result<St
     check(&ask_with_fallback(agent, CLAUDE_MODEL, AGY_MODEL, SYSTEM, &prompt, &schema)?, taken)
 }
 
-/// Runs a one-shot structured JSON prompt using `agent`, falling back to the other CLI on failure.
+/// Runs a one-shot structured JSON prompt using `agent`, falling back to other CLIs on failure.
 pub fn ask_with_fallback(agent: Agent, claude_model: &str, agy_model: &str, system: &str, prompt: &str, schema: &Value) -> Result<Value, String> {
     let run = |a: Agent| match a {
         Agent::Claude => ask_claude(claude_model, system, prompt, schema),
         Agent::Antigravity => ask_agy(agy_model, system, prompt, schema),
+        Agent::Codex => ask_codex(system, prompt, schema),
     };
-    match run(agent) {
-        Ok(v) => Ok(v),
-        Err(first) => run(agent.other()).map_err(|_| first),
+    let first = match run(agent) {
+        Ok(v) => return Ok(v),
+        Err(e) => e,
+    };
+    for fallback in Agent::ALL.into_iter().filter(|&a| a != agent) {
+        if let Ok(v) = run(fallback) {
+            return Ok(v);
+        }
     }
+    Err(first)
 }
 
 /// A one-shot `claude -p` with `model`: its answer to `prompt`, a JSON value matching `schema`.
@@ -88,6 +96,49 @@ fn parse_agy_reply(stdout: &[u8], stderr: &[u8]) -> Result<Value, String> {
         .ok_or_else(|| "agy: missing structured output".into())
 }
 
+/// A one-shot `codex exec`: its answer to `prompt`, a JSON value matching `schema`.
+fn ask_codex(system: &str, prompt: &str, schema: &Value) -> Result<Value, String> {
+    let dir = std::env::temp_dir().join(format!("paddock-codex-{}", crate::bridge::new_uuid()));
+    std::fs::create_dir_all(&dir).map_err(|e| format!("codex: {e}"))?;
+    let schema_path = dir.join("schema.json");
+    let out_path = dir.join("out.json");
+    let result = (|| {
+        std::fs::write(&schema_path, schema.to_string()).map_err(|e| format!("codex: {e}"))?;
+        let full = format!("{system}\n\n{prompt}");
+        let out = Command::new("codex")
+            .args([
+                "exec",
+                "--ephemeral",
+                "--skip-git-repo-check",
+                "--sandbox",
+                "read-only",
+                "-c",
+                "model_reasoning_effort=\"low\"",
+                "--output-schema",
+            ])
+            .arg(&schema_path)
+            .arg("-o")
+            .arg(&out_path)
+            .arg(&full)
+            .current_dir(&dir)
+            .output()
+            .map_err(|e| format!("codex: {e}"))?;
+        let text = std::fs::read_to_string(&out_path).ok();
+        parse_codex_reply(out.status.success(), text.as_deref(), &out.stderr)
+    })();
+    let _ = std::fs::remove_dir_all(&dir);
+    result
+}
+
+fn parse_codex_reply(success: bool, output_file: Option<&str>, stderr: &[u8]) -> Result<Value, String> {
+    if !success {
+        let err = String::from_utf8_lossy(stderr).trim().to_string();
+        return Err(format!("codex: {}", if err.is_empty() { "failed".into() } else { err }));
+    }
+    let text = output_file.map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| "codex: missing output".to_string())?;
+    serde_json::from_str(text).map_err(|_| format!("codex: invalid JSON output: {text}"))
+}
+
 /// Turns the answer into a slug: cleaned and, while `taken`, with `-2`, `-3`, ….
 fn check(answer: &Value, taken: impl Fn(&str) -> bool) -> Result<String, String> {
     let base = projects::slug(answer["slug"].as_str().unwrap_or_default());
@@ -126,5 +177,12 @@ mod tests {
         assert!(args.contains(&"-p=name this task".to_string()));
         assert!(!args.contains(&"-p".to_string()));
         assert!(args.windows(2).any(|w| w == ["--model", "gemini-4-hydrogen"]));
+    }
+
+    #[test]
+    fn parses_codex_structured_reply() {
+        assert_eq!(parse_codex_reply(true, Some(r#"{"slug":"paddock-codex"}"#), b"").unwrap(), json!({"slug": "paddock-codex"}));
+        assert!(parse_codex_reply(false, None, b"auth expired").unwrap_err().contains("auth expired"));
+        assert!(parse_codex_reply(true, None, b"").is_err());
     }
 }

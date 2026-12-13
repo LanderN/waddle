@@ -1527,7 +1527,7 @@ fn spawn_background_loops(shared: SharedState, dirty: Arc<AtomicBool>, rt: tokio
                 let mut st = st_u.lock().await;
                 if st.probes.usage.as_ref() != Some(&u) {
                     st.probes.usage = Some(u);
-                    let probes = st.probes.clone();
+                    let probes = Box::new(st.probes.clone());
                     st.broadcast(ServerMsg::ProbesChanged { probes });
                 }
             }
@@ -1543,7 +1543,23 @@ fn spawn_background_loops(shared: SharedState, dirty: Arc<AtomicBool>, rt: tokio
                 let mut st = st_au.lock().await;
                 if st.probes.agy_usage.as_ref() != Some(&u) {
                     st.probes.agy_usage = Some(u);
-                    let probes = st.probes.clone();
+                    let probes = Box::new(st.probes.clone());
+                    st.broadcast(ServerMsg::ProbesChanged { probes });
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(180)).await;
+        }
+    });
+
+    let st_cu = shared.clone();
+    rt.spawn(async move {
+        loop {
+            let r = tokio::task::spawn_blocking(probes::codex_usage).await.unwrap_or(Err(()));
+            if let Ok(u) = r {
+                let mut st = st_cu.lock().await;
+                if st.probes.codex_usage.as_ref() != Some(&u) {
+                    st.probes.codex_usage = Some(u);
+                    let probes = Box::new(st.probes.clone());
                     st.broadcast(ServerMsg::ProbesChanged { probes });
                 }
             }
@@ -1573,7 +1589,7 @@ fn spawn_background_loops(shared: SharedState, dirty: Arc<AtomicBool>, rt: tokio
                 let next = r.ok();
                 if st.probes.timer != next {
                     st.probes.timer = next;
-                    let probes = st.probes.clone();
+                    let probes = Box::new(st.probes.clone());
                     st.broadcast(ServerMsg::ProbesChanged { probes });
                 }
             }
@@ -1589,7 +1605,7 @@ fn spawn_background_loops(shared: SharedState, dirty: Arc<AtomicBool>, rt: tokio
                 let mut st = st_h.lock().await;
                 if st.probes.heavy != h {
                     st.probes.heavy = h;
-                    let probes = st.probes.clone();
+                    let probes = Box::new(st.probes.clone());
                     st.broadcast(ServerMsg::ProbesChanged { probes });
                 }
             }

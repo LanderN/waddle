@@ -70,7 +70,7 @@ pub enum ServerMsg {
         pending: Vec<PendingTask>,
     },
     ProbesChanged {
-        probes: ProbesSnapshot,
+        probes: Box<ProbesSnapshot>,
     },
     ThemeChanged {
         active: String,

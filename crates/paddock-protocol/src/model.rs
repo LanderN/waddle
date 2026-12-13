@@ -245,6 +245,21 @@ pub struct AgyUsage {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CodexLimit {
+    pub label: String,
+    pub limit: Limit,
+    /// True when the reset timestamp should show as a weekday rather than HH:MM.
+    #[serde(default)]
+    pub multi_day: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CodexUsage {
+    pub primary: Option<CodexLimit>,
+    pub secondary: Option<CodexLimit>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct IssueLabel {
     pub name: String,
     /// 0xrrggbb, None when Linear's `#rrggbb` does not parse.
@@ -289,6 +304,8 @@ impl Heavy {
 pub struct ProbesSnapshot {
     pub usage: Option<Usage>,
     pub agy_usage: Option<AgyUsage>,
+    #[serde(default)]
+    pub codex_usage: Option<CodexUsage>,
     /// None: not known yet; Some(None): no timer running.
     pub timer: Option<Option<Timer>>,
     pub heavy: Heavy,
