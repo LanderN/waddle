@@ -570,6 +570,7 @@ impl ChatView {
 
     fn item_row(&mut self, ix: usize, working: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let home = self.home(cx);
+        let touch = platform::is_touch(cx);
         let bubble_room = self.image_room(BUBBLE, 2. * theme::PANEL_PAD.0);
         let tool_room = self.image_room(1., theme::NEST.0);
         let rem = window.rem_size();
@@ -584,9 +585,9 @@ impl ChatView {
                     div().max_w(relative(BUBBLE)).px(theme::PANEL_PAD).py(theme::ICON_GAP).rounded(theme::RADIUS).bg(theme::bubble()).flex().flex_col().gap(theme::ICON_GAP)
                         .children(imgs)
                         .children(body))
-                    .when(!text.is_empty(), |d| d.child(message_actions()
-                        .child(action(("copy", ix), IconName::Copy, "Copy", move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))))
-                        .when(self.agent.is_none(), |d| d.child(action(("edit", ix), IconName::Pencil, "Edit", move |window, cx| {
+                    .when(!text.is_empty(), |d| d.child(message_actions(touch)
+                        .child(action(("copy", ix), IconName::Copy, "Copy", touch, move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))))
+                        .when(self.agent.is_none(), |d| d.child(action(("edit", ix), IconName::Pencil, "Edit", touch, move |window, cx| {
                             entity.update(cx, |this, cx| this.input.update(cx, |s, cx| { s.set_value(edit.clone(), window, cx); s.focus(window, cx) })).ok();
                         })))))
                     .into_any_element()
@@ -596,15 +597,15 @@ impl ChatView {
                 let body = cached_markdown(&mut self.markdown, ix, text, cx);
                 div().group("message").px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).flex().flex_col()
                     .child(body)
-                    .child(message_actions()
-                        .child(action(("copy", ix), IconName::Copy, "Copy", move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone())))))
+                    .child(message_actions(touch)
+                        .child(action(("copy", ix), IconName::Copy, "Copy", touch, move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone())))))
                     .into_any_element()
             }
             Item::Thinking { text } => {
                 let open = self.open.contains(&ix);
                 div().px(theme::CONTENT_PAD).py(theme::ROW_GAP).flex().flex_col()
                     .child(header_row(("thinking", ix), entity, ix, Icon::new(IconName::Brain).size(theme::ICON_XS).text_color(theme::faint()).into_any_element(),
-                        "Thought".into(), None, Some(text.lines().next().unwrap_or("").to_string()), false))
+                        "Thought".into(), None, Some(text.lines().next().unwrap_or("").to_string()), false, touch))
                     .when(open, |d| d.child(div().ml(theme::NEST).my(theme::TIGHT_GAP).text_sm().italic().text_color(theme::faint())
                         .child(text.clone())))
                     .into_any_element()
@@ -612,7 +613,7 @@ impl ChatView {
             Item::Tool(tool) => {
                 let open = self.open.contains(&ix);
                 div().px(theme::CONTENT_PAD).py(theme::ROW_GAP).flex().flex_col()
-                    .child(tool_header(tool, ix, entity, self.transcript.cwd.as_deref(), &home))
+                    .child(tool_header(tool, ix, entity, self.transcript.cwd.as_deref(), &home, touch))
                     .when_some(tool.run.as_ref().and_then(|r| r.activity.clone()), |d, p| d.child(div().ml(theme::NEST).text_xs().text_color(theme::faint()).truncate().child(p)))
                     .when_some(tool.denied.clone(), |d, why| d.child(div().ml(theme::NEST).text_xs().text_color(theme::error()).truncate().child(format!("Denied: {why}"))))
                     .when(open, |d| d.child(tool_body(tool, ix, cx)))
@@ -637,7 +638,7 @@ impl ChatView {
                                 let label = str_of(&o["name"]);
                                 let bg = if kind == "allow_once" { theme::primary() } else { theme::surface() };
                                 let (e, rid) = (e.clone(), request_id.clone());
-                                button(("acp-opt", ix * 16 + oi), label.into(), bg, move |window, cx| {
+                                button(("acp-opt", ix * 16 + oi), label.into(), bg, touch, move |window, cx| {
                                     e.update(cx, |this, cx| this.answer_acp(&rid, &opt_id, &kind, window, cx)).ok();
                                 })
                             }));
@@ -651,9 +652,9 @@ impl ChatView {
                     };
                     div().min_w_0().w_full().flex().flex_wrap().gap(theme::ICON_GAP).items_center()
                         .child(button(("allow", ix), if noted { format!("Yes, and tell {agent_name} what to do next").into() } else { "Yes".into() },
-                            theme::primary(), mk(true, false)))
-                        .when_some(rules.as_ref(), |d, r| d.child(button(("always", ix), always_label(r, &home), theme::surface(), mk(true, true))))
-                        .child(button(("deny", ix), "No".into(), theme::surface(), mk(false, false)))
+                            theme::primary(), touch, mk(true, false)))
+                        .when_some(rules.as_ref(), |d, r| d.child(button(("always", ix), always_label(r, &home), theme::surface(), touch, mk(true, true))))
+                        .child(button(("deny", ix), "No".into(), theme::surface(), touch, mk(false, false)))
                 };
                 div().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).child(div().p(theme::PANEL_PAD).rounded(theme::RADIUS).border_1()
                     .border_color(if pending { theme::warning() } else { theme::divider() })
@@ -702,8 +703,10 @@ impl ChatView {
                         let e = entity.clone();
                         let l = label.clone();
                         options = options.child(div().id(("option", ix * 1000 + qi * 100 + oi)).min_w_0().max_w_full()
-                            .px(theme::ROW_PAD_X).py(theme::TIGHT_GAP).rounded(theme::RADIUS_SM)
-                            .flex().flex_col().cursor_pointer().border_1()
+                            .when(touch, |d| d.min_h(theme::TOUCH).px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y))
+                            .when(!touch, |d| d.px(theme::ROW_PAD_X).py(theme::TIGHT_GAP))
+                            .rounded(theme::RADIUS_SM)
+                            .flex().flex_col().justify_center().cursor_pointer().border_1()
                             .border_color(if on { theme::secondary() } else { theme::divider() })
                             .bg(if on { theme::selected() } else { theme::sidebar() })
                             .hover(|s| s.bg(theme::selected()))
@@ -730,10 +733,10 @@ impl ChatView {
                 let (e1, e2) = (entity.clone(), entity);
                 let (rid2, inp2) = (rid.clone(), inp.clone());
                 card = card.child(div().flex().gap(theme::ICON_GAP)
-                    .child(pill(("send-answers", ix), "Send answers", theme::primary(), move |_, cx| {
+                    .child(pill(("send-answers", ix), "Send answers", theme::primary(), touch, move |_, cx| {
                         e1.update(cx, |this, cx| this.answer_questions(ix, &rid, &inp, cx)).ok();
                     }))
-                    .child(pill(("skip", ix), "Skip", theme::surface(), move |w, cx| {
+                    .child(pill(("skip", ix), "Skip", theme::surface(), touch, move |w, cx| {
                         e2.update(cx, |this, cx| this.answer(&rid2, &inp2, false, None, w, cx)).ok();
                     })));
                 div().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).child(card).into_any_element()
@@ -755,6 +758,7 @@ impl ChatView {
                 let open = self.open.contains(&ix);
                 div().px(theme::CONTENT_PAD).py(theme::ROW_GAP).flex().flex_col()
                     .child(div().id(("folded", ix)).flex().gap(theme::ICON_GAP).items_center().text_xs().text_color(theme::faint())
+                        .when(touch, |d| d.min_h(theme::TOUCH_SM).py(theme::TIGHT_GAP))
                         .cursor_pointer().rounded(theme::RADIUS_SM).px(theme::TIGHT_GAP).hover(|s| s.bg(theme::surface()))
                         .on_click(move |_, window, cx| { entity.update(cx, |this, cx| this.toggle(ix, window, cx)).ok(); })
                         .child(div().child(if open { "▾" } else { "▸" }))
@@ -820,7 +824,7 @@ impl ChatView {
     /// The model, effort and permission-mode dropdowns: what the session runs with, changed on
     /// the running claude (see `Paddock::set_option`). They shrink with the pane: their labels
     /// truncate, then below `theme::COMPOSER_LABELS` only the icons show, the label in a tooltip.
-    fn options(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn options(&self, touch: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let icons_only = self.width.get() < theme::COMPOSER_LABELS.0;
         let Some(app) = self.app.upgrade() else { return vec![] };
         let Some(s) = app.read(cx).session(&self.session).cloned() else { return vec![] };
@@ -871,7 +875,10 @@ impl ChatView {
         ];
         items.into_iter().map(|(option, id, icon, text, list, current, muted)| {
             let (app, session) = (self.app.clone(), self.session.clone());
-            let mut button = Button::new(id).ghost().xsmall();
+            let mut button = Button::new(id).ghost()
+                .when(!touch, |b| b.xsmall())
+                .when(touch && icons_only, |b| b.size(theme::TOUCH_SM))
+                .when(touch && !icons_only, |b| b.h(theme::TOUCH_SM).px(theme::ICON_GAP));
             if let Some(icon) = icon { button = button.icon(icon); }
             let button = if icons_only { button.tooltip(text) } else { button.label(text) };
             // A Button never shrinks; capped at a box that does, its label truncates.
@@ -880,7 +887,7 @@ impl ChatView {
                 .dropdown_menu(move |mut menu, _, _| {
                     for (value, text) in &list {
                         let (app, session, value) = (app.clone(), session.clone(), value.clone());
-                        menu = menu.item(PopupMenuItem::new(text.clone()).checked(value == current).on_click(move |_, _, cx| {
+                        menu = menu.item(menu_item(text.clone(), touch).checked(value == current).on_click(move |_, _, cx| {
                             app.update(cx, |app, cx| app.set_option(&session, option, value.clone(), cx)).ok();
                         }));
                     }
@@ -897,6 +904,7 @@ impl ChatView {
     fn subagents(&self, status: Status, cx: &App) -> Option<Div> {
         let running = self.transcript.running();
         if running.is_empty() { return None }
+        let touch = platform::is_touch(cx);
         let now = platform::now_secs();
         let home = self.home(cx);
         let row = |glyph: AnyElement| div().flex().items_center().gap(theme::ICON_GAP).px(theme::TIGHT_GAP).text_sm()
@@ -909,7 +917,8 @@ impl ChatView {
             let activity = run.activity.clone().unwrap_or_else(|| tool_summary(&tool.name, &tool.input, &home));
             let (app, session, id) = (self.app.clone(), self.session.clone(), tool.id.clone());
             row(Spinner::new().color(theme::status_colour(Status::Working)).into_any_element())
-                .id(("subagent", i)).cursor_pointer().rounded(theme::RADIUS_SM).hover(|s| s.bg(theme::surface()))
+                .id(("subagent", i)).when(touch, |d| d.min_h(theme::TOUCH_SM).py(theme::TIGHT_GAP))
+                .cursor_pointer().rounded(theme::RADIUS_SM).hover(|s| s.bg(theme::surface()))
                 .on_click(move |_, window, cx| { app.update(cx, |app, cx| app.open_subagent(&session, &id, window, cx)).ok(); })
                 .child(div().flex_1().min_w_0().h(theme::LINE).line_height(theme::LINE).overflow_hidden().flex().flex_wrap().gap_x(theme::ICON_GAP)
                     .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).text_color(theme::secondary()).child(run.kind.clone()))
@@ -926,12 +935,13 @@ impl ChatView {
     fn background(&self, cx: &mut Context<Self>) -> Option<Div> {
         let shells = self.transcript.background();
         if shells.is_empty() { return None }
+        let touch = platform::is_touch(cx);
         let label = match shells.len() { 1 => "1 background task".to_string(), n => format!("{n} background tasks") };
         let lines: Vec<String> = shells.iter().map(|c| c.description.clone()).collect();
-        let pill = div().id("background").min_w_0().h(theme::LINE).px(theme::ROW_PAD_X).flex().items_center()
+        let pill = div().id("background").min_w_0().h(if touch { theme::TOUCH_SM } else { theme::LINE }).px(theme::ROW_PAD_X).flex().items_center()
             .gap(theme::ICON_GAP).rounded_full().border_1().border_color(theme::divider())
             .bg(if self.background_open { theme::selected() } else { theme::surface() })
-            .text_xs().text_color(theme::secondary()).cursor_pointer().hover(|s| s.bg(theme::selected()))
+            .when(touch, |d| d.text_sm()).when(!touch, |d| d.text_xs()).text_color(theme::secondary()).cursor_pointer().hover(|s| s.bg(theme::selected()))
             .child(div().flex_none().size(theme::DOT).rounded_full().bg(theme::info()))
             .child(div().min_w_0().truncate().child(label))
             .on_click(cx.listener(|this, _, _, cx| {
@@ -956,7 +966,10 @@ impl ChatView {
                     .child(div().flex_1().min_w_0().truncate().text_sm().font_weight(FontWeight::MEDIUM).text_color(theme::text())
                         .child(c.description.clone()))
                     .children(c.started.map(|s| div().flex_none().text_xs().text_color(theme::faint()).child(elapsed(now - s))))
-                    .child(Button::new(("stop-background", i)).ghost().xsmall().label("Stop")
+                    .child(Button::new(("stop-background", i)).ghost()
+                        .when(!touch, |b| b.xsmall())
+                        .when(touch, |b| b.h(theme::TOUCH_SM).px(theme::ROW_PAD_X))
+                        .label("Stop")
                         .on_click(cx.listener(move |this, _, _, cx| this.stop_background(&task, cx)))))
                 .child(div().id(("background-command", i)).min_w_0().truncate().font_family(theme::font_mono()).text_xs().text_color(theme::faint())
                     .child(c.command.lines().next().unwrap_or("").to_string())
@@ -995,16 +1008,21 @@ impl ChatView {
 
     /// Under the transcript of an ended chat: "Session ended" and a Resume button.
     fn ended_line(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let touch = platform::is_touch(cx);
         div().px(theme::CONTENT_PAD).pt(theme::TIGHT_GAP).flex().items_center().justify_center().gap(theme::ICON_GAP)
             .text_xs().text_color(theme::faint())
             .child("Session ended")
-            .child(Button::new("resume").ghost().xsmall().label("Resume").on_click(cx.listener(|this, _, _, cx| {
+            .child(Button::new("resume").ghost()
+                .when(!touch, |b| b.xsmall())
+                .when(touch, |b| b.h(theme::TOUCH_SM).px(theme::ROW_PAD_X))
+                .label("Resume").on_click(cx.listener(|this, _, _, cx| {
                 let id = this.session.clone();
                 this.app.update(cx, |app, cx| app.resume(&id, cx)).ok();
             })))
     }
 
     fn composer(&self, working: bool, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let touch = platform::is_touch(cx);
         let paste_entity = cx.entity().downgrade();
         let home = self.home(cx);
         let cwd = self.transcript.cwd.as_deref().map(|p| time::tilde(p, &home)).or_else(|| self.app.upgrade()
@@ -1016,25 +1034,27 @@ impl ChatView {
             _ => format!("Enter says No and tells {agent_name} what to do instead; Yes sends it as what to do next"),
         });
         let thumbs = self.attachments.iter().enumerate().map(|(i, (mime, bytes))| {
-            thumbnail(mime, bytes, i, cx.listener(move |this, _, _, cx| { this.attachments.remove(i); cx.notify() }))
+            thumbnail(mime, bytes, i, touch, cx.listener(move |this, _, _, cx| { this.attachments.remove(i); cx.notify() }))
         });
+        let action_size = if touch { theme::TOUCH_SM } else { theme::BAR };
         let action = if working {
-            div().id("stop").size(theme::BAR).flex_none().rounded_full().flex().items_center().justify_center()
+            div().id("stop").size(action_size).flex_none().rounded_full().flex().items_center().justify_center()
                 .cursor_pointer().bg(theme::error()).hover(|s| s.opacity(0.9))
                 .on_click(cx.listener(|this, _, _, cx| this.interrupt(cx)))
                 .child(div().size(theme::ICON_SM).rounded(theme::RADIUS_XS).bg(gpui_kit::white()))
         } else {
-            div().id("send").size(theme::BAR).flex_none().rounded_full().flex().items_center().justify_center()
+            div().id("send").size(action_size).flex_none().rounded_full().flex().items_center().justify_center()
                 .cursor_pointer().bg(if !empty { theme::primary() } else { theme::selected() })
                 .hover(|s| s.opacity(0.9))
                 .on_click(cx.listener(|this, _, window, cx| this.submit(true, window, cx)))
-                .child(Icon::new(IconName::ArrowUp).size(theme::ICON).text_color(if !empty { theme::pane() } else { theme::faint() }))
+                .child(Icon::new(IconName::ArrowUp).size(if touch { theme::ICON_LG } else { theme::ICON }).text_color(if !empty { theme::pane() } else { theme::faint() }))
         };
         let commands = self.commands(cx);
         let pick = self.pick.min(commands.len().saturating_sub(1));
         let menu = (!commands.is_empty()).then(|| div().p(theme::TIGHT_GAP).rounded(theme::RADIUS).border_1().border_color(theme::divider())
             .bg(theme::surface()).flex().flex_col()
             .children(commands.into_iter().enumerate().map(|(i, c)| div().id(("command", i)).px(theme::ROW_PAD_X).py(theme::TIGHT_GAP)
+                .when(touch, |d| d.min_h(theme::TOUCH).flex().items_center())
                 .rounded(theme::RADIUS_SM).text_sm().font_family(theme::font_mono()).cursor_pointer()
                 .text_color(if i == pick { theme::text() } else { theme::secondary() })
                 .when(i == pick, |d| d.bg(theme::selected())).hover(|s| s.bg(theme::selected()))
@@ -1045,15 +1065,16 @@ impl ChatView {
             let paste_btn_entity = cx.entity().downgrade();
             Button::new("attach")
                 .ghost()
-                .xsmall()
-                .icon(Icon::new(IconName::Plus).size(theme::ICON).text_color(theme::secondary()))
+                .when(!touch, |b| b.xsmall())
+                .when(touch, |b| b.size(theme::TOUCH_SM))
+                .icon(Icon::new(IconName::Plus).size(if touch { theme::ICON_LG } else { theme::ICON }).text_color(theme::secondary()))
                 .dropdown_menu(move |menu, _, _| {
                     let pick_entity = pick_entity.clone();
                     let paste_btn_entity = paste_btn_entity.clone();
-                    menu.item(PopupMenuItem::new("Add image").icon(IconName::ImagePlus).on_click(move |_, _, cx| {
+                    menu.item(menu_item("Add image", touch).icon(IconName::ImagePlus).on_click(move |_, _, cx| {
                         pick_entity.update(cx, |this, cx| this.pick_images(cx)).ok();
                     }))
-                    .item(PopupMenuItem::new("Paste image").icon(IconName::ClipboardPaste).on_click(move |_, _, cx| {
+                    .item(menu_item("Paste image", touch).icon(IconName::ClipboardPaste).on_click(move |_, _, cx| {
                         paste_btn_entity.update(cx, |this, cx| this.paste_images(cx)).ok();
                     }))
                 })
@@ -1064,9 +1085,9 @@ impl ChatView {
             .child(Textarea::new(&self.input).appearance(false).on_paste(move |item, _, cx| {
                 paste_entity.update(cx, |this, cx| { let took = this.paste(item); cx.notify(); took }).unwrap_or(false)
             }))
-            .child(div().h(theme::BAR).min_w_0().overflow_hidden().flex().items_center().gap(theme::TIGHT_GAP)
+            .child(div().h(if touch { theme::TOUCH } else { theme::BAR }).min_w_0().overflow_hidden().flex().items_center().gap(theme::TIGHT_GAP)
                 .child(div().flex_none().child(attach))
-                .children(self.options(cx))
+                .children(self.options(touch, cx))
                 .child(div().flex_1().min_w(theme::TIGHT_GAP))
                 .child(action));
         #[cfg(target_family = "wasm")]
@@ -1156,19 +1177,20 @@ pub fn clipboard_images(item: &ClipboardItem) -> Vec<(String, Vec<u8>)> {
 }
 
 /// An attached image's thumbnail with a button that runs `remove`.
-pub fn thumbnail(mime: &str, bytes: &[u8], i: usize, remove: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Div {
+pub fn thumbnail(mime: &str, bytes: &[u8], i: usize, touch: bool, remove: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Div {
     let format = match sniff_image_mime(bytes, mime) {
         "image/png" => ImageFormat::Png,
         "image/gif" => ImageFormat::Gif,
         "image/webp" => ImageFormat::Webp,
         _ => ImageFormat::Jpeg,
     };
-    div().relative().size(theme::THUMB).rounded(theme::RADIUS).overflow_hidden().border_1().border_color(theme::divider())
+    div().relative().size(if touch { rems(4.75) } else { theme::THUMB }).rounded(theme::RADIUS).overflow_hidden().border_1().border_color(theme::divider())
         .child(img(Arc::new(Image::from_bytes(format, bytes.to_vec()))).size_full().object_fit(ObjectFit::Cover))
-        .child(div().id(("remove-image", i)).absolute().top(theme::TIGHT_GAP).right(theme::TIGHT_GAP).size(theme::ICON_LG).rounded_full()
+        .child(div().id(("remove-image", i)).absolute().top(theme::TIGHT_GAP).right(theme::TIGHT_GAP)
+            .size(if touch { theme::AVATAR } else { theme::ICON_LG }).rounded_full()
             .bg(theme::scrim()).flex().items_center().justify_center().cursor_pointer()
             .on_click(remove)
-            .child(Icon::new(IconName::Close).size(theme::ICON_XS).text_color(theme::text())))
+            .child(Icon::new(IconName::Close).size(if touch { theme::ICON_SM } else { theme::ICON_XS }).text_color(theme::text())))
 }
 
 /// A subagent's time as Claude Code shows it: `45s`, `3m 5s`, `1h 2m`.
@@ -1210,21 +1232,40 @@ fn tool_input(name: &str, input: &Value, hunks: &[Hunk], cx: &App) -> Div {
     body.child(mono(clip(&text, 40), theme::secondary()))
 }
 
-/// The buttons under a message, shown while the pointer is over it.
-fn message_actions() -> Div {
-    div().flex().gap(theme::TIGHT_GAP).opacity(0.).group_hover("message", |s| s.opacity(1.))
+/// The buttons under a message, shown on hover on desktop and always visible on touch.
+fn message_actions(touch: bool) -> Div {
+    if touch {
+        div().flex().gap(theme::ICON_GAP).opacity(0.75)
+    } else {
+        div().flex().gap(theme::TIGHT_GAP).opacity(0.).group_hover("message", |s| s.opacity(1.))
+    }
 }
 
 /// An icon button under a message.
-fn action(id: (&'static str, usize), icon: IconName, tooltip: &'static str, on_click: impl Fn(&mut Window, &mut App) + 'static) -> Button {
-    Button::new(id).ghost().xsmall().icon(icon).tooltip(tooltip).on_click(move |_, window, cx| on_click(window, cx))
+fn action(id: (&'static str, usize), icon: IconName, tooltip: &'static str, touch: bool, on_click: impl Fn(&mut Window, &mut App) + 'static) -> Button {
+    Button::new(id).ghost()
+        .when(!touch, |b| b.xsmall())
+        .when(touch, |b| b.size(theme::ROW))
+        .icon(icon).tooltip(tooltip).on_click(move |_, window, cx| on_click(window, cx))
+}
+
+fn menu_item(label: impl Into<SharedString>, touch: bool) -> PopupMenuItem {
+    let label: SharedString = label.into();
+    if touch {
+        PopupMenuItem::element(move |_, _| {
+            div().h(theme::TOUCH).flex().items_center().text_color(theme::text()).child(label.clone())
+        })
+    } else {
+        PopupMenuItem::new(label)
+    }
 }
 
 /// A clickable row that opens an item: its glyph, a verb, a name, and an argument in mono or plain.
 #[allow(clippy::too_many_arguments)]
 fn header_row(id: (&'static str, usize), entity: WeakEntity<ChatView>, ix: usize, glyph: AnyElement, verb: SharedString,
-    subject: Option<String>, argument: Option<String>, mono: bool) -> Stateful<Div> {
+    subject: Option<String>, argument: Option<String>, mono: bool, touch: bool) -> Stateful<Div> {
     div().id(id).flex().gap(theme::ICON_GAP).items_center().text_sm().cursor_pointer()
+        .when(touch, |d| d.min_h(theme::TOUCH_SM).py(theme::TIGHT_GAP))
         .rounded(theme::RADIUS_SM).px(theme::TIGHT_GAP).hover(|s| s.bg(theme::surface()))
         .on_click(move |_, window, cx| { entity.update(cx, |this, cx| this.toggle(ix, window, cx)).ok(); })
         .child(div().flex_none().w(theme::ICON).flex().justify_center().child(glyph))
@@ -1234,7 +1275,7 @@ fn header_row(id: (&'static str, usize), entity: WeakEntity<ChatView>, ix: usize
             .when(mono, |d| d.font_family(theme::font_mono()).text_xs()).child(a)))
 }
 
-fn tool_header(tool: &Tool, ix: usize, entity: WeakEntity<ChatView>, cwd: Option<&Path>, home: &Path) -> Stateful<Div> {
+fn tool_header(tool: &Tool, ix: usize, entity: WeakEntity<ChatView>, cwd: Option<&Path>, home: &Path, touch: bool) -> Stateful<Div> {
     let look = tool_view::look(&tool.name);
     let glyph = if tool.result.is_none() {
         Spinner::new().color(theme::info()).into_any_element()
@@ -1260,7 +1301,7 @@ fn tool_header(tool: &Tool, ix: usize, entity: WeakEntity<ChatView>, cwd: Option
     let verb = if tool.result.is_none() && !tool_view::is_agent(tool) { look.running.into() } else { verb };
     let steps = tool.children.iter().filter(|c| matches!(c, Item::Tool(_))).count();
     let stats = tool_view::edit_stats(tool).filter(|_| tool.result.is_some() && !tool.is_error);
-    header_row(("tool", ix), entity, ix, glyph, verb, subject, argument, mono)
+    header_row(("tool", ix), entity, ix, glyph, verb, subject, argument, mono, touch)
         .when_some(stats, |d, (_, added, removed)| d.child(line_counts(added, removed)))
         .when(steps > 0, |d| d.child(div().flex_none().text_xs().text_color(theme::faint())
             .child(format!("· {steps} tool call{}", if steps == 1 { "" } else { "s" }))))
@@ -1413,9 +1454,12 @@ fn image_el(
 }
 
 /// A text button whose label may wrap.
-fn button(id: impl Into<ElementId>, label: SharedString, bg: Hsla, on_click: impl Fn(&mut Window, &mut App) + 'static) -> Stateful<Div> {
+fn button(id: impl Into<ElementId>, label: SharedString, bg: Hsla, touch: bool, on_click: impl Fn(&mut Window, &mut App) + 'static) -> Stateful<Div> {
     let fg = if bg == theme::primary() { theme::pane() } else { theme::text() };
-    div().id(id).min_w_0().max_w_full().min_h(theme::CHIP).px(theme::ROW_PAD_X).py(theme::TIGHT_GAP)
+    div().id(id).min_w_0().max_w_full()
+        .min_h(if touch { theme::TOUCH } else { theme::CHIP })
+        .px(if touch { theme::CONTENT_PAD } else { theme::ROW_PAD_X })
+        .py(if touch { theme::ROW_PAD_Y } else { theme::TIGHT_GAP })
         .flex().flex_col().justify_center().rounded(theme::RADIUS_SM)
         .bg(bg).text_color(fg).text_sm().font_weight(FontWeight::MEDIUM).cursor_pointer()
         .hover(|s| s.opacity(0.85))
@@ -1424,9 +1468,12 @@ fn button(id: impl Into<ElementId>, label: SharedString, bg: Hsla, on_click: imp
 }
 
 /// A small text button.
-pub fn pill(id: impl Into<ElementId>, label: &'static str, bg: Hsla, on_click: impl Fn(&mut Window, &mut App) + 'static) -> Stateful<Div> {
+pub fn pill(id: impl Into<ElementId>, label: &'static str, bg: Hsla, touch: bool, on_click: impl Fn(&mut Window, &mut App) + 'static) -> Stateful<Div> {
     let fg = if bg == theme::primary() { theme::pane() } else { theme::text() };
-    div().id(id).flex_none().h(theme::CHIP).px(theme::ROW_PAD_X).flex().items_center().justify_center().rounded(theme::RADIUS_SM)
+    div().id(id).flex_none()
+        .h(if touch { theme::TOUCH } else { theme::CHIP })
+        .px(if touch { theme::CONTENT_PAD } else { theme::ROW_PAD_X })
+        .flex().items_center().justify_center().rounded(theme::RADIUS_SM)
         .bg(bg).text_color(fg).text_sm().font_weight(FontWeight::MEDIUM).cursor_pointer()
         .hover(|s| s.opacity(0.85))
         .on_click(move |_, window, cx| on_click(window, cx))

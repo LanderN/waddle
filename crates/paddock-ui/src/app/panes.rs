@@ -32,13 +32,14 @@ impl Render for Paddock {
         let viewport = window.viewport_size();
         let visible = window.fully_visible_bounds();
         let bottom_inset = (viewport.height - visible.bottom()).max(px(0.));
+        let touch = crate::platform::is_touch(cx);
         let keyboard_open = crate::platform::touch_keyboard_open(window, cx);
         let width = viewport.width / window.rem_size();
         let roomy = roomy(width);
         self.sidebar_over &= !roomy;
         let beside = roomy && self.sidebar;
         let height = (viewport.height - bottom_inset) / window.rem_size();
-        let bar_h = if keyboard_open { 0. } else { theme::BAR.0 };
+        let bar_h = if keyboard_open { 0. } else if touch { theme::TOUCH.0 } else { theme::BAR.0 };
         self.layout.area = (
             width - if beside { theme::SIDEBAR.0 } else { 0. } - 2. * theme::PANE_GAP.0,
             height - bar_h - 2. * theme::PANE_GAP.0,
@@ -61,7 +62,7 @@ impl Render for Paddock {
             div().absolute().inset_0().occlude()
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| { this.sidebar_over = false; cx.notify() }))
                 .child(div().absolute().inset_0().bg(theme::scrim()))
-                .child(div().absolute().top_0().bottom_0().left_0().flex().shadow(theme::shadow())
+                .child(div().absolute().top_0().bottom_0().left_0().w(theme::SIDEBAR).max_w(relative(0.85)).flex().shadow(theme::shadow())
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(self.sidebar(cx)))
         });
@@ -213,7 +214,8 @@ impl Paddock {
         let weak = cx.entity().downgrade();
         let (items2, weak2) = (items.clone(), weak.clone());
         let width = self.widths.borrow_mut().entry(id).or_default().clone();
-        let movable = movable && matches!(self.layout.tab().root, Node::Split { .. });
+        let touch = crate::platform::is_touch(cx);
+        let movable = !touch && movable && matches!(self.layout.tab().root, Node::Split { .. });
         let grip = div().absolute().top_0().left_0().right_0().flex().justify_center()
             .child(div().id(("grip", id as usize)).px(theme::ICON_GAP).py(theme::TIGHT_GAP).cursor_grab()
                 .invisible().group_hover(SharedString::from(format!("header-{id}")), |s| s.visible())
@@ -221,7 +223,8 @@ impl Paddock {
                 .child(div().w(theme::GRIP_W).h(theme::GRIP_H).rounded_full().bg(theme::faint())));
         let roomy = width.get() >= theme::HEADER_BUTTONS.0;
         let zoomed = self.zoomed == Some(id) && focused;
-        let header = div().id(("header", id as usize)).group(SharedString::from(format!("header-{id}"))).relative().h(theme::ROW).flex_none().pl(if corner { theme::TIGHT_GAP } else { theme::PANEL_PAD }).pr(theme::TIGHT_GAP)
+        let header = div().id(("header", id as usize)).group(SharedString::from(format!("header-{id}"))).relative()
+            .h(if touch { theme::TOUCH } else { theme::ROW }).flex_none().pl(if corner { theme::TIGHT_GAP } else { theme::PANEL_PAD }).pr(theme::TIGHT_GAP)
             .flex().items_center().gap(theme::TIGHT_GAP).border_b_1().border_color(theme::divider()).text_sm().text_color(theme::faint())
             .child(theme::width_probe(width, cx.entity_id()))
             .when(movable, |d| d.child(grip))
@@ -234,7 +237,10 @@ impl Paddock {
                 else { self.header_button(id, Act::ZoomPane, IconName::Maximize2, None, cx) },
                 self.header_button(id, Act::ClosePane, IconName::Close, None, cx),
             ]))
-            .child(Button::new(("pane-menu", id as usize)).ghost().xsmall().icon(IconName::Ellipsis)
+            .child(Button::new(("pane-menu", id as usize)).ghost()
+                .when(!touch, |b| b.xsmall())
+                .when(touch, |b| b.size(theme::TOUCH_SM))
+                .icon(Icon::new(IconName::Ellipsis).size(if touch { theme::ICON_LG } else { theme::ICON_SM }))
                 .dropdown_menu(move |menu, _, _| super::commands::fill_menu(menu, &weak, &items)))
             .context_menu(move |menu, _, _| super::commands::fill_menu(menu, &weak2, &items2));
         let preview = self.drop_at.filter(|d| d.0 == id).map(|(_, zone)| {
@@ -280,6 +286,7 @@ impl Paddock {
     }
 
     fn chooser(&self, pane: u64, cx: &mut Context<Self>) -> AnyElement {
+        let touch = crate::platform::is_touch(cx);
         let row = |act: Act, icon: Icon, cx: &mut Context<Self>| {
             let a = crate::actions::action(act);
             super::commands::list_row(SharedString::from(format!("{act:?}-{pane}")), false).h(theme::FOOT).items_center()
@@ -287,7 +294,7 @@ impl Paddock {
                 .on_click(cx.listener(move |this, _, window, cx| this.run(act, Target::Pane(pane), window, cx)))
                 .child(icon.size(theme::ICON_LG).text_color(theme::secondary()))
                 .child(div().flex_1().min_w_0().truncate().child(a.label))
-                .when_some(a.key.map(crate::actions::hint), |d, h| d.child(super::commands::hint(h)))
+                .when(!touch, |d| d.when_some(a.key.map(crate::actions::hint), |d, h| d.child(super::commands::hint(h))))
         };
         let show_claude = self.has_agent(paddock_protocol::agent::Agent::Claude);
         let show_agy = self.has_agent(paddock_protocol::agent::Agent::Antigravity);
@@ -303,10 +310,13 @@ impl Paddock {
     }
 
     fn header_button(&self, pane: u64, act: Act, icon: IconName, label: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
+        let touch = crate::platform::is_touch(cx);
         let a = crate::actions::action(act);
         let tip = format!("{}{}", label.unwrap_or(a.label), a.key.map(|k| format!("  {}", crate::actions::hint(k))).unwrap_or_default());
-        Button::new(SharedString::from(format!("{act:?}-{pane}"))).ghost().xsmall()
-            .icon(Icon::new(icon).size(theme::ICON_SM).text_color(theme::faint()))
+        Button::new(SharedString::from(format!("{act:?}-{pane}"))).ghost()
+            .when(!touch, |b| b.xsmall())
+            .when(touch, |b| b.size(theme::TOUCH_SM))
+            .icon(Icon::new(icon).size(if touch { theme::ICON_LG } else { theme::ICON_SM }).text_color(theme::faint()))
             .tooltip(tip)
             .on_click(cx.listener(move |this, _, window, cx| this.run(act, Target::Pane(pane), window, cx)))
             .into_any_element()

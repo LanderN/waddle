@@ -90,7 +90,7 @@ impl Paddock {
                 .border_color(theme::divider())
                 .rounded(theme::RADIUS_LG)
                 .child(self.task_heading(task, &repos, status, cx));
-            let lines = self.review_lines(task, &repos);
+            let lines = self.review_lines(task, &repos, platform::is_touch(cx));
             if !lines.is_empty() {
                 card = card.child(
                     div()
@@ -184,6 +184,7 @@ impl Paddock {
             .when(self.has_any_agent(), |d| d.child(self.top_row("new-task", IconName::Plus, Act::NewTask, cx)))
             .child(self.top_row("search", IconName::Search, Act::Palette, cx))
             .child(self.top_row("shell", IconName::SquareTerminal, Act::ShellTab, cx));
+        let touch = platform::is_touch(cx);
         let weak = cx.entity().downgrade();
         let bottom = div()
             .h(theme::FOOT)
@@ -196,7 +197,8 @@ impl Paddock {
             .child(
                 Button::new("settings")
                     .ghost()
-                    .small()
+                    .when(!touch, |b| b.small())
+                    .when(touch, |b| b.size(theme::TOUCH_SM))
                     .icon(IconName::Settings)
                     .dropdown_menu(move |menu, _, _| {
                         let items: MenuItems = vec![
@@ -211,6 +213,7 @@ impl Paddock {
             );
         div()
             .w(theme::SIDEBAR)
+            .max_w_full()
             .flex_none()
             .flex()
             .flex_col()
@@ -231,6 +234,7 @@ impl Paddock {
     }
 
     fn top_row(&self, id: &'static str, icon: IconName, act: Act, cx: &mut Context<Self>) -> impl IntoElement {
+        let touch = platform::is_touch(cx);
         let a = actions::action(act);
         let label = if act == Act::ShellTab {
             "Shell"
@@ -240,17 +244,18 @@ impl Paddock {
             a.label
         };
         list_row(id, false)
-            .h(theme::ROW)
+            .h(if touch { theme::TOUCH } else { theme::ROW })
             .items_center()
             .text_sm()
             .text_color(theme::secondary())
             .on_click(cx.listener(move |this, _, window, cx| this.run(act, Target::Focused, window, cx)))
             .child(Icon::new(icon).size(theme::ICON))
             .child(div().flex_1().child(label))
-            .when_some(a.key.map(actions::hint), |d, h| d.child(hint(h)))
+            .when(!touch, |d| d.when_some(a.key.map(actions::hint), |d, h| d.child(hint(h))))
     }
 
     fn task_heading(&self, task: &Path, repos: &[String], status: Status, cx: &mut Context<Self>) -> impl IntoElement {
+        let touch = platform::is_touch(cx);
         let key = task.to_string_lossy().to_string();
         let slug = task_name(task, &self.home);
         let name = match task_slug(task, &self.home) {
@@ -293,9 +298,10 @@ impl Paddock {
             .id(group.clone())
             .group(group.clone())
             .relative()
-            .h(theme::ROW)
+            .h(if touch { theme::TOUCH } else { theme::ROW })
             .flex_none()
-            .px(theme::ROW_PAD_X)
+            .pl(theme::ROW_PAD_X)
+            .pr(if touch { theme::TIGHT_GAP } else { theme::ROW_PAD_X })
             .flex()
             .items_center()
             .gap(theme::ICON_GAP)
@@ -327,41 +333,47 @@ impl Paddock {
             )
             .when_some(time::split_machine(task).0, |d, m| d.child(tag(m.to_string())))
             .child(theme::status_dot(status))
-            .child(
-                div()
-                    .absolute()
-                    .right(theme::TIGHT_GAP)
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .pl(theme::ICON_GAP)
-                    .bg(theme::pane())
-                    .invisible()
-                    .group_hover(group.clone(), |s| s.visible())
-                    .when(self.has_any_agent(), |d| {
-                        d.child(link(
-                            SharedString::from(format!("add-agent-{key}")),
-                            "+ agent",
+            .when(touch, {
+                let (weak, items, key) = (weak.clone(), items.clone(), key.clone());
+                move |d| d.child(more_button(format!("task-menu-{key}"), theme::TOUCH_SM, weak, items))
+            })
+            .when(!touch, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .right(theme::TIGHT_GAP)
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .pl(theme::ICON_GAP)
+                        .bg(theme::pane())
+                        .invisible()
+                        .group_hover(group.clone(), |s| s.visible())
+                        .when(self.has_any_agent(), |d| {
+                            d.child(link(
+                                SharedString::from(format!("add-agent-{key}")),
+                                "+ agent",
+                                cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.add_agent(agent.clone(), None, window, cx);
+                                }),
+                            ))
+                        })
+                        .child(link(
+                            SharedString::from(format!("add-terminal-{key}")),
+                            "+ terminal",
                             cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.add_agent(agent.clone(), None, window, cx);
+                                this.add_terminal(terminal.clone(), window, cx);
                             }),
                         ))
-                    })
-                    .child(link(
-                        SharedString::from(format!("add-terminal-{key}")),
-                        "+ terminal",
-                        cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.add_terminal(terminal.clone(), window, cx);
-                        }),
-                    ))
-                    .child(more(&group, format!("task-menu-{key}"), weak, items)),
-            )
+                        .child(more(&group, format!("task-menu-{key}"), weak, items, false)),
+                )
+            })
             .context_menu(move |menu, _, _| fill_menu(menu, &weak2, &items2))
     }
 
-    fn review_lines(&self, task: &Path, repo_names: &[String]) -> Vec<AnyElement> {
+    fn review_lines(&self, task: &Path, repo_names: &[String], touch: bool) -> Vec<AnyElement> {
         let Some(repos) = self.reviews.get(task) else { return vec![] };
         let several = repos.len() > 1;
         let slug = task_slug(task, &self.home).unwrap_or_default();
@@ -374,7 +386,6 @@ impl Paddock {
                     .map(|b| div().min_w_0().truncate().text_color(theme::faint()).child(b));
                 let mut line = div()
                     .id(SharedString::from(format!("mr-{}-{i}", task.display())))
-                    .h(theme::META_LINE)
                     .flex_none()
                     .flex()
                     .items_center()
@@ -383,9 +394,9 @@ impl Paddock {
                     .text_xs()
                     .text_color(theme::faint());
                 line = match &r.review {
-                    Review::NoRemote => line.when(several, |d| d.child(repo)).child("no remote").children(branch),
-                    Review::Unknown => line.when(several, |d| d.child(repo)).child("?").children(branch),
-                    Review::None => line.when(several, |d| d.child(repo)).child("no MR").children(branch),
+                    Review::NoRemote => line.h(theme::META_LINE).when(several, |d| d.child(repo)).child("no remote").children(branch),
+                    Review::Unknown => line.h(theme::META_LINE).when(several, |d| d.child(repo)).child("?").children(branch),
+                    Review::None => line.h(theme::META_LINE).when(several, |d| d.child(repo)).child("no MR").children(branch),
                     Review::Mr { number, state, pipeline, url } => {
                         let icon = match state {
                             State::Draft => IconName::GitPullRequestDraft,
@@ -394,7 +405,8 @@ impl Paddock {
                             State::Closed => IconName::GitPullRequestClosed,
                         };
                         let url = url.clone();
-                        line.cursor_pointer()
+                        line.h(if touch { theme::TOUCH_SM } else { theme::META_LINE })
+                            .cursor_pointer()
                             .hover(|s| s.text_color(theme::secondary()))
                             .on_click(move |_, _, cx| cx.open_url(&url))
                             .when(several, |d| d.child(repo))
@@ -426,6 +438,7 @@ impl Paddock {
     }
 
     fn bots_heading(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let touch = platform::is_touch(cx);
         let agents = self.available_agents.clone();
         let (field, error, picked, weak) = (
             self.bot_name.clone(),
@@ -439,8 +452,9 @@ impl Paddock {
             .trigger(
                 Button::new("new-bot-button")
                     .ghost()
-                    .xsmall()
-                    .icon(Icon::new(IconName::Plus).size(theme::ICON_SM).text_color(theme::faint()))
+                    .when(!touch, |b| b.xsmall())
+                    .when(touch, |b| b.size(theme::TOUCH_SM))
+                    .icon(Icon::new(IconName::Plus).size(if touch { theme::ICON_LG } else { theme::ICON_SM }).text_color(theme::faint()))
                     .tooltip(actions::action(Act::NewBot).label),
             )
             .on_open_change(move |open, window, cx| {
@@ -453,7 +467,7 @@ impl Paddock {
                         let w = weak2.clone();
                         div()
                             .id(("bot-agent", i))
-                            .h(theme::LINE)
+                            .h(if touch { theme::TOUCH_SM } else { theme::LINE })
                             .px(theme::ROW_PAD_X)
                             .rounded(theme::RADIUS_LG)
                             .flex()
@@ -461,7 +475,8 @@ impl Paddock {
                             .gap(theme::TIGHT_GAP)
                             .border_1()
                             .border_color(theme::divider())
-                            .text_xs()
+                            .when(touch, |d| d.text_sm())
+                            .when(!touch, |d| d.text_xs())
                             .cursor_pointer()
                             .when(on, |d| d.bg(theme::selected()).text_color(theme::text()))
                             .when(!on, |d| d.text_color(theme::secondary()).hover(|s| s.bg(theme::surface())))
@@ -476,9 +491,9 @@ impl Paddock {
                     .w(theme::POPOVER)
                     .flex()
                     .flex_col()
-                    .gap(theme::TIGHT_GAP)
+                    .gap(if touch { theme::ICON_GAP } else { theme::TIGHT_GAP })
                     .children(pills)
-                    .child(Input::new(&field).small())
+                    .child(Input::new(&field).when(!touch, |i| i.small()))
                     .when_some(error.clone(), |d, e| d.child(div().text_xs().text_color(theme::error()).child(e)))
             });
         div()
@@ -530,6 +545,7 @@ impl Paddock {
                         .border_color(theme::sidebar()),
                 )
             });
+        let touch = platform::is_touch(cx);
         let group = SharedString::from(format!("bot-{name}"));
         let weak = cx.entity().downgrade();
         let (weak2, items2) = (weak.clone(), items.clone());
@@ -538,7 +554,7 @@ impl Paddock {
             .id(group.clone())
             .group(group.clone())
             .relative()
-            .w(theme::BOT_TILE)
+            .w(if touch { rems(5.) } else { theme::BOT_TILE })
             .py(theme::ROW_PAD_Y)
             .px(theme::TIGHT_GAP)
             .rounded(theme::RADIUS)
@@ -561,12 +577,17 @@ impl Paddock {
                     .text_color(if on { theme::text() } else { theme::secondary() })
                     .child(name),
             )
-            .child(div().absolute().top_0().right_0().child(more(&group, format!("bot-{}-menu", group), weak, items)))
+            .child(div().absolute().top_0().right_0().child(if touch {
+                more_button(format!("bot-{}-menu", group), rems(1.875), weak, items).into_any_element()
+            } else {
+                more(&group, format!("bot-{}-menu", group), weak, items, false).into_any_element()
+            }))
             .context_menu(move |menu, _, _| fill_menu(menu, &weak2, &items2))
             .into_any_element()
     }
 
     fn archived_rows(&self, task: &Path, now_ms: u64, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let touch = platform::is_touch(cx);
         let mut chats: Vec<&SessionView> = self
             .sessions
             .iter()
@@ -577,7 +598,7 @@ impl Paddock {
         let open = self.show_archived.contains(task);
         let key = task.to_path_buf();
         let toggle = card_row(SharedString::from(format!("archived-{}", task.display())), false)
-            .h(theme::SMALL_ROW)
+            .h(if touch { theme::TOUCH_SM } else { theme::SMALL_ROW })
             .items_center()
             .text_xs()
             .text_color(theme::faint())
@@ -594,7 +615,7 @@ impl Paddock {
                 let id = s.id.clone();
                 let title = if s.title.is_empty() { "New chat".to_string() } else { s.title.clone() };
                 card_row(SharedString::from(format!("archived-chat-{}", s.id)), false)
-                    .h(theme::ROW)
+                    .h(if touch { theme::TOUCH } else { theme::ROW })
                     .items_center()
                     .text_sm()
                     .text_color(theme::faint())
@@ -649,17 +670,19 @@ impl Paddock {
         cx: &mut Context<Self>,
         click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> AnyElement {
+        let touch = platform::is_touch(cx);
         let waiting = theme::status_wants_owner(status);
         let group = SharedString::from(id.clone());
         let weak = cx.entity().downgrade();
         let (weak2, items2) = (weak.clone(), items.clone());
         let row = if in_card {
-            card_row(group.clone(), on).py(theme::CARD_ROW_PAD_Y)
+            card_row(group.clone(), on).py(if touch { theme::ROW_PAD_Y } else { theme::CARD_ROW_PAD_Y })
         } else {
             list_row(group.clone(), on).py(theme::ROW_PAD_Y)
         };
         row.group(group.clone())
-            .items_start()
+            .when(touch, |d| d.min_h(theme::TOUCH).items_center().pr(theme::TIGHT_GAP))
+            .when(!touch, |d| d.items_start())
             .on_click(cx.listener(move |this, _, window, cx| click(this, window, cx)))
             .child(
                 div()
@@ -699,7 +722,7 @@ impl Paddock {
                     )
                     .when_some(note, |d, n| d.child(div().truncate().text_xs().text_color(theme::faint()).child(n))),
             )
-            .child(more(&group, format!("{id}-menu"), weak, items))
+            .child(more(&group, format!("{id}-menu"), weak, items, touch))
             .context_menu(move |menu, _, _| fill_menu(menu, &weak2, &items2))
             .into_any_element()
     }
@@ -709,7 +732,10 @@ fn card_row(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
     lit_row(id, on, theme::surface()).px(theme::CARD_ROW_PAD_X)
 }
 
-fn more(group: &SharedString, id: String, app: WeakEntity<Paddock>, items: MenuItems) -> impl IntoElement {
+fn more(group: &SharedString, id: String, app: WeakEntity<Paddock>, items: MenuItems, touch: bool) -> impl IntoElement {
+    if touch {
+        return more_button(id, theme::TOUCH_SM, app, items).into_any_element();
+    }
     div()
         .flex_none()
         .invisible()
@@ -721,6 +747,17 @@ fn more(group: &SharedString, id: String, app: WeakEntity<Paddock>, items: MenuI
                 .icon(IconName::Ellipsis)
                 .dropdown_menu(move |menu, _, _| fill_menu(menu, &app, &items)),
         )
+        .into_any_element()
+}
+
+fn more_button(id: String, size: Rems, app: WeakEntity<Paddock>, items: MenuItems) -> impl IntoElement {
+    div().flex_none().child(
+        Button::new(SharedString::from(id))
+            .ghost()
+            .size(size)
+            .icon(Icon::new(IconName::Ellipsis).size(theme::ICON).text_color(theme::faint()))
+            .dropdown_menu(move |menu, _, _| fill_menu(menu, &app, &items)),
+    )
 }
 
 fn badge_colour(name: &str) -> Hsla {

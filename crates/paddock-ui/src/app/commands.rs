@@ -38,7 +38,10 @@ pub fn fill_menu(mut menu: PopupMenu, app: &WeakEntity<Paddock>, items: &MenuIte
         let action = actions::action(act);
         let hint = action.key.map(actions::hint);
         menu = menu.item(
-            PopupMenuItem::element(move |_, _| item_row(action.label, hint.clone()))
+            PopupMenuItem::element(move |_, cx| {
+                let touch = crate::platform::is_touch(cx);
+                item_row(action.label, (!touch).then(|| hint.clone()).flatten(), touch)
+            })
                 .on_click(move |_, window, cx| {
                     app.update(cx, |this, cx| this.run(act, target.clone(), window, cx)).ok();
                 }),
@@ -47,10 +50,10 @@ pub fn fill_menu(mut menu: PopupMenu, app: &WeakEntity<Paddock>, items: &MenuIte
     menu
 }
 
-fn item_row(label: impl Into<SharedString>, key: Option<String>) -> Div {
+fn item_row(label: impl Into<SharedString>, key: Option<String>, touch: bool) -> Div {
     div()
         .w_full()
-        .h(theme::ROW)
+        .h(if touch { theme::TOUCH } else { theme::ROW })
         .px(theme::MENU_ROW_PAD_X)
         .flex()
         .items_center()
@@ -357,6 +360,7 @@ impl Paddock {
             format!("Remove task {}?", super::sidebar::task_name(&task, &self.home)),
             what,
             "Remove task",
+            crate::platform::is_touch(cx),
             cx.listener(move |this, _, window, cx| this.remove_task(confirm.clone(), window, cx)),
             cx.listener(|this, _: &(), window, cx| { this.removing = None; this.sync_views(window, cx) }),
         ))
@@ -369,6 +373,7 @@ impl Paddock {
             format!("Remove bot {name}?"),
             "Its folder with SOUL.md and MEMORY.md moves to the trash and its chat ends.".into(),
             "Remove",
+            crate::platform::is_touch(cx),
             cx.listener(move |this, _, window, cx| this.remove_bot(confirm.clone(), window, cx)),
             cx.listener(|this, _: &(), window, cx| { this.removing_bot = None; this.sync_views(window, cx) }),
         ))
@@ -380,6 +385,7 @@ impl Paddock {
             "An agent is still working. Close and stop it?".into(),
             String::new(),
             "Close",
+            crate::platform::is_touch(cx),
             cx.listener(move |this, _, window, cx| this.close(what, true, window, cx)),
             cx.listener(|this, _: &(), window, cx| { this.closing = None; this.sync_views(window, cx) }),
         ))
@@ -392,6 +398,7 @@ impl Paddock {
 
     pub(super) fn image_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let image = self.image.clone()?;
+        let touch = crate::platform::is_touch(cx);
         let close = cx.listener(|this, _, window, cx| { this.image = None; this.sync_views(window, cx) });
         Some(
             div()
@@ -399,7 +406,7 @@ impl Paddock {
                 .absolute()
                 .inset_0()
                 .occlude()
-                .p(theme::CARD_PAD)
+                .p(if touch { theme::PANEL_PAD } else { theme::CARD_PAD })
                 .flex()
                 .items_center()
                 .justify_center()
@@ -417,13 +424,14 @@ impl Paddock {
                         .absolute()
                         .top(theme::PANEL_PAD)
                         .right(theme::PANEL_PAD)
-                        .p(theme::ICON_GAP)
+                        .when(touch, |d| d.size(theme::TOUCH).flex().items_center().justify_center())
+                        .when(!touch, |d| d.p(theme::ICON_GAP))
                         .rounded(theme::RADIUS)
                         .cursor_pointer()
                         .bg(theme::selected())
                         .hover(|s| s.opacity(0.9))
                         .on_click(close)
-                        .child(Icon::new(IconName::Close).size(theme::ICON).text_color(theme::text())),
+                        .child(Icon::new(IconName::Close).size(if touch { theme::ICON_LG } else { theme::ICON }).text_color(theme::text())),
                 )
                 .into_any_element(),
         )
@@ -431,6 +439,7 @@ impl Paddock {
 
     pub(super) fn picker_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = self.picker.as_ref()?;
+        let touch = crate::platform::is_touch(cx);
         let current = theme::active().name.clone();
         let mut list = div()
             .id("picks")
@@ -446,7 +455,7 @@ impl Paddock {
             let check = matches!(&pick.run, PickRun::Theme(n) if *n == current);
             list = list.child(
                 list_row(("pick", i), on)
-                    .h(theme::ROW)
+                    .h(if touch { theme::TOUCH } else { theme::ROW })
                     .items_center()
                     .text_sm()
                     .on_click(cx.listener(move |this, _, window, cx| this.pick(Some(i), window, cx)))
@@ -459,7 +468,7 @@ impl Paddock {
                         )
                     })
                     .child(div().flex_1().min_w_0().truncate().text_color(theme::text()).child(pick.label))
-                    .when_some(pick.hint, |d, h| d.child(hint(h))),
+                    .when(!touch, |d| d.when_some(pick.hint, |d, h| d.child(hint(h)))),
             );
         }
         let card = div()
@@ -496,9 +505,9 @@ impl Paddock {
                 .absolute()
                 .inset_0()
                 .occlude()
-                .pt(theme::MODAL_TOP)
-                .px(theme::CONTENT_PAD)
-                .pb(theme::CONTENT_PAD)
+                .pt(if touch { theme::PANEL_PAD } else { theme::MODAL_TOP })
+                .px(if touch { theme::PANEL_PAD } else { theme::CONTENT_PAD })
+                .pb(if touch { theme::PANEL_PAD } else { theme::CONTENT_PAD })
                 .flex()
                 .flex_col()
                 .items_center()
@@ -514,14 +523,15 @@ fn dialog(
     title: String,
     text: String,
     confirm: &'static str,
+    touch: bool,
     on_confirm: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_cancel: impl Fn(&(), &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let button = |id: &'static str, label: &'static str, bg: Hsla, fg: Hsla| {
         div()
             .id(id)
-            .h(theme::ROW)
-            .px(theme::ROW_PAD_X)
+            .h(if touch { theme::TOUCH } else { theme::ROW })
+            .px(if touch { theme::CONTENT_PAD } else { theme::ROW_PAD_X })
             .rounded(theme::RADIUS)
             .flex()
             .items_center()
@@ -538,7 +548,7 @@ fn dialog(
         .id("dialog")
         .w_full()
         .max_w(theme::DIALOG)
-        .p(theme::CARD_PAD)
+        .p(if touch { theme::CONTENT_PAD } else { theme::CARD_PAD })
         .flex()
         .flex_col()
         .gap(theme::SECTION_GAP)
@@ -563,7 +573,7 @@ fn dialog(
         .absolute()
         .inset_0()
         .occlude()
-        .p(theme::CONTENT_PAD)
+        .p(if touch { theme::PANEL_PAD } else { theme::CONTENT_PAD })
         .flex()
         .items_center()
         .justify_center()

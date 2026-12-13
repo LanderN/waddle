@@ -228,10 +228,10 @@ impl TerminalView {
     }
 
     fn accessory_bar(&self, keyboard_open: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let key_h = rems(1.75);
-        let key_min_w = rems(1.65);
-        let key_px = rems(0.4);
-        let key_gap = rems(0.2);
+        let key_h = theme::TOUCH_SM;
+        let key_min_w = rems(2.35);
+        let key_px = rems(0.6);
+        let key_gap = rems(0.3);
         let key_btn = |id: &'static str, label: &'static str, key: &'static str, ch: Option<&'static str>, cx: &mut Context<Self>| {
             div()
                 .id(id)
@@ -246,7 +246,7 @@ impl TerminalView {
                 .border_1()
                 .border_color(theme::divider())
                 .bg(theme::surface())
-                .text_xs()
+                .text_sm()
                 .font_family(theme::font_mono())
                 .text_color(theme::text())
                 .cursor_pointer()
@@ -273,7 +273,7 @@ impl TerminalView {
                 .border_1()
                 .border_color(if on { theme::info() } else { theme::divider() })
                 .bg(if on { theme::selected() } else { theme::surface() })
-                .text_xs()
+                .text_sm()
                 .font_family(theme::font_mono())
                 .text_color(if on { theme::info() } else { theme::text() })
                 .cursor_pointer()
@@ -310,7 +310,7 @@ impl TerminalView {
                 window.prevent_default();
                 cx.stop_propagation();
             }))
-            .child(Icon::new(if keyboard_open { IconName::ChevronDown } else { IconName::ChevronUp }).size(theme::ICON_SM));
+            .child(Icon::new(if keyboard_open { IconName::ChevronDown } else { IconName::ChevronUp }).size(theme::ICON));
 
         div()
             .flex_none()
@@ -508,7 +508,7 @@ impl Render for TerminalView {
         let focus = self.focus.clone();
         let current = self.size;
         let touch = platform::is_touch(cx);
-        let keyboard_open = (window.viewport_size().height - window.fully_visible_bounds().bottom()) > px(80.);
+        let keyboard_open = platform::touch_keyboard_open(window, cx);
 
         div().id("terminal").size_full().flex().flex_col().bg(theme::pane()).track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))

@@ -324,6 +324,8 @@ pub const SMALL_ROW: Rems = r(30.);
 pub const CHIP: Rems = r(27.);
 pub const BAR: Rems = r(32.);
 pub const ROW: Rems = r(36.);
+pub const TOUCH_SM: Rems = r(38.);
+pub const TOUCH: Rems = r(44.);
 pub const FOOT: Rems = r(46.);
 
 pub const ICON_XS: Rems = r(11.5);

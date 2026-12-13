@@ -28,14 +28,15 @@ pub fn start_clock(cx: &mut Context<Paddock>) -> Task<()> {
 
 impl Paddock {
     pub fn status_bar(&self, alerts: impl IntoElement, width: f32, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let touch = platform::is_touch(cx);
         let now = platform::now_secs();
         let (counts, all) = self.counts();
         let p = &self.probes;
         let (wday, hour, min) = platform::local(now);
         let w = |text: &str| theme::text_width(text, theme::TEXT_ROW, window);
         let clock = format!("{} {hour:02}:{min:02}", DAYS[wday.clamp(0, 6) as usize]);
-        let heavy = heavy_chip(&p.heavy, &w);
-        let timer = timer_chip(&p.timer, now, &w);
+        let heavy = heavy_chip(&p.heavy, touch, &w);
+        let timer = timer_chip(&p.timer, now, touch, &w);
         let active_usage = match self.focused_agent(cx) {
             Some((Agent::Claude, _)) => p.usage.as_ref(),
             Some((Agent::Antigravity, model)) => p.agy_usage.as_ref().and_then(|u| {
@@ -68,10 +69,10 @@ impl Paddock {
         let timer = timer.filter(|_| next()).map(|(t, _)| t);
         let heavy = heavy.filter(|_| next()).map(|(h, _)| h);
         let (session, week) = match usage { Some((s, wk)) => (next().then_some(s), next().then_some(wk)), None => (None, None) };
-        div().h(theme::BAR).flex_none().px(theme::PANEL_PAD).flex().items_center().gap(theme::ICON_GAP).overflow_hidden().bg(theme::sidebar())
+        div().h(if touch { theme::TOUCH } else { theme::BAR }).flex_none().px(theme::PANEL_PAD).flex().items_center().gap(theme::ICON_GAP).overflow_hidden().bg(theme::sidebar())
             .border_t_1().border_color(theme::divider()).text_size(theme::TEXT_ROW).text_color(theme::secondary())
             .child(div().flex_1().min_w_0().overflow_hidden().flex().items_center().gap(theme::ICON_GAP)
-                .children(self.status_counts(counts, all > 0, cx))
+                .children(self.status_counts(counts, all > 0, touch, cx))
                 .child(alerts))
             .children(heavy)
             .children(timer)
@@ -94,7 +95,7 @@ fn counts_width(counts: [usize; 3], w: &dyn Fn(&str) -> f32) -> f32 {
 }
 
 impl Paddock {
-    fn status_counts(&self, counts: [usize; 3], any: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn status_counts(&self, counts: [usize; 3], any: bool, touch: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let shown: Vec<(Status, usize)> = Status::URGENT.into_iter().zip(counts).filter(|(_, n)| *n > 0).collect();
         if shown.is_empty() {
             let line = if any { "All idle" } else { "No agents" };
@@ -111,7 +112,7 @@ impl Paddock {
                 title: if sv.session.title.is_empty() { "New chat".into() } else { sv.session.title.clone() },
                 ago: time::ago_ms(sv.activity_ms, now_ms),
             }).collect();
-            let button = Button::new(("count", i)).ghost().xsmall().h(theme::CHIP).px(theme::ICON_GAP).text_size(theme::TEXT_ROW)
+            let button = Button::new(("count", i)).ghost().xsmall().h(if touch { theme::TOUCH_SM } else { theme::CHIP }).px(theme::ICON_GAP).text_size(theme::TEXT_ROW)
                 .text_color(if i == 0 { theme::status_colour(status) } else { theme::secondary() })
                 .child(theme::status_dot(status))
                 .child(div().text_size(theme::TEXT_ROW).child(format!("{n} {}", status.label())));
@@ -120,7 +121,7 @@ impl Paddock {
                 Ok([chat]) => button.on_click(move |_, window, cx| { weak.update(cx, |this, cx| this.open_chat(&chat, window, cx)).ok(); })
                     .into_any_element(),
                 Err(chats) => Popover::new(("count-popover", i)).trigger(button)
-                    .content(move |_, _, cx| chat_list(&chats, &weak, cx)).into_any_element(),
+                    .content(move |_, _, cx| chat_list(&chats, &weak, touch, cx)).into_any_element(),
             });
         }
         out
@@ -143,10 +144,10 @@ struct Chat {
     ago: Option<String>,
 }
 
-fn chat_list(chats: &[Chat], app: &WeakEntity<Paddock>, cx: &mut Context<PopoverState>) -> impl IntoElement + use<> {
+fn chat_list(chats: &[Chat], app: &WeakEntity<Paddock>, touch: bool, cx: &mut Context<PopoverState>) -> impl IntoElement + use<> {
     div().w(theme::POPOVER).flex().flex_col().gap(theme::ROW_GAP).text_sm().children(chats.iter().enumerate().map(|(i, chat)| {
         let (app, chat) = (app.clone(), chat.clone());
-        div().id(("count-chat", i)).h(theme::ROW).px(theme::ROW_PAD_X).rounded(theme::RADIUS).flex().items_center().gap(theme::ICON_GAP)
+        div().id(("count-chat", i)).h(if touch { theme::TOUCH } else { theme::ROW }).px(theme::ROW_PAD_X).rounded(theme::RADIUS).flex().items_center().gap(theme::ICON_GAP)
             .cursor_pointer().hover(|s| s.bg(theme::selected()))
             .child(theme::status_dot(chat.status))
             .child(div().flex_1().min_w_0().truncate().text_color(theme::text()).child(chat.title.clone()))
@@ -158,7 +159,7 @@ fn chat_list(chats: &[Chat], app: &WeakEntity<Paddock>, cx: &mut Context<Popover
     }))
 }
 
-fn heavy_chip(h: &Heavy, w: &dyn Fn(&str) -> f32) -> Option<(impl IntoElement + use<>, f32)> {
+fn heavy_chip(h: &Heavy, touch: bool, w: &dyn Fn(&str) -> f32) -> Option<(impl IntoElement + use<>, f32)> {
     if h.builds.is_empty() && h.waiting == 0 { return None }
     let total: u64 = h.builds.iter().map(|b| b.1).sum();
     let full = h.builds.len() >= h.slots;
@@ -167,7 +168,7 @@ fn heavy_chip(h: &Heavy, w: &dyn Fn(&str) -> f32) -> Option<(impl IntoElement + 
         .chain((!h.builds.is_empty()).then(|| time::gb(total)))
         .chain((h.waiting > 0).then(|| format!("+{}", h.waiting)));
     let width = texts.map(|t| w(&t) + theme::TIGHT_GAP.0).sum::<f32>() - theme::TIGHT_GAP.0 + 2. * theme::ICON_GAP.0;
-    let chip = div().id("heavy-chip").flex_none().h(theme::CHIP).px(theme::ICON_GAP).flex().items_center().gap(theme::TIGHT_GAP).rounded(theme::RADIUS_SM)
+    let chip = div().id("heavy-chip").flex_none().h(if touch { theme::TOUCH_SM } else { theme::CHIP }).px(theme::ICON_GAP).flex().items_center().gap(theme::TIGHT_GAP).rounded(theme::RADIUS_SM)
         .child(div().text_color(if full { theme::error() } else { theme::warning() }).child("⚒"))
         .child(div().text_color(theme::text()).child(format!("{}/{}", h.builds.len(), h.slots)))
         .when(!h.builds.is_empty(), |d| d.child(div().text_color(theme::faint()).child(time::gb(total))))
@@ -179,10 +180,10 @@ fn heavy_chip(h: &Heavy, w: &dyn Fn(&str) -> f32) -> Option<(impl IntoElement + 
     Some((chip, width))
 }
 
-fn timer_chip(timer: &Option<Option<Timer>>, now: i64, w: &dyn Fn(&str) -> f32) -> Option<(AnyElement, f32)> {
+fn timer_chip(timer: &Option<Option<Timer>>, now: i64, touch: bool, w: &dyn Fn(&str) -> f32) -> Option<(AnyElement, f32)> {
     let timer = timer.as_ref()?;
     let pad = 2. * theme::ICON_GAP.0;
-    let chip = Button::new("timer-chip").ghost().xsmall().h(theme::CHIP).px(theme::ICON_GAP)
+    let chip = Button::new("timer-chip").ghost().xsmall().h(if touch { theme::TOUCH_SM } else { theme::CHIP }).px(theme::ICON_GAP)
         .text_size(theme::TEXT_ROW).text_color(theme::secondary());
     Some(match timer {
         None => (div().child(chip.child(div().text_color(theme::error()).child("No timer"))).into_any_element(), pad + w("No timer")),
@@ -191,13 +192,14 @@ fn timer_chip(timer: &Option<Option<Timer>>, now: i64, w: &dyn Fn(&str) -> f32) 
             let trigger = chip.child(div().min_w_0().truncate().text_color(theme::text()).child(t.label.clone()))
                 .child(div().flex_none().child(time::hm(now - t.since)));
             let t = t.clone();
-            (Popover::new("timer-popover").trigger(trigger).content(move |_, _, _| timer_details(&t)).into_any_element(), width)
+            (Popover::new("timer-popover").trigger(trigger).content(move |_, _, _| timer_details(&t, touch)).into_any_element(), width)
         }
     })
 }
 
-fn timer_details(t: &Timer) -> impl IntoElement + use<> {
+fn timer_details(t: &Timer, touch: bool) -> impl IntoElement + use<> {
     let link = |id: &'static str, text: &'static str, url: String| div().id(id).cursor_pointer().text_color(theme::primary())
+        .when(touch, |d| d.h(theme::TOUCH_SM).flex().items_center())
         .on_click(move |_, _, cx| cx.open_url(&url)).child(text);
     let heading = match &t.issue { Some(i) => format!("{} {}", t.label, i.title), None => t.label.clone() };
     div().w(theme::POPOVER).flex().flex_col().gap(theme::TIGHT_GAP).text_size(theme::TEXT_ROW)

@@ -94,6 +94,7 @@ impl Paddock {
     }
 
     pub(super) fn pending_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let touch = crate::platform::is_touch(cx);
         self.pending
             .iter()
             .map(|p| {
@@ -152,7 +153,8 @@ impl Paddock {
                             div()
                                 .id(("dismiss", id as usize))
                                 .flex_none()
-                                .p(theme::TIGHT_GAP)
+                                .when(touch, |d| d.size(theme::TOUCH_SM).flex().items_center().justify_center())
+                                .when(!touch, |d| d.p(theme::TIGHT_GAP))
                                 .rounded(theme::RADIUS_SM)
                                 .hover(|s| s.bg(theme::selected()))
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -160,7 +162,7 @@ impl Paddock {
                                     cx.stop_propagation();
                                     cx.notify();
                                 }))
-                                .child(Icon::new(IconName::Close).size(theme::ICON_SM).text_color(theme::secondary())),
+                                .child(Icon::new(IconName::Close).size(if touch { theme::ICON } else { theme::ICON_SM }).text_color(theme::secondary())),
                         )
                     })
                     .into_any_element()
@@ -168,7 +170,7 @@ impl Paddock {
             .collect()
     }
 
-    fn agent_choice(&self, picked: Agent, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn agent_choice(&self, picked: Agent, touch: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.available_agents.len() <= 1 {
             return None;
         }
@@ -177,20 +179,21 @@ impl Paddock {
                 .flex()
                 .flex_wrap()
                 .items_center()
-                .gap(theme::TIGHT_GAP)
+                .gap(if touch { theme::ICON_GAP } else { theme::TIGHT_GAP })
                 .children(self.available_agents.iter().copied().enumerate().map(|(i, a)| {
                     let on = a == picked;
                     div()
                         .id(("agent-choice", i))
-                        .h(theme::LINE)
-                        .px(theme::ROW_PAD_X)
+                        .h(if touch { theme::TOUCH_SM } else { theme::LINE })
+                        .px(if touch { theme::CONTENT_PAD } else { theme::ROW_PAD_X })
                         .rounded(theme::RADIUS_LG)
                         .flex()
                         .items_center()
                         .gap(theme::TIGHT_GAP)
                         .border_1()
                         .border_color(theme::divider())
-                        .text_xs()
+                        .when(touch, |d| d.text_sm())
+                        .when(!touch, |d| d.text_xs())
                         .cursor_pointer()
                         .when(on, |d| d.bg(theme::selected()).text_color(theme::text()))
                         .when(!on, |d| d.text_color(theme::secondary()).hover(|s| s.bg(theme::surface())))
@@ -201,31 +204,32 @@ impl Paddock {
                             }
                             cx.notify();
                         }))
-                        .child(crate::agent_icon(a).size(theme::ICON_SM))
+                        .child(crate::agent_icon(a).size(if touch { theme::ICON } else { theme::ICON_SM }))
                         .child(a.label())
                 }))
                 .into_any_element(),
         )
     }
 
-    fn mode_choice(&self, agent: Agent, picked: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
+    fn mode_choice(&self, agent: Agent, picked: Option<&str>, touch: bool, cx: &mut Context<Self>) -> AnyElement {
         div()
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(theme::TIGHT_GAP)
+            .gap(if touch { theme::ICON_GAP } else { theme::TIGHT_GAP })
             .children(agent.modes().iter().copied().enumerate().map(|(i, (val, label))| {
                 let on = val == picked;
                 div()
                     .id(("mode-choice", i))
-                    .h(theme::LINE)
-                    .px(theme::ROW_PAD_X)
+                    .h(if touch { theme::TOUCH_SM } else { theme::LINE })
+                    .px(if touch { theme::CONTENT_PAD } else { theme::ROW_PAD_X })
                     .rounded(theme::RADIUS_LG)
                     .flex()
                     .items_center()
                     .border_1()
                     .border_color(theme::divider())
-                    .text_xs()
+                    .when(touch, |d| d.text_sm())
+                    .when(!touch, |d| d.text_xs())
                     .cursor_pointer()
                     .when(on, |d| d.bg(theme::selected()).text_color(theme::text()))
                     .when(!on, |d| d.text_color(theme::secondary()).hover(|s| s.bg(theme::surface())))
@@ -240,7 +244,7 @@ impl Paddock {
             .into_any_element()
     }
 
-    fn machine_choice(&self, picked: Option<&str>, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn machine_choice(&self, picked: Option<&str>, touch: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let mut others: Vec<&String> = self
             .machines
             .iter()
@@ -255,20 +259,21 @@ impl Paddock {
                 .flex()
                 .flex_wrap()
                 .items_center()
-                .gap(theme::TIGHT_GAP)
+                .gap(if touch { theme::ICON_GAP } else { theme::TIGHT_GAP })
                 .children(choices.enumerate().map(|(i, m)| {
                     let on = m.as_deref() == picked;
                     let label = m.clone().unwrap_or_else(|| "This machine".into());
                     div()
                         .id(("machine", i))
-                        .h(theme::LINE)
-                        .px(theme::ROW_PAD_X)
+                        .h(if touch { theme::TOUCH_SM } else { theme::LINE })
+                        .px(if touch { theme::CONTENT_PAD } else { theme::ROW_PAD_X })
                         .rounded(theme::RADIUS_LG)
                         .flex()
                         .items_center()
                         .border_1()
                         .border_color(theme::divider())
-                        .text_xs()
+                        .when(touch, |d| d.text_sm())
+                        .when(!touch, |d| d.text_xs())
                         .cursor_pointer()
                         .when(on, |d| d.bg(theme::selected()).text_color(theme::text()))
                         .when(!on, |d| d.text_color(theme::secondary()).hover(|s| s.bg(theme::surface())))
@@ -284,9 +289,10 @@ impl Paddock {
 
     pub(super) fn new_task_modal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let form = self.new_task.as_ref()?;
+        let touch = crate::platform::is_touch(cx);
         let paste_entity = cx.entity().downgrade();
         let thumbs = form.images.iter().enumerate().map(|(i, (mime, bytes))| {
-            thumbnail(mime, bytes, i, cx.listener(move |this, _, _, cx| {
+            thumbnail(mime, bytes, i, touch, cx.listener(move |this, _, _, cx| {
                 if let Some(form) = &mut this.new_task { form.images.remove(i); }
                 cx.notify();
             }))
@@ -347,11 +353,11 @@ impl Paddock {
             .id("new-task")
             .w_full()
             .max_w(theme::MODAL)
-            .max_h(relative(0.85))
+            .max_h(relative(if touch { 0.92 } else { 0.85 }))
             .flex()
             .flex_col()
             .gap(theme::SECTION_GAP)
-            .p(theme::CARD_PAD)
+            .p(if touch { theme::CONTENT_PAD } else { theme::CARD_PAD })
             .rounded(theme::RADIUS_XL)
             .border_1()
             .border_color(theme::divider())
@@ -370,7 +376,8 @@ impl Paddock {
                     .child(
                         div()
                             .id("close-new-task")
-                            .p(theme::TIGHT_GAP)
+                            .when(touch, |d| d.size(theme::TOUCH_SM).flex().items_center().justify_center())
+                            .when(!touch, |d| d.p(theme::TIGHT_GAP))
                             .rounded(theme::RADIUS_SM)
                             .opacity(0.7)
                             .cursor_pointer()
@@ -390,9 +397,9 @@ impl Paddock {
                     .gap(theme::SECTION_GAP)
                     .child(prompt_box)
                     .when(!form.images.is_empty(), |d| d.child(div().flex().flex_wrap().gap(theme::ICON_GAP).children(thumbs)))
-                    .when_some(self.agent_choice(form.agent, cx), |d, row| d.child(row))
-                    .child(self.mode_choice(form.agent, form.mode.as_deref(), cx))
-                    .when_some(self.machine_choice(form.machine.as_deref(), cx), |d, row| d.child(row))
+                    .when_some(self.agent_choice(form.agent, touch, cx), |d, row| d.child(row))
+                    .child(self.mode_choice(form.agent, form.mode.as_deref(), touch, cx))
+                    .when_some(self.machine_choice(form.machine.as_deref(), touch, cx), |d, row| d.child(row))
                     .when_some(form.error.clone(), |d, e| {
                         d.child(
                             div()
@@ -412,30 +419,33 @@ impl Paddock {
                 div().flex().justify_end().child(
                     div()
                         .id("create-task")
-                        .h(theme::ROW)
-                        .px(theme::ROW_PAD_X)
+                        .h(if touch { theme::TOUCH } else { theme::ROW })
+                        .px(if touch { theme::CONTENT_PAD } else { theme::ROW_PAD_X })
                         .rounded(theme::RADIUS_LG)
                         .flex()
                         .items_center()
                         .gap(theme::TIGHT_GAP)
                         .bg(theme::primary())
                         .text_color(theme::pane())
-                        .text_xs()
+                        .when(touch, |d| d.text_sm())
+                        .when(!touch, |d| d.text_xs())
                         .font_weight(FontWeight::MEDIUM)
                         .cursor_pointer()
                         .hover(|s| s.opacity(0.9))
                         .on_click(cx.listener(|this, _, window, cx| this.create_task(window, cx)))
                         .child("Create task")
-                        .child(
-                            div()
-                                .ml(theme::TIGHT_GAP)
-                                .px(theme::TIGHT_GAP)
-                                .rounded(theme::RADIUS_SM)
-                                .border_1()
-                                .border_color(theme::pane().opacity(0.25))
-                                .text_size(theme::TEXT_TINY)
-                                .child("Ctrl ↵"),
-                        ),
+                        .when(!touch, |d| {
+                            d.child(
+                                div()
+                                    .ml(theme::TIGHT_GAP)
+                                    .px(theme::TIGHT_GAP)
+                                    .rounded(theme::RADIUS_SM)
+                                    .border_1()
+                                    .border_color(theme::pane().opacity(0.25))
+                                    .text_size(theme::TEXT_TINY)
+                                    .child("Ctrl ↵"),
+                            )
+                        }),
                 ),
             );
         Some(
@@ -444,7 +454,7 @@ impl Paddock {
                 .absolute()
                 .inset_0()
                 .occlude()
-                .p(theme::CONTENT_PAD)
+                .p(if touch { theme::PANEL_PAD } else { theme::CONTENT_PAD })
                 .flex()
                 .items_center()
                 .justify_center()
