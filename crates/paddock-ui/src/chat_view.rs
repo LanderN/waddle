@@ -28,6 +28,7 @@ use crate::client::Client;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable};
@@ -705,9 +706,9 @@ impl ChatView {
                     .flex().flex_col().gap(theme::ICON_GAP)
                     .child(div().text_sm().text_color(theme::warning()).child(format!("{tool} wants permission")))
                     .child(div().text_xs().text_color(theme::faint()).child(tool_summary(tool, input, &home)))
-                    .child(div().id(("permission-input", ix)).p(theme::ICON_GAP).rounded(theme::RADIUS_SM).bg(theme::sidebar())
-                        .max_h(theme::LIST).overflow_y_scroll()
-                        .child(tool_input(tool, input, &tool_view::input_hunks(tool, input), cx)))
+                    .child(div().p(theme::ICON_GAP).rounded(theme::RADIUS_SM).bg(theme::sidebar())
+                        .child(div().max_h(theme::LIST).overflow_y_scrollbar().id(("permission-input", ix))
+                            .child(tool_input(tool, input, &tool_view::input_hunks(tool, input), cx))))
                     .child(match answer {
                         Answer::Pending => buttons(&entity),
                         Answer::Allowed => div().text_sm().text_color(theme::success()).child("Allowed"),
@@ -919,10 +920,9 @@ impl ChatView {
         ];
         items.into_iter().map(|(option, id, icon, text, list, current, muted)| {
             let (app, session) = (self.app.clone(), self.session.clone());
-            let mut button = Button::new(id).ghost()
-                .when(!touch, |b| b.xsmall())
+            let mut button = Button::new(id).ghost().xsmall()
                 .when(touch && icons_only, |b| b.size(theme::TOUCH_SM))
-                .when(touch && !icons_only, |b| b.h(theme::TOUCH_SM).px(theme::ICON_GAP));
+                .when(touch && !icons_only, |b| b.h(theme::TOUCH_SM).px(theme::TIGHT_GAP));
             if let Some(icon) = icon { button = button.icon(icon); }
             let button = if icons_only { button.tooltip(text) } else { button.label(text) };
             // A Button never shrinks; capped at a box that does, its label truncates.
@@ -1005,9 +1005,9 @@ impl ChatView {
                 cx.notify();
             }));
         let panel = self.todos_open.then(|| {
-            div().id("todos-panel").max_h(theme::LIST_SM).overflow_y_scroll()
-                .p(theme::PANEL_PAD).rounded(theme::RADIUS).border_1().border_color(theme::divider()).bg(theme::surface())
-                .child(todo_list(items))
+            div().p(theme::PANEL_PAD).rounded(theme::RADIUS).border_1().border_color(theme::divider()).bg(theme::surface())
+                .child(div().max_h(theme::LIST_SM).overflow_y_scrollbar().id("todos-panel")
+                    .child(todo_list(items)))
         });
         Some(div().px(theme::CONTENT_PAD).pt(theme::TIGHT_GAP).flex().flex_col().items_start().gap(theme::TIGHT_GAP)
             .child(pill).children(panel.map(|p| p.w_full())))
@@ -1059,13 +1059,13 @@ impl ChatView {
                 .child(div().id(("background-command", i)).min_w_0().truncate().font_family(theme::font_mono()).text_xs().text_color(theme::faint())
                     .child(c.command.lines().next().unwrap_or("").to_string())
                     .tooltip(move |window, cx| Tooltip::new(command.clone()).build(window, cx)))
-                .child(div().id(("background-output", i)).max_h(theme::LIST_SM).overflow_y_scroll()
-                    .p(theme::ICON_GAP).rounded(theme::RADIUS_SM).bg(theme::sidebar())
-                    .child(mono(output.0, output.1)))
+                .child(div().p(theme::ICON_GAP).rounded(theme::RADIUS_SM).bg(theme::sidebar())
+                    .child(div().max_h(theme::LIST_SM).overflow_y_scrollbar().id(("background-output", i))
+                        .child(mono(output.0, output.1))))
         });
-        let panel = self.background_open.then(|| div().id("background-panel").max_h(theme::LIST).overflow_y_scroll()
-            .p(theme::PANEL_PAD).rounded(theme::RADIUS).border_1().border_color(theme::divider()).bg(theme::surface())
-            .flex().flex_col().gap(theme::SECTION_GAP).children(entries));
+        let panel = self.background_open.then(|| div().p(theme::PANEL_PAD).rounded(theme::RADIUS).border_1().border_color(theme::divider()).bg(theme::surface())
+            .child(div().max_h(theme::LIST).overflow_y_scrollbar().id("background-panel")
+                .flex().flex_col().gap(theme::SECTION_GAP).children(entries)));
         Some(div().px(theme::CONTENT_PAD).pt(theme::TIGHT_GAP).flex().flex_col().items_start().gap(theme::TIGHT_GAP)
             .child(pill).children(panel.map(|p| p.w_full())))
     }
@@ -1474,7 +1474,7 @@ fn mark(tool: &Tool) -> Hsla {
 /// (see `ChatView::toggle`).
 fn tool_body(tool: &Tool, ix: usize, cx: &App) -> impl IntoElement {
     let mut body = div().ml(theme::NEST).my(theme::TIGHT_GAP).p(theme::ICON_GAP).rounded(theme::RADIUS_SM).bg(theme::sidebar()).flex().flex_col().gap(theme::TIGHT_GAP)
-        .child(div().id(("tool-input", ix)).max_h(theme::LIST_SM).overflow_y_scroll()
+        .child(div().max_h(theme::LIST_SM).overflow_y_scrollbar().id(("tool-input", ix))
             .child(tool_input(&tool.name, &tool.input, &tool_view::hunks(tool), cx)));
     let is_todo = !parse_todos(&tool.name, &tool.input).is_empty();
     if let Some(out) = tool.result.as_ref().filter(|o| !o.is_empty() && (!is_todo || tool.is_error)) {
