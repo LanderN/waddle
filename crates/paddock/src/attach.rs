@@ -4,7 +4,7 @@
 //! attach gets its own channel (herdr-core's `wire.rs`).
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 use std::sync::{Arc, Mutex};
 
 const DATA: u8 = 0;
@@ -35,7 +35,7 @@ pub struct Attach {
 impl Attach {
     /// Attaches to `terminal` (an address or name) at `cols`×`rows`; output arrives on the channel.
     pub fn open(terminal: &str, cols: u16, rows: u16) -> Result<(Attach, async_channel::Receiver<Incoming>), String> {
-        let mut child = Command::new("hc").arg("connect")
+        let mut child = crate::hc::command().arg("connect")
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
             .spawn().map_err(|e| format!("hc connect: {e}"))?;
         let mut stdin = child.stdin.take().unwrap();

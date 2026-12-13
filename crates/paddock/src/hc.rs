@@ -17,6 +17,15 @@ pub const APP_LABEL: &str = "app=paddock";
 
 pub use paddock_protocol::model::TerminalInfo as Terminal;
 
+/// Builds an `hc` invocation without `HC_TERMINAL_ID`: if Paddock or `paddock serve` was started
+/// inside an hc terminal, keeping it makes `hc send` wrap payloads in `<hc from="...">...</hc>`,
+/// breaking Paddock's JSON control/queue messages and misattributing user messages.
+pub(crate) fn command() -> Command {
+    let mut cmd = Command::new("hc");
+    cmd.env_remove("HC_TERMINAL_ID");
+    cmd
+}
+
 fn hc(args: &[&str]) -> Result<String, String> {
     hc_kind(args).map_err(|(_, message)| message)
 }
@@ -24,7 +33,7 @@ fn hc(args: &[&str]) -> Result<String, String> {
 /// Like `hc`, with the error's kind (`not_found`, `usage`, …) beside its message; empty when hc
 /// gave none.
 fn hc_kind(args: &[&str]) -> Result<String, (String, String)> {
-    let out = Command::new("hc").args(args).stdin(Stdio::null()).output().map_err(|e| (String::new(), format!("hc: {e}")))?;
+    let out = command().args(args).stdin(Stdio::null()).output().map_err(|e| (String::new(), format!("hc: {e}")))?;
     outcome(out)
 }
 
@@ -75,7 +84,7 @@ pub fn exec(machine: &str, argv: &[&str], timeout: u32) -> Result<String, String
 
 /// Writes `bytes` as the file `path` on `machine` (`hc file write`).
 pub fn write_file(machine: &str, path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
-    let mut child = Command::new("hc").args(["file", "write", "--json", "--on", machine]).arg(path)
+    let mut child = command().args(["file", "write", "--json", "--on", machine]).arg(path)
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("hc: {e}"))?;
     child.stdin.take().unwrap().write_all(bytes).map_err(|e| e.to_string())?;
     outcome(child.wait_with_output().map_err(|e| e.to_string())?).map(|_| ()).map_err(|(_, message)| message)
@@ -92,7 +101,7 @@ pub fn read_lines(machine: &str, path: &std::path::Path, from: u64) -> Result<St
 
 /// One call of hc's API (`hc schema`) for what the CLI has no command for, over `hc connect`.
 pub fn call(method: &str, params: serde_json::Value) -> Result<serde_json::Value, String> {
-    let mut child = Command::new("hc").arg("connect")
+    let mut child = command().arg("connect")
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| format!("hc connect: {e}"))?;
     let mut stdin = child.stdin.take().unwrap();
     let mut reader = BufReader::new(child.stdout.take().unwrap());
@@ -235,7 +244,7 @@ pub fn kill(address: &str) -> Result<(), String> {
 /// connected machine), and with an empty one when hc restarted, until `changed` returns false.
 pub fn watch(mut changed: impl FnMut(&str) -> bool + Send + 'static) {
     std::thread::spawn(move || loop {
-        let child = Command::new("hc").args(["events", "--json"])
+        let child = command().args(["events", "--json"])
             .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
         if let Ok(mut child) = child {
             for line in BufReader::new(child.stdout.take().unwrap()).lines() {
@@ -250,4 +259,15 @@ pub fn watch(mut changed: impl FnMut(&str) -> bool + Send + 'static) {
         std::thread::sleep(std::time::Duration::from_secs(2));
         if !changed("") { return }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_strips_hc_terminal_id() {
+        let cmd = command();
+        assert!(cmd.get_envs().any(|(k, v)| k == "HC_TERMINAL_ID" && v.is_none()));
+    }
 }

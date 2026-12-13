@@ -427,6 +427,7 @@ fn spawn_detached(exe: &Path) -> Result<(), String> {
     use std::os::unix::process::CommandExt;
     let mut cmd = Command::new(exe);
     cmd.arg("serve")
+        .env_remove("HC_TERMINAL_ID")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
