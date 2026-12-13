@@ -124,6 +124,23 @@ pub struct Tool {
     pub patch: Value,
 }
 
+/// One item in an agent's checklist (`TodoWrite` or `update_steps`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TodoStatus {
+    Pending,
+    InProgress,
+    Done,
+    Skipped,
+    Failed,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Todo {
+    pub title: String,
+    pub active: Option<String>,
+    pub status: TodoStatus,
+}
+
 /// A message on its way to claude, from the bridge's `sent` and `queued` lines.
 pub struct Outgoing {
     pub uuid: String,
@@ -170,6 +187,7 @@ pub struct Transcript {
     pub started: Option<i64>,
     awaiting_start: bool,
     pub bridge_queues: bool,
+    pub bridge_queue_ops: bool,
     pub agent: Agent,
     pub title: Option<String>,
     pub model: Option<String>,
@@ -183,6 +201,7 @@ pub struct Transcript {
     command: Option<String>,
     pub suggestion: Option<String>,
     pub outbox: Vec<Outgoing>,
+    pub todos: Vec<Todo>,
     shells: Vec<Shell>,
 }
 
@@ -231,7 +250,10 @@ impl Transcript {
                 Some("exited") => { self.started = None; self.awaiting_start = false }
                 _ => {}
             }
-            if v["event"] == "started" { self.bridge_queues = v["queue"] == true }
+            if v["event"] == "started" {
+                self.bridge_queues = v["queue"] == true;
+                self.bridge_queue_ops = v["queue_ops"] == true;
+            }
         }
         if self.awaiting_start && at.is_some() { self.started = at; self.awaiting_start = false }
         if (v["type"] == "system" && v["subtype"] == "status" && v["status"] == "requesting" || v["type"] == "result")
@@ -462,6 +484,11 @@ impl Transcript {
                 let at = if queued { self.outbox.len() } else { self.outbox.iter().position(|o| o.queued).unwrap_or(self.outbox.len()) };
                 self.outbox.insert(at, Outgoing { uuid, text, images, queued });
             }
+            Some("paddock") if v["event"] == "dropped" => {
+                if let Some(uuid) = v["uuid"].as_str() {
+                    self.outbox.retain(|o| o.uuid != uuid);
+                }
+            }
             Some("paddock") if v["event"] == "title" => {
                 if let Some(title) = v["title"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
                     self.title = Some(title.to_string());
@@ -475,6 +502,7 @@ impl Transcript {
             Some("conversation_reset") => {
                 self.context = None;
                 self.cache_at = None;
+                self.todos.clear();
                 self.items.push(Item::Cleared);
             }
             Some("paddock") if v["event"] == "restarted" => {
@@ -482,6 +510,7 @@ impl Transcript {
                 self.cache_at = None;
                 self.end_runs();
                 self.outbox.retain(|o| o.queued);
+                self.todos.clear();
                 self.items.push(Item::Restarted);
             }
             Some("paddock") if v["event"] == "started" || v["event"] == "exited" => {
@@ -575,6 +604,12 @@ impl Transcript {
                     };
                     if is_agent_name(&t.name) && let Some(prompt) = t.input["prompt"].as_str() {
                         t.children.push(Item::User { text: prompt.into(), images: vec![] });
+                    }
+                    if parent.is_none() && matches!(t.name.as_str(), "TodoWrite" | "update_steps") {
+                        let parsed = parse_todos(&t.name, &t.input);
+                        if !parsed.is_empty() {
+                            self.todos = parsed;
+                        }
                     }
                     Item::Tool(t)
                 }
@@ -868,7 +903,57 @@ pub fn tool_summary(name: &str, input: &Value, home: &Path) -> String {
     if is_file_tool(name) { time::tilde(Path::new(&target), home) } else { target }
 }
 
+pub fn parse_todos(name: &str, input: &Value) -> Vec<Todo> {
+    let key = match name {
+        "TodoWrite" => "todos",
+        "update_steps" => "steps",
+        _ => return vec![],
+    };
+    input[key]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let title = item["title"]
+                .as_str()
+                .or(item["content"].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?
+                .to_string();
+            let active = item["activeForm"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+            let status = match item["status"].as_str().unwrap_or("pending") {
+                "done" | "completed" => TodoStatus::Done,
+                "in_progress" => TodoStatus::InProgress,
+                "skipped" => TodoStatus::Skipped,
+                "failed" => TodoStatus::Failed,
+                _ => TodoStatus::Pending,
+            };
+            Some(Todo { title, active, status })
+        })
+        .collect()
+}
+
+pub fn todo_summary(todos: &[Todo]) -> String {
+    if todos.is_empty() {
+        return String::new();
+    }
+    let done = todos.iter().filter(|t| t.status == TodoStatus::Done).count();
+    let total = todos.len();
+    match todos.iter().find(|t| t.status == TodoStatus::InProgress) {
+        Some(active) => format!("{done}/{total} · {}", active.active.as_deref().unwrap_or(&active.title)),
+        None => format!("{done}/{total}"),
+    }
+}
+
 pub fn tool_target(name: &str, input: &Value) -> String {
+    if matches!(name, "TodoWrite" | "update_steps") {
+        let s = todo_summary(&parse_todos(name, input));
+        return if s.chars().count() > 120 { s.chars().take(119).collect::<String>() + "…" } else { s };
+    }
     let field = |k: &str| input[k].as_str();
     let s = match name {
         "Bash" => field("command"),
@@ -1070,5 +1155,47 @@ mod tests {
             }]}
         }));
         assert!(matches!(&t.items[0], Item::User { images, .. } if images.len() == 1 && images[0].kind == ImageKind::Png));
+    }
+
+    #[test]
+    fn parses_todos_and_drops_queued_messages() {
+        let mut t = Transcript::new();
+        t.add(&json!({"type": "paddock", "event": "started", "queue": true, "queue_ops": true}));
+        assert!(t.bridge_queues && t.bridge_queue_ops);
+
+        t.add(&json!({"type": "paddock", "event": "queued", "uuid": "q1",
+            "message": {"role": "user", "content": [{"type": "text", "text": "first"}]}}));
+        t.add(&json!({"type": "paddock", "event": "queued", "uuid": "q2",
+            "message": {"role": "user", "content": [{"type": "text", "text": "second"}]}}));
+        t.add(&json!({"type": "paddock", "event": "dropped", "uuid": "q1"}));
+        assert_eq!(t.outbox.len(), 1);
+        assert_eq!(t.outbox[0].uuid, "q2");
+
+        let steps = json!({"steps": [
+            {"title": "Branch", "status": "done"},
+            {"title": "Edit UI", "status": "in_progress"},
+            {"title": "Test", "status": "pending"},
+        ]});
+        assert_eq!(tool_target("update_steps", &steps), "1/3 · Edit UI");
+        t.add(&json!({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "u1", "name": "update_steps", "input": steps}
+        ]}}));
+        assert_eq!(t.todos.len(), 3);
+        assert_eq!(t.todos[0].status, TodoStatus::Done);
+        assert_eq!(t.todos[1].status, TodoStatus::InProgress);
+
+        let claude_todos = json!({"todos": [
+            {"content": "Write tests", "activeForm": "Writing tests", "status": "in_progress"},
+            {"content": "Run clippy", "status": "completed"},
+        ]});
+        assert_eq!(tool_target("TodoWrite", &claude_todos), "1/2 · Writing tests");
+        t.add(&json!({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "u2", "name": "TodoWrite", "input": claude_todos}
+        ]}}));
+        assert_eq!(t.todos.len(), 2);
+        assert_eq!(t.todos[0].active.as_deref(), Some("Writing tests"));
+
+        t.add(&json!({"type": "conversation_reset"}));
+        assert!(t.todos.is_empty());
     }
 }

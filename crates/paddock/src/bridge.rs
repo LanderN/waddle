@@ -105,8 +105,8 @@ fn run_claude(args: Args) -> ! {
     let fresh_id = (!args.resume || resume_id.is_none()).then(|| args.session.clone());
     let mut generation = 0;
     let mut claude = Claude::start(&args, resume_id.as_deref(), fresh_id.as_deref(), generation, tx.clone());
-    // Marks where claude started and ended, for the chat's running subagents and its clock; `queue` says this bridge holds `paddock_queue` messages.
-    writeln!(log, "{}", json!({"type": "paddock", "event": "started", "queue": true, "written_at": crate::probes::format_utc(crate::probes::now())})).ok();
+    // Marks where claude started and ended, for the chat's running subagents and its clock; `queue` / `queue_ops` advertise queue capabilities.
+    writeln!(log, "{}", json!({"type": "paddock", "event": "started", "queue": true, "queue_ops": true, "written_at": crate::probes::format_utc(crate::probes::now())})).ok();
     status("idle");
 
     if let Ok(text) = std::fs::read_to_string(&first) {
@@ -128,6 +128,21 @@ fn run_claude(args: Args) -> ! {
             Event::Submit(text) => {
                 let line = to_input_line(&text);
                 let mut v = serde_json::from_str::<Value>(&line).unwrap_or(Value::Null);
+                if v["type"] == "paddock_queue_drop" {
+                    if let Some(uuid) = v["uuid"].as_str() && drop_queued(&mut queue, uuid) {
+                        writeln!(log, "{}", json!({"type": "paddock", "event": "dropped", "uuid": uuid})).ok();
+                    }
+                    continue;
+                }
+                if v["type"] == "paddock_queue_now" {
+                    if let Some(uuid) = v["uuid"].as_str() && let Some(message) = take_queued(&mut queue, uuid) {
+                        writeln!(log, "{}", sent_line(&message, &[uuid.to_string()])).ok();
+                        status("working");
+                        turn_running = true;
+                        claude.send(&message.to_string());
+                    }
+                    continue;
+                }
                 if v["type"] == "paddock_queue" {
                     let mut message = v["message"].take();
                     if turn_running {
@@ -331,6 +346,17 @@ pub(crate) fn sent_line(message: &Value, queued: &[String]) -> Value {
     let mut line = json!({"type": "paddock", "event": "sent", "uuid": message["uuid"], "message": message["message"]});
     if !queued.is_empty() { line["queued"] = queued.into() }
     line
+}
+
+/// Removes a queued message by `uuid`, returning it if still queued.
+pub(crate) fn take_queued(queue: &mut Vec<Value>, uuid: &str) -> Option<Value> {
+    let pos = queue.iter().position(|m| m["uuid"].as_str() == Some(uuid))?;
+    Some(queue.remove(pos))
+}
+
+/// Drops a queued message by `uuid`, returning true if it was still queued.
+pub(crate) fn drop_queued(queue: &mut Vec<Value>, uuid: &str) -> bool {
+    take_queued(queue, uuid).is_some()
 }
 
 /// Empties the queue into one user message, as Claude Code joins its queued messages: every
@@ -641,6 +667,16 @@ mod tests {
         assert!(joined["uuid"].as_str().is_some_and(|u| u != uuid));
         let sent = sent_line(&joined, &ids);
         assert_eq!((&sent["event"], &sent["uuid"], &sent["queued"][1]), (&json!("sent"), &joined["uuid"], &json!(ids[1])));
+
+        let mut a = serde_json::from_str::<Value>(&to_input_line("a")).unwrap();
+        let mut b = serde_json::from_str::<Value>(&to_input_line("b")).unwrap();
+        let (ua, ub) = (stamp(&mut a), stamp(&mut b));
+        queue = vec![a, b];
+        assert!(drop_queued(&mut queue, &ua));
+        assert!(!drop_queued(&mut queue, &ua));
+        let taken = take_queued(&mut queue, &ub).unwrap();
+        assert_eq!(taken["uuid"].as_str(), Some(ub.as_str()));
+        assert!(queue.is_empty());
     }
 
     /// A tool call's target reaches the transcript once claude has written all of it, and once.

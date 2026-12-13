@@ -221,7 +221,7 @@ impl Paddock {
                 .invisible().group_hover(SharedString::from(format!("header-{id}")), |s| s.visible())
                 .on_drag(PaneDrag(id), |_, _, _, cx| cx.new(|_| Nothing))
                 .child(div().w(theme::GRIP_W).h(theme::GRIP_H).rounded_full().bg(theme::faint())));
-        let roomy = width.get() >= theme::HEADER_BUTTONS.0;
+        let roomy = width.get() >= if touch { theme::MAIN_MIN.0 } else { theme::HEADER_BUTTONS.0 };
         let zoomed = self.zoomed == Some(id) && focused;
         let header = div().id(("header", id as usize)).group(SharedString::from(format!("header-{id}"))).relative()
             .h(if touch { theme::TOUCH } else { theme::ROW }).flex_none().pl(if corner { theme::TIGHT_GAP } else { theme::PANEL_PAD }).pr(theme::TIGHT_GAP)

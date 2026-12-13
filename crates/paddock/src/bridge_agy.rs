@@ -10,8 +10,9 @@ use std::sync::mpsc;
 use serde_json::{Value, json};
 
 use crate::bridge::{
-    Args, BOT_CONTEXT_LIMIT, RawMode, SAVE_MEMORY, fail, new_uuid, path_with_own_exe, release,
-    sent_line, spawn_input, stamp, status, summary, system_note, to_input_line,
+    Args, BOT_CONTEXT_LIMIT, RawMode, SAVE_MEMORY, drop_queued, fail, new_uuid, path_with_own_exe,
+    release, sent_line, spawn_input, stamp, status, summary, system_note, take_queued,
+    to_input_line,
 };
 use crate::store;
 
@@ -165,6 +166,8 @@ struct State {
     context_used: u64,
     context_window: u64,
     queue: Vec<Value>,
+    /// Queued messages promoted with `paddock_queue_now`, sent as soon as the cancelled turn finishes.
+    urgent: Vec<Value>,
     pending_controls: Vec<Value>,
     pending_perms: HashMap<String, PendingPerm>,
     /// Tool call ids already emitted as `assistant/tool_use`.
@@ -327,6 +330,29 @@ impl State {
             self.handle_control_response(&v);
             return;
         }
+        if v["type"] == "paddock_queue_drop" {
+            if let Some(uuid) = v["uuid"].as_str()
+                && (drop_queued(&mut self.queue, uuid) || drop_queued(&mut self.urgent, uuid))
+            {
+                self.write_log(&json!({"type": "paddock", "event": "dropped", "uuid": uuid}));
+            }
+            return;
+        }
+        if v["type"] == "paddock_queue_now" {
+            if let Some(uuid) = v["uuid"].as_str()
+                && let Some(message) = take_queued(&mut self.queue, uuid)
+            {
+                if self.session_id.is_none() {
+                    self.urgent.push(message);
+                } else if self.turn_running {
+                    self.urgent.push(message);
+                    self.handle_interrupt();
+                } else {
+                    self.send_user_message(&message, &[uuid.to_string()], false);
+                }
+            }
+            return;
+        }
         let mut queued_explicit = false;
         if v["type"] == "paddock_queue" {
             v = v["message"].take();
@@ -463,7 +489,7 @@ impl State {
             for c in controls {
                 self.handle_control_request(&c);
             }
-            if let Some((message, ids)) = release(&mut self.queue) {
+            if let Some((message, ids)) = release(&mut self.urgent).or_else(|| release(&mut self.queue)) {
                 self.send_user_message(&message, &ids, false);
             } else {
                 status("idle");
@@ -684,6 +710,10 @@ impl State {
             self.send_user_message(&m, &[], false);
             return;
         }
+        if let Some((message, ids)) = release(&mut self.urgent) {
+            self.send_user_message(&message, &ids, false);
+            return;
+        }
         if self.awaiting_question.is_some() {
             status("blocked:kind=question");
             return;
@@ -728,6 +758,7 @@ pub fn run(args: Args) -> ! {
             "event": "started",
             "agent": "antigravity",
             "queue": true,
+            "queue_ops": true,
             "written_at": crate::probes::format_utc(crate::probes::now()),
         })
     )
@@ -761,6 +792,7 @@ pub fn run(args: Args) -> ! {
         context_used: 0,
         context_window: 0,
         queue: vec![],
+        urgent: vec![],
         pending_controls: vec![],
         pending_perms: HashMap::new(),
         seen_tools: HashSet::new(),

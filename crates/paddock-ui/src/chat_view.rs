@@ -14,8 +14,9 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use paddock_protocol::agent::Agent;
 use paddock_protocol::chat::{
-    Answer, ImageBytes, ImageKind, Item, Outgoing, PartialKind, Tool, Transcript, image_message,
-    is_file_tool, model_label, sniff_image_mime, tokens, tool_summary, user_message,
+    Answer, ImageBytes, ImageKind, Item, Outgoing, PartialKind, Todo, TodoStatus, Tool, Transcript,
+    image_message, is_file_tool, model_label, parse_todos, sniff_image_mime, todo_summary, tokens,
+    tool_summary, user_message,
 };
 use paddock_protocol::model::{SessionOption, Status};
 use paddock_protocol::time;
@@ -74,6 +75,8 @@ pub struct ChatView {
     width: std::rc::Rc<std::cell::Cell<f32>>,
     /// Whether the background commands' panel is open (see `background`).
     background_open: bool,
+    /// Whether the live todos panel above the composer is open (see `todos`).
+    todos_open: bool,
     /// The last lines of each background command's output, by task id, reread each second
     /// while the panel is open.
     outputs: HashMap<String, String>,
@@ -133,7 +136,7 @@ impl ChatView {
         });
         input.update(cx, |s, cx| s.focus(window, cx));
         ChatView { session, agent, app, client, transcript, transcript_offset: 0, scroller, input, open: HashSet::new(), picked: HashMap::new(), pick: 0,
-            other: HashMap::new(), markdown: HashMap::new(), images: HashMap::new(), attachments: vec![], width: Default::default(), background_open: false, outputs: HashMap::new(),
+            other: HashMap::new(), markdown: HashMap::new(), images: HashMap::new(), attachments: vec![], width: Default::default(), background_open: false, todos_open: false, outputs: HashMap::new(),
             applied_title: None, _tick: tick, _subscription: subscription }
     }
 
@@ -152,6 +155,7 @@ impl ChatView {
             self.other.clear();
             self.markdown.clear();
             self.images.clear();
+            self.todos_open = false;
         }
         self.transcript_offset = next_offset;
         let items = self.transcript.view(self.agent.as_deref());
@@ -304,6 +308,43 @@ impl ChatView {
     fn interrupt(&mut self, cx: &mut Context<Self>) {
         let id = self.session.clone();
         self.app.update(cx, |app, cx| app.interrupt(&id, cx)).ok();
+    }
+
+    fn drop_queued(&mut self, uuid: &str, cx: &mut Context<Self>) {
+        let line = serde_json::json!({"type": "paddock_queue_drop", "uuid": uuid}).to_string();
+        let id = self.session.clone();
+        self.app.update(cx, |app, cx| app.send(&id, line, true, cx).ok()).ok();
+    }
+
+    fn send_queued_now(&mut self, uuid: &str, cx: &mut Context<Self>) {
+        let line = serde_json::json!({"type": "paddock_queue_now", "uuid": uuid}).to_string();
+        let id = self.session.clone();
+        self.app.update(cx, |app, cx| app.send(&id, line, true, cx).ok()).ok();
+    }
+
+    fn edit_queued(&mut self, uuid: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(o) = self.transcript.outbox.iter().find(|o| o.queued && o.uuid == uuid) else { return };
+        let text = o.text.clone();
+        let images: Vec<(String, Vec<u8>)> = o.images.iter()
+            .map(|i| (i.kind.mime().to_string(), i.bytes.to_vec()))
+            .collect();
+        self.drop_queued(uuid, cx);
+        if !images.is_empty() {
+            self.attachments.extend(images);
+        }
+        self.input.update(cx, |s, cx| {
+            let cur = s.value().trim().to_string();
+            let merged = if cur.is_empty() {
+                text
+            } else if text.is_empty() {
+                cur
+            } else {
+                format!("{text}\n\n{cur}")
+            };
+            s.set_value(merged, window, cx);
+            s.focus(window, cx);
+        });
+        cx.notify();
     }
 
     /// Answers a permission request. `always` also applies its permission suggestions, the
@@ -530,13 +571,14 @@ impl ChatView {
         }
     }
 
-    fn partial_row(&mut self, ix: usize, working: bool, rem: Pixels, home: &Path) -> AnyElement {
+    fn partial_row(&mut self, ix: usize, working: bool, rem: Pixels, home: &Path, touch: bool, entity: WeakEntity<Self>) -> AnyElement {
         let streaming = self.streaming(ix, working, home);
         let room = self.image_room(BUBBLE, 2. * theme::PANEL_PAD.0);
+        let queue_ops = self.transcript.bridge_queue_ops;
         let outbox = self.agent.is_none().then_some(&self.transcript.outbox).into_iter().flatten();
         let rows: Vec<_> = outbox
             .enumerate()
-            .map(|(i, o)| outgoing(o, i, &mut self.images, self.app.clone(), room, rem))
+            .map(|(i, o)| outgoing(o, i, &mut self.images, self.app.clone(), entity.clone(), queue_ops, touch, room, rem))
             .collect();
         div().flex().flex_col().child(streaming).children(rows).into_any_element()
     }
@@ -574,8 +616,10 @@ impl ChatView {
         let bubble_room = self.image_room(BUBBLE, 2. * theme::PANEL_PAD.0);
         let tool_room = self.image_room(1., theme::NEST.0);
         let rem = window.rem_size();
-        let Some(item) = self.transcript.view(self.agent.as_deref()).get(ix) else { return self.partial_row(ix, working, rem, &home) };
         let entity = cx.entity().downgrade();
+        let Some(item) = self.transcript.view(self.agent.as_deref()).get(ix) else {
+            return self.partial_row(ix, working, rem, &home, touch, entity);
+        };
         match item {
             Item::User { text, images } => {
                 let (copy, edit) = (text.clone(), text.clone());
@@ -814,7 +858,7 @@ impl Render for ChatView {
                 .with_row_style(StyleRefinement::default().p_0())
                 .size_full()))
             .when(ended, |d| d.child(self.ended_line(cx)))
-            .when(self.agent.is_none(), |d| d.children(self.subagents(status, cx)).children(self.background(cx)).child(self.composer(working, window, cx)))
+            .when(self.agent.is_none(), |d| d.children(self.subagents(status, cx)).children(self.todos(working, cx)).children(self.background(cx)).child(self.composer(working, window, cx)))
     }
 }
 
@@ -928,6 +972,47 @@ impl ChatView {
         Some(div().px(theme::CONTENT_PAD).pt(theme::TIGHT_GAP).flex().flex_col().gap(theme::TIGHT_GAP).child(main).children(rows))
     }
 
+    /// The agent's current checklist from its latest `TodoWrite`/`update_steps` call, shown above
+    /// the composer while active and collapsed to a summary pill until tapped.
+    fn todos(&self, working: bool, cx: &mut Context<Self>) -> Option<Div> {
+        let items = &self.transcript.todos;
+        let active = items.iter().any(|t| matches!(t.status, TodoStatus::Pending | TodoStatus::InProgress | TodoStatus::Failed));
+        if items.is_empty() || (!working && !active) {
+            return None;
+        }
+        let touch = platform::is_touch(cx);
+        let icon_color = if items.iter().any(|t| t.status == TodoStatus::Failed) {
+            theme::error()
+        } else if items.iter().any(|t| t.status == TodoStatus::InProgress) {
+            theme::warning()
+        } else if items.iter().all(|t| matches!(t.status, TodoStatus::Done | TodoStatus::Skipped)) {
+            theme::success()
+        } else {
+            theme::secondary()
+        };
+        let summary = todo_summary(items);
+        let pill = div().id("todos-pill").min_w_0().max_w_full()
+            .h(if touch { theme::TOUCH_SM } else { theme::LINE }).px(theme::ROW_PAD_X)
+            .flex().items_center().gap(theme::ICON_GAP).rounded_full().border_1().border_color(theme::divider())
+            .bg(if self.todos_open { theme::selected() } else { theme::surface() })
+            .when(touch, |d| d.text_sm()).when(!touch, |d| d.text_xs()).text_color(theme::secondary())
+            .cursor_pointer().hover(|s| s.bg(theme::selected()))
+            .child(Icon::new(IconName::ListTodo).size(if touch { theme::ICON } else { theme::ICON_SM }).text_color(icon_color))
+            .child(div().min_w_0().truncate().child(summary))
+            .child(Icon::new(if self.todos_open { IconName::ChevronDown } else { IconName::ChevronUp }).size(theme::ICON_XS).text_color(theme::faint()))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.todos_open = !this.todos_open;
+                cx.notify();
+            }));
+        let panel = self.todos_open.then(|| {
+            div().id("todos-panel").max_h(theme::LIST_SM).overflow_y_scroll()
+                .p(theme::PANEL_PAD).rounded(theme::RADIUS).border_1().border_color(theme::divider()).bg(theme::surface())
+                .child(todo_list(items))
+        });
+        Some(div().px(theme::CONTENT_PAD).pt(theme::TIGHT_GAP).flex().flex_col().items_start().gap(theme::TIGHT_GAP)
+            .child(pill).children(panel.map(|p| p.w_full())))
+    }
+
     /// While shell commands run in the background, as in Claude Code: a pill counting them, its
     /// tooltip listing what each does. In a narrow pane its text truncates. A click opens a panel
     /// under it with each command: what it does, how long it has run, a Stop button, the command
@@ -1037,7 +1122,7 @@ impl ChatView {
             thumbnail(mime, bytes, i, touch, cx.listener(move |this, _, _, cx| { this.attachments.remove(i); cx.notify() }))
         });
         let action_size = if touch { theme::TOUCH_SM } else { theme::BAR };
-        let action = if working {
+        let action = if working && empty {
             div().id("stop").size(action_size).flex_none().rounded_full().flex().items_center().justify_center()
                 .cursor_pointer().bg(theme::error()).hover(|s| s.opacity(0.9))
                 .on_click(cx.listener(|this, _, _, cx| this.interrupt(cx)))
@@ -1126,15 +1211,51 @@ impl Drop for ChatView {
 }
 
 /// A message on its way to claude: the owner's bubble, faint, with "Pending" until claude takes it
-/// in or "Queued" until the turn ends.
-fn outgoing(o: &Outgoing, i: usize, images: &mut HashMap<usize, CachedImage>, app: WeakEntity<Paddock>, room: Rems, rem: Pixels) -> Div {
+/// in or "Queued" (with Send now / Edit / Drop when the bridge supports queue operations) until the
+/// turn ends.
+#[allow(clippy::too_many_arguments)]
+fn outgoing(
+    o: &Outgoing,
+    i: usize,
+    images: &mut HashMap<usize, CachedImage>,
+    app: WeakEntity<Paddock>,
+    entity: WeakEntity<ChatView>,
+    queue_ops: bool,
+    touch: bool,
+    room: Rems,
+    rem: Pixels,
+) -> Div {
     let imgs: Vec<_> = o.images.iter().map(|img| image_el(img, images, app.clone(), room, rem)).collect();
+    let footer = if o.queued && queue_ops {
+        let (u1, u2, u3) = (o.uuid.clone(), o.uuid.clone(), o.uuid.clone());
+        let (e1, e2, e3) = (entity.clone(), entity.clone(), entity);
+        let qbtn = |id: (&'static str, usize), icon: IconName, label: &'static str| {
+            Button::new(id).ghost()
+                .when(!touch, |b| b.xsmall())
+                .when(touch, |b| b.h(theme::TOUCH_SM).px(theme::ICON_GAP))
+                .icon(icon)
+                .label(label)
+        };
+        div().flex().flex_wrap().items_center().justify_end().gap(theme::TIGHT_GAP)
+            .child(div().text_xs().text_color(theme::faint()).pr(theme::TIGHT_GAP).child("Queued"))
+            .child(qbtn(("q-now", i), IconName::ArrowUp, "Send now")
+                .text_color(theme::primary())
+                .on_click(move |_, _, cx| { e1.update(cx, |this, cx| this.send_queued_now(&u1, cx)).ok(); }))
+            .child(qbtn(("q-edit", i), IconName::Pencil, "Edit")
+                .text_color(theme::secondary())
+                .on_click(move |_, window, cx| { e2.update(cx, |this, cx| this.edit_queued(&u2, window, cx)).ok(); }))
+            .child(qbtn(("q-drop", i), IconName::Close, "Drop")
+                .text_color(theme::secondary())
+                .on_click(move |_, _, cx| { e3.update(cx, |this, cx| this.drop_queued(&u3, cx)).ok(); }))
+    } else {
+        div().text_xs().text_color(theme::faint()).child(if o.queued { "Queued" } else { "Pending" })
+    };
     div().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).flex().flex_col().items_end().gap(theme::TIGHT_GAP)
         .child(div().max_w(relative(BUBBLE)).px(theme::PANEL_PAD).py(theme::ICON_GAP).rounded(theme::RADIUS).bg(theme::bubble()).opacity(0.6)
             .flex().flex_col().gap(theme::ICON_GAP)
             .children(imgs)
             .when(!o.text.is_empty(), |d| d.child(TextView::markdown(("outgoing", i), o.text.clone()).selectable(true))))
-        .child(div().text_xs().text_color(theme::faint()).child(if o.queued { "Queued" } else { "Pending" }))
+        .child(footer)
 }
 
 /// Returns a `TextView` backed by a persistent `TextViewState` cached on `ChatView`, so virtual
@@ -1216,11 +1337,37 @@ fn mono(text: String, color: Hsla) -> Div {
     div().font_family(theme::font_mono()).text_xs().text_color(color).whitespace_normal().child(text)
 }
 
+fn todo_list(todos: &[Todo]) -> Div {
+    div().flex().flex_col().gap(theme::TIGHT_GAP).children(todos.iter().map(|t| {
+        let glyph: AnyElement = match t.status {
+            TodoStatus::Done => Icon::new(IconName::CircleCheck).size(theme::ICON_SM).text_color(theme::success()).into_any_element(),
+            TodoStatus::InProgress => Icon::new(IconName::LoaderCircle).size(theme::ICON_SM).text_color(theme::warning()).into_any_element(),
+            TodoStatus::Failed => Icon::new(IconName::CircleX).size(theme::ICON_SM).text_color(theme::error()).into_any_element(),
+            TodoStatus::Skipped => Icon::new(IconName::CircleSlash).size(theme::ICON_SM).text_color(theme::faint()).into_any_element(),
+            TodoStatus::Pending => div().size(theme::ICON_XS).rounded_full().border_1().border_color(theme::faint()).into_any_element(),
+        };
+        let color = match t.status {
+            TodoStatus::InProgress => theme::text(),
+            TodoStatus::Pending => theme::secondary(),
+            TodoStatus::Done | TodoStatus::Skipped => theme::faint(),
+            TodoStatus::Failed => theme::error(),
+        };
+        div().flex().items_start().gap(theme::ICON_GAP).text_sm().text_color(color)
+            .child(div().flex_none().w(theme::ICON).h(theme::LINE).flex().items_center().justify_center().child(glyph))
+            .child(div().flex_1().min_w_0().when(t.status == TodoStatus::InProgress, |d| d.font_weight(FontWeight::MEDIUM))
+                .child(t.title.clone()))
+    }))
+}
+
 fn tool_input(name: &str, input: &Value, hunks: &[Hunk], cx: &App) -> Div {
     let body = div().flex().flex_col().gap(theme::TIGHT_GAP);
     if !hunks.is_empty() {
         let path = paddock_protocol::chat::file_path(input).unwrap_or("");
         return body.child(diff_view::diff(path, hunks, 1000, cx));
+    }
+    let todos = parse_todos(name, input);
+    if !todos.is_empty() {
+        return body.child(todo_list(&todos));
     }
     let text = match name {
         "Bash" => str_of(&input["command"]),
@@ -1329,7 +1476,8 @@ fn tool_body(tool: &Tool, ix: usize, cx: &App) -> impl IntoElement {
     let mut body = div().ml(theme::NEST).my(theme::TIGHT_GAP).p(theme::ICON_GAP).rounded(theme::RADIUS_SM).bg(theme::sidebar()).flex().flex_col().gap(theme::TIGHT_GAP)
         .child(div().id(("tool-input", ix)).max_h(theme::LIST_SM).overflow_y_scroll()
             .child(tool_input(&tool.name, &tool.input, &tool_view::hunks(tool), cx)));
-    if let Some(out) = tool.result.as_ref().filter(|o| !o.is_empty()) {
+    let is_todo = !parse_todos(&tool.name, &tool.input).is_empty();
+    if let Some(out) = tool.result.as_ref().filter(|o| !o.is_empty() && (!is_todo || tool.is_error)) {
         body = body.child(div().h(px(1.)).bg(theme::divider()))
             .child(mono(clip(out, 40), if tool.is_error { theme::error() } else { theme::faint() }));
     }
