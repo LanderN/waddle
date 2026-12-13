@@ -1,7 +1,7 @@
 # Paddock
 
 A native (GPUI) app for running coding agents on herdr-core (`hc`): a terminal multiplexer like
-Herdr whose panes are terminals (drawn with libghostty-vt) or Claude Code / Antigravity chats rendered by Paddock.
+Herdr whose panes are terminals (drawn with libghostty-vt) or Claude Code / Antigravity / Codex chats rendered by Paddock.
 Work is organised in tasks; bots are pinned in the sidebar, with a status bar below.
 
 ## Run
@@ -18,7 +18,7 @@ To build and serve the browser UI (`wasm32-unknown-unknown`):
 
 Open `http://127.0.0.1:7420` (or expose it on your tailnet with `tailscale serve --bg http://127.0.0.1:7420`).
 
-`hc`, and `claude` and/or `agy` must be on `PATH`; `glab` and `gh` for merge request status. The first build
+`hc`, and `claude`, `agy`, and/or `codex` must be on `PATH`; `glab` and `gh` for merge request status. The first build
 fetches Ghostty and builds libghostty-vt with Zig 0.17 (`zig` on `PATH`). Sessions and terminals
 keep running in hc when Paddock closes; reopen Paddock to get them back in the same panes.
 
@@ -59,10 +59,10 @@ included). Menus and the palette show each action's key on the right.
   they are.
 - **New task**: describe the task in the composer (Enter makes a new line; `Ctrl+Enter` or the send
   button creates it; `+` or `Ctrl+V` attaches images, sent with the text, as in a chat), pick
-  Claude or Antigravity (remembered as the default for `+ agent` and new tasks in `settings.json`),
+  Claude, Antigravity, or Codex (remembered as the default for `+ agent` and new tasks in `settings.json`),
   and pick the model, effort and permission mode (or `Shift+Tab` to step through modes).
   The modal closes at once and a row in the sidebar shows the progress while
-  `claude -p` (`claude-sonnet-5-5`) or `agy -p` (`gemini-4-hydrogen`, falling back to the other CLI)
+  `claude -p` (`claude-sonnet-5-5`), `agy -p` (`gemini-4-hydrogen`), or `codex exec` (falling back to the other CLIs)
   names it: a kebab-case
   slug, starting with the ticket key when the text names one; a slug whose folder exists gets
   `-2`, `-3`, …. Paddock then makes the empty folder `~/.paddock/tasks/<task-slug>/` and opens the
@@ -86,7 +86,7 @@ included). Menus and the palette show each action's key on the right.
   beside another pane) goes under the pane instead of right of it when the two would be narrower
   than a minimum and stacked they would not; likewise right instead of under for a minimum
   height. When neither way fits, it goes the way asked. An empty pane offers Claude (`ctrl+shift+a`),
-  Antigravity (`ctrl+shift+g`), and Terminal (`ctrl+shift+t`), in that pane: in the folder of the pane it was split from,
+  Antigravity (`ctrl+shift+g`), Codex (`ctrl+shift+x`), and Terminal (`ctrl+shift+t`), in that pane: in the folder of the pane it was split from,
   else the tab's task folder, else `~`; a new chat belongs to the tab's task and remembers its agent
   as the default for `+ agent` (the task menu and command palette also offer the other agent). Esc closes it. Dragging the
   border between two panes resizes them. To move a pane, drag the grip that shows at the top
@@ -139,8 +139,8 @@ included). Menus and the palette show each action's key on the right.
   claude isn't running, the chat ends in a faint "Session ended" line with a Resume button and
   the composer's placeholder is "Send to resume" (a subagent's view shows neither). Pasting an
   image, or picking one with "+", attaches it. The composer's dropdowns pick the model
-  (Claude Code's aliases, or Antigravity's live ACP `configOptions`), effort and permission mode, and Shift+Tab steps through the active agent's modes; a change reaches the running agent at once (`set_model`,
-  `apply_flag_settings` with `effortLevel`, `set_permission_mode` for Claude; `session/set_config_option` for Antigravity) and is kept for its next start. In a narrow pane their labels truncate,
+  (Claude Code's aliases, Antigravity's live ACP `configOptions`, or Codex's live `model/list`), effort and permission mode, and Shift+Tab steps through the active agent's modes; a change reaches the running agent at once (`set_model`,
+  `apply_flag_settings` with `effortLevel`, `set_permission_mode` for Claude; `session/set_config_option` for Antigravity; `turn/start` overrides for Codex) and is kept for its next start. In a narrow pane their labels truncate,
   then only their icons show, with the label in a tooltip. In a narrow pane a subagent's row
   truncates what it does, then drops its time and tokens, then truncates its type. Thinking and tool calls are collapsed;
   click one to open it (an edit shows as a diff, highlighted by the file's language, with line numbers and context when claude reports them). Both stream while claude writes them. While claude works and writes nothing, the chat ends in a
@@ -176,7 +176,7 @@ included). Menus and the palette show each action's key on the right.
   `ephemeral_1h_input_tokens` in its usage); 5 minutes until it writes one. In a narrow pane the
   row drops how long claude has run, then the cache, then the context bar (the percentage stays),
   before the folder truncates. A chat's title is its first message's first line until its first
-  turn ends; then Antigravity chats use their ACP `session_info_update` title, while Claude chats ask `claude -p` (`claude-haiku-5-5`, falling back to `agy -p`) once from the first exchange, in a few words, leaving out the task's name. A bot
+  turn ends; then Antigravity chats use their ACP `session_info_update` title and Codex chats use `thread/name/updated`, falling back to `claude -p` (`claude-haiku-5-5`), `agy -p`, or `codex exec` once from the first exchange, in a few words, leaving out the task's name. A bot
   keeps its name. The pane header shows
   the chat's title as the sidebar does (a bot's name); its menu holds End (kills the terminal), Resume, and Open
   MEMORY.md for a bot. Closing a chat's pane (its × button, `ctrl+b x`, Close pane, or closing the
@@ -230,7 +230,7 @@ included). Menus and the palette show each action's key on the right.
   chats to pick one); the `ctrl+b` or resize mode, Paddock's
   last error (click to dismiss), heavy builds (slots, RAM, queued; hover lists each build with its RAM), the MetroGnome timer (click for
   the issue's title, project and labels, elapsed time and links to Linear and MetroGnome), the focused chat's agent quota
-  (5-hour and weekly, with reset times — Claude OAuth usage for Claude chats, `agy usage --json` Gemini or Claude/GPT buckets for Antigravity chats) and the clock. When the window is too narrow
+  (with reset times — Claude OAuth usage for Claude chats, `agy usage --json` Gemini or Claude/GPT buckets for Antigravity chats, `codex app-server` `account/rateLimits/read` for Codex chats) and the clock. When the window is too narrow
   for all of it, weekly usage hides first, then 5-hour usage, heavy builds, the timer and the
   clock; the counts stay.
 
@@ -248,15 +248,16 @@ Four crates in one Cargo workspace (ADR-0004):
 - `crates/paddock`: native binary with five roles:
   - `paddock [--url <url>]` opens the native desktop window (auto-starting `paddock serve` locally when no URL is given).
   - `paddock serve [--bind <ip>] [--port <port>] [--web-dir <dir>]` runs the authoritative server on top of `hc`, server-side `ghostty-vt`, transcript tailing, `paddock.sock`, and static web UI hosting.
-  - `paddock bridge --session <id> [--agent claude|antigravity] [--task <folder>] [--resume] [--bot] [--model <m>] [--effort <e>] [--permission-mode <p>]` runs inside each session's hc terminal.
+  - `paddock bridge --session <id> [--agent claude|antigravity|codex] [--task <folder>] [--resume] [--bot] [--model <m>] [--effort <e>] [--permission-mode <p>]` runs inside each session's hc terminal.
   - `paddock split …` starts an agent split terminal and relays it to `paddock serve`.
   - `paddock remote tasks | new-task <slug> | remove-task <folder> | reviews <folder>` reads and mutates another machine's tasks through `hc exec`.
 
 | Module | What it does |
 |---|---|
-| `agent.rs` | Supported agent backends (`Claude`, `Antigravity`), default composer option lists, and the remembered default agent in `settings.json`. |
-| `bridge.rs` | Runs claude in stream-json mode on pipes (and dispatches Antigravity sessions to `bridge_agy.rs`). Text hc pastes into the terminal becomes a user message; a pasted stream-json object (permission or question answer, message with images) goes to claude as is; a `paddock_queue` object holds its message until the running turn's `result`, then sends the held ones joined (images first, texts separated by blank lines); Esc/ctrl+c interrupts. Gives each user message a uuid, which claude replays it with, and logs it as a `sent` line (a held one as `queued`; a `sent` that joins held ones names them in `queued`). Appends every line claude prints to the session transcript (partial messages only as small `delta` lines: text, the tool being called and, once claude has written it, what it works on: its file, command or pattern), each slash command it sends and where claude starts (with `queue: true`, which tells the window it holds `paddock_queue` messages) and exits, prints a readable summary for `hc read`, and reports status to hc with OSC 7501 (`working`, `blocked:kind=permission`, `blocked:kind=question`, `done`, `idle`; a finished turn reports `working` while subagents still run, and `done` when the last one ends; background commands don't keep it `working`). Runs claude with `showThinkingSummaries` (otherwise thinking arrives empty), `--forward-subagent-text`, `--prompt-suggestions true`, a note on `paddock split` in its system prompt (for a chat in a task folder, also one saying that each repo it works on gets a link there, to the worktree it made in `~/.worktrees/<task-slug>/` or to the main checkout), `PADDOCK_SESSION` set and this binary's folder at the end of `PATH`. For a bot, restarts claude when the context passes 70%. |
+| `agent.rs` | Supported agent backends (`Claude`, `Antigravity`, `Codex`), default composer option lists, and the remembered default agent in `settings.json`. |
+| `bridge.rs` | Runs claude in stream-json mode on pipes (and dispatches Antigravity sessions to `bridge_agy.rs` and Codex sessions to `bridge_codex.rs`). Text hc pastes into the terminal becomes a user message; a pasted stream-json object (permission or question answer, message with images) goes to claude as is; a `paddock_queue` object holds its message until the running turn's `result`, then sends the held ones joined (images first, texts separated by blank lines); Esc/ctrl+c interrupts. Gives each user message a uuid, which claude replays it with, and logs it as a `sent` line (a held one as `queued`; a `sent` that joins held ones names them in `queued`). Appends every line claude prints to the session transcript (partial messages only as small `delta` lines: text, the tool being called and, once claude has written it, what it works on: its file, command or pattern), each slash command it sends and where claude starts (with `queue: true`, which tells the window it holds `paddock_queue` messages) and exits, prints a readable summary for `hc read`, and reports status to hc with OSC 7501 (`working`, `blocked:kind=permission`, `blocked:kind=question`, `done`, `idle`; a finished turn reports `working` while subagents still run, and `done` when the last one ends; background commands don't keep it `working`). Runs claude with `showThinkingSummaries` (otherwise thinking arrives empty), `--forward-subagent-text`, `--prompt-suggestions true`, a note on `paddock split` in its system prompt (for a chat in a task folder, also one saying that each repo it works on gets a link there, to the worktree it made in `~/.worktrees/<task-slug>/` or to the main checkout), `PADDOCK_SESSION` set and this binary's folder at the end of `PATH`. For a bot, restarts claude when the context passes 70%. |
 | `bridge_agy.rs` | Runs `agy acp` over stdio JSON-RPC and translates ACP updates (`agent_message_chunk`, `agent_thought_chunk`, `tool_call`/`tool_call_update` with unified diff hunks, `session/request_permission`, `ask_question`, `available_commands_update`, `config_option_update`, `session_info_update`, `usage_update`) into the same JSONL transcript format `chat.rs` reads. Supports image prompts, runtime model/effort/mode switching (`session/set_config_option`), `session/cancel`, `/clear`, `session/resume`, `systemPrompt.append`, and bot context restarts at 70%. |
+| `bridge_codex.rs` | Runs `codex app-server --stdio` over JSON-RPC and translates thread/turn/item notifications (`item/agentMessage/delta`, `reasoning`, `commandExecution`, `fileChange` unified diff hunks, `mcpToolCall`, `webSearch`, `collabAgentToolCall`, `turn/plan/updated`, `thread/tokenUsage/updated`, `thread/name/updated`, `thread/compacted`) and approval/input requests (`item/commandExecution/requestApproval`, `item/fileChange/requestApproval`, `item/permissions/requestApproval`, `item/tool/requestUserInput`) into the same JSONL transcript format `chat.rs` reads. Supports image prompts, live `model/list` and `skills/list`, `turn/steer` mid-turn sends, `turn/interrupt`, `/clear`, `/compact`, `thread/resume`, `developerInstructions`, and bot context restarts at 70%. |
 | `hc.rs` | hc through its CLI: `hc run` starts a bridge (labels `app=paddock`, `session=<id>`, name `pd-<id8>` or `bot-<name>`), a pane's shell (`app=paddock`, removed when it exits) or a split's command, on the folder's machine, `hc send`, `hc interrupt`, `hc kill`, `hc ls`, `hc exec`, `hc file read`, `hc file write`, and `hc events` to know when to refresh; `hc connect` for `doc.get` and `doc.set`, which the CLI lacks. Sessions are matched to terminals by name and machine. |
 | `machine.rs` | Tasks on other machines: the `<machine>:<path>` form of their folders, and `paddock remote …`, run there through `hc exec` to list, make and remove tasks and look up their merge requests. |
 | `control.rs` | `paddock split` and the socket it reaches the window on: `$XDG_RUNTIME_DIR/paddock.sock`, else `run/paddock.sock` (mode 0700) in Paddock's state folder; `PADDOCK_SOCKET` overrides both, and bridges here always get it. A bridge on another machine gets `PADDOCK_RELAY`, and its splits go through the hc document `paddock-splits` on that machine instead. |
@@ -266,8 +267,8 @@ Four crates in one Cargo workspace (ADR-0004):
 | `layout.rs` | Tabs (one per task, by folder) of panes split right or down, focus by direction, resize, close, move (swap, or beside another pane); saved as `layout.json`. A pane shows a chat, a subagent's conversation (session and Agent call id), an hc terminal (by address, and whether it is an agent's split) or nothing; a terminal shows in one pane, and its pane closes when the program ends. |
 | `store.rs` | `$XDG_STATE_HOME/paddock/` (default `~/.local/state/paddock/`): `sessions.json` (every session, with its agent, title and whether titled, its task folder, the turn last read and its composer choices), `layout.json` (tabs and panes, and the turn last read of each terminal that is not a chat), `sessions/<id>.jsonl` (transcripts), `sessions/<id>.first` (a first message the bridge reads once). |
 | `projects.rs` | The task folders under `~/.paddock/tasks` and the checkouts they link to, making a task's empty folder and removing a task. |
-| `planner.rs` | Names a new task from its description with a one-shot `claude -p` or `agy -p` (falling back to the other), the call `titles.rs` makes too. |
-| `titles.rs` | Titles a chat from an agent-reported title (`session_info_update`) or from its first exchange once the first turn ends. |
+| `planner.rs` | Names a new task from its description with a one-shot `claude -p`, `agy -p`, or `codex exec` (falling back to the other CLIs), the call `titles.rs` makes too. |
+| `titles.rs` | Titles a chat from an agent-reported title (`session_info_update`, `thread/name/updated`) or from its first exchange once the first turn ends. |
 | `forge.rs` | A task's repos' merge requests and pipelines, from `glab` or `gh`. |
 | `chat.rs` | Reads a transcript into chat items: messages, thinking, tool calls with results, images and a subagent's prompt and messages (by `parent_tool_use_id`, under its Agent call; `view` gives a subagent's view its items), permission requests and questions with their answers or withdrawal, messages sent or queued and not yet taken in (until claude replays them), slash commands as typed, the running subagents and background shell commands (from `task_*` events; a command's output file from its Bash call's `backgroundOutputPath`), `/clear`, restarts, errors, compaction, system events, and anything else as a collapsed item; keeps claude's latest prompt suggestion until the next turn starts or claude starts, exits or restarts. |
 | `actions.rs` | Every action with its label and key: the keymap, menus, palette and hints read it. |
@@ -276,7 +277,7 @@ Four crates in one Cargo workspace (ADR-0004):
 | `chat_view.rs` | One chat, or read-only a subagent's: messages (markdown) with Copy and Edit, thinking, tool calls, diffs, images (they shrink with the pane; a click opens one large, closed by Esc, a click outside or the close button), permission and question cards, the running subagents and the background commands' pill and panel above the composer, composer with a menu of claude's slash commands and claude's suggested next message as its placeholder. |
 | `tool_view.rs` | How tool calls read in the chat, after tcode's: a verb and argument per call, and each edit's hunks (claude's `structuredPatch`, else the call's input). |
 | `diff_view.rs` | An edit's hunks as a diff: line-number gutter, removed and added lines tinted, text highlighted with gpui-component's highlighter by the file's extension (`tree-sitter` on native, `syntect` on `wasm32`). |
-| `status_bar.rs`, `probes.rs` | The status bar and its polls: Claude OAuth usage API (token passed to curl on stdin), `agy usage --json`, `tracker.ts status`, the issue's title, project and labels from `metrognome.ts search` (run through deno), heavy-build scopes. |
+| `status_bar.rs`, `probes.rs` | The status bar and its polls: Claude OAuth usage API (token passed to curl on stdin), `agy usage --json`, `codex app-server` `account/rateLimits/read`, `tracker.ts status`, the issue's title, project and labels from `metrognome.ts search` (run through deno), heavy-build scopes. |
 | `bots.rs` | Bot folders and the template in `templates/bot/`. |
 | `notify.rs` | Desktop notifications on a session's status changes, through `notify-send`. |
 | `theme.rs`, `themes/` | Themes: colour roles from JSON, the active one, and the gpui-component theme made from it; the UI scale and every size, in rems of the scaled base: one spacing scale (2–24 px) and the roles every view uses (row padding, gaps, panel and card padding). |
@@ -284,14 +285,14 @@ Four crates in one Cargo workspace (ADR-0004):
 
 Messages go in through hc (`hc send`), so Paddock and other agents use the same path; output
 comes back through the transcript file, which also keeps a chat's history across bridge restarts.
-A session resumes with `claude --resume` or ACP `session/resume` using the last agent session id in its transcript.
+A session resumes with `claude --resume`, ACP `session/resume`, or Codex `thread/resume` using the last agent session id in its transcript.
 
 ### Bots
 
 A bot is a folder `~/.config/paddock/bots/<name>/` with `SOUL.md` (its job, written by the owner),
-`MEMORY.md` (kept by the bot), `CLAUDE.md` (imports both for Claude), `AGENTS.md` (for Antigravity),
-and an optional `agent` file (`antigravity`, defaulting to Claude). Its agent runs in that folder
-(for Antigravity, `bridge_agy.rs` appends `SOUL.md` and `MEMORY.md` to the system prompt on each
+`MEMORY.md` (kept by the bot), `CLAUDE.md` (imports both for Claude), `AGENTS.md` (for Antigravity and Codex),
+and an optional `agent` file (`antigravity` or `codex`, defaulting to Claude). Its agent runs in that folder
+(for Antigravity and Codex, the bridge appends `SOUL.md` and `MEMORY.md` to the system prompt / developer instructions on each
 context start). When a turn ends with the context above 70% of the window,
 the bridge asks the bot to update `MEMORY.md`, then starts a fresh context in the same terminal.
 The "+" beside *Bots* (or *New bot…* in the palette) picks the agent, asks for a name and creates one from the
