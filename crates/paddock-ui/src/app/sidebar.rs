@@ -271,6 +271,7 @@ impl Paddock {
                     acts.push(match a {
                         Agent::Claude => Act::AddClaude,
                         Agent::Antigravity => Act::AddAntigravity,
+                        Agent::Codex => Act::AddCodex,
                     });
                 }
             }
@@ -461,7 +462,7 @@ impl Paddock {
             })
             .content(move |_, _, _| {
                 let pills = (agents.len() > 1).then(|| {
-                    div().flex().gap(theme::TIGHT_GAP).children(agents.iter().copied().enumerate().map(|(i, a)| {
+                    div().flex().flex_wrap().gap(theme::TIGHT_GAP).children(agents.iter().copied().enumerate().map(|(i, a)| {
                         let on = a == picked;
                         let w = weak2.clone();
                         div()

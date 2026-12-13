@@ -17,7 +17,7 @@ pub fn look(name: &str) -> Look {
     let (icon, running, done) = match name {
         "Bash" | "run_command" => (IconName::SquareTerminal, "Running", "Ran"),
         "Read" | "read_file" => (IconName::FileText, "Reading", "Read"),
-        "Edit" | "MultiEdit" | "NotebookEdit" | "edit_file" => (IconName::FilePen, "Editing", "Edited"),
+        "Edit" | "MultiEdit" | "NotebookEdit" | "edit_file" | "apply_patch" => (IconName::FilePen, "Editing", "Edited"),
         "Write" | "write_file" | "write_to_file" => (IconName::FilePlus, "Writing", "Wrote"),
         "Grep" | "grep_search" => (IconName::Search, "Searching", "Searched"),
         "Glob" | "find_by_name" | "list_dir" => (IconName::FolderSearch, "Finding", "Found"),
@@ -60,6 +60,20 @@ pub fn edit_stats(tool: &Tool) -> Option<(&str, usize, usize)> {
             }
         }
         "write_file" | "write_to_file" => (lines(&i["Content"]), 0),
+        "apply_patch" => {
+            let mut added = 0;
+            let mut removed = 0;
+            for h in tool.patch.as_array().into_iter().flatten() {
+                for l in h["lines"].as_array().into_iter().flatten().filter_map(|v| v.as_str()) {
+                    if l.starts_with('+') {
+                        added += 1;
+                    } else if l.starts_with('-') {
+                        removed += 1;
+                    }
+                }
+            }
+            (added, removed)
+        }
         _ => return None,
     };
     let path = file_path(i)?;
@@ -94,6 +108,16 @@ pub fn input_hunks(name: &str, input: &serde_json::Value) -> Vec<Hunk> {
             None => vec![agy_replace(input)],
         },
         "write_file" | "write_to_file" => vec![Hunk { start: Some((0, 1)), lines: lines(&input["Content"], '+') }],
+        "apply_patch" => input["diff"]
+            .as_str()
+            .map(paddock_protocol::chat::parse_unified_diff)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|h| Hunk {
+                start: h["oldStart"].as_u64().zip(h["newStart"].as_u64()).map(|(o, n)| (o as usize, n as usize)),
+                lines: h["lines"].as_array().into_iter().flatten().filter_map(|l| l.as_str()).map(String::from).collect(),
+            })
+            .collect(),
         _ => vec![],
     }
 }

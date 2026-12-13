@@ -164,11 +164,12 @@ impl Paddock {
             Act::SplitRight => self.split(Dir::Right, window, cx),
             Act::ShellTab => self.shell_tab(window, cx),
             Act::SplitDown => self.split(Dir::Down, window, cx),
-            Act::ChooseChat | Act::ChooseAntigravity | Act::ChooseTerminal => {
+            Act::ChooseChat | Act::ChooseAntigravity | Act::ChooseCodex | Act::ChooseTerminal => {
                 if let (pane, Content::Empty) = self.layout.focused() {
                     let agent = match act {
                         Act::ChooseChat => Some(Agent::Claude),
                         Act::ChooseAntigravity => Some(Agent::Antigravity),
+                        Act::ChooseCodex => Some(Agent::Codex),
                         _ => None,
                     };
                     self.choose(pane, agent, window, cx);
@@ -191,6 +192,7 @@ impl Paddock {
             Act::AddAgent => if let Some(t) = task { self.add_agent(t, None, window, cx) },
             Act::AddClaude => if let Some(t) = task { self.add_agent(t, Some(Agent::Claude), window, cx) },
             Act::AddAntigravity => if let Some(t) = task { self.add_agent(t, Some(Agent::Antigravity), window, cx) },
+            Act::AddCodex => if let Some(t) = task { self.add_agent(t, Some(Agent::Codex), window, cx) },
             Act::AddTerminal => if let Some(t) = task { self.add_terminal(t, window, cx) },
             Act::RemoveTask => if let Some(t) = task {
                 self.removing = Some(t);
@@ -273,6 +275,9 @@ impl Paddock {
             }
             if self.has_agent(Agent::Antigravity) {
                 acts.push(Act::AddAntigravity);
+            }
+            if self.has_agent(Agent::Codex) {
+                acts.push(Act::AddCodex);
             }
             acts.extend([Act::AddTerminal, Act::RemoveTask]);
         }

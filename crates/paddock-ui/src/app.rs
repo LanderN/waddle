@@ -332,7 +332,7 @@ impl Paddock {
                 cx.notify();
             }
             ServerMsg::ProbesChanged { probes } => {
-                self.probes = probes;
+                self.probes = *probes;
                 cx.notify();
             }
             ServerMsg::ThemeChanged { active, themes } => {
@@ -659,11 +659,13 @@ impl Paddock {
                     Some(Act::ChooseTerminal)
                 )
                 || (actions::chord(&actions::stroke(k)) == Some(Act::ChooseChat) && self.has_agent(Agent::Claude))
-                || (actions::chord(&actions::stroke(k)) == Some(Act::ChooseAntigravity) && self.has_agent(Agent::Antigravity)))
+                || (actions::chord(&actions::stroke(k)) == Some(Act::ChooseAntigravity) && self.has_agent(Agent::Antigravity))
+                || (actions::chord(&actions::stroke(k)) == Some(Act::ChooseCodex) && self.has_agent(Agent::Codex)))
         {
             match actions::chord(&actions::stroke(k)) {
                 Some(Act::ChooseChat) => self.choose(pane, Some(Agent::Claude), window, cx),
                 Some(Act::ChooseAntigravity) => self.choose(pane, Some(Agent::Antigravity), window, cx),
+                Some(Act::ChooseCodex) => self.choose(pane, Some(Agent::Codex), window, cx),
                 Some(Act::ChooseTerminal) => self.choose(pane, None, window, cx),
                 _ => self.close(Closing::Pane, false, window, cx),
             }

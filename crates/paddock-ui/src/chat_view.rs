@@ -97,6 +97,7 @@ fn default_placeholder(agent: Agent) -> &'static str {
     match agent {
         Agent::Claude => "Message Claude",
         Agent::Antigravity => "Message Antigravity",
+        Agent::Codex => "Message Codex",
     }
 }
 
@@ -1229,8 +1230,7 @@ fn tool_header(tool: &Tool, ix: usize, entity: WeakEntity<ChatView>, cwd: Option
     let (verb, subject, argument, mono): (SharedString, _, _, _) = match tool.name.as_str() {
         _ if tool_view::is_agent(tool) => (tool.name.clone().into(), None, Some(tool_summary(&tool.name, &tool.input, home)), false),
         "Bash" | "run_command" => (look.done.into(), None, Some(tool_summary(&tool.name, &tool.input, home)), true),
-        "Read" | "Edit" | "MultiEdit" | "Write" | "NotebookEdit" | "read_file" | "edit_file" | "write_file" | "write_to_file" =>
-            (look.done.into(), None, path(), true),
+        _ if is_file_tool(&tool.name) => (look.done.into(), None, path(), true),
         "Grep" | "Glob" | "grep_search" | "find_by_name" | "list_dir" => (look.done.into(), None, Some(tool_summary(&tool.name, &tool.input, home)), true),
         "call_mcp_tool" => {
             let server = tool.input["ServerName"].as_str().unwrap_or("");

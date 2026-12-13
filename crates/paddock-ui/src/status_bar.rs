@@ -10,7 +10,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use paddock_protocol::agent::Agent;
-use paddock_protocol::model::{Heavy, Status, Timer};
+use paddock_protocol::model::{CodexLimit, CodexUsage, Heavy, Status, Timer, Usage};
 use paddock_protocol::time;
 
 use crate::app::Paddock;
@@ -37,38 +37,62 @@ impl Paddock {
         let clock = format!("{} {hour:02}:{min:02}", DAYS[wday.clamp(0, 6) as usize]);
         let heavy = heavy_chip(&p.heavy, touch, &w);
         let timer = timer_chip(&p.timer, now, touch, &w);
-        let active_usage = match self.focused_agent(cx) {
-            Some((Agent::Claude, _)) => p.usage.as_ref(),
+        let fmt_hm = |t: Option<i64>| t.map(|t| { let (_, sh, sm) = platform::local(t); format!("{sh:02}:{sm:02}") }).unwrap_or_default();
+        let fmt_day = |t: Option<i64>| t.map(|t| { let (wd, _, _) = platform::local(t); DAYS[wd.clamp(0, 6) as usize].to_uppercase() }).unwrap_or_default();
+        let from_usage = |u: &Usage| (
+            ("5H".to_string(), u.session.percent, fmt_hm(u.session.resets_at)),
+            Some(("WK".to_string(), u.week.percent, fmt_day(u.week.resets_at))),
+        );
+        let fmt_codex_limit = |c: &CodexLimit| (
+            c.label.clone(),
+            c.limit.percent,
+            if c.multi_day { fmt_day(c.limit.resets_at) } else { fmt_hm(c.limit.resets_at) },
+        );
+        let from_codex = |u: &CodexUsage| match (&u.primary, &u.secondary) {
+            (Some(p), s) => Some((fmt_codex_limit(p), s.as_ref().map(fmt_codex_limit))),
+            (None, Some(s)) => Some((fmt_codex_limit(s), None)),
+            (None, None) => None,
+        };
+        let agy_default = || p.agy_usage.as_ref().and_then(|u| u.gemini.as_ref()).map(from_usage);
+        let claude_default = || p.usage.as_ref().map(from_usage);
+        let codex_default = || p.codex_usage.as_ref().and_then(from_codex);
+        let usage = match self.focused_agent(cx) {
+            Some((Agent::Claude, _)) => claude_default(),
             Some((Agent::Antigravity, model)) => p.agy_usage.as_ref().and_then(|u| {
                 let is_3p = model.as_deref().is_some_and(|m| m.starts_with("claude-") || m.starts_with("gpt-"));
                 if is_3p { u.third_party.as_ref().or(u.gemini.as_ref()) } else { u.gemini.as_ref().or(u.third_party.as_ref()) }
-            }),
+            }).map(from_usage),
+            Some((Agent::Codex, _)) => codex_default(),
             None => match self.settings.agent {
-                Agent::Claude => p.usage.as_ref().or_else(|| p.agy_usage.as_ref().and_then(|u| u.gemini.as_ref())),
-                Agent::Antigravity => p.agy_usage.as_ref().and_then(|u| u.gemini.as_ref()).or(p.usage.as_ref()),
+                Agent::Claude => claude_default().or_else(agy_default).or_else(codex_default),
+                Agent::Antigravity => agy_default().or_else(claude_default).or_else(codex_default),
+                Agent::Codex => codex_default().or_else(claude_default).or_else(agy_default),
             },
         };
-        let usage = active_usage.map(|u| {
-            let s_reset = u.session.resets_at.map(|t| { let (_, sh, sm) = platform::local(t); format!("{sh:02}:{sm:02}") }).unwrap_or_default();
-            let w_reset = u.week.resets_at.map(|t| { let (wd, _, _) = platform::local(t); DAYS[wd.clamp(0, 6) as usize].to_uppercase() }).unwrap_or_default();
-            (("5H", u.session.percent, s_reset), ("WK", u.week.percent, w_reset))
-        });
         let gap = theme::ICON_GAP.0;
         let divider = px(1.) / window.rem_size() + gap;
-        let meter_w = |(label, percent, reset): &(&str, f64, String)| {
+        let meter_w = |(label, percent, reset): &(String, f64, String)| {
             let reset_w = if reset.is_empty() { 0. } else { theme::TIGHT_GAP.0 + w(reset) };
             gap + w(label) + w(&format!("{percent:.0}%")) + reset_w + theme::METER.0 + 2. * theme::TIGHT_GAP.0
         };
         let mut wanted = vec![gap + divider + w(&clock)];
         wanted.extend(timer.as_ref().map(|(_, t)| gap + t));
         wanted.extend(heavy.as_ref().map(|(_, h)| gap + h));
-        if let Some((session, week)) = &usage { wanted.extend([divider + meter_w(session), meter_w(week)]) }
+        if let Some((session, week)) = &usage {
+            wanted.push(divider + meter_w(session));
+            if let Some(week) = week {
+                wanted.push(meter_w(week));
+            }
+        }
         let shown = fit(width - 2. * theme::PANEL_PAD.0 - counts_width(counts, &w), &wanted);
         let mut rank = 1..;
         let mut next = || rank.next().is_some_and(|i| i < shown);
         let timer = timer.filter(|_| next()).map(|(t, _)| t);
         let heavy = heavy.filter(|_| next()).map(|(h, _)| h);
-        let (session, week) = match usage { Some((s, wk)) => (next().then_some(s), next().then_some(wk)), None => (None, None) };
+        let (session, week) = match usage {
+            Some((s, wk)) => (next().then_some(s), wk.filter(|_| next())),
+            None => (None, None),
+        };
         div().h(if touch { theme::TOUCH } else { theme::BAR }).flex_none().px(theme::PANEL_PAD).flex().items_center().gap(theme::ICON_GAP).overflow_hidden().bg(theme::sidebar())
             .border_t_1().border_color(theme::divider()).text_size(theme::TEXT_ROW).text_color(theme::secondary())
             .child(div().flex_1().min_w_0().overflow_hidden().flex().items_center().gap(theme::ICON_GAP)
@@ -215,7 +239,7 @@ fn timer_details(t: &Timer, touch: bool) -> impl IntoElement + use<> {
         .child(link("open-metrognome", "Open MetroGnome ↗", "https://metrognome.basalte.zone".into()))
 }
 
-fn meter(label: &'static str, percent: f64, reset: String) -> impl IntoElement {
+fn meter(label: String, percent: f64, reset: String) -> impl IntoElement {
     let used = (percent / 100.0).clamp(0.0, 1.0) as f32;
     let color = if used >= 0.9 { theme::error() } else if used >= 0.75 { theme::warning() } else { theme::secondary() };
     div().flex_none().flex().items_center().gap(theme::TIGHT_GAP).text_color(theme::faint())
