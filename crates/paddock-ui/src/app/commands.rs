@@ -118,7 +118,11 @@ impl Paddock {
         if self.word(id) == "working" { acts.push(Act::Interrupt) }
         if self.live_or_starting(id) { acts.push(Act::End) }
         else if self.has_transcript(id) { acts.push(Act::Resume) }
-        if s.bot.is_some() { acts.push(Act::OpenMemory) }
+        if s.bot.is_some() {
+            acts.push(Act::OpenMemory);
+        } else {
+            acts.push(Act::Archive);
+        }
         acts
     }
 
@@ -253,6 +257,7 @@ impl Paddock {
             Act::Interrupt => if let Some(id) = session { self.interrupt(&id, cx) },
             Act::End => if let Some(id) = session { self.end(&id, cx) },
             Act::Resume => if let Some(id) = session { self.resume(&id, cx) },
+            Act::Archive => if let Some(id) = session { self.archive(&id, cx) },
         }
         cx.notify();
     }

@@ -1068,6 +1068,7 @@ impl ServerState {
                         self.layout.set(pane, Content::Empty);
                     }
                 }
+                self.layout.drop_blank_tabs();
                 self.emit_sessions();
                 self.emit_layout();
             }
@@ -1207,7 +1208,11 @@ impl ServerState {
         if let Some(pane) = self.layout.showing(&content) {
             self.layout.focus(pane);
         } else {
-            if let Some(task) = task { self.layout.show_task(task) }
+            match task {
+                Some(task) => self.layout.show_task(task),
+                None if !self.layout.tab().blank() => self.layout.new_tab(),
+                None => {}
+            }
             self.layout.place(content);
         }
         self.emit_layout();

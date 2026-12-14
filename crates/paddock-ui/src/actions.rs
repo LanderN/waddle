@@ -42,6 +42,7 @@ pub enum Act {
     Interrupt,
     End,
     Resume,
+    Archive,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,6 +105,7 @@ pub const ACTIONS: &[Action] = &[
     a(Act::Interrupt, "Interrupt", Some(Chord("escape"))),
     a(Act::End, "End session", None),
     a(Act::Resume, "Resume session", None),
+    a(Act::Archive, "Archive chat", None),
 ];
 
 pub fn action(act: Act) -> &'static Action {

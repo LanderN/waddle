@@ -117,7 +117,7 @@ impl Default for Layout {
 
 impl Tab {
     /// No task and nothing shown.
-    fn blank(&self) -> bool {
+    pub fn blank(&self) -> bool {
         self.task.is_none() && matches!(self.root, Node::Pane { content: Content::Empty, .. })
     }
 }
@@ -395,6 +395,24 @@ impl Layout {
         self.active = self.active.min(self.tabs.len() - 1);
     }
 
+    /// Drops blank tabs when at least one non-blank tab exists, keeping `active` aligned.
+    pub fn drop_blank_tabs(&mut self) {
+        if self.tabs.len() <= 1 || !self.tabs.iter().any(|t| !t.blank()) {
+            return;
+        }
+        let mut active = self.active;
+        let mut i = 0;
+        self.tabs.retain(|t| {
+            let keep = !t.blank();
+            if !keep && i < active {
+                active -= 1;
+            }
+            i += 1;
+            keep
+        });
+        self.active = active.min(self.tabs.len() - 1);
+    }
+
     pub fn show_task(&mut self, task: &Path) {
         if let Some(i) = self.tabs.iter().position(|t| t.task.as_deref() == Some(task)) {
             self.active = i;
@@ -481,5 +499,24 @@ mod tests {
         assert!((ratio - 0.4).abs() < 1e-6);
         l.close();
         assert_eq!(l.all().len(), 2);
+    }
+
+    #[test]
+    fn drop_blank_tabs_removes_empty_untasked_tabs_and_preserves_active() {
+        let mut l = Layout::default();
+        let a = Content::Chat("a".into());
+        let b = Content::Chat("b".into());
+        l.place(a.clone());
+        l.show_task(Path::new("/tasks/one"));
+        l.place(b.clone());
+        assert_eq!(l.tabs.len(), 2);
+        assert_eq!(l.active, 1);
+
+        let pane_a = l.showing(&a).unwrap();
+        l.set(pane_a, Content::Empty);
+        l.drop_blank_tabs();
+        assert_eq!(l.tabs.len(), 1);
+        assert_eq!(l.active, 0);
+        assert_eq!(l.tab().task.as_deref(), Some(Path::new("/tasks/one")));
     }
 }

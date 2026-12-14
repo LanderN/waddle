@@ -909,6 +909,10 @@ impl Paddock {
         self.client.send(ClientMsg::End { session: id.to_string() });
     }
 
+    fn archive(&mut self, id: &str, _cx: &mut Context<Self>) {
+        self.client.send(ClientMsg::Archive { session: id.to_string() });
+    }
+
     fn unarchive(&mut self, id: &str, _window: &mut Window, _cx: &mut Context<Self>) {
         self.client.send(ClientMsg::Unarchive { session: id.to_string() });
     }
