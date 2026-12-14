@@ -161,14 +161,25 @@ pub fn card(
         .border_color(theme::divider())
         .bg(theme::surface())
         .when(!images.is_empty(), |d| d.child(div().flex().flex_wrap().gap(theme::ICON_GAP).children(thumbs)))
-        .child(Textarea::new(input).appearance(false).on_paste(move |item, _, cx| {
-            let imgs = clipboard_images(item);
-            let took = !imgs.is_empty();
-            if took {
-                paste_cb(imgs, cx);
-            }
-            took
-        }))
+        .child(
+            div()
+                .capture_any_mouse_down({
+                    let input = input.clone();
+                    move |ev, _, cx| {
+                        if ev.button == MouseButton::Left {
+                            crate::platform::apply_web_text_input_config(&input.read(cx).text_input_configuration());
+                        }
+                    }
+                })
+                .child(Textarea::new(input).appearance(false).on_paste(move |item, _, cx| {
+                    let imgs = clipboard_images(item);
+                    let took = !imgs.is_empty();
+                    if took {
+                        paste_cb(imgs, cx);
+                    }
+                    took
+                })),
+        )
         .child(
             div()
                 .h(if touch { theme::TOUCH } else { theme::BAR })

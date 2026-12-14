@@ -562,6 +562,14 @@ impl Paddock {
                     .py(theme::ICON_GAP)
                     .border_b_1()
                     .border_color(theme::divider())
+                    .capture_any_mouse_down({
+                        let query = p.query.clone();
+                        move |ev, _, cx| {
+                            if ev.button == MouseButton::Left {
+                                crate::platform::apply_web_text_input_config(&query.read(cx).text_input_configuration());
+                            }
+                        }
+                    })
                     .child(
                         Input::new(&p.query)
                             .appearance(false)

@@ -91,6 +91,56 @@ pub fn safe_area_bottom(window: &Window) -> gpui_kit::Pixels {
     window.insets().safe_area.bottom.max(gpui_kit::px(0.))
 }
 
+/// Synchronously mirrors a [`gpui_kit::TextInputConfiguration`] onto `gpui-pre-web`'s hidden IME
+/// `<textarea>` before `window.request_virtual_keyboard()` focuses it.
+///
+/// `InputBaseState::on_mouse_down` calls `request_virtual_keyboard()` before GPUI paints the focus
+/// change and runs `apply_text_input_configuration()`, so iOS WebKit otherwise snapshots the
+/// previous input's (or default `autocorrect="off"`) traits when starting the keyboard session.
+pub fn apply_web_text_input_config(#[allow(unused)] config: &gpui_kit::TextInputConfiguration) {
+    #[cfg(target_family = "wasm")]
+    {
+        use gpui_kit::{Autocapitalize, TextInputAction};
+        use wasm_bindgen::JsCast;
+
+        let Some(el) = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.query_selector("body > textarea").ok().flatten())
+        else {
+            return;
+        };
+        if let Ok(html) = el.clone().dyn_into::<web_sys::HtmlElement>() {
+            html.set_spellcheck(config.suggestions);
+        }
+        let on_off = |enabled: bool| if enabled { "on" } else { "off" };
+        let _ = el.set_attribute("autocomplete", on_off(config.suggestions));
+        let _ = el.set_attribute("autocorrect", on_off(config.autocorrect));
+        let _ = el.set_attribute(
+            "autocapitalize",
+            match config.autocapitalize {
+                Autocapitalize::None => "off",
+                Autocapitalize::Words => "words",
+                Autocapitalize::Sentences => "sentences",
+                Autocapitalize::Characters => "characters",
+            },
+        );
+        let enter_key_hint = match config.input_action {
+            TextInputAction::Unspecified => None,
+            TextInputAction::Enter => Some("enter"),
+            TextInputAction::Done => Some("done"),
+            TextInputAction::Go => Some("go"),
+            TextInputAction::Next => Some("next"),
+            TextInputAction::Previous => Some("previous"),
+            TextInputAction::Search => Some("search"),
+            TextInputAction::Send => Some("send"),
+        };
+        match enter_key_hint {
+            Some(hint) => { let _ = el.set_attribute("enterkeyhint", hint); }
+            None => { let _ = el.remove_attribute("enterkeyhint"); }
+        }
+    }
+}
+
 pub fn new_uuid() -> String {
     uuid::Uuid::new_v4().to_string()
 }

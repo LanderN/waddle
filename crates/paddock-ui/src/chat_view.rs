@@ -697,7 +697,19 @@ impl ChatView {
                             .when(multi, |d| d.child(div().text_xs().text_color(theme::faint()).child("pick any"))))
                         .child(div().min_w_0().text_sm().text_color(theme::text()).child(str_of(&q["question"])))
                         .child(options)
-                        .child(div().max_w(theme::FIELD_MAX).child(Input::new(&other))));
+                        .child(
+                            div()
+                                .max_w(theme::FIELD_MAX)
+                                .capture_any_mouse_down({
+                                    let other = other.clone();
+                                    move |ev, _, cx| {
+                                        if ev.button == MouseButton::Left {
+                                            crate::platform::apply_web_text_input_config(&other.read(cx).text_input_configuration());
+                                        }
+                                    }
+                                })
+                                .child(Input::new(&other)),
+                        ));
                 }
                 let (e1, e2) = (entity.clone(), entity);
                 let (rid2, inp2) = (rid.clone(), inp.clone());

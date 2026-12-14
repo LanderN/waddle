@@ -174,6 +174,7 @@ impl TerminalView {
 
     fn mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        crate::platform::apply_web_text_input_config(&TextInputConfiguration::default());
         window.request_virtual_keyboard();
         let cell = self.cell_at(ev.position);
         self.selection = Some((cell, cell));
@@ -327,6 +328,7 @@ impl TerminalView {
                     window.dismiss_virtual_keyboard();
                 } else {
                     window.focus(&this.focus, cx);
+                    crate::platform::apply_web_text_input_config(&TextInputConfiguration::default());
                     window.request_virtual_keyboard();
                 }
                 window.prevent_default();

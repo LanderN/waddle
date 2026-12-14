@@ -613,7 +613,18 @@ impl Paddock {
                     .gap(if touch { theme::ICON_GAP } else { theme::TIGHT_GAP })
                     .children(machine_pills)
                     .children(pills)
-                    .child(Input::new(&field).when(!touch, |i| i.small()))
+                    .child(
+                        div()
+                            .capture_any_mouse_down({
+                                let field = field.clone();
+                                move |ev, _, cx| {
+                                    if ev.button == MouseButton::Left {
+                                        crate::platform::apply_web_text_input_config(&field.read(cx).text_input_configuration());
+                                    }
+                                }
+                            })
+                            .child(Input::new(&field).when(!touch, |i| i.small())),
+                    )
                     .when_some(error.clone(), |d, e| d.child(div().text_xs().text_color(theme::error()).child(e)))
             });
         div()
