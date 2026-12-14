@@ -186,6 +186,7 @@ impl Paddock {
             .child(self.shell_row(cx));
         let touch = platform::is_touch(cx);
         let weak = cx.entity().downgrade();
+        let push_hooks = self.hooks.push.clone();
         let bottom = div()
             .h(theme::FOOT)
             .flex_none()
@@ -201,14 +202,46 @@ impl Paddock {
                     .when(touch, |b| b.size(theme::TOUCH_SM))
                     .icon(IconName::Settings)
                     .dropdown_menu(move |menu, _, _| {
-                        let items: MenuItems = vec![
-                            Some((Act::Themes, Target::Focused)),
+                        let themes: MenuItems = vec![Some((Act::Themes, Target::Focused))];
+                        let mut menu = fill_menu(menu, &weak, &themes);
+                        if let Some(push) = &push_hooks {
+                            let status = if (push.is_subscribed)() { "On" } else { "Off" };
+                            let weak = weak.clone();
+                            menu = menu.item(
+                                gpui_kit::component::menu::PopupMenuItem::element(move |_, cx| {
+                                    let touch = platform::is_touch(cx);
+                                    div()
+                                        .w_full()
+                                        .h(if touch { theme::TOUCH } else { theme::ROW })
+                                        .px(theme::MENU_ROW_PAD_X)
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(theme::HINT_GAP)
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_color(theme::text())
+                                                .child("Push notifications"),
+                                        )
+                                        .child(hint(status))
+                                })
+                                .on_click(move |_, window, cx| {
+                                    weak.update(cx, |this, cx| {
+                                        this.run(Act::TogglePush, Target::Focused, window, cx)
+                                    })
+                                    .ok();
+                                }),
+                            );
+                        }
+                        let rest: MenuItems = vec![
                             None,
                             Some((Act::ZoomIn, Target::Focused)),
                             Some((Act::ZoomOut, Target::Focused)),
                             Some((Act::ZoomReset, Target::Focused)),
                         ];
-                        fill_menu(menu, &weak, &items)
+                        fill_menu(menu, &weak, &rest)
                     }),
             );
         div()

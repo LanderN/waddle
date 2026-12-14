@@ -16,7 +16,7 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
 use gpui_kit::AssetSource;
@@ -26,6 +26,7 @@ use tokio::sync::mpsc;
 use tower_http::compression::CompressionLayer;
 use tower_http::services::ServeDir;
 
+use crate::push::{self, PushHub};
 use crate::server::state::{ServerState, SharedState};
 use crate::{bots, hc, machine, store};
 
@@ -43,6 +44,13 @@ struct ServerInfo {
 struct AppState {
     hub: SharedState,
     fonts: Arc<FontCatalog>,
+    push: PushHub,
+    web_dir: Option<PathBuf>,
+}
+
+#[derive(Deserialize)]
+struct UnsubscribeReq {
+    endpoint: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -235,9 +243,11 @@ pub fn run(args: &[String]) -> i32 {
             let _ = std::fs::set_permissions(&info_path, std::fs::Permissions::from_mode(0o600));
         }
 
-        let hub = ServerState::new(tokio::runtime::Handle::current());
+        let push = PushHub::load();
+        let hub = ServerState::new(tokio::runtime::Handle::current(), push.clone());
         let fonts = Arc::new(FontCatalog::discover());
-        let app_state = AppState { hub, fonts };
+        let resolved_web_dir = web_dir.or_else(default_web_dir);
+        let app_state = AppState { hub, fonts, push, web_dir: resolved_web_dir.clone() };
 
         let mut router = Router::new()
             .route("/health", get(health))
@@ -245,11 +255,15 @@ pub fn run(args: &[String]) -> i32 {
             .route("/api/fonts", get(font_manifest))
             .route("/api/fonts/{id}", get(font_file))
             .route("/api/bots/{name}/memory", get(bot_memory))
+            .route("/api/push/key", get(push_key))
+            .route("/api/push/subscribe", post(push_subscribe))
+            .route("/api/push/unsubscribe", post(push_unsubscribe))
+            .route("/sw.js", get(service_worker))
             .route("/assets/{*path}", get(asset_file))
             .route("/favicon.ico", get(|| async { StatusCode::NO_CONTENT }))
             .with_state(app_state);
 
-        if let Some(dir) = web_dir.or_else(default_web_dir) {
+        if let Some(dir) = resolved_web_dir {
             eprintln!("paddock serve: listening on {url} (web UI from {})", dir.display());
             router = router.fallback_service(ServeDir::new(dir));
         } else {
@@ -339,6 +353,42 @@ async fn bot_memory(State(st): State<AppState>, AxumPath(name): AxumPath<String>
     match text {
         Some(text) => ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn push_key(State(st): State<AppState>) -> Response {
+    let mut res = Json(serde_json::json!({ "public_key": st.push.public_key() })).into_response();
+    res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    res
+}
+
+async fn push_subscribe(State(st): State<AppState>, Json(sub): Json<push::Subscription>) -> Response {
+    match st.push.subscribe(sub) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(msg) => (StatusCode::BAD_REQUEST, msg).into_response(),
+    }
+}
+
+async fn push_unsubscribe(State(st): State<AppState>, Json(req): Json<UnsubscribeReq>) -> Response {
+    st.push.unsubscribe(&req.endpoint);
+    StatusCode::NO_CONTENT.into_response()
+}
+
+async fn service_worker(State(st): State<AppState>) -> Response {
+    let Some(dir) = &st.web_dir else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match tokio::fs::read(dir.join("sw.js")).await {
+        Ok(bytes) => {
+            let mut res = bytes.into_response();
+            res.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/javascript; charset=utf-8"),
+            );
+            res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+            res
+        }
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
     }
 }
 

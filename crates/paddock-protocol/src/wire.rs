@@ -249,6 +249,11 @@ pub enum ClientMsg {
         from: (u16, u32),
         to: (u16, u32),
     },
+    /// Reports which session this client window is actively looking at (none when unfocused or
+    /// showing something else), so `paddock serve` can suppress Web Push for already-seen chats.
+    SetViewing {
+        session: Option<String>,
+    },
     /// Application-level keepalive probe so browser clients detect half-open sockets.
     Ping,
 }

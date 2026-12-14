@@ -90,6 +90,9 @@ pub struct Paddock {
     bot_open: bool,
     bot_error: Option<String>,
     clicked: async_channel::Sender<String>,
+    pending_open_session: Option<String>,
+    reported_viewing: Option<Option<String>>,
+    last_badge: Option<u32>,
     error: Option<String>,
     #[cfg(target_family = "wasm")]
     accepts_paste_images: std::rc::Rc<std::cell::Cell<bool>>,
@@ -118,7 +121,9 @@ impl Paddock {
 
         let mut subs = vec![sub];
         subs.push(cx.observe_window_activation(window, |this, window, cx| {
-            this.mark_seen(window.is_window_active());
+            let active = window.is_window_active();
+            this.mark_seen(active);
+            this.sync_viewing(active);
             cx.notify();
         }));
         if let Some(save_bounds) = hooks.save_window_bounds.clone() {
@@ -152,6 +157,41 @@ impl Paddock {
                 if shown.is_err() { break }
             }
         }));
+        if let Some(open_rx) = hooks.open_session.clone() {
+            tasks.push(cx.spawn_in(window, async move |this, cx| {
+                while let Ok(id) = open_rx.recv().await {
+                    let alive = this.update_in(cx, |this, window, cx| {
+                        if this.session(&id).is_some() {
+                            this.select(&id, window, cx);
+                        } else {
+                            this.pending_open_session = Some(id);
+                        }
+                    });
+                    if alive.is_err() { break }
+                }
+            }));
+        }
+        if let Some(push) = hooks.push.clone() {
+            let push_rx = push.events;
+            tasks.push(cx.spawn_in(window, async move |this, cx| {
+                while let Ok(ev) = push_rx.recv().await {
+                    let alive = this.update(cx, |this, cx| {
+                        match ev {
+                            Ok(_) => {
+                                if this.error.as_deref().is_some_and(|e| {
+                                    e.contains("push") || e.contains("Push") || e.contains("Notifications")
+                                }) {
+                                    this.error = None;
+                                }
+                            }
+                            Err(msg) => this.error = Some(msg),
+                        }
+                        cx.notify();
+                    });
+                    if alive.is_err() { break }
+                }
+            }));
+        }
 
         #[cfg(target_family = "wasm")]
         let accepts_paste_images = std::rc::Rc::new(std::cell::Cell::new(false));
@@ -221,6 +261,9 @@ impl Paddock {
             bot_open: false,
             bot_error: None,
             clicked,
+            pending_open_session: None,
+            reported_viewing: None,
+            last_badge: None,
             error: Some("Connecting to paddock serve…".into()),
             #[cfg(target_family = "wasm")]
             accepts_paste_images,
@@ -282,6 +325,7 @@ impl Paddock {
             }
             TransportEvent::Disconnected(why) => {
                 self.connected = false;
+                self.reported_viewing = None;
                 self.error = Some(format!("Disconnected ({why}); reconnecting…"));
                 cx.notify();
             }
@@ -312,6 +356,7 @@ impl Paddock {
                 self.sessions = sessions;
                 self.rebuild_terminal_index();
                 self.mark_seen(window.is_window_active());
+                self.sync_badge();
                 self.notify_chats(cx);
                 cx.notify();
             }
@@ -319,6 +364,7 @@ impl Paddock {
                 self.listed = listed;
                 self.set_terminals(terminals);
                 self.mark_seen(window.is_window_active());
+                self.sync_badge();
                 self.notify_chats(cx);
                 cx.notify();
             }
@@ -435,6 +481,12 @@ impl Paddock {
         self.layout_rev = snap.layout_rev;
         self.set_terminals(snap.terminals);
         self.sync_views(window, cx);
+        self.sync_badge();
+        if let Some(id) = self.pending_open_session.take()
+            && self.session(&id).is_some()
+        {
+            self.select(&id, window, cx);
+        }
     }
 
     fn notify_chats(&self, cx: &mut Context<Self>) {
@@ -535,7 +587,9 @@ impl Paddock {
         });
         if !self.overlay() { self.focus_pane(window, cx) }
         self.sidebar_over = false;
-        self.mark_seen(window.is_window_active());
+        let active = window.is_window_active();
+        self.mark_seen(active);
+        self.sync_viewing(active);
         cx.notify();
     }
 
@@ -725,6 +779,27 @@ impl Paddock {
 
     pub fn terminal_status(&self, t: &TerminalInfo) -> Status {
         unless_seen(Status::of(t.word()), t, self.layout.seen.get(&t.address).copied())
+    }
+
+    fn sync_viewing(&mut self, active: bool) {
+        if !self.connected {
+            return;
+        }
+        let next = active.then(|| self.selected()).flatten();
+        if self.reported_viewing.as_ref() != Some(&next) {
+            self.reported_viewing = Some(next.clone());
+            self.client.send(ClientMsg::SetViewing { session: next });
+        }
+    }
+
+    fn sync_badge(&mut self) {
+        let Some(set_badge) = &self.hooks.set_badge else { return };
+        let ([blocked, done, _], _) = self.counts();
+        let count = (blocked + done) as u32;
+        if self.last_badge != Some(count) {
+            self.last_badge = Some(count);
+            (set_badge)(count);
+        }
     }
 
     fn mark_seen(&mut self, active: bool) {

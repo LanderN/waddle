@@ -19,6 +19,7 @@ use paddock_protocol::wire::{ClientMsg, LayoutOp, ServerMsg, Snapshot};
 use serde_json::Value;
 use tokio::sync::{Mutex, mpsc};
 
+use crate::push::PushHub;
 use crate::server::terminals::{ClientId, ClientSink, TerminalHub, TerminalTheme};
 use crate::server::transcripts::{TranscriptHub, read_background_tail, transcript_path};
 use crate::{bots, bridge, control, forge, hc, layout, machine, planner, probes, projects, store, titles};
@@ -33,6 +34,9 @@ pub type SharedState = Arc<Mutex<ServerState>>;
 pub struct ServerState {
     next_client: ClientId,
     clients: HashMap<ClientId, ClientSink>,
+    /// Active session currently viewed in each connected client's focused window.
+    viewing: HashMap<ClientId, Option<String>>,
+    push: PushHub,
     sessions: Vec<Session>,
     /// Pending remote session patches sent in FIFO order by the background writer.
     remote_patch_tx: mpsc::UnboundedSender<(String, String, machine::SessionPatch)>,
@@ -79,7 +83,7 @@ pub struct ServerState {
 }
 
 impl ServerState {
-    pub fn new(rt: tokio::runtime::Handle) -> SharedState {
+    pub fn new(rt: tokio::runtime::Handle, push: PushHub) -> SharedState {
         let dirty = Arc::new(AtomicBool::new(true));
         let themes = load_themes();
         let raw_settings = store::settings();
@@ -108,6 +112,8 @@ impl ServerState {
         let mut st = ServerState {
             next_client: 1,
             clients: HashMap::new(),
+            viewing: HashMap::new(),
+            push,
             sessions: store::load(),
             remote_patch_tx,
             pending_remote_ops: HashMap::new(),
@@ -163,6 +169,7 @@ impl ServerState {
 
     pub fn disconnect(&mut self, client: ClientId) {
         self.clients.remove(&client);
+        self.viewing.remove(&client);
         self.transcripts.disconnect(client);
         self.term_hub.disconnect(client);
         self.prune_terminals();
@@ -904,6 +911,26 @@ impl ServerState {
         }
     }
 
+    fn badge_count(&self) -> u32 {
+        self.sessions
+            .iter()
+            .filter(|s| !s.archived)
+            .filter(|s| {
+                let raw = Status::of(self.word(&s.id));
+                let status = match self.session_terms.get(&s.id) {
+                    Some(t)
+                        if raw == Status::Done
+                            && s.seen.as_ref().is_some_and(|(a, turn)| a == &t.address && *turn >= t.turn) =>
+                    {
+                        Status::Idle
+                    }
+                    _ => raw,
+                };
+                matches!(status, Status::Blocked | Status::Done)
+            })
+            .count() as u32
+    }
+
     fn notify_changes(&mut self) {
         let enabled = self.settings.notifications;
         let mut notifications = Vec::new();
@@ -911,15 +938,24 @@ impl ServerState {
             let new = Status::of(self.word(&s.id));
             let Some(old) = self.last_status.insert(s.id.clone(), new) else { continue };
             if let Some(body) = notify_event(old, new, false).filter(|_| enabled) {
-                notifications.push(ServerMsg::Notify {
-                    session: s.id.clone(),
-                    title: s.title.clone(),
-                    body: body.to_string(),
-                });
+                let title = if s.title.is_empty() {
+                    s.bot.clone().unwrap_or_else(|| "Paddock".to_string())
+                } else {
+                    s.title.clone()
+                };
+                notifications.push((s.id.clone(), title, body.to_string()));
             }
         }
-        for msg in notifications {
-            self.broadcast(msg);
+        if notifications.is_empty() {
+            return;
+        }
+        let badge = self.badge_count();
+        for (session, title, body) in notifications {
+            let someone_viewing = self.viewing.values().any(|v| v.as_deref() == Some(session.as_str()));
+            if !someone_viewing {
+                self.push.send_all(&self.rt, session.clone(), title.clone(), body.clone(), badge);
+            }
+            self.broadcast(ServerMsg::Notify { session, title, body });
         }
     }
 
@@ -1102,6 +1138,9 @@ impl ServerState {
             ClientMsg::TermResize { address, cols, rows } => self.term_hub.resize(&address, client, cols, rows),
             ClientMsg::TermScroll { address, delta } => self.term_hub.scroll(&address, client, delta),
             ClientMsg::TermCopy { address, from, to } => self.term_hub.copy(&address, client, from, to),
+            ClientMsg::SetViewing { session } => {
+                self.viewing.insert(client, session);
+            }
             ClientMsg::Ping => self.send_to(client, ServerMsg::Pong),
         }
     }

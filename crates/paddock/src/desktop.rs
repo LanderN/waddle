@@ -60,6 +60,7 @@ pub fn run(explicit_url: Option<&str>) {
             store::save_setting(key, val)
         }),
         save_window_bounds: Some(Arc::new(placement::save)),
+        ..Default::default()
     };
 
     gpui_kit::application().with_assets(AppAssets::default()).run(move |cx| {

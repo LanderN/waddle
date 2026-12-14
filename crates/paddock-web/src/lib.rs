@@ -2,6 +2,7 @@
 //! `paddock serve`, connects over WebSocket, wires browser `HostHooks`, and runs `paddock-ui` on
 //! GPUI's single-threaded web canvas.
 
+mod push;
 mod transport;
 
 use std::borrow::Cow;
@@ -10,7 +11,7 @@ use std::sync::Arc;
 use gpui_kit::*;
 use paddock_ui::AppAssets;
 use paddock_ui::app::Paddock;
-use paddock_ui::platform::HostHooks;
+use paddock_ui::platform::{HostHooks, PushHooks};
 use serde::Deserialize;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
@@ -34,16 +35,39 @@ pub fn start() {
     gpui_kit::platform::web_init();
     spawn_local(async {
         let base = current_base_url();
+        let initial_session = push::take_initial_session();
+        let (open_tx, open_rx) = async_channel::unbounded::<String>();
+        if let Some(sid) = initial_session {
+            let _ = open_tx.try_send(sid);
+        }
+        let (push_tx, push_rx) = async_channel::unbounded::<Result<bool, String>>();
+
         set_loading_status("Loading fonts…");
         let (fonts, manifest) = load_fonts(&base).await;
         if let Some(m) = manifest {
             paddock_ui::theme::set_fonts(m.ui_family, m.mono_family, m.term_family);
         }
+        push::init(
+            &base,
+            {
+                let tx = push_tx.clone();
+                move |on| { let _ = tx.try_send(Ok(on)); }
+            },
+            {
+                let tx = push_tx.clone();
+                move |err| { let _ = tx.try_send(Err(err)); }
+            },
+            {
+                let tx = open_tx.clone();
+                move |sid| { let _ = tx.try_send(sid); }
+            },
+        )
+        .await;
 
         set_loading_status("Initializing renderer…");
         let ws_url = current_ws_url(&base);
         let client = transport::connect(ws_url);
-        let hooks = web_hooks(base.clone());
+        let hooks = web_hooks(base.clone(), push_rx, open_rx);
 
         gpui_kit::platform::single_threaded_web()
             .with_assets(AppAssets::new(base))
@@ -151,9 +175,18 @@ async fn load_fonts(base: &str) -> (Vec<Cow<'static, [u8]>>, Option<FontManifest
     (bytes_list, Some(manifest))
 }
 
-fn web_hooks(base: String) -> HostHooks {
+fn web_hooks(
+    base: String,
+    push_events: async_channel::Receiver<Result<bool, String>>,
+    open_session: async_channel::Receiver<String>,
+) -> HostHooks {
     HostHooks {
         notify: Arc::new(|title, body, _clicked| {
+            // Skip foreground Notification API when Web Push is active so desktop browsers do not
+            // double-notify and iOS never invokes unsupported page-context `new Notification()`.
+            if push::is_push_subscribed() {
+                return;
+            }
             let has_notif = web_sys::window()
                 .and_then(|w| js_sys::Reflect::has(w.as_ref(), &JsValue::from_str("Notification")).ok())
                 .unwrap_or(false);
@@ -182,5 +215,12 @@ fn web_hooks(base: String) -> HostHooks {
             Ok(())
         }),
         save_window_bounds: None,
+        set_badge: Some(Arc::new(push::set_app_badge)),
+        push: Some(PushHooks {
+            is_subscribed: Arc::new(push::is_push_subscribed),
+            toggle: Arc::new(push::toggle_push),
+            events: push_events,
+        }),
+        open_session: Some(open_session),
     }
 }

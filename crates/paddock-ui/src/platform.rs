@@ -11,6 +11,16 @@ pub type OpenMemoryHook = Arc<dyn Fn(&str, &Path) + Send + Sync>;
 pub type LoadPrefHook = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 pub type SavePrefHook = Arc<dyn Fn(&str, &str) -> Result<(), String> + Send + Sync>;
 pub type SaveBoundsHook = Arc<dyn Fn(&Window) -> Result<(), String> + Send + Sync>;
+pub type SetBadgeHook = Arc<dyn Fn(u32) + Send + Sync>;
+
+#[derive(Clone)]
+pub struct PushHooks {
+    pub is_subscribed: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// Toggles Web Push subscription synchronously inside the user gesture; completion arrives on
+    /// `events` (`Ok(subscribed)` or `Err(message)`).
+    pub toggle: Arc<dyn Fn() + Send + Sync>,
+    pub events: async_channel::Receiver<Result<bool, String>>,
+}
 
 #[derive(Clone)]
 pub struct HostHooks {
@@ -19,6 +29,10 @@ pub struct HostHooks {
     pub load_pref: LoadPrefHook,
     pub save_pref: SavePrefHook,
     pub save_window_bounds: Option<SaveBoundsHook>,
+    pub set_badge: Option<SetBadgeHook>,
+    pub push: Option<PushHooks>,
+    /// External session deep links (e.g. `?session=<id>` or Service Worker notification click).
+    pub open_session: Option<async_channel::Receiver<String>>,
 }
 
 impl Default for HostHooks {
@@ -29,6 +43,9 @@ impl Default for HostHooks {
             load_pref: Arc::new(|_| None),
             save_pref: Arc::new(|_, _| Ok(())),
             save_window_bounds: None,
+            set_badge: None,
+            push: None,
+            open_session: None,
         }
     }
 }

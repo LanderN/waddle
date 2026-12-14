@@ -19,6 +19,7 @@ mod placement;
 mod planner;
 mod probes;
 mod projects;
+mod push;
 mod server;
 mod store;
 mod titles;

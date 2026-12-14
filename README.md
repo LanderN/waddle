@@ -224,7 +224,12 @@ included). Menus and the palette show each action's key on the right.
   needing the owner ("finished"), unless its pane is the focused one in the active Paddock
   window. Its title is the chat's title or the bot's name. One per change; none at start.
   Clicking it shows the chat and asks for the window (on Wayland KDE marks the window as
-  wanting attention rather than raising it). `"notifications": false` in
+  wanting attention rather than raising it). In the browser/PWA (over HTTPS, e.g.
+  `tailscale serve`; added to the Home Screen on iOS), *Push notifications* in the gear menu
+  subscribes to Web Push (Declarative Web Push on Safari/iOS 18.4+, Service Worker fallback
+  elsewhere) with app badge updates and tap-to-open chat deep links, suppressed when any
+  connected client is actively viewing that chat; VAPID keys and subscriptions live in
+  `~/.local/state/paddock/web-push.json`. `"notifications": false` in
   `~/.config/paddock/settings.json` turns them off.
 - **Themes**: *Theme…* in the gear menu at the bottom of the sidebar (or `ctrl+b t`) picks one; it
   applies at once and is kept as `theme` in `~/.config/paddock/settings.json`. Paseo Dark (the default) and
@@ -293,6 +298,7 @@ Four crates in one Cargo workspace (ADR-0004):
 | `status_bar.rs`, `probes.rs` | The status bar and its polls: Claude OAuth usage API (token passed to curl on stdin), `agy usage --json`, `codex app-server` `account/rateLimits/read`, `tracker.ts status`, the issue's title, project and labels from `metrognome.ts search` (run through deno), heavy-build scopes. |
 | `bots.rs` | Bot folders and the template in `templates/bot/`. |
 | `notify.rs` | Desktop notifications on a session's status changes, through `notify-send`. |
+| `push.rs` | Web Push (VAPID + `aes128gcm` + Declarative Web Push payloads) persisted in `web-push.json`, pruning expired `404`/`410` endpoints. |
 | `theme.rs`, `themes/` | Themes: colour roles from JSON, the active one, and the gpui-component theme made from it; the UI scale and every size, in rems of the scaled base: one spacing scale (2–24 px) and the roles every view uses (row padding, gaps, panel and card padding). |
 | `placement.rs` | Where the window opens, and saving where it is. |
 

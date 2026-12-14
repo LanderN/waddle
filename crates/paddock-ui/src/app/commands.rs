@@ -156,6 +156,12 @@ impl Paddock {
             Act::NewBot => self.adding_bot(true, window, cx),
             Act::Palette => { self.sidebar_over = false; self.toggle_picker(PickerKind::Palette, window, cx) }
             Act::Themes => { self.sidebar_over = false; self.toggle_picker(PickerKind::Themes, window, cx) }
+            Act::TogglePush => {
+                self.sidebar_over = false;
+                if let Some(push) = &self.hooks.push {
+                    (push.toggle)();
+                }
+            }
             Act::ZoomIn | Act::ZoomOut | Act::ZoomReset => {
                 self.sidebar_over = false;
                 let next = match act {
@@ -288,6 +294,9 @@ impl Paddock {
         if self.can_create_bot() {
             acts.push(Act::NewBot);
         }
+        if self.hooks.push.is_some() {
+            acts.push(Act::TogglePush);
+        }
         acts.extend([
             Act::Themes, Act::ZoomIn, Act::ZoomOut, Act::ZoomReset,
             Act::ShellTab, Act::SplitRight, Act::SplitDown, Act::ClosePane, Act::ZoomPane,
@@ -317,7 +326,12 @@ impl Paddock {
             .into_iter()
             .map(|act| {
                 let a = actions::action(act);
-                Pick { label: a.label.into(), hint: a.key.map(actions::hint), run: PickRun::Act(act) }
+                let hint = if act == Act::TogglePush {
+                    self.hooks.push.as_ref().map(|p| if (p.is_subscribed)() { "On" } else { "Off" }.to_string())
+                } else {
+                    a.key.map(actions::hint)
+                };
+                Pick { label: a.label.into(), hint, run: PickRun::Act(act) }
             })
             .collect();
         for m in &self.machines {
