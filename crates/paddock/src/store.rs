@@ -99,11 +99,30 @@ pub fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64
 }
 
-/// `~` for the home folder, for display.
-pub fn tilde(path: &Path) -> String {
-    let home = home();
-    match path.strip_prefix(&home) {
+/// Expands a leading `~` or `~/` against `home`; ignores empty and relative paths.
+pub fn expand_dir(raw: &str, home: &Path) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    let path = if trimmed == "~" {
+        home.to_path_buf()
+    } else if let Some(rest) = trimmed.strip_prefix("~/") {
+        let rest = rest.trim_start_matches('/');
+        if rest.is_empty() { home.to_path_buf() } else { home.join(rest) }
+    } else {
+        PathBuf::from(trimmed)
+    };
+    path.is_absolute().then_some(path)
+}
+
+/// `~` for `home`, for display.
+pub fn tilde_with_home(path: &Path, home: &Path) -> String {
+    match path.strip_prefix(home) {
+        Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
         Ok(rest) => format!("~/{}", rest.display()),
         Err(_) => path.display().to_string(),
     }
+}
+
+/// `~` for the home folder, for display.
+pub fn tilde(path: &Path) -> String {
+    tilde_with_home(path, &home())
 }

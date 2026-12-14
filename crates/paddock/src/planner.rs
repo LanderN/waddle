@@ -15,14 +15,31 @@ const SYSTEM: &str = "You name a coding task from its description. Answer only t
 
 /// Asks `agent` (falling back to the other CLI) for the task's slug, then checks it against the
 /// task folders `taken` (see `check`).
-pub fn plan(agent: Agent, text: &str, taken: impl Fn(&str) -> bool) -> Result<String, String> {
-    let prompt = format!("Task description:\n{text}\n\nGive a short kebab-case slug for the task's folder and \
-        branch. When the description names a ticket key such as COR-1545, the slug starts with it.");
+pub fn plan(agent: Agent, text: &str, projects: &[String], taken: impl Fn(&str) -> bool) -> Result<String, String> {
+    let prompt = build_prompt(text, projects);
     let schema = json!({
         "type": "object", "additionalProperties": false, "required": ["slug"],
         "properties": {"slug": {"type": "string", "description": "kebab-case, a few words, ticket key first"}},
     });
     check(&ask_with_fallback(agent, CLAUDE_MODEL, AGY_MODEL, SYSTEM, &prompt, &schema)?, taken)
+}
+
+fn build_prompt(text: &str, projects: &[String]) -> String {
+    let names: Vec<String> = projects
+        .iter()
+        .filter_map(|p| std::path::Path::new(p.trim().trim_end_matches('/')).file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|n| !n.is_empty())
+        .collect();
+    let prefix = if names.is_empty() {
+        String::new()
+    } else {
+        format!("Context projects: {}\n", names.join(", "))
+    };
+    format!(
+        "{prefix}Task description:\n{text}\n\nGive a short kebab-case slug for the task's folder and \
+        branch. When the description names a ticket key such as COR-1545, the slug starts with it."
+    )
 }
 
 /// Runs a one-shot structured JSON prompt using `agent`, falling back to other CLIs on failure.
@@ -178,6 +195,9 @@ mod tests {
         let taken = |slug: &str| slug == "cor-1545-camera-dhcp" || slug == "cor-1545-camera-dhcp-2";
         assert_eq!(check(&json!({"slug": "COR-1545 Camera DHCP!"}), taken).unwrap(), "cor-1545-camera-dhcp-3");
         assert!(check(&json!({"slug": "!!"}), |_| false).is_err());
+        let with_projects = build_prompt("add selector", &["/home/agent/dev/paddock".into(), "/workspaces/miel/".into()]);
+        assert!(with_projects.starts_with("Context projects: paddock, miel\nTask description:\n"));
+        assert!(build_prompt("add selector", &[]).starts_with("Task description:\n"));
     }
 
     #[test]

@@ -2,8 +2,13 @@
 //! it works on, named after the repo: to the worktree the chat made for it
 //! (`~/.worktrees/<task-slug>/<repo>`, by the owner's rules) or to the repo's main checkout.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+use paddock_protocol::model::ProjectInfo;
+
+const PROJECTS_FILE: &str = ".projects";
 
 pub fn name(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
@@ -46,6 +51,95 @@ pub fn create_task(slug: &str) -> Result<PathBuf, String> {
     std::fs::create_dir_all(tasks_dir()).ok();
     std::fs::create_dir(&dir).map_err(|e| format!("{}: {e}", crate::store::tilde(&dir)))?;
     Ok(dir)
+}
+
+/// Scans depth-1 non-hidden directories under `project_roots` in `settings.json` (none if unset).
+pub fn scan_projects() -> Vec<ProjectInfo> {
+    scan_projects_in(&crate::store::settings(), &crate::store::home())
+}
+
+fn scan_projects_in(settings: &serde_json::Value, home: &Path) -> Vec<ProjectInfo> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for raw in settings["project_roots"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str) {
+        let Some(root) = crate::store::expand_dir(raw, home) else { continue };
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(root)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+            .map(|e| e.path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            if !path.is_dir() {
+                continue;
+            }
+            let key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+            if !seen.insert(key) {
+                continue;
+            }
+            let repo = path.join(".git").exists();
+            let display = crate::store::tilde_with_home(&path, home);
+            out.push(ProjectInfo { path, display, repo });
+        }
+    }
+    out.sort_by(|a, b| {
+        name(&a.path)
+            .to_lowercase()
+            .cmp(&name(&b.path).to_lowercase())
+            .then_with(|| a.display.to_lowercase().cmp(&b.display.to_lowercase()))
+    });
+    out
+}
+
+/// Saves a task's selected context project paths in its folder (no file written when empty).
+pub fn write_projects(task: &Path, projects: &[String]) -> Result<(), String> {
+    write_projects_in(task, projects, &crate::store::home())
+}
+
+fn write_projects_in(task: &Path, projects: &[String], home: &Path) -> Result<(), String> {
+    let mut seen = HashSet::new();
+    let mut lines = Vec::new();
+    for raw in projects {
+        if raw.contains(['\n', '\r']) {
+            continue;
+        }
+        let Some(path) = crate::store::expand_dir(raw, home) else { continue };
+        let key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        if seen.insert(key) {
+            lines.push(path.to_string_lossy().into_owned());
+        }
+    }
+    if lines.is_empty() {
+        return Ok(());
+    }
+    let body = format!("{}\n", lines.join("\n"));
+    std::fs::write(task.join(PROJECTS_FILE), body).map_err(|e| format!("{PROJECTS_FILE}: {e}"))
+}
+
+/// Existing context project directories saved for `task`.
+pub fn task_projects(task: &Path) -> Vec<PathBuf> {
+    task_projects_in(task, &crate::store::home())
+}
+
+pub(crate) fn task_projects_in(task: &Path, home: &Path) -> Vec<PathBuf> {
+    let Ok(text) = std::fs::read_to_string(task.join(PROJECTS_FILE)) else {
+        return vec![];
+    };
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let Some(path) = crate::store::expand_dir(line, home) else { continue };
+        if !path.is_dir() {
+            continue;
+        }
+        let key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        if seen.insert(key) {
+            out.push(path);
+        }
+    }
+    out
 }
 
 /// Every task folder: the folders directly under `~/.paddock/tasks`.
@@ -114,6 +208,10 @@ fn remove(task: &Path, worktrees: &Path) -> Result<(), String> {
     for link in entries.iter().filter(|p| p.is_symlink()) {
         std::fs::remove_file(link).map_err(|e| format!("{}: {e}", self::name(link)))?;
     }
+    let meta = task.join(PROJECTS_FILE);
+    if meta.is_file() {
+        std::fs::remove_file(&meta).map_err(|e| format!("{PROJECTS_FILE}: {e}"))?;
+    }
     std::fs::remove_dir(task).map_err(|_| {
         let left: Vec<String> = std::fs::read_dir(task).into_iter().flatten().flatten()
             .map(|e| e.file_name().to_string_lossy().into_owned()).collect();
@@ -161,12 +259,43 @@ mod tests {
         std::fs::create_dir_all(&task).unwrap();
         std::os::unix::fs::symlink(&main, task.join("main-alpha")).unwrap();
         std::os::unix::fs::symlink(wts.join("alpha"), task.join("alpha")).unwrap();
+        super::write_projects_in(&task, &[main.to_string_lossy().into_owned()], &root).unwrap();
+        assert_eq!(super::task_projects_in(&task, &root), vec![main.clone()]);
         assert!(super::is_main(&task.join("main-alpha")) && !super::is_main(&task.join("alpha")));
         assert_eq!(super::links(std::slice::from_ref(&task)).len(), 2);
         super::remove(&task, &wts).unwrap();
         assert!(!task.exists() && !wts.exists());
         assert_eq!(std::fs::read_to_string(main.join("work.txt")).unwrap(), "kept");
         git(&main, &["rev-parse", "--verify", "-q", "refs/heads/fix/t"]);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn scans_configured_project_roots_without_defaults() {
+        let root = std::env::temp_dir().join(format!("paddock-scan-projects-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let home = root.join("home");
+        let dev = home.join("dev");
+        let ws = root.join("workspaces");
+        std::fs::create_dir_all(dev.join("paddock/.git")).unwrap();
+        std::fs::create_dir_all(dev.join(".hidden")).unwrap();
+        std::fs::write(dev.join("file.txt"), "not a dir").unwrap();
+        std::fs::create_dir_all(ws.join("miel")).unwrap();
+        std::os::unix::fs::symlink(dev.join("paddock"), ws.join("paddock-dup")).unwrap();
+
+        assert!(super::scan_projects_in(&serde_json::json!({}), &home).is_empty());
+
+        let settings = serde_json::json!({
+            "project_roots": ["~/dev", ws.to_string_lossy(), "~/missing", "relative"]
+        });
+        let found = super::scan_projects_in(&settings, &home);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].display, ws.join("miel").display().to_string());
+        assert!(!found[0].repo);
+        assert_eq!(found[1].display, "~/dev/paddock");
+        assert!(found[1].repo);
+        assert_eq!(crate::store::expand_dir("~//dev/paddock", &home), Some(dev.join("paddock")));
+        assert_eq!(crate::store::expand_dir("~///", &home), Some(home.clone()));
         std::fs::remove_dir_all(&root).ok();
     }
 }

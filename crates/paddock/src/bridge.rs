@@ -31,12 +31,22 @@ pub(crate) const BOT_CONTEXT_LIMIT: f64 = 0.7;
 /// Tells the agent about `paddock split` and `paddock ls` (see `control`).
 const SPLIT_NOTE: &str = "To run something long-running or interactive that the person should see (a dev server, a watcher, a test run, logs), run `paddock split [--place right|down] -- <command> [args…]`: it opens the command in a terminal pane beside this chat and prints its hc address, for `hc read` (while it runs: hc keeps no screen once it exits), `hc wait`, `hc send` and `hc kill`. Run `paddock ls [--all] [--json]` to list Paddock's active tasks and sessions.";
 
-/// Tells the agent where a task's repos go, so the sidebar shows them (see `forge::repos`).
+/// Tells the agent where a task's repos go, so the sidebar shows them (see `forge::repos`),
+/// and lists any context folders selected when creating the task.
 fn task_note(task: &std::path::Path) -> String {
+    task_note_for(task, &crate::projects::task_projects(task))
+}
+
+fn task_note_for(task: &std::path::Path, projects: &[PathBuf]) -> String {
     let (dir, slug) = (task.display(), crate::projects::name(task));
-    format!("{dir} is this task's folder: each repo you work on gets a link here named after the repo, so Paddock's \
+    let mut note = format!("{dir} is this task's folder: each repo you work on gets a link here named after the repo, so Paddock's \
         sidebar shows it with its branch and MR. The link points at the worktree you made for the repo \
-        (~/.worktrees/{slug}/<repo>, per your rules) or at its main checkout.")
+        (~/.worktrees/{slug}/<repo>, per your rules) or at its main checkout.");
+    if !projects.is_empty() {
+        let list: Vec<String> = projects.iter().map(|p| p.display().to_string()).collect();
+        note.push_str(&format!("\n\nContext folders for this task: {}.", list.join(", ")));
+    }
+    note
 }
 
 /// The system prompt note for a session: `paddock split` and, in a task folder, where links go.
@@ -48,24 +58,11 @@ pub(crate) fn system_note(task: Option<&std::path::Path>) -> String {
     }
 }
 
-/// Expands a leading `~` or `~/` against `home`; ignores empty and relative paths.
-fn expand_dir(raw: &str, home: &std::path::Path) -> Option<PathBuf> {
-    let trimmed = raw.trim();
-    let path = if trimmed == "~" {
-        home.to_path_buf()
-    } else if let Some(rest) = trimmed.strip_prefix("~/") {
-        home.join(rest)
-    } else {
-        PathBuf::from(trimmed)
-    };
-    path.is_absolute().then_some(path)
-}
-
 /// Configured `add_dirs` from `settings.json`, tilde-expanded, existing directories only, deduplicated.
 fn configured_add_dirs(settings: &Value, home: &std::path::Path) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
     for raw in settings["add_dirs"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-        let Some(path) = expand_dir(raw, home) else { continue };
+        let Some(path) = store::expand_dir(raw, home) else { continue };
         if !path.is_dir() {
             continue;
         }
@@ -124,7 +121,7 @@ fn socket_dirs_from(sockets: &[Option<PathBuf>], runtime: Option<&std::path::Pat
 
 /// Extra workspace directories for a session: `add_dirs` from `settings.json`, dedicated socket
 /// directories (`PADDOCK_SOCKET`, `HC_TERMINAL_SOCKET`), plus, in a task folder, its worktree
-/// root (`~/.worktrees/<slug>`) and any repo links already in the folder.
+/// root (`~/.worktrees/<slug>`), linked repos, and selected context folders.
 pub(crate) fn extra_dirs(task: Option<&std::path::Path>) -> Vec<PathBuf> {
     let mut configured = configured_add_dirs(&crate::store::settings(), &crate::store::home());
     for dir in socket_dirs() {
@@ -134,10 +131,16 @@ pub(crate) fn extra_dirs(task: Option<&std::path::Path>) -> Vec<PathBuf> {
     }
     let task = task.filter(|t| t.parent() == Some(&crate::projects::tasks_dir()));
     let worktrees = task.map(crate::projects::worktrees_of);
-    extra_dirs_for(task, worktrees, configured)
+    let selected = task.map(crate::projects::task_projects).unwrap_or_default();
+    extra_dirs_for(task, worktrees, selected, configured)
 }
 
-fn extra_dirs_for(task: Option<&std::path::Path>, worktrees: Option<PathBuf>, mut dirs: Vec<PathBuf>) -> Vec<PathBuf> {
+fn extra_dirs_for(
+    task: Option<&std::path::Path>,
+    worktrees: Option<PathBuf>,
+    selected: Vec<PathBuf>,
+    mut dirs: Vec<PathBuf>,
+) -> Vec<PathBuf> {
     if let (Some(task), Some(worktrees)) = (task, worktrees) {
         let wt_canon = std::fs::canonicalize(&worktrees).unwrap_or_else(|_| worktrees.clone());
         if !dirs.iter().any(|d| wt_canon.starts_with(d)) {
@@ -149,6 +152,12 @@ fn extra_dirs_for(task: Option<&std::path::Path>, worktrees: Option<PathBuf>, mu
             .collect();
         links.sort();
         for real in links {
+            if !real.starts_with(&wt_canon) && !dirs.iter().any(|d| real.starts_with(d)) {
+                dirs.push(real);
+            }
+        }
+        for path in selected {
+            let real = std::fs::canonicalize(&path).unwrap_or(path);
             if !real.starts_with(&wt_canon) && !dirs.iter().any(|d| real.starts_with(d)) {
                 dirs.push(real);
             }
@@ -403,6 +412,11 @@ impl Claude {
         if let Some(joined) = path_with_own_exe() { cmd.env("PATH", joined); }
         let note = system_note(args.task.as_deref());
         cmd.args(["--append-system-prompt", &note]);
+        if let Some(task) = args.task.as_deref().filter(|t| t.parent() == Some(&crate::projects::tasks_dir())) {
+            for dir in crate::projects::task_projects(task) {
+                cmd.arg("--add-dir").arg(dir);
+            }
+        }
         cmd.args(["--output-format", "stream-json", "--verbose", "--input-format", "stream-json",
             "--permission-prompt-tool=stdio", "--setting-sources=user,project,local",
             // Replays user messages and control responses, so the transcript has the owner's side.
@@ -870,15 +884,20 @@ mod tests {
         std::os::unix::fs::symlink(&ext_repo, task.join("beta")).unwrap();
         std::os::unix::fs::symlink(&other_repo, task.join("gamma")).unwrap();
 
-        // Without configured add_dirs: worktree root + external links.
+        // Without configured add_dirs: worktree root + external links + selected context folders.
+        let ctx_dir = root.join("context/docs");
+        std::fs::create_dir_all(&ctx_dir).unwrap();
         assert_eq!(
-            extra_dirs_for(Some(&task), Some(wts.clone()), vec![]),
+            extra_dirs_for(Some(&task), Some(wts.clone()), vec![ctx_dir.clone()], vec![]),
             vec![
                 wts.clone(),
                 std::fs::canonicalize(&ext_repo).unwrap(),
                 std::fs::canonicalize(&other_repo).unwrap(),
+                std::fs::canonicalize(&ctx_dir).unwrap(),
             ]
         );
+        assert!(task_note_for(&task, std::slice::from_ref(&ctx_dir)).contains("Context folders for this task:"));
+        assert!(!task_note_for(&task, &[]).contains("Context folders for this task:"));
 
         // Configured add_dirs expands `~`, drops missing/relative entries, deduplicates parent/child,
         // and covers matching worktree roots and repo links.
@@ -897,10 +916,10 @@ mod tests {
         let wts_root_canon = std::fs::canonicalize(home.join(".worktrees")).unwrap();
         assert_eq!(configured, vec![dev_canon.clone(), wts_root_canon.clone()]);
         assert_eq!(
-            extra_dirs_for(Some(&task), Some(wts), configured.clone()),
+            extra_dirs_for(Some(&task), Some(wts), vec![ext_repo.clone()], configured.clone()),
             vec![dev_canon.clone(), wts_root_canon.clone(), std::fs::canonicalize(&other_repo).unwrap()]
         );
-        assert_eq!(extra_dirs_for(None, None, configured), vec![dev_canon, wts_root_canon]);
+        assert_eq!(extra_dirs_for(None, None, vec![], configured), vec![dev_canon, wts_root_canon]);
 
         std::fs::remove_dir_all(&root).ok();
     }

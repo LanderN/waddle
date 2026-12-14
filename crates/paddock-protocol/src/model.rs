@@ -1,5 +1,6 @@
 //! Shared domain models serialized between `paddock serve` and Paddock UI clients.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -145,6 +146,18 @@ pub struct TaskInfo {
     pub modified_ms: u64,
 }
 
+/// A scanned folder or git repo available as task context on a machine.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectInfo {
+    /// Absolute path on its machine.
+    pub path: PathBuf,
+    /// Display path with `~` for that machine's home folder.
+    pub display: String,
+    /// Whether the folder contains `.git`.
+    #[serde(default)]
+    pub repo: bool,
+}
+
 /// A connected remote machine's listing status.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct MachineStatus {
@@ -156,6 +169,8 @@ pub struct MachineStatus {
     pub home: Option<PathBuf>,
     #[serde(default)]
     pub bots_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub projects: Vec<ProjectInfo>,
 }
 
 /// A bot folder on this or a connected machine.
@@ -182,6 +197,8 @@ pub struct PendingTask {
     #[serde(default)]
     pub mode: Option<String>,
     pub machine: Option<String>,
+    #[serde(default)]
+    pub projects: Vec<String>,
     pub error: Option<String>,
 }
 
@@ -335,6 +352,9 @@ pub struct SharedSettings {
     pub mode: Option<String>,
     #[serde(default = "default_true")]
     pub notifications: bool,
+    /// Last picked context projects per machine (`""` for the server's own machine).
+    #[serde(default)]
+    pub last_projects: BTreeMap<String, Vec<String>>,
 }
 
 fn default_true() -> bool {
@@ -343,7 +363,7 @@ fn default_true() -> bool {
 
 impl Default for SharedSettings {
     fn default() -> Self {
-        Self { agent: Agent::Claude, mode: None, notifications: true }
+        Self { agent: Agent::Claude, mode: None, notifications: true, last_projects: BTreeMap::new() }
     }
 }
 

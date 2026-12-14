@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 use crate::agent::Agent;
 use crate::layout::{Content, Dir, Drop, Layout};
 use crate::model::{
-    BotInfo, Closing, MachineStatus, PendingTask, ProbesSnapshot, RepoStatus, SessionOption,
-    SessionView, SharedSettings, TaskInfo, TerminalInfo, ThemeDef,
+    BotInfo, Closing, MachineStatus, PendingTask, ProbesSnapshot, ProjectInfo, RepoStatus,
+    SessionOption, SessionView, SharedSettings, TaskInfo, TerminalInfo, ThemeDef,
 };
 use crate::terminal::{TermFrame, TermKeyEvent};
 
@@ -26,6 +26,8 @@ pub struct Snapshot {
     pub tasks: Vec<TaskInfo>,
     pub links: Vec<(PathBuf, PathBuf)>,
     pub machines: Vec<MachineStatus>,
+    #[serde(default)]
+    pub projects: Vec<ProjectInfo>,
     pub reviews: HashMap<PathBuf, Vec<RepoStatus>>,
     pub bots: Vec<BotInfo>,
     pub pending_tasks: Vec<PendingTask>,
@@ -58,6 +60,8 @@ pub enum ServerMsg {
         tasks: Vec<TaskInfo>,
         links: Vec<(PathBuf, PathBuf)>,
         machines: Vec<MachineStatus>,
+        #[serde(default)]
+        projects: Vec<ProjectInfo>,
     },
     ReviewsChanged {
         task: PathBuf,
@@ -185,6 +189,8 @@ pub enum ClientMsg {
         #[serde(default)]
         mode: Option<String>,
         machine: Option<String>,
+        #[serde(default)]
+        projects: Vec<String>,
         area: (f32, f32),
     },
     DismissPending {

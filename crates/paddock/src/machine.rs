@@ -12,7 +12,7 @@
 
 use std::path::{Path, PathBuf};
 
-use paddock_protocol::model::{BotInfo, Session, SessionOption};
+use paddock_protocol::model::{BotInfo, ProjectInfo, Session, SessionOption};
 use serde::{Deserialize, Serialize};
 
 use crate::agent::Agent;
@@ -53,6 +53,8 @@ pub struct Listing {
     pub bots: Vec<BotInfo>,
     #[serde(default)]
     pub sessions: Option<Vec<Session>>,
+    #[serde(default)]
+    pub projects: Vec<ProjectInfo>,
 }
 
 impl Listing {
@@ -79,6 +81,7 @@ impl Listing {
                     .map(|s| place_session(machine, s))
                     .collect()
             }),
+            projects: self.projects,
         }
     }
 }
@@ -241,9 +244,11 @@ pub fn listing(machine: &str) -> Result<Listing, String> {
     serde_json::from_str::<Listing>(&out).map(|l| l.on(machine)).map_err(|e| format!("{machine}: {e}"))
 }
 
-/// Makes the empty task folder `slug` on the machine and returns it.
-pub fn create_task(machine: &str, slug: &str) -> Result<PathBuf, String> {
-    let out = remote(machine, &["new-task", slug], 30)?;
+/// Makes the task folder `slug` on the machine, writes any context `projects`, and returns it.
+pub fn create_task(machine: &str, slug: &str, projects: &[String]) -> Result<PathBuf, String> {
+    let mut args = vec!["new-task", slug];
+    args.extend(projects.iter().map(String::as_str));
+    let out = remote(machine, &args, 30)?;
     Ok(place(machine, Path::new(out.trim())))
 }
 
@@ -295,7 +300,7 @@ fn remote(machine: &str, args: &[&str], timeout: u32) -> Result<String, String> 
     hc::exec(machine, &argv, timeout).map_err(|e| format!("{machine}: {e}"))
 }
 
-const USAGE: &str = "usage: paddock remote tasks | new-task <slug> | remove-task <folder> | reviews <folder> | new-bot <name> [agent] | remove-bot <name> | session <json>";
+const USAGE: &str = "usage: paddock remote tasks | new-task <slug> [project...] | remove-task <folder> | reviews <folder> | new-bot <name> [agent] | remove-bot <name> | session <json>";
 
 /// `paddock remote …`, run by another machine's Paddock through `hc exec`: prints JSON (a path for
 /// `new-task` / `new-bot`) and exits 0, or prints why to stderr and exits 1.
@@ -318,13 +323,20 @@ pub fn serve(args: &[String]) -> i32 {
                 agents: Some(crate::agent::installed()),
                 bots: bots::list_info(),
                 sessions: Some(sessions),
+                projects: projects::scan_projects(),
             };
             Ok(serde_json::to_string(&listing).unwrap())
         }
-        (Some("new-task"), Some(slug), None) => projects::create_task(slug).map(|dir| dir.display().to_string()),
+        (Some("new-task"), Some(slug), _) => projects::create_task(slug).and_then(|dir| {
+            if let Err(e) = projects::write_projects(&dir, &args[2..]) {
+                let _ = std::fs::remove_dir(&dir);
+                return Err(e);
+            }
+            Ok(dir.display().to_string())
+        }),
         (Some("remove-task"), Some(task), None) => projects::remove_task(Path::new(task)).map(|_| String::new()),
         (Some("reviews"), Some(task), None) => Ok(serde_json::to_string(&forge::statuses(Path::new(task))).unwrap()),
-        (Some("new-bot"), Some(name), agent_arg) => match agent_arg {
+        (Some("new-bot"), Some(name), agent_arg) if args.len() <= 3 => match agent_arg {
             None => bots::create(name, Agent::Claude).map(|dir| dir.display().to_string()),
             Some(a) => match Agent::parse(a) {
                 Some(agent) => bots::create(name, agent).map(|dir| dir.display().to_string()),

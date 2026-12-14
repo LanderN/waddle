@@ -1,7 +1,7 @@
 //! Authoritative Paddock server state: owns sessions, synced layout, hc terminals, tasks, bots,
 //! merge-request reviews, probes, themes, transcripts, and server-side ghostty-vt terminals.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,7 +11,7 @@ use paddock_protocol::agent::Agent;
 use paddock_protocol::chat::image_message;
 use paddock_protocol::layout::{Content, Dir, Layout};
 use paddock_protocol::model::{
-    BotInfo, Closing, MachineStatus, PendingTask, ProbesSnapshot, RepoStatus, Session,
+    BotInfo, Closing, MachineStatus, PendingTask, ProbesSnapshot, ProjectInfo, RepoStatus, Session,
     SessionOption, SessionView, SharedSettings, Split, Status, TaskInfo, TerminalInfo, ThemeDef,
     notify_event,
 };
@@ -64,6 +64,7 @@ pub struct ServerState {
     split_from: HashMap<u64, PathBuf>,
     folders: Vec<PathBuf>,
     links: Vec<(PathBuf, PathBuf)>,
+    projects: Vec<ProjectInfo>,
     listings: HashMap<String, Result<machine::Listing, String>>,
     reviews: HashMap<PathBuf, Vec<RepoStatus>>,
     looking: HashSet<PathBuf>,
@@ -92,6 +93,23 @@ impl ServerState {
             .filter(|n| themes.iter().any(|t| t.name == *n))
             .unwrap_or("Paseo Dark")
             .to_string();
+        let last_projects: BTreeMap<String, Vec<String>> = raw_settings["last_projects"]
+            .as_object()
+            .map(|obj| {
+                obj.iter()
+                    .map(|(k, v)| {
+                        let raw: Vec<String> = v
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .map(String::from)
+                            .collect();
+                        (k.clone(), clean_projects(raw))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let settings = SharedSettings {
             agent: crate::agent::preferred(),
             mode: raw_settings["mode"]
@@ -100,6 +118,7 @@ impl ServerState {
                 .filter(|m| !m.is_empty() && *m != "default")
                 .map(String::from),
             notifications: raw_settings["notifications"].as_bool() != Some(false),
+            last_projects,
         };
         let term_theme = resolve_terminal_theme(&themes, &active_theme);
         let ended_flag = dirty.clone();
@@ -132,6 +151,7 @@ impl ServerState {
             split_from: HashMap::new(),
             folders: vec![],
             links: vec![],
+            projects: projects::scan_projects(),
             listings: HashMap::new(),
             reviews: HashMap::new(),
             looking: HashSet::new(),
@@ -197,6 +217,7 @@ impl ServerState {
             tasks: self.task_infos(),
             links: self.links.clone(),
             machines: self.machine_statuses(),
+            projects: self.projects.clone(),
             reviews: self.reviews.clone(),
             bots: self.bots.clone(),
             pending_tasks: self.pending.clone(),
@@ -278,6 +299,7 @@ impl ServerState {
                     .unwrap_or_default(),
                 home: res.as_ref().ok().and_then(|l| l.home.clone()),
                 bots_dir: res.as_ref().ok().and_then(|l| l.bots_dir.clone()),
+                projects: res.as_ref().ok().map(|l| l.projects.clone()).unwrap_or_default(),
             })
             .collect();
         out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -317,7 +339,8 @@ impl ServerState {
         let tasks = self.task_infos();
         let links = self.links.clone();
         let machines = self.machine_statuses();
-        self.broadcast(ServerMsg::TasksChanged { tasks, links, machines });
+        let projects = self.projects.clone();
+        self.broadcast(ServerMsg::TasksChanged { tasks, links, machines, projects });
     }
 
     fn remote_legacy_sessions(&self, machine: &str) -> bool {
@@ -1068,8 +1091,8 @@ impl ServerState {
                 let task = self.session(&id).map(|s| s.folder().to_path_buf());
                 self.open_content(task.as_deref(), Content::Chat(id));
             }
-            ClientMsg::CreateTask { text, images, agent, model, effort, mode, machine: on, area } => {
-                self.create_task(shared, text, images, agent, model, effort, mode, on, area);
+            ClientMsg::CreateTask { text, images, agent, model, effort, mode, machine: on, projects, area } => {
+                self.create_task(shared, text, images, agent, model, effort, mode, on, projects, area);
             }
             ClientMsg::DismissPending { id } => {
                 self.pending.retain(|p| p.id != id);
@@ -1163,6 +1186,18 @@ impl ServerState {
         if self.settings.mode != mode {
             self.settings.mode = mode.clone();
             let _ = store::save_setting("mode", mode.map(Into::into).unwrap_or(serde_json::Value::Null));
+            let settings = self.settings.clone();
+            self.broadcast(ServerMsg::SettingsChanged { settings });
+        }
+    }
+
+    fn set_last_projects(&mut self, machine: Option<&str>, projects: Vec<String>) {
+        let key = machine.unwrap_or("").to_string();
+        if self.settings.last_projects.get(&key) != Some(&projects) {
+            self.settings.last_projects.insert(key, projects);
+            if let Ok(value) = serde_json::to_value(&self.settings.last_projects) {
+                let _ = store::save_setting("last_projects", value);
+            }
             let settings = self.settings.clone();
             self.broadcast(ServerMsg::SettingsChanged { settings });
         }
@@ -1645,14 +1680,17 @@ impl ServerState {
         effort: Option<String>,
         mode: Option<String>,
         on: Option<String>,
+        projects: Vec<String>,
         area: (f32, f32),
     ) {
         let clean = |v: Option<String>| v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && s != "default");
         let model = clean(model);
         let effort = clean(effort);
         let mode = agent.normalize_mode(mode.as_deref());
+        let projects = clean_projects(projects);
         self.set_preferred_agent(agent);
         self.set_preferred_mode(mode.clone());
+        self.set_last_projects(on.as_deref(), projects.clone());
         let taken: Vec<String> = on
             .as_ref()
             .and_then(|m| self.listings.get(m)?.as_ref().ok())
@@ -1671,6 +1709,7 @@ impl ServerState {
             effort: effort.clone(),
             mode: mode.clone(),
             machine: on.clone(),
+            projects: projects.clone(),
             error: None,
         });
         self.emit_pending();
@@ -1678,11 +1717,19 @@ impl ServerState {
         self.rt.spawn(async move {
             let asked = text.clone();
             let on_bg = on.clone();
+            let projects_bg = projects.clone();
             let made = tokio::task::spawn_blocking(move || match &on_bg {
-                None => planner::plan(agent, &asked, projects::taken)
-                    .and_then(|slug| projects::create_task(&slug)),
-                Some(m) => planner::plan(agent, &asked, |slug| taken.iter().any(|t| t == slug))
-                    .and_then(|slug| machine::create_task(m, &slug)),
+                None => planner::plan(agent, &asked, &projects_bg, projects::taken)
+                    .and_then(|slug| projects::create_task(&slug))
+                    .and_then(|dir| {
+                        if let Err(e) = projects::write_projects(&dir, &projects_bg) {
+                            let _ = std::fs::remove_dir(&dir);
+                            return Err(e);
+                        }
+                        Ok(dir)
+                    }),
+                Some(m) => planner::plan(agent, &asked, &projects_bg, |slug| taken.iter().any(|t| t == slug))
+                    .and_then(|slug| machine::create_task(m, &slug, &projects_bg)),
             })
             .await
             .unwrap_or_else(|e| Err(e.to_string()));
@@ -1974,7 +2021,13 @@ fn spawn_background_loops(
                 .await
                 .unwrap_or_default();
             {
+                let local_projects = tokio::task::spawn_blocking(projects::scan_projects)
+                    .await
+                    .unwrap_or_default();
                 let mut st = st_mach.lock().await;
+                let prev_projects = std::mem::replace(&mut st.projects, local_projects);
+                let had_listings = !st.listings.is_empty();
+                let has_listings = !listings.is_empty();
                 for (m, listing) in &listings {
                     match (listing, st.listings.get(m)) {
                         (Err(e), Some(Err(before))) if e == before => {}
@@ -1988,7 +2041,9 @@ fn spawn_background_loops(
                 }
                 st.listings = listings.into_iter().collect();
                 st.load_folders();
-                st.emit_tasks();
+                if had_listings || has_listings || st.projects != prev_projects {
+                    st.emit_tasks();
+                }
                 if st.refresh_bots() {
                     let bots = st.bots.clone();
                     st.broadcast(ServerMsg::BotsChanged { bots });
@@ -2192,6 +2247,15 @@ fn spawn_background_loops(
             tokio::time::sleep(Duration::from_secs(4)).await;
         }
     });
+}
+
+fn clean_projects(projects: Vec<String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    projects
+        .into_iter()
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty() && !p.contains(['\n', '\r']) && seen.insert(p.clone()))
+        .collect()
 }
 
 fn reconcile_remote_sessions(
