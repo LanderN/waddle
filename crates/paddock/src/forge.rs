@@ -2,12 +2,13 @@
 //! (GitHub, through `gh`) of its checked-out branch, with its pipeline. The CLI follows the
 //! `origin` remote's host. These calls block; run them off the UI thread.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use serde_json::Value;
 
-pub use paddock_protocol::model::{Pipeline, RepoStatus, Review, ReviewState as State};
+pub use paddock_protocol::model::{GitFile, GitStatus, Pipeline, RepoStatus, Review, ReviewState as State};
 
 /// The repos of a task folder: its links (see `projects`), or the folder itself when it is a repo
 /// (a session's folder from before tasks).
@@ -24,18 +25,160 @@ pub fn repo_names(task: &Path) -> Vec<String> {
     repos(task).iter().map(|r| crate::projects::name(r)).collect()
 }
 
-/// Each of the task's repos with its merge request (see `status`).
+/// Each of the task's repos with its merge request and local git status (see `status`).
 pub fn statuses(task: &Path) -> Vec<RepoStatus> {
     repos(task).iter().map(|r| status(r)).collect()
 }
 
-pub fn status(repo: &Path) -> RepoStatus {
-    let branch = run(repo, "git", &["branch", "--show-current"]).ok()
-        .map(|b| b.trim().to_string()).filter(|b| !b.is_empty());
-    let review = review(repo, branch.as_deref());
+/// Fast local-only git status for each repo in `task` (no forge network calls).
+pub fn git_statuses(task: &Path) -> Vec<RepoStatus> {
+    repos(task).iter().map(|r| local_status(r)).collect()
+}
+
+fn local_status(repo: &Path) -> RepoStatus {
+    let (porcelain_branch, git) = git_status_of(repo);
+    let branch = porcelain_branch.or_else(|| {
+        run(repo, "git", &["branch", "--show-current"])
+            .ok()
+            .map(|b| b.trim().to_string())
+            .filter(|b| !b.is_empty())
+    });
     let default = run(repo, "git", &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]).ok();
-    let on_default = branch.as_deref().is_some_and(|b| default.as_deref().map(str::trim).and_then(|d| d.strip_prefix("origin/")) == Some(b));
-    RepoStatus { repo: crate::projects::name(repo), branch, review, main: crate::projects::is_main(repo), on_default }
+    let on_default = branch.as_deref().is_some_and(|b| {
+        default.as_deref().map(str::trim).and_then(|d| d.strip_prefix("origin/")) == Some(b)
+    });
+    RepoStatus {
+        repo: crate::projects::name(repo),
+        branch,
+        review: Review::Unknown,
+        main: crate::projects::is_main(repo),
+        on_default,
+        git,
+    }
+}
+
+pub fn status(repo: &Path) -> RepoStatus {
+    let mut s = local_status(repo);
+    s.review = review(repo, s.branch.as_deref());
+    s
+}
+
+const MAX_FILES_PER_SECTION: usize = 200;
+
+fn git_status_of(repo: &Path) -> (Option<String>, Option<GitStatus>) {
+    let Ok(porcelain) = run(repo, "git", &["status", "--porcelain=v2", "--branch", "--untracked-files=normal"]) else {
+        return (None, None);
+    };
+    let staged_stat = run(repo, "git", &["diff", "--cached", "--numstat"]).unwrap_or_default();
+    let unstaged_stat = run(repo, "git", &["diff", "--numstat"]).unwrap_or_default();
+    let (branch, status) = parse_git_status(&porcelain, &staged_stat, &unstaged_stat);
+    (branch, Some(status))
+}
+
+fn parse_numstat(text: &str) -> HashMap<String, (u32, u32)> {
+    let mut map = HashMap::new();
+    for line in text.lines() {
+        let mut parts = line.splitn(3, '\t');
+        let (Some(add), Some(del), Some(path)) = (parts.next(), parts.next(), parts.next()) else {
+            continue;
+        };
+        let (Ok(a), Ok(d)) = (add.parse::<u32>(), del.parse::<u32>()) else { continue };
+        let path = rename_dest(path);
+        map.insert(path, (a, d));
+    }
+    map
+}
+
+/// Resolves git's `old => new` or `dir/{old => new}/file` numstat rename path to the destination path.
+fn rename_dest(path: &str) -> String {
+    if let Some((prefix, rest)) = path.split_once('{')
+        && let Some((inner, suffix)) = rest.split_once('}')
+        && let Some((_, new)) = inner.split_once(" => ")
+    {
+        return format!("{prefix}{new}{suffix}").replace("//", "/");
+    }
+    if let Some((_, new)) = path.split_once(" => ") {
+        return new.to_string();
+    }
+    path.to_string()
+}
+
+fn parse_git_status(porcelain: &str, staged_stat: &str, unstaged_stat: &str) -> (Option<String>, GitStatus) {
+    let staged_nums = parse_numstat(staged_stat);
+    let unstaged_nums = parse_numstat(unstaged_stat);
+    let mut branch: Option<String> = None;
+    let mut head_oid: Option<String> = None;
+    let mut gs = GitStatus::default();
+
+    for line in porcelain.lines() {
+        if let Some(rest) = line.strip_prefix("# branch.oid ") {
+            if rest != "(initial)" && !rest.is_empty() {
+                head_oid = Some(rest.chars().take(7).collect());
+            }
+        } else if let Some(rest) = line.strip_prefix("# branch.head ") {
+            if rest != "(detached)" && !rest.is_empty() {
+                branch = Some(rest.to_string());
+            }
+        } else if let Some(rest) = line.strip_prefix("# branch.ab ") {
+            for tok in rest.split_whitespace() {
+                if let Some(n) = tok.strip_prefix('+').and_then(|s| s.parse::<u32>().ok()) {
+                    gs.ahead = n;
+                } else if let Some(n) = tok.strip_prefix('-').and_then(|s| s.parse::<u32>().ok()) {
+                    gs.behind = n;
+                }
+            }
+        } else if let Some(rest) = line.strip_prefix("1 ") {
+            // `1 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <path>`
+            let mut fields = rest.splitn(8, ' ');
+            let Some(xy) = fields.next() else { continue };
+            let Some(path) = fields.nth(6) else { continue };
+            push_xy(&mut gs, xy, path, &staged_nums, &unstaged_nums);
+        } else if let Some(rest) = line.strip_prefix("2 ") {
+            // `2 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <X><score> <path>\t<origPath>`
+            let mut fields = rest.splitn(9, ' ');
+            let Some(xy) = fields.next() else { continue };
+            let Some(paths) = fields.nth(7) else { continue };
+            let path = paths.split('\t').next().unwrap_or(paths);
+            push_xy(&mut gs, xy, path, &staged_nums, &unstaged_nums);
+        } else if let Some(rest) = line.strip_prefix("u ") {
+            // `u <XY> <sub> <m1> <m2> <m3> <mW> <h1> <h2> <h3> <path>`
+            let mut fields = rest.splitn(10, ' ');
+            if let Some(path) = fields.nth(9)
+                && gs.conflicts.len() < MAX_FILES_PER_SECTION
+            {
+                gs.conflicts.push(path.to_string());
+            }
+        } else if let Some(path) = line.strip_prefix("? ")
+            && gs.untracked.len() < MAX_FILES_PER_SECTION
+        {
+            gs.untracked.push(path.to_string());
+        }
+    }
+
+    if branch.is_none() {
+        gs.head_sha = head_oid;
+    }
+    (branch, gs)
+}
+
+fn push_xy(
+    gs: &mut GitStatus,
+    xy: &str,
+    path: &str,
+    staged_nums: &HashMap<String, (u32, u32)>,
+    unstaged_nums: &HashMap<String, (u32, u32)>,
+) {
+    let mut chars = xy.chars();
+    let x = chars.next().unwrap_or('.');
+    let y = chars.next().unwrap_or('.');
+    if x != '.' && gs.staged.len() < MAX_FILES_PER_SECTION {
+        let (added, deleted) = staged_nums.get(path).copied().unwrap_or((0, 0));
+        gs.staged.push(GitFile { code: x.to_string(), path: path.to_string(), added, deleted });
+    }
+    if y != '.' && gs.unstaged.len() < MAX_FILES_PER_SECTION {
+        let (added, deleted) = unstaged_nums.get(path).copied().unwrap_or((0, 0));
+        gs.unstaged.push(GitFile { code: y.to_string(), path: path.to_string(), added, deleted });
+    }
 }
 
 /// A remote URL's host: `git@gitlab.com:a/b.git`, `ssh://git@host:22/a`, `https://github.com/a`.
@@ -151,5 +294,36 @@ mod tests {
         assert_eq!(host("git@gitlab.com:a/b.git"), "gitlab.com");
         assert_eq!(host("ssh://git@gitlab.example.com:22/a"), "gitlab.example.com");
         assert_eq!(host("https://github.com/acme/gitlab-mirror"), "github.com");
+    }
+
+    #[test]
+    fn parses_porcelain_v2_git_status_and_numstat() {
+        let porcelain = "\
+# branch.oid 6a443ce1234567890abcdef
+# branch.head feature/git-bar
+# branch.upstream origin/feature/git-bar
+# branch.ab +2 -1
+1 MM N... 100644 100644 100644 aaa bbb src/app.rs
+2 R. N... 100644 100644 100644 aaa bbb R100 src/new.rs\tsrc/old.rs
+u UU N... 100644 100644 100644 100644 aaa bbb ccc src/conflict.rs
+? scratch/untracked.txt
+";
+        let staged = "10\t2\tsrc/app.rs\n5\t0\tsrc/{old.rs => new.rs}\n";
+        let unstaged = "4\t1\tsrc/app.rs\n";
+        let (branch, gs) = parse_git_status(porcelain, staged, unstaged);
+        assert_eq!(branch.as_deref(), Some("feature/git-bar"));
+        assert_eq!(gs.head_sha, None);
+        assert_eq!((gs.ahead, gs.behind), (2, 1));
+        assert_eq!(gs.staged.len(), 2);
+        assert_eq!(gs.staged[0], GitFile { code: "M".into(), path: "src/app.rs".into(), added: 10, deleted: 2 });
+        assert_eq!(gs.staged[1], GitFile { code: "R".into(), path: "src/new.rs".into(), added: 5, deleted: 0 });
+        assert_eq!(gs.unstaged, vec![GitFile { code: "M".into(), path: "src/app.rs".into(), added: 4, deleted: 1 }]);
+        assert_eq!(gs.conflicts, vec!["src/conflict.rs"]);
+        assert_eq!(gs.untracked, vec!["scratch/untracked.txt"]);
+
+        let (det_branch, det_gs) = parse_git_status("# branch.oid abcdef123456\n# branch.head (detached)\n", "", "");
+        assert_eq!(det_branch, None);
+        assert_eq!(det_gs.head_sha.as_deref(), Some("abcdef1"));
+        assert!(det_gs.is_clean());
     }
 }

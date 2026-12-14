@@ -380,7 +380,12 @@ impl Paddock {
                 cx.notify();
             }
             ServerMsg::ReviewsChanged { task, repos } => {
-                self.reviews.insert(task, repos);
+                self.reviews.insert(task.clone(), repos);
+                for (id, chat) in &self.chats {
+                    if self.session(id).is_some_and(|s| s.folder() == task) {
+                        chat.update(cx, |_, cx| cx.notify());
+                    }
+                }
                 cx.notify();
             }
             ServerMsg::BotsChanged { bots } => {
@@ -393,6 +398,9 @@ impl Paddock {
             }
             ServerMsg::ProbesChanged { probes } => {
                 self.probes = *probes;
+                for chat in self.chats.values() {
+                    chat.update(cx, |_, cx| cx.notify());
+                }
                 cx.notify();
             }
             ServerMsg::ThemeChanged { active, themes } => {
@@ -765,6 +773,13 @@ impl Paddock {
         self.sessions.iter().find(|s| s.session.id == id)
     }
 
+    pub(crate) fn session_repos(&self, session_id: &str) -> Vec<RepoStatus> {
+        let Some(folder) = self.session(session_id).map(|s| s.folder()) else {
+            return vec![];
+        };
+        self.reviews.get(folder).cloned().unwrap_or_default()
+    }
+
     pub fn session(&self, id: &str) -> Option<&Session> {
         self.session_view(id).map(|sv| &sv.session)
     }
@@ -1069,15 +1084,6 @@ impl Paddock {
             self.sync_views(window, cx);
         }
         cx.notify();
-    }
-
-    pub fn focused_agent(&self, cx: &App) -> Option<(Agent, Option<String>)> {
-        let id = self.selected()?;
-        let s = self.session(&id)?;
-        let model = s.model.clone().or_else(|| {
-            self.chats.get(&id).and_then(|c| c.read(cx).running_model().map(String::from))
-        });
-        Some((s.agent, model))
     }
 
     fn is_bot_dir(&self, path: &Path) -> bool {

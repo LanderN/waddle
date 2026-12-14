@@ -202,6 +202,59 @@ pub struct PendingTask {
     pub error: Option<String>,
 }
 
+/// One changed file in a repo's working tree or index.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitFile {
+    /// Single-character status code: `M`, `A`, `D`, `R`, `C`, `T`.
+    pub code: String,
+    pub path: String,
+    #[serde(default)]
+    pub added: u32,
+    #[serde(default)]
+    pub deleted: u32,
+}
+
+/// Fast local git working-tree and upstream status for one repo.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitStatus {
+    /// Short commit SHA when HEAD is detached (`RepoStatus.branch` is `None`).
+    #[serde(default)]
+    pub head_sha: Option<String>,
+    #[serde(default)]
+    pub ahead: u32,
+    #[serde(default)]
+    pub behind: u32,
+    #[serde(default)]
+    pub staged: Vec<GitFile>,
+    #[serde(default)]
+    pub unstaged: Vec<GitFile>,
+    #[serde(default)]
+    pub untracked: Vec<String>,
+    #[serde(default)]
+    pub conflicts: Vec<String>,
+}
+
+impl GitStatus {
+    pub fn has_conflicts(&self) -> bool {
+        !self.conflicts.is_empty()
+    }
+
+    pub fn is_clean(&self) -> bool {
+        self.staged.is_empty()
+            && self.unstaged.is_empty()
+            && self.untracked.is_empty()
+            && self.conflicts.is_empty()
+    }
+
+    pub fn total_added(&self) -> u32 {
+        self.staged.iter().chain(&self.unstaged).map(|f| f.added).sum()
+    }
+
+    pub fn total_deleted(&self) -> u32 {
+        self.staged.iter().chain(&self.unstaged).map(|f| f.deleted).sum()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RepoStatus {
     pub repo: String,
@@ -213,6 +266,9 @@ pub struct RepoStatus {
     /// The branch is the remote's default (`origin/HEAD`).
     #[serde(default)]
     pub on_default: bool,
+    /// Local working-tree status (`git status --porcelain=v2 --branch` + diff stats).
+    #[serde(default)]
+    pub git: Option<GitStatus>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

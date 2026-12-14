@@ -83,6 +83,8 @@ pub struct ChatView {
     outputs: HashMap<String, String>,
     /// The last auto-title applied from the transcript, to avoid redundant saves.
     applied_title: Option<String>,
+    /// Selected repo index in the git status footer/popover for multi-repo tasks.
+    selected_repo: Option<usize>,
     _tick: Task<()>,
     _subscription: Subscription,
 }
@@ -139,7 +141,7 @@ impl ChatView {
         input.update(cx, |s, cx| s.focus(window, cx));
         ChatView { session, agent, app, client, transcript, transcript_offset: 0, scroller, input, open: HashSet::new(), picked: HashMap::new(), pick: 0,
             other: HashMap::new(), markdown: HashMap::new(), images: HashMap::new(), attachments: vec![], width: Default::default(), background_open: false, todos_open: false, outputs: HashMap::new(),
-            applied_title: None, _tick: tick, _subscription: subscription }
+            applied_title: None, selected_repo: None, _tick: tick, _subscription: subscription }
     }
 
     pub fn reattach(&self) {
@@ -995,10 +997,32 @@ impl ChatView {
                 .when(i == pick, |d| d.bg(theme::selected())).hover(|s| s.bg(theme::selected()))
                 .child(format!("/{c}"))
                 .on_click(cx.listener(move |this, _, window, cx| this.complete(&c, window, cx))))));
-        let icons_only = self.width.get() < theme::COMPOSER_LABELS.0;
+        let pane_w = self.width.get();
+        let icons_only = pane_w < theme::COMPOSER_LABELS.0;
+        let compact = touch || pane_w < 34.0;
         let choices = self.option_choices(cx);
+        let session_agent = self.session_agent(cx);
+        let active_model = choices.as_ref().and_then(|c| c.model.clone()).or_else(|| self.transcript.model.clone());
+        let (probes, repos) = self
+            .app
+            .upgrade()
+            .map(|app| {
+                let app = app.read(cx);
+                (app.probes.clone(), app.session_repos(&self.session))
+            })
+            .unwrap_or_default();
+        let ctx_ring = crate::status_line::context_ring(
+            &self.transcript,
+            session_agent,
+            active_model,
+            cwd.clone(),
+            &probes,
+            platform::now_secs(),
+            touch,
+        );
         let on_images_entity = cx.entity().downgrade();
         let on_remove_entity = cx.entity().downgrade();
+        let on_repo_entity = cx.entity().downgrade();
         let err_app = self.app.clone();
         let opt_app = self.app.clone();
         let opt_session = self.session.clone();
@@ -1008,7 +1032,9 @@ impl ChatView {
             &self.attachments,
             choices,
             icons_only,
+            compact,
             touch,
+            Some(ctx_ring),
             action,
             move |images, cx| {
                 on_images_entity.update(cx, |this, cx| this.attach_images(images, cx)).ok();
@@ -1033,13 +1059,25 @@ impl ChatView {
                 opt_app.update(cx, |app, cx| app.set_option(&opt_session, option, value, cx)).ok();
             },
         );
+        let selected_repo = self
+            .selected_repo
+            .filter(|&i| i < repos.len())
+            .unwrap_or_else(|| crate::status_line::default_repo_index(&repos));
         let keyboard_open = platform::touch_keyboard_open(window, cx);
         div().px(theme::CONTENT_PAD).pb(if keyboard_open { theme::TIGHT_GAP } else { theme::PANEL_PAD }).pt(theme::TIGHT_GAP).flex().flex_col().gap(theme::TIGHT_GAP)
             .when_some(hint, |d, h| d.child(div().px(theme::TIGHT_GAP).text_xs().text_color(theme::warning()).child(h)))
             .children(menu)
             .child(composer_box)
-            .when(!keyboard_open, |d| d.child(crate::status_line::row(&self.transcript, cwd, platform::now_secs(),
-                self.width.get() - 2. * (theme::CONTENT_PAD.0 + theme::TIGHT_GAP.0), window)))
+            .when(!keyboard_open, |d| {
+                d.child(crate::status_line::git_footer(repos, selected_repo, cwd, compact, touch, move |i, cx| {
+                    on_repo_entity
+                        .update(cx, |this, cx| {
+                            this.selected_repo = Some(i);
+                            cx.notify();
+                        })
+                        .ok();
+                }))
+            })
     }
 }
 

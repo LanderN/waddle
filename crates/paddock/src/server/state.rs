@@ -2107,6 +2107,33 @@ fn spawn_background_loops(
         }
     });
 
+    // 4b. Fast local git status refresh (every 4 s for the active local task)
+    let st_git = shared.clone();
+    rt.spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            let active_task: Option<PathBuf> = {
+                let st = st_git.lock().await;
+                st.layout
+                    .tab()
+                    .task
+                    .clone()
+                    .filter(|t| machine::split(t).0.is_none())
+            };
+            let Some(task) = active_task else { continue };
+            let task_bg = task.clone();
+            let fresh = tokio::task::spawn_blocking(move || forge::git_statuses(&task_bg))
+                .await
+                .unwrap_or_default();
+            let mut st = st_git.lock().await;
+            let merged = merge_git_statuses(st.reviews.get(&task).map(Vec::as_slice), fresh);
+            if st.reviews.get(&task) != Some(&merged) {
+                st.reviews.insert(task.clone(), merged.clone());
+                st.broadcast(ServerMsg::ReviewsChanged { task, repos: merged });
+            }
+        }
+    });
+
     // 5. Transcript tail loop (local every 150 ms, remote every ~600 ms)
     let st_tr = shared.clone();
     rt.spawn(async move {
@@ -2252,6 +2279,21 @@ fn spawn_background_loops(
             tokio::time::sleep(Duration::from_secs(4)).await;
         }
     });
+}
+
+/// Merges fresh local git status with previously fetched forge `Review` info so 4-second git
+/// refreshes keep MR/pipeline badges intact unless a repo switched branches.
+fn merge_git_statuses(existing: Option<&[RepoStatus]>, fresh: Vec<RepoStatus>) -> Vec<RepoStatus> {
+    let Some(prev) = existing else { return fresh };
+    fresh
+        .into_iter()
+        .map(|mut repo| {
+            if let Some(old) = prev.iter().find(|r| r.repo == repo.repo && r.branch == repo.branch) {
+                repo.review = old.review.clone();
+            }
+            repo
+        })
+        .collect()
 }
 
 fn clean_projects(projects: Vec<String>) -> Vec<String> {

@@ -247,14 +247,22 @@ included). Menus and the palette show each action's key on the right.
 - **Window**: it first opens at 80% of the display, centred, then where you left it (`window` in
   `settings.json`), moved back onto the display if that changed. Wayland does not let a program
   place its window, so there only the size comes back.
-- **Status bar**: how many chats need you, are done and are working (as their sidebar dots), most
-  urgent first and in its colour, or "All idle" (a click on a count opens its chat, or lists its
-  chats to pick one); the `ctrl+b` or resize mode, Paddock's
-  last error (click to dismiss), heavy builds (slots, RAM, queued; hover lists each build with its RAM), the MetroGnome timer (click for
-  the issue's title, project and labels, elapsed time and links to Linear and MetroGnome), the focused chat's agent quota
-  (with reset times — Claude OAuth usage for Claude chats, `agy usage --json` Gemini or Claude/GPT buckets for Antigravity chats, `codex app-server` `account/rateLimits/read` for Codex chats) and the clock. When the window is too narrow
-  for all of it, weekly usage hides first, then 5-hour usage, heavy builds, the timer and the
-  clock; the counts stay.
+- **Chat composer & git footer**: a circular context ring beside the send button opens a popover
+  with context tokens/%, session uptime, Claude prompt cache countdown, working directory, and the
+  session's agent quota (Claude OAuth usage, `agy usage --json`, or Codex `account/rateLimits/read`).
+  Below the composer, a single-line git status bar shows the active repo's branch, staged/modified/untracked/conflict
+  counts, diff stats, and upstream ahead/behind (with a `+N` switcher on narrow/multi-repo tasks,
+  falling back to the working directory when a task has no linked repos); clicking opens a popover
+  with the changed files, repo switcher tabs, and MR link.
+- **Status bar**: on desktop, shows how many chats need you, are done and are working (as their
+  sidebar dots), most urgent first and in its colour, or "All idle" (a click on a count opens its
+  chat, or lists its chats to pick one); the `ctrl+b` or resize mode, Paddock's last error (click
+  to dismiss), heavy builds (slots, RAM, queued; hover lists each build with its RAM), the
+  MetroGnome timer (click for the issue's title, project and labels, elapsed time and links to
+  Linear and MetroGnome), and the clock. When the window is too narrow for all of it, heavy builds,
+  the timer and the clock hide in turn; the counts stay. On touch/mobile devices the bottom status
+  bar is hidden, with an urgent-status dot on the top-left sidebar toggle button and a dismissible
+  bottom strip only when an error is shown.
 
 Other agents reach a session through hc like any terminal: `hc send pd-<id8> "…"` (`<machine>/pd-<id8>`
 on another machine),
@@ -300,7 +308,7 @@ Four crates in one Cargo workspace (ADR-0004):
 | `chat_view.rs` | One chat, or read-only a subagent's: messages (markdown) with Copy and Edit, thinking, tool calls, diffs, images (they shrink with the pane; a click opens one large, closed by Esc, a click outside or the close button), permission and question cards, the running subagents and the background commands' pill and panel above the composer, composer with a menu of claude's slash commands and claude's suggested next message as its placeholder. |
 | `tool_view.rs` | How tool calls read in the chat, after tcode's: a verb and argument per call, and each edit's hunks (claude's `structuredPatch`, else the call's input). |
 | `diff_view.rs` | An edit's hunks as a diff: line-number gutter, removed and added lines tinted, text highlighted with gpui-component's highlighter by the file's extension (`tree-sitter` on native, `syntect` on `wasm32`). |
-| `status_bar.rs`, `probes.rs` | The status bar and its polls: Claude OAuth usage API (token passed to curl on stdin), `agy usage --json`, `codex app-server` `account/rateLimits/read`, `tracker.ts status`, the issue's title, project and labels from `metrognome.ts search` (run through deno), heavy-build scopes. |
+| `status_bar.rs`, `status_line.rs`, `probes.rs` | The desktop status bar, the composer context ring + git status footer popovers, and server polls: Claude OAuth usage API (token passed to curl on stdin), `agy usage --json`, `codex app-server` `account/rateLimits/read`, `tracker.ts status`, the issue's title, project and labels from `metrognome.ts search` (run through deno), heavy-build scopes. |
 | `bots.rs` | Bot folders and the template in `templates/bot/`. |
 | `notify.rs` | Desktop notifications on a session's status changes, through `notify-send`. |
 | `push.rs` | Web Push (VAPID + `aes128gcm` + Declarative Web Push payloads) persisted in `web-push.json`, pruning expired `404`/`410` endpoints. |

@@ -105,7 +105,9 @@ pub fn card(
     images: &[(String, Vec<u8>)],
     choices: Option<OptionChoices>,
     icons_only: bool,
+    compact: bool,
     touch: bool,
+    extra_right: Option<AnyElement>,
     action: AnyElement,
     on_images: impl Fn(Vec<(String, Vec<u8>)>, &mut App) + Clone + 'static,
     on_remove_image: impl Fn(usize, &mut App) + Clone + 'static,
@@ -145,7 +147,7 @@ pub fn card(
             })
     };
     let option_buttons = choices
-        .map(|c| options(id_prefix, c, icons_only, touch, on_option))
+        .map(|c| options(id_prefix, c, icons_only, compact, touch, on_option))
         .unwrap_or_default();
     let paste_cb = on_images.clone();
     let composer_box = div()
@@ -178,6 +180,7 @@ pub fn card(
                 .child(div().flex_none().child(attach))
                 .children(option_buttons)
                 .child(div().flex_1().min_w(theme::TIGHT_GAP))
+                .when_some(extra_right, |d, el| d.child(div().flex_none().child(el)))
                 .child(action),
         );
     #[cfg(target_family = "wasm")]
@@ -200,12 +203,27 @@ pub fn card(
     composer_box
 }
 
-/// Model, effort and permission-mode dropdowns. Labels truncate as space shrinks, and below
+fn short_mode_label(label: &str) -> String {
+    match label {
+        "Bypass permissions" => "Bypass".into(),
+        "Accept edits" => "Edits".into(),
+        "Plan mode" => "Plan".into(),
+        "Full access" => "Full".into(),
+        "Read-only" => "Read".into(),
+        "On request" => "Ask".into(),
+        "Auto (sandbox)" => "Auto".into(),
+        other => other.to_string(),
+    }
+}
+
+/// Model, effort and permission-mode dropdowns. Model truncates first as space shrinks; Effort and
+/// Mode stay fixed-width (with compact mode labels on narrow/touch screens), and below
 /// `theme::COMPOSER_LABELS` (`icons_only`) only icons show with the label in a tooltip.
 fn options(
     id_prefix: &'static str,
     choices: OptionChoices,
     icons_only: bool,
+    compact: bool,
     touch: bool,
     on_pick: impl Fn(SessionOption, Option<String>, &mut App) + Clone + 'static,
 ) -> Vec<AnyElement> {
@@ -218,7 +236,8 @@ fn options(
     };
     let model = label(&choices.models, &choices.model);
     let effort = label(&choices.efforts, &choices.effort);
-    let mode = label(&choices.modes, &choices.mode);
+    let raw_mode = label(&choices.modes, &choices.mode);
+    let mode = if compact { short_mode_label(&raw_mode) } else { raw_mode };
     let bypass = Agent::is_bypass_mode(choices.mode.as_deref());
     let mode_icon = if bypass {
         Icon::new(IconName::ShieldAlert).text_color(theme::warning())
@@ -226,13 +245,13 @@ fn options(
         Icon::new(IconName::ShieldCheck)
     };
     let items = [
-        (SessionOption::Model, "model", Some(crate::agent_icon(choices.agent)), model, choices.models, choices.model, false, false),
-        (SessionOption::Effort, "effort", icons_only.then(|| Icon::new(IconName::Brain)), effort, choices.efforts, choices.effort, true, false),
-        (SessionOption::Mode, "mode", Some(mode_icon), mode, choices.modes, choices.mode, !bypass, bypass),
+        (SessionOption::Model, "model", Some(crate::agent_icon(choices.agent)), model, choices.models, choices.model, false, false, true),
+        (SessionOption::Effort, "effort", icons_only.then(|| Icon::new(IconName::Brain)), effort, choices.efforts, choices.effort, true, false, false),
+        (SessionOption::Mode, "mode", Some(mode_icon), mode, choices.modes, choices.mode, !bypass, bypass, false),
     ];
     items
         .into_iter()
-        .map(|(option, kind, icon, text, list, current, muted, warn)| {
+        .map(|(option, kind, icon, text, list, current, muted, warn, can_shrink)| {
             let on_pick = on_pick.clone();
             let mut button = Button::new(SharedString::from(format!("{id_prefix}-{kind}")))
                 .ghost()
@@ -243,9 +262,8 @@ fn options(
                 button = button.icon(icon);
             }
             let button = if icons_only { button.tooltip(text) } else { button.label(text) };
-            // A Button never shrinks; capped at a box that does, its label truncates.
             let button = button
-                .max_w(relative(1.))
+                .when(can_shrink, |b| b.max_w(relative(1.)))
                 .when(warn, |b| b.text_color(theme::warning()))
                 .when(muted && !icons_only, |b| b.text_color(theme::secondary()))
                 .dropdown_menu(move |mut menu, _, _| {
@@ -260,7 +278,11 @@ fn options(
                     }
                     menu
                 });
-            div().min_w_0().flex_shrink(1.).child(button).into_any_element()
+            if can_shrink {
+                div().min_w_0().flex_shrink(1.).child(button).into_any_element()
+            } else {
+                div().flex_none().child(button).into_any_element()
+            }
         })
         .collect()
 }

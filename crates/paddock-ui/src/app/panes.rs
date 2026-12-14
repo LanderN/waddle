@@ -50,7 +50,7 @@ impl Render for Paddock {
         let beside = roomy && self.sidebar;
         let sidebar_w = clamp_sidebar(self.sidebar_width, width);
         let height = (viewport.height - top_inset - bottom_inset) / window.rem_size();
-        let bar_h = if keyboard_open { 0. } else if touch { theme::TOUCH.0 } else { theme::BAR.0 };
+        let bar_h = if touch || keyboard_open { 0. } else { theme::BAR.0 };
         self.layout.area = (
             width - if beside { sidebar_w } else { 0. } - 2. * theme::PANE_GAP.0,
             height - bar_h - 2. * theme::PANE_GAP.0,
@@ -135,7 +135,29 @@ impl Render for Paddock {
                     .child(self.node(&root, focused, !alone, vec![], cx)))
                 .when(beside, |d| d.child(sidebar_handle))
                 .children(over))
-            .when(!keyboard_open, |d| d.child({ let alerts = self.alerts(cx); self.status_bar(alerts, width, window, cx) }))
+            .when(!touch && !keyboard_open, |d| d.child({ let alerts = self.alerts(cx); self.status_bar(alerts, width, window, cx) }))
+            .when(touch && !keyboard_open && self.error.is_some(), |d| {
+                let err = self.error.clone().unwrap_or_default();
+                d.child(
+                    div()
+                        .id("touch-error")
+                        .flex_none()
+                        .px(theme::PANEL_PAD)
+                        .py(theme::TIGHT_GAP)
+                        .border_t_1()
+                        .border_color(theme::divider())
+                        .bg(theme::sidebar())
+                        .text_xs()
+                        .text_color(theme::error())
+                        .cursor_pointer()
+                        .truncate()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.error = None;
+                            cx.notify();
+                        }))
+                        .child(err),
+                )
+            })
             .children(overlay.map(|o| div().absolute().top(top_inset).left(left_inset).right(right_inset).bottom(bottom_inset).child(o)))
     }
 }
@@ -329,7 +351,26 @@ impl Paddock {
             .flex().items_center().gap(theme::TIGHT_GAP).border_b_1().border_color(theme::divider()).text_sm().text_color(theme::faint())
             .child(theme::width_probe(width, cx.entity_id()))
             .when(movable, |d| d.child(grip))
-            .when(corner, |d| d.child(self.header_button(id, Act::ToggleSidebar, IconName::PanelLeft, None, cx)))
+            .when(corner, |d| {
+                let urgent = touch.then(|| self.urgent_status()).flatten();
+                d.child(
+                    div()
+                        .relative()
+                        .flex_none()
+                        .child(self.header_button(id, Act::ToggleSidebar, IconName::PanelLeft, None, cx))
+                        .when_some(urgent, |w, st| {
+                            w.child(
+                                div()
+                                    .absolute()
+                                    .top(px(5.))
+                                    .right(px(5.))
+                                    .size(px(6.))
+                                    .rounded_full()
+                                    .bg(theme::status_colour(st)),
+                            )
+                        }),
+                )
+            })
             .child(div().flex_1().min_w_0().truncate().child(self.header_text(content, cx)))
             .when(roomy, |d| d.children([
                 self.header_button(id, Act::SplitRight, IconName::Columns2, None, cx),

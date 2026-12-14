@@ -446,6 +446,8 @@ impl Paddock {
             Some(choices),
             icons_only,
             touch,
+            touch,
+            None,
             action,
             move |images, cx| {
                 img_entity
