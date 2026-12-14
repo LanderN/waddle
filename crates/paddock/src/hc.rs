@@ -127,10 +127,23 @@ pub fn call(method: &str, params: serde_json::Value) -> Result<serde_json::Value
 /// Starts the shell of `cwd`'s machine in `cwd` for a terminal pane; it is removed once it exits.
 pub fn shell(cwd: &std::path::Path) -> Result<String, String> {
     let (on, cwd) = machine::split(cwd);
-    let cwd = cwd.to_string_lossy();
+    shell_at(on, Some(cwd))
+}
+
+/// Starts a shell on `machine` (this one when `None`) in its home directory for a terminal pane.
+pub fn shell_home(machine: Option<&str>) -> Result<String, String> {
+    match machine {
+        None => shell_at(None, Some(&crate::store::home())),
+        Some(m) => shell_at(Some(m), None),
+    }
+}
+
+fn shell_at(machine: Option<&str>, cwd: Option<&std::path::Path>) -> Result<String, String> {
+    let cwd = cwd.map(|p| p.to_string_lossy().into_owned());
     let mut args = vec!["run", "--bg", "--json", "--no-parent", "--no-notify", "--outlive-parent", "--rm",
-        "--cwd", &cwd, "--label", APP_LABEL];
-    if let Some(m) = on { args.extend(["--on", m]) }
+        "--label", APP_LABEL];
+    if let Some(cwd) = cwd.as_deref() { args.extend(["--cwd", cwd]) }
+    if let Some(m) = machine { args.extend(["--on", m]) }
     let out = hc(&args)?;
     let v: serde_json::Value = serde_json::from_str(&out).map_err(|e| e.to_string())?;
     v["address"].as_str().map(String::from).ok_or_else(|| format!("hc run: {out}"))

@@ -27,7 +27,7 @@ use tower_http::compression::CompressionLayer;
 use tower_http::services::ServeDir;
 
 use crate::server::state::{ServerState, SharedState};
-use crate::{bots, hc, store};
+use crate::{bots, hc, machine, store};
 
 pub const DEFAULT_HOST: &str = "127.0.0.1";
 pub const DEFAULT_PORT: u16 = 7420;
@@ -314,17 +314,31 @@ async fn asset_file(AxumPath(path): AxumPath<String>) -> Response {
     }
 }
 
-async fn bot_memory(AxumPath(name): AxumPath<String>) -> Response {
-    let valid = !name.is_empty()
-        && name.len() <= 28
-        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
-    if !valid {
+async fn bot_memory(State(st): State<AppState>, AxumPath(name): AxumPath<String>) -> Response {
+    if !bots::valid_name(&name) {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    let path = bots::dir().join(&name).join("MEMORY.md");
-    match tokio::fs::read_to_string(&path).await {
-        Ok(text) => ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response(),
-        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    let folder = {
+        let hub = st.hub.lock().await;
+        hub.bot_folder(&name)
+    };
+    let Some(folder) = folder else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let text = match machine::split(&folder) {
+        (None, path) => tokio::fs::read_to_string(path.join("MEMORY.md")).await.ok(),
+        (Some(m), path) => {
+            let m = m.to_string();
+            let path = path.join("MEMORY.md");
+            tokio::task::spawn_blocking(move || hc::read_lines(&m, &path, 0))
+                .await
+                .ok()
+                .and_then(Result::ok)
+        }
+    };
+    match text {
+        Some(text) => ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
     }
 }
 

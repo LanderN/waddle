@@ -54,6 +54,8 @@ pub struct ServerState {
     reviews: HashMap<PathBuf, Vec<RepoStatus>>,
     looking: HashSet<PathBuf>,
     bots: Vec<BotInfo>,
+    bot_conflicts: HashSet<(String, String)>,
+    creating_bots: HashSet<String>,
     pending: Vec<PendingTask>,
     next_pending: u64,
     probes: ProbesSnapshot,
@@ -111,7 +113,9 @@ impl ServerState {
             listings: HashMap::new(),
             reviews: HashMap::new(),
             looking: HashSet::new(),
-            bots: load_bots(),
+            bots: bots::list_info(),
+            bot_conflicts: HashSet::new(),
+            creating_bots: HashSet::new(),
             pending: vec![],
             next_pending: 0,
             probes: ProbesSnapshot::default(),
@@ -249,6 +253,8 @@ impl ServerState {
                     .ok()
                     .map(|l| l.agents.clone().unwrap_or_else(|| local.clone()))
                     .unwrap_or_default(),
+                home: res.as_ref().ok().and_then(|l| l.home.clone()),
+                bots_dir: res.as_ref().ok().and_then(|l| l.bots_dir.clone()),
             })
             .collect();
         out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -291,10 +297,70 @@ impl ServerState {
         self.broadcast(ServerMsg::TasksChanged { tasks, links, machines });
     }
 
+    fn refresh_bots(&mut self) -> bool {
+        let remote: Vec<(&str, &[BotInfo])> = self
+            .listings
+            .iter()
+            .filter_map(|(m, res)| Some((m.as_str(), res.as_ref().ok()?.bots.as_slice())))
+            .collect();
+        let (bots, conflicts) = merge_bots(bots::list_info(), remote);
+        let new_conflicts: HashSet<(String, String)> = conflicts.into_iter().collect();
+        let prev = std::mem::replace(&mut self.bot_conflicts, new_conflicts);
+        let added: Vec<(String, String)> = self
+            .bot_conflicts
+            .difference(&prev)
+            .cloned()
+            .collect();
+        for (name, machine) in added {
+            let msg = format!("Bot {name} on {machine} ignored: duplicate name");
+            self.broadcast(ServerMsg::Error { message: msg });
+        }
+        let changed = self.bots != bots;
+        self.bots = bots;
+        changed
+    }
+
     fn emit_bots(&mut self) {
-        self.bots = load_bots();
+        self.refresh_bots();
         let bots = self.bots.clone();
         self.broadcast(ServerMsg::BotsChanged { bots });
+    }
+
+    /// Folder (`<machine>:<path>` on another machine) holding a bot's `SOUL.md` and `MEMORY.md`.
+    pub fn bot_folder(&self, name: &str) -> Option<PathBuf> {
+        if let Some(bot) = self.bots.iter().find(|b| b.name == name) {
+            return match &bot.machine {
+                None => Some(bots::dir().join(name)),
+                Some(m) => self
+                    .listings
+                    .get(m)?
+                    .as_ref()
+                    .ok()?
+                    .bots_dir
+                    .as_ref()
+                    .map(|d| d.join(name)),
+            };
+        }
+        self.sessions
+            .iter()
+            .rev()
+            .find(|s| s.bot.as_deref() == Some(name) && !s.archived)
+            .map(|s| s.cwd.clone())
+    }
+
+    fn is_bot_dir(&self, path: &Path) -> bool {
+        if path.starts_with(bots::dir()) {
+            return true;
+        }
+        if self
+            .listings
+            .values()
+            .flatten()
+            .any(|l| l.bots_dir.as_deref().is_some_and(|d| path.starts_with(d)))
+        {
+            return true;
+        }
+        self.sessions.iter().any(|s| s.bot.is_some() && s.folder() == path)
     }
 
     fn emit_pending(&mut self) {
@@ -482,7 +548,6 @@ impl ServerState {
     }
 
     fn tasks_ordered(&self) -> Vec<PathBuf> {
-        let bots_dir = bots::dir();
         let mut tasks: Vec<(u64, PathBuf)> = self
             .folders
             .iter()
@@ -496,7 +561,7 @@ impl ServerState {
             }
         }
         for task in self.layout.tabs.iter().filter_map(|t| t.task.as_ref()) {
-            if !task.starts_with(&bots_dir) && !tasks.iter().any(|t| &t.1 == task) {
+            if !self.is_bot_dir(task) && !tasks.iter().any(|t| &t.1 == task) {
                 tasks.push((0, task.clone()));
             }
         }
@@ -558,9 +623,22 @@ impl ServerState {
     }
 
     fn start_shell(&mut self, shared: &SharedState, pane: u64, cwd: PathBuf) {
+        self.start_shell_with(shared, pane, move || hc::shell(&cwd));
+    }
+
+    fn start_shell_home(&mut self, shared: &SharedState, pane: u64, machine: Option<String>) {
+        self.start_shell_with(shared, pane, move || hc::shell_home(machine.as_deref()));
+    }
+
+    fn start_shell_with(
+        &mut self,
+        shared: &SharedState,
+        pane: u64,
+        launch: impl FnOnce() -> Result<String, String> + Send + 'static,
+    ) {
         let shared = shared.clone();
         self.rt.spawn(async move {
-            let res = tokio::task::spawn_blocking(move || hc::shell(&cwd))
+            let res = tokio::task::spawn_blocking(launch)
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()));
             let mut st = shared.lock().await;
@@ -821,16 +899,8 @@ impl ServerState {
             ClientMsg::RemoveTask { task } => {
                 self.remove_task(shared, task);
             }
-            ClientMsg::CreateBot { name, agent, area } => {
-                match bots::create(&name, agent) {
-                    Ok(_) => {
-                        self.set_preferred_agent(agent);
-                        self.emit_bots();
-                        self.layout.area = area;
-                        self.open_bot(shared, &name);
-                    }
-                    Err(e) => self.send_to(client, ServerMsg::BotError { message: e }),
-                }
+            ClientMsg::CreateBot { name, agent, machine, area } => {
+                self.create_bot(shared, client, name, agent, machine, area);
             }
             ClientMsg::RemoveBot { name } => {
                 self.remove_bot(shared, name);
@@ -926,12 +996,102 @@ impl ServerState {
         self.emit_layout();
     }
 
+    fn create_bot(
+        &mut self,
+        shared: &SharedState,
+        client: ClientId,
+        name: String,
+        agent: Agent,
+        on: Option<String>,
+        area: (f32, f32),
+    ) {
+        if !bots::valid_name(&name) {
+            self.send_to(client, ServerMsg::BotError { message: "a bot name is a-z, 0-9 and -".into() });
+            return;
+        }
+        if self.creating_bots.contains(&name) {
+            self.send_to(client, ServerMsg::BotError { message: format!("{name} is already being created") });
+            return;
+        }
+        self.refresh_bots();
+        if let Some(existing) = self.bots.iter().find(|b| b.name == name) {
+            let message = match &existing.machine {
+                Some(m) => format!("{name} already exists on {m}"),
+                None => format!("{name} already exists"),
+            };
+            self.send_to(client, ServerMsg::BotError { message });
+            return;
+        }
+        if let Some(m) = &on {
+            match self.listings.get(m) {
+                Some(Ok(l)) if l.bots_dir.is_some() => {}
+                Some(Ok(_)) => {
+                    self.send_to(client, ServerMsg::BotError { message: format!("{m}: update paddock to create remote bots") });
+                    return;
+                }
+                Some(Err(e)) => {
+                    self.send_to(client, ServerMsg::BotError { message: e.clone() });
+                    return;
+                }
+                None => {
+                    self.send_to(client, ServerMsg::BotError { message: format!("{m} is not connected") });
+                    return;
+                }
+            }
+        }
+        if !self.agents_on(on.as_deref()).contains(&agent) {
+            let target = on.as_deref().unwrap_or("this machine");
+            self.send_to(client, ServerMsg::BotError { message: format!("Selected agent is not available on {target}") });
+            return;
+        }
+        let Some(m) = on else {
+            match bots::create(&name, agent) {
+                Ok(_) => {
+                    self.set_preferred_agent(agent);
+                    self.emit_bots();
+                    self.layout.area = area;
+                    self.open_bot(shared, &name);
+                }
+                Err(e) => self.send_to(client, ServerMsg::BotError { message: e }),
+            }
+            return;
+        };
+        self.creating_bots.insert(name.clone());
+        let shared = shared.clone();
+        self.rt.spawn(async move {
+            let (m_bg, name_bg) = (m.clone(), name.clone());
+            let res = tokio::task::spawn_blocking(move || machine::create_bot(&m_bg, &name_bg, agent))
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+            let mut st = shared.lock().await;
+            st.creating_bots.remove(&name);
+            match res {
+                Ok(_) => {
+                    if let Some(Ok(listing)) = st.listings.get_mut(&m)
+                        && !listing.bots.iter().any(|b| b.name == name)
+                    {
+                        listing.bots.push(BotInfo { name: name.clone(), agent, machine: Some(m.clone()) });
+                    }
+                    st.emit_bots();
+                    st.layout.area = area;
+                    st.open_bot(&shared, &name);
+                }
+                Err(e) => st.send_to(client, ServerMsg::BotError { message: e }),
+            }
+        });
+    }
+
     fn open_bot(&mut self, shared: &SharedState, name: &str) {
+        let bot = self.bots.iter().find(|b| b.name == name).cloned();
         let existing = self
             .sessions
             .iter()
             .rev()
-            .find(|s| s.bot.as_deref() == Some(name) && !s.archived)
+            .find(|s| {
+                s.bot.as_deref() == Some(name)
+                    && !s.archived
+                    && bot.as_ref().is_none_or(|b| s.machine() == b.machine.as_deref())
+            })
             .cloned();
         let id = match existing {
             Some(s) => {
@@ -942,13 +1102,18 @@ impl ServerState {
                 s.id
             }
             None => {
+                let Some(cwd) = self.bot_folder(name) else {
+                    self.broadcast(ServerMsg::Error { message: format!("Bot {name}: machine unavailable") });
+                    return;
+                };
+                let agent = bot.map(|b| b.agent).unwrap_or_else(|| bots::agent(name));
                 let session = Session {
                     id: bridge::new_uuid(),
                     title: name.into(),
-                    cwd: bots::dir().join(name),
+                    cwd,
                     task: None,
                     bot: Some(name.into()),
-                    agent: bots::agent(name),
+                    agent,
                     created_ms: store::now_ms(),
                     ..Default::default()
                 };
@@ -1070,11 +1235,11 @@ impl ServerState {
                 self.emit_layout();
                 self.start_shell(shared, pane, cwd);
             }
-            LayoutOp::ShellTab => {
+            LayoutOp::ShellTab { machine } => {
                 self.layout.new_tab();
                 let pane = self.layout.tab().focus;
                 self.emit_layout();
-                self.start_shell(shared, pane, store::home());
+                self.start_shell_home(shared, pane, machine);
             }
             LayoutOp::Focus { pane } => {
                 self.layout.focus(pane);
@@ -1383,10 +1548,27 @@ impl ServerState {
     }
 
     fn remove_bot(&mut self, shared: &SharedState, name: String) {
+        if !bots::valid_name(&name) {
+            self.broadcast(ServerMsg::Error { message: format!("Remove bot {name}: invalid name") });
+            return;
+        }
+        let bot_machine = match self.bots.iter().find(|b| b.name == name) {
+            Some(b) => b.machine.clone(),
+            None => self
+                .sessions
+                .iter()
+                .rev()
+                .find(|s| s.bot.as_deref() == Some(&name) && !s.archived)
+                .and_then(|s| s.machine().map(String::from)),
+        };
         let ids: Vec<String> = self
             .sessions
             .iter()
-            .filter(|s| s.bot.as_deref() == Some(&name) && !s.archived)
+            .filter(|s| {
+                s.bot.as_deref() == Some(&name)
+                    && !s.archived
+                    && s.machine() == bot_machine.as_deref()
+            })
             .map(|s| s.id.clone())
             .collect();
         let live: Vec<String> = ids
@@ -1394,11 +1576,12 @@ impl ServerState {
             .filter_map(|id| self.session_terms.get(id).filter(|t| t.live()).map(|t| t.address.clone()))
             .collect();
         let gone = name.clone();
+        let on_bg = bot_machine.clone();
         let shared = shared.clone();
         self.rt.spawn(async move {
             let res = tokio::task::spawn_blocking(move || {
                 for address in live { hc::kill(&address).ok(); }
-                bots::remove(&gone)
+                machine::remove_bot(on_bg.as_deref(), &gone)
             })
             .await
             .unwrap_or_else(|e| Err(e.to_string()));
@@ -1406,6 +1589,11 @@ impl ServerState {
             match res {
                 Err(e) => st.broadcast(ServerMsg::Error { message: format!("Remove bot {name}: {e}") }),
                 Ok(()) => {
+                    if let Some(m) = &bot_machine
+                        && let Some(Ok(listing)) = st.listings.get_mut(m)
+                    {
+                        listing.bots.retain(|b| b.name != name);
+                    }
                     for s in st.sessions.iter_mut().filter(|s| ids.contains(&s.id)) {
                         s.archived = true;
                     }
@@ -1487,6 +1675,10 @@ fn spawn_background_loops(shared: SharedState, dirty: Arc<AtomicBool>, rt: tokio
                 if st.folders != prev_folders || st.links != prev_links {
                     st.emit_tasks();
                 }
+                if st.refresh_bots() {
+                    let bots = st.bots.clone();
+                    st.broadcast(ServerMsg::BotsChanged { bots });
+                }
                 st.review_new_repos(&st_hc);
                 match list {
                     Ok(list) => {
@@ -1538,6 +1730,10 @@ fn spawn_background_loops(shared: SharedState, dirty: Arc<AtomicBool>, rt: tokio
                 st.listings = listings.into_iter().collect();
                 st.load_folders();
                 st.emit_tasks();
+                if st.refresh_bots() {
+                    let bots = st.bots.clone();
+                    st.broadcast(ServerMsg::BotsChanged { bots });
+                }
                 let fresh: Vec<PathBuf> = st
                     .listings
                     .values()
@@ -1717,14 +1913,27 @@ fn spawn_background_loops(shared: SharedState, dirty: Arc<AtomicBool>, rt: tokio
     });
 }
 
-fn load_bots() -> Vec<BotInfo> {
-    bots::list()
-        .into_iter()
-        .map(|name| {
-            let agent = bots::agent(&name);
-            BotInfo { name, agent }
-        })
-        .collect()
+fn merge_bots(local: Vec<BotInfo>, mut remote: Vec<(&str, &[BotInfo])>) -> (Vec<BotInfo>, Vec<(String, String)>) {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out = Vec::new();
+    let mut conflicts = Vec::new();
+    for b in local {
+        if seen.insert(b.name.clone()) {
+            out.push(b);
+        }
+    }
+    remote.sort_by_key(|(m, _)| *m);
+    for (m, bots) in remote {
+        for b in bots {
+            if seen.insert(b.name.clone()) {
+                out.push(b.clone());
+            } else {
+                conflicts.push((b.name.clone(), m.to_string()));
+            }
+        }
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    (out, conflicts)
 }
 
 fn load_themes() -> Vec<ThemeDef> {
@@ -1801,4 +2010,35 @@ fn title_of(line: &str) -> String {
         .take(60)
         .collect();
     if first.is_empty() { "Image".into() } else { first }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merge_bots_keeps_local_over_remote_and_reports_duplicates() {
+        let local = vec![BotInfo { name: "helper".into(), agent: Agent::Claude, machine: None }];
+        let box_a = vec![
+            BotInfo { name: "helper".into(), agent: Agent::Codex, machine: Some("alpha".into()) },
+            BotInfo { name: "ops".into(), agent: Agent::Antigravity, machine: Some("alpha".into()) },
+        ];
+        let box_b = vec![
+            BotInfo { name: "ops".into(), agent: Agent::Claude, machine: Some("beta".into()) },
+            BotInfo { name: "zeta".into(), agent: Agent::Codex, machine: Some("beta".into()) },
+        ];
+        let (merged, conflicts) = merge_bots(local, vec![("beta", &box_b), ("alpha", &box_a)]);
+        assert_eq!(
+            merged,
+            vec![
+                BotInfo { name: "helper".into(), agent: Agent::Claude, machine: None },
+                BotInfo { name: "ops".into(), agent: Agent::Antigravity, machine: Some("alpha".into()) },
+                BotInfo { name: "zeta".into(), agent: Agent::Codex, machine: Some("beta".into()) },
+            ]
+        );
+        assert_eq!(
+            conflicts,
+            vec![("helper".into(), "alpha".into()), ("ops".into(), "beta".into())]
+        );
+    }
 }

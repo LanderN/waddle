@@ -258,18 +258,38 @@ impl Paddock {
     fn header_text(&self, content: &Content, cx: &App) -> String {
         match content {
             Content::Chat(id) => match self.session(id) {
-                Some(s) => s.bot.clone().unwrap_or_else(|| if s.title.is_empty() { "New chat".into() } else { s.title.clone() }),
+                Some(s) => match (&s.bot, s.machine()) {
+                    (Some(bot), Some(m)) => format!("{bot}  ·  {m}"),
+                    (Some(bot), None) => bot.clone(),
+                    (None, _) => if s.title.is_empty() { "New chat".into() } else { s.title.clone() },
+                },
                 None => String::new(),
             },
             Content::Subagent { session, tool } => self.agents.get(&(session.clone(), tool.clone()))
                 .and_then(|v| v.read(cx).title(&self.home)).unwrap_or_else(|| "Subagent".into()),
             Content::Terminal { address, .. } => {
+                let task_machine = self
+                    .layout
+                    .tab()
+                    .task
+                    .as_deref()
+                    .and_then(|t| paddock_protocol::time::split_machine(t).0);
+                let host = address
+                    .split_once('/')
+                    .map(|(m, _)| m)
+                    .filter(|m| task_machine != Some(*m))
+                    .map(|m| format!("  ·  {m}"));
                 let end = self.terms.get(address).filter(|t| t.read(cx).closed)
                     .map(|_| match self.finished.iter().find(|t| &t.address == address).and_then(|t| t.exit_code) {
                         Some(code) => format!("  ·  exited {code}"),
                         None => "  ·  ended".into(),
                     });
-                format!("{}{}", self.terminal_title(address, cx), end.unwrap_or_default())
+                format!(
+                    "{}{}{}",
+                    self.terminal_title(address, cx),
+                    host.unwrap_or_default(),
+                    end.unwrap_or_default()
+                )
             }
             Content::Empty => "Empty".into(),
         }

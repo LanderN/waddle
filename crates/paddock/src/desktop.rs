@@ -29,7 +29,7 @@ pub fn run(explicit_url: Option<&str>) {
             notify::send(title, body, clicked);
         }),
         open_memory: Arc::new(move |bot, path| {
-            if is_local {
+            if is_local && paddock_protocol::time::split_machine(path).0.is_none() {
                 forge::open(&path.to_string_lossy());
             } else {
                 forge::open(&format!("{base_for_memory}/api/bots/{bot}/memory"));

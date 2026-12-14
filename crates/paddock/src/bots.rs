@@ -8,6 +8,8 @@
 
 use std::path::PathBuf;
 
+use paddock_protocol::model::BotInfo;
+
 const SOUL: &str = include_str!("../../../templates/bot/SOUL.md");
 const MEMORY: &str = include_str!("../../../templates/bot/MEMORY.md");
 const CLAUDE: &str = include_str!("../../../templates/bot/CLAUDE.md");
@@ -15,6 +17,23 @@ const AGENTS: &str = include_str!("../../../templates/bot/AGENTS.md");
 
 pub fn dir() -> PathBuf {
     crate::store::config_dir().join("bots")
+}
+
+pub fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 28
+        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// Local bots, from their folders.
+pub fn list_info() -> Vec<BotInfo> {
+    list()
+        .into_iter()
+        .map(|name| {
+            let agent = agent(&name);
+            BotInfo { name, agent, machine: None }
+        })
+        .collect()
 }
 
 /// Bot names, from their folders.
@@ -30,6 +49,7 @@ pub fn list() -> Vec<String> {
 /// Moves a bot's folder to the freedesktop trash with `gio trash`, else `trash` (trash-cli); the
 /// folder stays when neither works.
 pub fn remove(name: &str) -> Result<(), String> {
+    if !valid_name(name) { return Err("a bot name is a-z, 0-9 and -".into()) }
     let folder = dir().join(name);
     if !folder.join("SOUL.md").exists() { return Err(format!("no bot {name}")) }
     let mut failure = "neither gio nor trash is installed".to_string();
@@ -53,9 +73,7 @@ pub fn agent(name: &str) -> crate::agent::Agent {
 
 /// Creates a bot's folder from the template; an existing file is left alone.
 pub fn create(name: &str, agent: crate::agent::Agent) -> Result<PathBuf, String> {
-    let valid = !name.is_empty() && name.len() <= 28
-        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
-    if !valid { return Err("a bot name is a-z, 0-9 and -".into()) }
+    if !valid_name(name) { return Err("a bot name is a-z, 0-9 and -".into()) }
     let folder = dir().join(name);
     if folder.join("SOUL.md").exists() { return Err(format!("{name} already exists")) }
     std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;

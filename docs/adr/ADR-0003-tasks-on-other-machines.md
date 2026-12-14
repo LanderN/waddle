@@ -19,8 +19,13 @@ act on. Paddock read its tasks, transcripts and first messages from this machine
   hc. Local paths are absolute, so the two never mix.
 - Each machine runs `paddock` from hc's `PATH` there, built by the owner for that machine. Its
   bridge runs chats as here, and `paddock remote …` (through `hc exec`) does what Paddock does on
-  disk here: list the task folders, links and installed agents, make and remove a task, look up merge requests with
-  that machine's `git`, `glab` and `gh`.
+  disk here: list the task folders, links, bots and installed agents, make and remove tasks and
+  bots, and look up merge requests with that machine's `git`, `glab` and `gh`.
+- Remote terminals outside tasks are listed under Terminals with their machine tag, and standalone
+  shell tabs can target any connected machine via `hc run --on <machine>`.
+- Bots live in `~/.config/paddock/bots/<name>/` on whichever machine owns them, with names unique
+  across all connected machines. `MEMORY.md` for a remote bot is served through `paddock serve` via
+  `hc file read`.
 - Paddock reads a remote transcript through hc's `file.read`, whole lines at a time, twice a second,
   and writes first messages and large messages there with `hc file write`.
 - `paddock split` on another machine adds the split to the hc document `paddock-splits` there.
@@ -28,8 +33,9 @@ act on. Paddock read its tasks, transcripts and first messages from this machine
 
 ## Consequences
 
-- Every machine needs a `paddock` as new as the window's; a missing or failing one shows as an error
-  and that machine's tasks are not listed.
-- Bots stay on this machine.
+- Every machine needs a `paddock` as new as the window's for remote tasks and bots; a missing or
+  failing one shows as an error and that machine's tasks and bots are not listed (standalone shells
+  still work through `hc`).
+- Duplicate bot names across machines are rejected on creation and ignored if present on disk.
 - A split made while Paddock could not hear the machine is dropped when the machine is next listed,
   as one made while Paddock is closed here.

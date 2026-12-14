@@ -6,17 +6,17 @@ use std::path::{Path, PathBuf};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
-use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu};
+use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use paddock_protocol::agent::Agent;
 use paddock_protocol::layout::Content;
-use paddock_protocol::model::{Pipeline, Review, ReviewState as State, SessionView, Status, TerminalInfo};
+use paddock_protocol::model::{BotInfo, Pipeline, Review, ReviewState as State, SessionView, Status, TerminalInfo};
 use paddock_protocol::time;
 
-use super::commands::{MenuItems, fill_menu, hint, list_row, lit_row};
+use super::commands::{MenuItems, fill_menu, hint, item_row, list_row, lit_row};
 use super::{Paddock, Target, names};
 use crate::actions::{self, Act};
 use crate::{platform, theme};
@@ -42,7 +42,7 @@ impl Paddock {
         let tiles: Vec<AnyElement> = self
             .bots
             .iter()
-            .map(|b| self.bot_tile(b.name.clone(), selected.as_deref(), cx))
+            .map(|b| self.bot_tile(b, selected.as_deref(), cx))
             .collect();
         if !tiles.is_empty() {
             list = list.child(div().flex().flex_wrap().gap(theme::ROW_GAP).children(tiles));
@@ -165,7 +165,7 @@ impl Paddock {
         let loose: Vec<&TerminalInfo> = self
             .others
             .iter()
-            .filter(|t| owner_task(t).is_none() && t.machine().is_none())
+            .filter(|t| owner_task(t).is_none())
             .collect();
         if !loose.is_empty() {
             list = list.child(section("Terminals"));
@@ -183,7 +183,7 @@ impl Paddock {
             .border_color(theme::divider())
             .when(self.has_any_agent_anywhere(), |d| d.child(self.top_row("new-task", IconName::Plus, Act::NewTask, cx)))
             .child(self.top_row("search", IconName::Search, Act::Palette, cx))
-            .child(self.top_row("shell", IconName::SquareTerminal, Act::ShellTab, cx));
+            .child(self.shell_row(cx));
         let touch = platform::is_touch(cx);
         let weak = cx.entity().downgrade();
         let bottom = div()
@@ -231,6 +231,53 @@ impl Paddock {
             .filter(|(_, link)| link.parent() == Some(task))
             .map(|(_, link)| time::path_name(link))
             .collect()
+    }
+
+    fn shell_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.machines.is_empty() {
+            return self
+                .top_row("shell", IconName::SquareTerminal, Act::ShellTab, cx)
+                .into_any_element();
+        }
+        let touch = platform::is_touch(cx);
+        let machines: Vec<Option<String>> = std::iter::once(None)
+            .chain(self.machines.iter().map(|m| Some(m.name.clone())))
+            .collect();
+        let weak = cx.entity().downgrade();
+        Button::new("shell")
+            .ghost()
+            .w_full()
+            .h(if touch { theme::TOUCH } else { theme::ROW })
+            .px(theme::ROW_PAD_X)
+            .text_sm()
+            .text_color(theme::secondary())
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(theme::ICON_GAP)
+                    .child(Icon::new(IconName::SquareTerminal).size(theme::ICON))
+                    .child(div().flex_1().min_w_0().truncate().child("Shell"))
+                    .child(Icon::new(IconName::ChevronDown).size(theme::ICON_XS).text_color(theme::faint())),
+            )
+            .dropdown_menu(move |mut menu, _, _| {
+                for machine in &machines {
+                    let label = machine.clone().unwrap_or_else(|| "This machine".into());
+                    let machine = machine.clone();
+                    let weak = weak.clone();
+                    menu = menu.item(
+                        PopupMenuItem::element(move |_, cx| {
+                            item_row(label.clone(), None, platform::is_touch(cx))
+                        })
+                        .on_click(move |_, window, cx| {
+                            weak.update(cx, |this, cx| this.shell_tab(machine.clone(), window, cx)).ok();
+                        }),
+                    );
+                }
+                menu
+            })
+            .into_any_element()
     }
 
     fn top_row(&self, id: &'static str, icon: IconName, act: Act, cx: &mut Context<Self>) -> impl IntoElement {
@@ -442,14 +489,17 @@ impl Paddock {
 
     fn bots_heading(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let touch = platform::is_touch(cx);
-        let agents = self.available_agents.clone();
-        let (field, error, picked, weak) = (
+        let machines = self.bot_machines();
+        let agents = self.agents_on(self.bot_machine.as_deref()).to_vec();
+        let (field, error, picked_agent, picked_machine, weak) = (
             self.bot_name.clone(),
             self.bot_error.clone(),
             self.bot_agent,
+            self.bot_machine.clone(),
             cx.entity().downgrade(),
         );
         let weak2 = weak.clone();
+        let weak3 = weak.clone();
         let popover = Popover::new("new-bot")
             .open(self.bot_open)
             .trigger(
@@ -464,9 +514,42 @@ impl Paddock {
                 weak.update(cx, |this, cx| this.adding_bot(*open, window, cx)).ok();
             })
             .content(move |_, _, _| {
-                let pills = (agents.len() > 1).then(|| {
+                let show_machines = machines.len() > 1 || (machines.len() == 1 && machines[0].is_some());
+                let machine_pills = show_machines.then(|| {
+                    div().flex().flex_wrap().gap(theme::TIGHT_GAP).children(machines.iter().enumerate().map(|(i, m)| {
+                        let on = m == &picked_machine;
+                        let label = m.clone().unwrap_or_else(|| "This machine".into());
+                        let m = m.clone();
+                        let w = weak3.clone();
+                        div()
+                            .id(("bot-machine", i))
+                            .h(if touch { theme::TOUCH_SM } else { theme::LINE })
+                            .px(theme::ROW_PAD_X)
+                            .rounded(theme::RADIUS_LG)
+                            .flex()
+                            .items_center()
+                            .border_1()
+                            .border_color(theme::divider())
+                            .when(touch, |d| d.text_sm())
+                            .when(!touch, |d| d.text_xs())
+                            .cursor_pointer()
+                            .when(on, |d| d.bg(theme::selected()).text_color(theme::text()))
+                            .when(!on, |d| d.text_color(theme::secondary()).hover(|s| s.bg(theme::surface())))
+                            .on_click(move |_, _, cx| {
+                                w.update(cx, |this, cx| {
+                                    this.bot_machine = m.clone();
+                                    if !this.has_agent_on(m.as_deref(), this.bot_agent) {
+                                        this.bot_agent = this.default_agent_on(m.as_deref());
+                                    }
+                                    cx.notify();
+                                }).ok();
+                            })
+                            .child(label)
+                    }))
+                });
+                let pills = (agents.len() > 1 || (show_machines && !agents.is_empty())).then(|| {
                     div().flex().flex_wrap().gap(theme::TIGHT_GAP).children(agents.iter().copied().enumerate().map(|(i, a)| {
-                        let on = a == picked;
+                        let on = a == picked_agent;
                         let w = weak2.clone();
                         div()
                             .id(("bot-agent", i))
@@ -495,6 +578,7 @@ impl Paddock {
                     .flex()
                     .flex_col()
                     .gap(if touch { theme::ICON_GAP } else { theme::TIGHT_GAP })
+                    .children(machine_pills)
                     .children(pills)
                     .child(Input::new(&field).when(!touch, |i| i.small()))
                     .when_some(error.clone(), |d, e| d.child(div().text_xs().text_color(theme::error()).child(e)))
@@ -505,15 +589,21 @@ impl Paddock {
             .justify_between()
             .pr(theme::TIGHT_GAP)
             .child(section("Bots"))
-            .when(self.has_any_agent_on(None), |d| d.child(div().pt(theme::SECTION_GAP).child(popover)))
+            .when(self.can_create_bot(), |d| d.child(div().pt(theme::SECTION_GAP).child(popover)))
     }
 
-    fn bot_tile(&self, name: String, selected: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
+    fn bot_tile(&self, bot: &BotInfo, selected: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
+        let name = bot.name.clone();
+        let machine = bot.machine.clone();
         let session = self
             .sessions
             .iter()
             .rev()
-            .find(|sv| sv.session.bot.as_deref() == Some(&name) && !sv.session.archived)
+            .find(|sv| {
+                sv.session.bot.as_deref() == Some(&name)
+                    && !sv.session.archived
+                    && sv.session.machine() == machine.as_deref()
+            })
             .map(|sv| &sv.session);
         let on = session.is_some_and(|s| selected == Some(s.id.as_str()));
         let mut items: MenuItems = vec![Some((Act::Open, Target::Bot(name.clone())))];
@@ -580,6 +670,21 @@ impl Paddock {
                     .text_color(if on { theme::text() } else { theme::secondary() })
                     .child(name),
             )
+            .when_some(machine, |d, m| {
+                d.child(
+                    div()
+                        .max_w_full()
+                        .truncate()
+                        .px(theme::TIGHT_GAP)
+                        .rounded(theme::RADIUS_SM)
+                        .border_1()
+                        .border_color(theme::divider())
+                        .text_size(theme::TEXT_TINY)
+                        .opacity(dim)
+                        .text_color(theme::faint())
+                        .child(m),
+                )
+            })
             .child(div().absolute().top_0().right_0().child(if touch {
                 more_button(format!("bot-{}-menu", group), rems(1.875), weak, items).into_any_element()
             } else {
@@ -636,9 +741,16 @@ impl Paddock {
 
     fn terminal_row(&self, t: &TerminalInfo, task: Option<(PathBuf, &[String])>, shown: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
         let name = t.name.clone().unwrap_or_else(|| t.agent.clone());
+        let badge = task.is_none().then(|| t.machine()).flatten();
         let place = match &task {
             Some((task, repos)) => names::place(t.cwd.strip_prefix(task).ok().map(|p| p.to_string_lossy().to_string()), repos),
-            None => Some(time::tilde(&t.cwd, &self.home)),
+            None => Some(match time::split_machine(&t.cwd) {
+                (Some(m), path) => match self.machine_home(m) {
+                    Some(home) => time::tilde(path, home),
+                    None => path.display().to_string(),
+                },
+                (None, _) => time::tilde(&t.cwd, &self.home),
+            }),
         };
         let in_card = task.is_some();
         let target = Target::Terminal(t.address.clone(), task.map(|t| t.0));
@@ -649,7 +761,7 @@ impl Paddock {
             in_card,
             self.terminal_status(t),
             title(None, name),
-            None,
+            badge,
             None,
             place.filter(|p| !p.is_empty()),
             vec![Some((Act::Open, target))],
@@ -666,7 +778,7 @@ impl Paddock {
         in_card: bool,
         status: Status,
         title: StyledText,
-        badge: Option<&'static str>,
+        badge: Option<&str>,
         right: Option<String>,
         note: Option<String>,
         items: MenuItems,

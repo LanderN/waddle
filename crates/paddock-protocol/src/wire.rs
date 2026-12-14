@@ -126,7 +126,10 @@ pub enum LayoutOp {
     OpenBot { name: String, area: (f32, f32) },
     AddAgent { task: PathBuf, agent: Option<Agent>, area: (f32, f32) },
     AddTerminal { task: PathBuf, area: (f32, f32) },
-    ShellTab,
+    ShellTab {
+        #[serde(default)]
+        machine: Option<String>,
+    },
     Focus { pane: u64 },
     FocusToward { dx: f32, dy: f32 },
     Resize { dir: Dir, delta: f32 },
@@ -193,6 +196,8 @@ pub enum ClientMsg {
     CreateBot {
         name: String,
         agent: Agent,
+        #[serde(default)]
+        machine: Option<String>,
         area: (f32, f32),
     },
     RemoveBot {

@@ -1,5 +1,5 @@
-//! Tasks on other machines: the machines hc reaches (`hc machine`), each running hc and Paddock's
-//! own binary as `paddock` on hc's `PATH` there (ADR-0003).
+//! Tasks and bots on other machines: the machines hc reaches (`hc machine`), each running hc and
+//! Paddock's own binary as `paddock` on hc's `PATH` there (ADR-0003).
 //!
 //! A path on another machine is written `<machine>:<path>` (`eevee:/home/agent/.paddock/tasks/x`)
 //! wherever Paddock keys by folder: a session's `cwd` and `task`, a tab's task, the sidebar's
@@ -7,15 +7,17 @@
 //! `split` takes it apart where Paddock calls hc.
 //!
 //! Paddock asks a machine's `paddock remote …` (see `serve`) for what it reads from disk here:
-//! its task folders and links, making and removing a task, and its tasks' merge requests.
+//! its home, state, task, and bot folders, installed agents, making and removing tasks and bots,
+//! and its tasks' merge requests.
 
 use std::path::{Path, PathBuf};
 
+use paddock_protocol::model::BotInfo;
 use serde::{Deserialize, Serialize};
 
 use crate::agent::Agent;
 use crate::forge::RepoStatus;
-use crate::{forge, hc, projects};
+use crate::{bots, forge, hc, projects, store};
 
 /// `path` on `machine`, as Paddock keys it.
 pub fn place(machine: &str, path: &Path) -> PathBuf {
@@ -33,15 +35,22 @@ pub fn split(path: &Path) -> (Option<&str>, &Path) {
 }
 
 /// What `paddock remote tasks` reports: the machine's state folder (where its bridges write
-/// transcripts, see `store`), its task folders with their repos' names (see `forge::repos`),
-/// the checkouts they link to (see `projects::links`), and the agents installed on its `PATH`.
+/// transcripts, see `store`), its home and bots folders, its task folders with their repos' names
+/// (see `forge::repos`), the checkouts they link to (see `projects::links`), the agents installed
+/// on its `PATH`, and its bots.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Listing {
     pub state: PathBuf,
+    #[serde(default)]
+    pub home: Option<PathBuf>,
+    #[serde(default)]
+    pub bots_dir: Option<PathBuf>,
     pub tasks: Vec<(PathBuf, Vec<String>)>,
     pub links: Vec<(PathBuf, PathBuf)>,
     #[serde(default)]
     pub agents: Option<Vec<Agent>>,
+    #[serde(default)]
+    pub bots: Vec<BotInfo>,
 }
 
 impl Listing {
@@ -49,9 +58,19 @@ impl Listing {
     fn on(self, machine: &str) -> Listing {
         Listing {
             state: place(machine, &self.state),
+            home: self.home,
+            bots_dir: self.bots_dir.map(|d| place(machine, &d)),
             tasks: self.tasks.into_iter().map(|(t, repos)| (place(machine, &t), repos)).collect(),
             links: self.links.into_iter().map(|(real, link)| (place(machine, &real), place(machine, &link))).collect(),
             agents: self.agents,
+            bots: self
+                .bots
+                .into_iter()
+                .map(|mut b| {
+                    b.machine = Some(machine.to_string());
+                    b
+                })
+                .collect(),
         }
     }
 }
@@ -72,6 +91,18 @@ pub fn create_task(machine: &str, slug: &str) -> Result<PathBuf, String> {
 pub fn remove_task(task: &Path) -> Result<(), String> {
     let (Some(machine), path) = split(task) else { return projects::remove_task(task) };
     remote(machine, &["remove-task", &path.to_string_lossy()], 600).map(|_| ())
+}
+
+/// Creates a bot folder on `machine` and returns it keyed by `machine`.
+pub fn create_bot(machine: &str, name: &str, agent: Agent) -> Result<PathBuf, String> {
+    let out = remote(machine, &["new-bot", name, agent.id()], 30)?;
+    Ok(place(machine, Path::new(out.trim())))
+}
+
+/// Removes a bot on `machine` (this one when `None`).
+pub fn remove_bot(machine: Option<&str>, name: &str) -> Result<(), String> {
+    let Some(machine) = machine else { return bots::remove(name) };
+    remote(machine, &["remove-bot", name], 30).map(|_| ())
 }
 
 /// The merge requests of a task's repos, looked up on its machine. When that fails, each of the
@@ -98,27 +129,38 @@ fn remote(machine: &str, args: &[&str], timeout: u32) -> Result<String, String> 
     hc::exec(machine, &argv, timeout).map_err(|e| format!("{machine}: {e}"))
 }
 
-const USAGE: &str = "usage: paddock remote tasks | new-task <slug> | remove-task <folder> | reviews <folder>";
+const USAGE: &str = "usage: paddock remote tasks | new-task <slug> | remove-task <folder> | reviews <folder> | new-bot <name> [agent] | remove-bot <name>";
 
 /// `paddock remote …`, run by another machine's Paddock through `hc exec`: prints JSON (a path for
-/// `new-task`) and exits 0, or prints why to stderr and exits 1.
+/// `new-task` / `new-bot`) and exits 0, or prints why to stderr and exits 1.
 pub fn serve(args: &[String]) -> i32 {
     let arg = |i: usize| args.get(i).map(String::as_str);
-    let out = match (arg(0), arg(1)) {
-        (Some("tasks"), None) => {
+    let out = match (arg(0), arg(1), arg(2)) {
+        (Some("tasks"), None, None) => {
             let folders = projects::task_folders();
             let tasks = folders.iter().map(|f| (f.clone(), forge::repo_names(f))).collect();
             let listing = Listing {
-                state: crate::store::state_dir(),
+                state: store::state_dir(),
+                home: Some(store::home()),
+                bots_dir: Some(bots::dir()),
                 links: projects::links(&folders),
                 tasks,
                 agents: Some(crate::agent::installed()),
+                bots: bots::list_info(),
             };
             Ok(serde_json::to_string(&listing).unwrap())
         }
-        (Some("new-task"), Some(slug)) => projects::create_task(slug).map(|dir| dir.display().to_string()),
-        (Some("remove-task"), Some(task)) => projects::remove_task(Path::new(task)).map(|_| String::new()),
-        (Some("reviews"), Some(task)) => Ok(serde_json::to_string(&forge::statuses(Path::new(task))).unwrap()),
+        (Some("new-task"), Some(slug), None) => projects::create_task(slug).map(|dir| dir.display().to_string()),
+        (Some("remove-task"), Some(task), None) => projects::remove_task(Path::new(task)).map(|_| String::new()),
+        (Some("reviews"), Some(task), None) => Ok(serde_json::to_string(&forge::statuses(Path::new(task))).unwrap()),
+        (Some("new-bot"), Some(name), agent_arg) => match agent_arg {
+            None => bots::create(name, Agent::Claude).map(|dir| dir.display().to_string()),
+            Some(a) => match Agent::parse(a) {
+                Some(agent) => bots::create(name, agent).map(|dir| dir.display().to_string()),
+                None => Err(format!("unknown agent {a}")),
+            },
+        },
+        (Some("remove-bot"), Some(name), None) => bots::remove(name).map(|_| String::new()),
         _ => Err(USAGE.to_string()),
     };
     match out {
@@ -141,15 +183,21 @@ mod tests {
     }
 
     #[test]
-    fn listing_preserves_agents_and_defaults_missing_field_to_none() {
+    fn listing_preserves_agents_bots_and_defaults_legacy_fields() {
         use crate::agent::Agent;
 
-        let with_agents: super::Listing = serde_json::from_str(
-            r#"{"state":"/s","tasks":[["/t",[]]],"links":[],"agents":["claude","codex"]}"#,
+        let full: super::Listing = serde_json::from_str(
+            r#"{"state":"/s","home":"/h","bots_dir":"/c/bots","tasks":[["/t",[]]],"links":[],"agents":["claude","codex"],"bots":[{"name":"helper","agent":"codex"}]}"#,
         )
         .unwrap();
-        let placed = with_agents.on("box");
+        let placed = full.on("box");
+        assert_eq!(placed.home.as_deref(), Some(Path::new("/h")));
+        assert_eq!(placed.bots_dir.as_deref(), Some(Path::new("box:/c/bots")));
         assert_eq!(placed.agents, Some(vec![Agent::Claude, Agent::Codex]));
+        assert_eq!(placed.bots.len(), 1);
+        assert_eq!(placed.bots[0].name, "helper");
+        assert_eq!(placed.bots[0].agent, Agent::Codex);
+        assert_eq!(placed.bots[0].machine.as_deref(), Some("box"));
 
         let empty_agents: super::Listing =
             serde_json::from_str(r#"{"state":"/s","tasks":[],"links":[],"agents":[]}"#).unwrap();
@@ -157,6 +205,10 @@ mod tests {
 
         let legacy: super::Listing =
             serde_json::from_str(r#"{"state":"/s","tasks":[],"links":[]}"#).unwrap();
-        assert_eq!(legacy.on("box").agents, None);
+        let placed_legacy = legacy.on("box");
+        assert_eq!(placed_legacy.agents, None);
+        assert_eq!(placed_legacy.home, None);
+        assert_eq!(placed_legacy.bots_dir, None);
+        assert!(placed_legacy.bots.is_empty());
     }
 }

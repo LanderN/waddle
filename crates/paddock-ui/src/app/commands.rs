@@ -50,7 +50,7 @@ pub fn fill_menu(mut menu: PopupMenu, app: &WeakEntity<Paddock>, items: &MenuIte
     menu
 }
 
-fn item_row(label: impl Into<SharedString>, key: Option<String>, touch: bool) -> Div {
+pub(super) fn item_row(label: impl Into<SharedString>, key: Option<String>, touch: bool) -> Div {
     div()
         .w_full()
         .h(if touch { theme::TOUCH } else { theme::ROW })
@@ -107,6 +107,7 @@ struct Pick {
 #[derive(Clone)]
 enum PickRun {
     Act(Act),
+    ShellTab(Option<String>),
     Theme(String),
 }
 
@@ -131,12 +132,18 @@ impl Paddock {
         }
         let session = match &target {
             Target::Session(id) => Some(id.clone()),
-            Target::Bot(name) => self
-                .sessions
-                .iter()
-                .rev()
-                .find(|sv| sv.session.bot.as_deref() == Some(name) && !sv.session.archived)
-                .map(|sv| sv.session.id.clone()),
+            Target::Bot(name) => {
+                let bot = self.bots.iter().find(|b| b.name == *name);
+                self.sessions
+                    .iter()
+                    .rev()
+                    .find(|sv| {
+                        sv.session.bot.as_deref() == Some(name)
+                            && !sv.session.archived
+                            && bot.is_none_or(|b| sv.session.machine() == b.machine.as_deref())
+                    })
+                    .map(|sv| sv.session.id.clone())
+            }
             Target::Focused | Target::Pane(_) => self.selected(),
             _ => None,
         };
@@ -162,7 +169,7 @@ impl Paddock {
                 }
             }
             Act::SplitRight => self.split(Dir::Right, window, cx),
-            Act::ShellTab => self.shell_tab(window, cx),
+            Act::ShellTab => self.shell_tab(None, window, cx),
             Act::SplitDown => self.split(Dir::Down, window, cx),
             Act::ChooseChat | Act::ChooseAntigravity | Act::ChooseCodex | Act::ChooseTerminal => {
                 if let (pane, Content::Empty) = self.layout.focused() {
@@ -278,7 +285,7 @@ impl Paddock {
         if self.has_any_agent_anywhere() {
             acts.push(Act::NewTask);
         }
-        if self.has_any_agent_on(None) {
+        if self.can_create_bot() {
             acts.push(Act::NewBot);
         }
         acts.extend([
@@ -306,12 +313,21 @@ impl Paddock {
         if let Some(id) = self.selected() {
             acts.extend(self.session_acts(&id));
         }
-        acts.into_iter()
+        let mut picks: Vec<Pick> = acts
+            .into_iter()
             .map(|act| {
                 let a = actions::action(act);
                 Pick { label: a.label.into(), hint: a.key.map(actions::hint), run: PickRun::Act(act) }
             })
-            .collect()
+            .collect();
+        for m in &self.machines {
+            picks.push(Pick {
+                label: format!("New shell tab · {}", m.name),
+                hint: None,
+                run: PickRun::ShellTab(Some(m.name.clone())),
+            });
+        }
+        picks
     }
 
     fn picks(&self, cx: &App) -> Vec<Pick> {
@@ -335,6 +351,7 @@ impl Paddock {
         let Some(pick) = picks.get(index.unwrap_or(p.selected)).cloned() else { return };
         match pick.run {
             PickRun::Act(act) => self.run(act, Target::Focused, window, cx),
+            PickRun::ShellTab(machine) => self.shell_tab(machine, window, cx),
             PickRun::Theme(name) => {
                 self.client.send(ClientMsg::SetTheme { name });
             }
@@ -395,10 +412,17 @@ impl Paddock {
 
     pub(super) fn removing_bot_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let name = self.removing_bot.clone()?;
+        let on = self
+            .bots
+            .iter()
+            .find(|b| b.name == name)
+            .and_then(|b| b.machine.as_deref())
+            .map(|m| format!(" on {m}"))
+            .unwrap_or_default();
         let confirm = name.clone();
         Some(dialog(
             format!("Remove bot {name}?"),
-            "Its folder with SOUL.md and MEMORY.md moves to the trash and its chat ends.".into(),
+            format!("Its folder{on} with SOUL.md and MEMORY.md moves to the trash and its chat ends."),
             "Remove",
             crate::platform::is_touch(cx),
             cx.listener(move |this, _, window, cx| this.remove_bot(confirm.clone(), window, cx)),

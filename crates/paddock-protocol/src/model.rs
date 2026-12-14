@@ -152,13 +152,19 @@ pub struct MachineStatus {
     pub error: Option<String>,
     #[serde(default)]
     pub agents: Vec<Agent>,
+    #[serde(default)]
+    pub home: Option<PathBuf>,
+    #[serde(default)]
+    pub bots_dir: Option<PathBuf>,
 }
 
-/// A bot folder on the server.
+/// A bot folder on this or a connected machine.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct BotInfo {
     pub name: String,
     pub agent: Agent,
+    #[serde(default)]
+    pub machine: Option<String>,
 }
 
 /// A task currently being named/created by `planner`, or one whose naming failed.

@@ -86,6 +86,7 @@ pub struct Paddock {
     focus: FocusHandle,
     bot_name: Entity<InputState>,
     bot_agent: Agent,
+    bot_machine: Option<String>,
     bot_open: bool,
     bot_error: Option<String>,
     clicked: async_channel::Sender<String>,
@@ -216,6 +217,7 @@ impl Paddock {
             focus: cx.focus_handle(),
             bot_name,
             bot_agent: Agent::Claude,
+            bot_machine: None,
             bot_open: false,
             bot_error: None,
             clicked,
@@ -325,6 +327,7 @@ impl Paddock {
                 self.links = links;
                 self.machines = machines;
                 self.reconcile_new_task();
+                self.reconcile_bot_form();
                 cx.notify();
             }
             ServerMsg::ReviewsChanged { task, repos } => {
@@ -366,6 +369,7 @@ impl Paddock {
                 cx.notify();
             }
             ServerMsg::BotError { message } => {
+                self.bot_open = true;
                 self.bot_error = Some(message);
                 cx.notify();
             }
@@ -423,6 +427,7 @@ impl Paddock {
         self.settings = snap.settings;
         self.available_agents = snap.available_agents;
         self.reconcile_new_task();
+        self.reconcile_bot_form();
         theme::apply_server_theme(&self.active_theme, &self.themes, cx);
         let area = self.layout.area;
         self.layout = snap.layout;
@@ -567,8 +572,8 @@ impl Paddock {
         self.send_layout(LayoutOp::Choose { pane, agent });
     }
 
-    fn shell_tab(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
-        self.send_layout(LayoutOp::ShellTab);
+    fn shell_tab(&mut self, machine: Option<String>, _window: &mut Window, _cx: &mut Context<Self>) {
+        self.send_layout(LayoutOp::ShellTab { machine });
     }
 
     fn add_terminal(&mut self, task: PathBuf, _window: &mut Window, _cx: &mut Context<Self>) {
@@ -846,17 +851,82 @@ impl Paddock {
         self.client.send(ClientMsg::CreateBot {
             name,
             agent: self.bot_agent,
+            machine: self.bot_machine.clone(),
             area: self.layout.area,
         });
         cx.notify();
     }
 
     pub(super) fn tab_machine(&self) -> Option<&str> {
-        self.layout
-            .tab()
-            .task
-            .as_deref()
-            .and_then(|t| paddock_protocol::time::split_machine(t).0)
+        if let Some(task) = self.layout.tab().task.as_deref() {
+            return paddock_protocol::time::split_machine(task).0;
+        }
+        fn collect<'a>(node: &'a paddock_protocol::layout::Node, app: &'a Paddock, found: &mut Option<Option<&'a str>>) -> bool {
+            match node {
+                paddock_protocol::layout::Node::Split { first, second, .. } => {
+                    collect(first, app, found) && collect(second, app, found)
+                }
+                paddock_protocol::layout::Node::Pane { content, .. } => {
+                    let machine = match content {
+                        Content::Chat(id) | Content::Subagent { session: id, .. } => {
+                            app.session(id).map(|s| s.machine())
+                        }
+                        Content::Terminal { address, .. } => Some(address.split_once('/').map(|(m, _)| m)),
+                        Content::Empty => None,
+                    };
+                    let Some(m) = machine else { return true };
+                    match *found {
+                        None => { *found = Some(m); true }
+                        Some(prev) => prev == m,
+                    }
+                }
+            }
+        }
+        let mut found = None;
+        if collect(&self.layout.tab().root, self, &mut found) {
+            found.flatten()
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn machine_home(&self, machine: &str) -> Option<&Path> {
+        self.machines
+            .iter()
+            .find(|m| m.name == machine)
+            .and_then(|m| m.home.as_deref())
+    }
+
+    pub(super) fn bot_machines(&self) -> Vec<Option<String>> {
+        let mut out = Vec::new();
+        if self.has_any_agent_on(None) {
+            out.push(None);
+        }
+        for m in &self.machines {
+            if m.error.is_none() && m.bots_dir.is_some() && !m.agents.is_empty() {
+                out.push(Some(m.name.clone()));
+            }
+        }
+        out
+    }
+
+    pub(super) fn can_create_bot(&self) -> bool {
+        !self.bot_machines().is_empty()
+    }
+
+    fn reconcile_bot_form(&mut self) {
+        let choices = self.bot_machines();
+        if choices.is_empty() {
+            self.bot_open = false;
+            self.bot_error = None;
+            return;
+        }
+        if !choices.iter().any(|m| m == &self.bot_machine) {
+            self.bot_machine = choices.into_iter().next().flatten();
+        }
+        if !self.has_agent_on(self.bot_machine.as_deref(), self.bot_agent) {
+            self.bot_agent = self.default_agent_on(self.bot_machine.as_deref());
+        }
     }
 
     pub(super) fn agents_on(&self, machine: Option<&str>) -> &[Agent] {
@@ -897,7 +967,8 @@ impl Paddock {
         self.bot_open = open;
         self.bot_error = None;
         if open {
-            self.bot_agent = self.default_agent_on(None);
+            self.bot_machine = self.bot_machines().into_iter().next().flatten();
+            self.bot_agent = self.default_agent_on(self.bot_machine.as_deref());
             self.bot_name.update(cx, |s, cx| { s.set_value("", window, cx); s.focus(window, cx) });
         } else {
             self.sync_views(window, cx);
@@ -914,6 +985,22 @@ impl Paddock {
         Some((s.agent, model))
     }
 
+    fn is_bot_dir(&self, path: &Path) -> bool {
+        if path.starts_with(&self.bots_dir) {
+            return true;
+        }
+        if self
+            .machines
+            .iter()
+            .any(|m| m.bots_dir.as_deref().is_some_and(|d| path.starts_with(d)))
+        {
+            return true;
+        }
+        self.sessions
+            .iter()
+            .any(|sv| sv.session.bot.is_some() && sv.session.folder() == path)
+    }
+
     fn tasks(&self) -> Vec<PathBuf> {
         let mut tasks: Vec<(u64, PathBuf)> = self
             .tasks
@@ -928,7 +1015,7 @@ impl Paddock {
             }
         }
         for task in self.layout.tabs.iter().filter_map(|t| t.task.as_ref()) {
-            if !task.starts_with(&self.bots_dir) && !tasks.iter().any(|t| &t.1 == task) {
+            if !self.is_bot_dir(task) && !tasks.iter().any(|t| &t.1 == task) {
                 tasks.push((0, task.clone()));
             }
         }
@@ -937,7 +1024,7 @@ impl Paddock {
     }
 
     fn tab_task(&self) -> Option<PathBuf> {
-        self.layout.tab().task.clone().filter(|t| !t.starts_with(&self.bots_dir))
+        self.layout.tab().task.clone().filter(|t| !self.is_bot_dir(t))
     }
 
     fn step_task(&mut self, by: isize, nth: Option<usize>, _window: &mut Window, _cx: &mut Context<Self>) {

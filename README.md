@@ -49,8 +49,10 @@ included). Menus and the palette show each action's key on the right.
   `ctrl+b` `n` / `p` step through the tasks in the sidebar's order and `1`–`9` pick one by its
   place there. "+ agent" opens a new chat and
   "+ terminal" a shell, in the task folder, or in one of its repos when the focused pane is there.
-  The sidebar's *Shell* button opens a tab of its own, with no task, holding a shell in `~`; it is
-  listed under Terminals, and closing the tab ends the shell. `ctrl+b` `n` / `p` and `1`–`9` skip
+  The sidebar's *Shell* button opens a tab of its own, with no task, holding a shell in `~` (when
+  other machines are connected, it lets you pick this machine or any connected machine, and the
+  command palette lists each machine too); it is listed under Terminals, and closing the tab ends
+  the shell. `ctrl+b` `n` / `p` and `1`–`9` skip
   such tabs. A tab with nothing in it closes once another opens. Chats started before tasks existed are
   listed under their own folder. *Remove task…* in a task's menu asks first, then archives its
   chats, closes its tab, and removes the worktrees its links point to under
@@ -70,11 +72,15 @@ included). Menus and the palette show each action's key on the right.
   decides per repo whether to make a worktree or work in the main checkout, and links the repo
   into the task folder either way (see the bridge's note below); the sidebar picks it up within
   seconds. If naming fails, the row shows why; clicking it reopens the modal with the text.
-- **Other machines**: while hc is connected to another machine (`hc machine add`), New task also
-  offers it (with the agents installed on that machine's `PATH`), and the task's folder, worktrees, chats and terminals are all on that machine; its
-  sidebar heading carries the machine's name (ADR-0003); its terminals outside its tasks are not
-  listed. The machine needs `paddock` built for it on hc's `PATH` there, as new as this one;
-  Paddock lists its tasks and installed agents every 10 seconds through it, and shows the error when that fails. Empty panes, task menus, and the command palette offer only the agents available on that task's machine. Bots stay on this machine. A `paddock split` there is placed
+- **Other machines**: while hc is connected to another machine (`hc machine add`), New task and New
+  bot also offer it (with the agents installed on that machine's `PATH`), and the task's or bot's
+  folder, worktrees, chats and terminals are all on that machine; its sidebar heading or bot tile
+  carries the machine's name (ADR-0003). Its terminals outside its tasks are listed under Terminals
+  with its machine tag, and *Shell* can open a shell in its home directory. The machine needs
+  `paddock` built for it on hc's `PATH` there, as new as this one; Paddock lists its tasks, bots and
+  installed agents every 10 seconds through it, and shows the error when that fails. Empty panes,
+  task menus, and the command palette offer only the agents available on that task's machine. Bot
+  names are unique across all connected machines. A `paddock split` there is placed
   when a chat runs it, not from a plain shell.
 - **Panes**: Herdr's keys, behind the `ctrl+b` prefix: `v` / `-` split right / down, `h/j/k/l` (or arrows) move focus, `x` close the pane, `X` close the task's tab, `a` a new
   chat in the task, `t` the theme picker, `z` zoom (the focused pane fills the task's view until
@@ -256,7 +262,7 @@ Four crates in one Cargo workspace (ADR-0004):
   - `paddock bridge --session <id> [--agent claude|antigravity|codex] [--task <folder>] [--resume] [--bot] [--model <m>] [--effort <e>] [--permission-mode <p>]` runs inside each session's hc terminal.
   - `paddock split …` starts an agent split terminal and relays it to `paddock serve`.
   - `paddock ls [--all] [--json]` lists active (or all) tasks and sessions over `paddock.sock`.
-  - `paddock remote tasks | new-task <slug> | remove-task <folder> | reviews <folder>` reads and mutates another machine's tasks through `hc exec`.
+  - `paddock remote tasks | new-task <slug> | remove-task <folder> | reviews <folder> | new-bot <name> [agent] | remove-bot <name>` reads and mutates another machine's tasks and bots through `hc exec`.
 
 | Module | What it does |
 |---|---|
@@ -265,7 +271,7 @@ Four crates in one Cargo workspace (ADR-0004):
 | `bridge_agy.rs` | Runs `agy acp` over stdio JSON-RPC and translates ACP updates (`agent_message_chunk`, `agent_thought_chunk`, `tool_call`/`tool_call_update` with unified diff hunks, `session/request_permission`, `ask_question`, `available_commands_update`, `config_option_update`, `session_info_update`, `usage_update`) into the same JSONL transcript format `chat.rs` reads. Supports image prompts, runtime model/effort/mode switching (`session/set_config_option`, plus bridge auto-approval in `bypass-permissions` mode), `session/cancel`, `/clear`, `session/resume`, `systemPrompt.append`, and bot context restarts at 70%. |
 | `bridge_codex.rs` | Runs `codex app-server --stdio` over JSON-RPC and translates thread/turn/item notifications (`item/agentMessage/delta`, `reasoning`, `commandExecution`, `fileChange` unified diff hunks, `mcpToolCall`, `webSearch`, `collabAgentToolCall`, `turn/plan/updated`, `thread/tokenUsage/updated`, `thread/name/updated`, `thread/compacted`) and approval/input requests (`item/commandExecution/requestApproval`, `item/fileChange/requestApproval`, `item/permissions/requestApproval`, `item/tool/requestUserInput`) into the same JSONL transcript format `chat.rs` reads. Supports image prompts, live `model/list` and `skills/list`, `turn/steer` mid-turn sends, `turn/interrupt`, `/clear`, `/compact`, `thread/resume`, `developerInstructions`, and bot context restarts at 70%. |
 | `hc.rs` | hc through its CLI: `hc run` starts a bridge (labels `app=paddock`, `session=<id>`, name `pd-<id8>` or `bot-<name>`), a pane's shell (`app=paddock`, removed when it exits) or a split's command, on the folder's machine, `hc send`, `hc interrupt`, `hc kill`, `hc ls`, `hc exec`, `hc file read`, `hc file write`, and `hc events` to know when to refresh; `hc connect` for `doc.get` and `doc.set`, which the CLI lacks. Sessions are matched to terminals by name and machine. |
-| `machine.rs` | Tasks on other machines: the `<machine>:<path>` form of their folders, and `paddock remote …`, run there through `hc exec` to list tasks, links and installed agents, make and remove tasks, and look up their merge requests. |
+| `machine.rs` | Tasks and bots on other machines: the `<machine>:<path>` form of their folders, and `paddock remote …`, run there through `hc exec` to list tasks, links, bots and installed agents, make and remove tasks and bots, and look up merge requests. |
 | `control.rs` | `paddock split`, `paddock ls`, and the socket reaching the server: `$XDG_RUNTIME_DIR/paddock/paddock.sock`, else `run/paddock.sock` (both directories mode 0700) in Paddock's state folder; `PADDOCK_SOCKET` overrides both, and bridges here always get it. A bridge on another machine gets `PADDOCK_RELAY`, and its splits go through the hc document `paddock-splits` on that machine instead. |
 | `attach.rs` | A terminal pane's stream: `hc connect` in framed mode, `terminal.attach` with 10 000 lines of history; output, size changes from hc, keys, replies and resizes. |
 | `server/` | Authoritative HTTP/WebSocket daemon (`paddock serve`): owns `sessions.json`, `layout.json`, `paddock.sock`, `hc` polling, server-side `ghostty-vt` terminal actors (`terminals.rs`), JSONL transcript tailing (`transcripts.rs`), host font/icon serving, and desktop discovery/auto-start. |
@@ -295,15 +301,16 @@ A session resumes with `claude --resume`, ACP `session/resume`, or Codex `thread
 
 ### Bots
 
-A bot is a folder `~/.config/paddock/bots/<name>/` with `SOUL.md` (its job, written by the owner),
+A bot is a folder `~/.config/paddock/bots/<name>/` (on this machine or a connected machine, with
+unique names across machines) with `SOUL.md` (its job, written by the owner),
 `MEMORY.md` (kept by the bot), `CLAUDE.md` (imports both for Claude), `AGENTS.md` (for Antigravity and Codex),
 and an optional `agent` file (`antigravity` or `codex`, defaulting to Claude). Its agent runs in that folder
 (for Antigravity and Codex, the bridge appends `SOUL.md` and `MEMORY.md` to the system prompt / developer instructions on each
 context start). When a turn ends with the context above 70% of the window,
 the bridge asks the bot to update `MEMORY.md`, then starts a fresh context in the same terminal.
-The "+" beside *Bots* (or *New bot…* in the palette) picks the agent, asks for a name and creates one from the
-template.
-*Remove bot…* in a bot's menu asks first, then ends its claude, moves the folder to the trash
+The "+" beside *Bots* (or *New bot…* in the palette) picks the machine (when remote machines support bots)
+and agent, asks for a name and creates one from the template.
+*Remove bot…* in a bot's menu asks first, then ends its agent, moves the folder on its machine to the trash
 (`gio trash`, else `trash`) and archives its chats. If the trash fails the folder stays.
 
 ### Extending
