@@ -19,9 +19,9 @@ act on. Paddock read its tasks, transcripts and first messages from this machine
   hc. Local paths are absolute, so the two never mix.
 - Each machine runs `paddock` from hc's `PATH` there, built by the owner for that machine. Its
   bridge runs chats as here, and `paddock remote …` (through `hc exec`) does what Paddock does on
-  disk here: list the task folders, links, bots, local sessions and installed agents, make and
-  remove tasks and bots, apply session metadata patches, and look up merge requests with that
-  machine's `git`, `glab` and `gh`.
+  disk here: list the task folders, links, scanned projects, bots, local sessions and installed
+  agents, make and remove tasks and bots, apply session metadata patches, and look up merge
+  requests with that machine's `git`, `glab` and `gh`.
 - Each machine's `sessions.json` is the source of truth for its own started and bot sessions.
   `paddock remote tasks` reports them so another server binds their `pd-*` and `bot-*` bridges to
   chats and bots instead of raw terminals; metadata edits (create, title, archive, options, seen)

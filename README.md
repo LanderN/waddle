@@ -62,12 +62,15 @@ included). Menus and the palette show each action's key on the right.
 - **New task**: describe the task in the composer (Enter makes a new line; `Ctrl+Enter` or the send
   button creates it; `+` or `Ctrl+V` attaches images, sent with the text, as in a chat), pick
   Claude, Antigravity, or Codex (remembered as the default for `+ agent` and new tasks in `settings.json`),
-  and pick the model, effort and permission mode (or `Shift+Tab` to step through modes).
+  and pick the model, effort and permission mode (or `Shift+Tab` to step through modes), plus any
+  context projects (multi-select from depth-1 folders under `"project_roots"` in `settings.json`,
+  or typed `~/…`/`/…` paths; the last picked set is remembered per machine in `last_projects`).
   The modal closes at once and a row in the sidebar shows the progress while
   `claude -p` (`claude-sonnet-5-5`), `agy -p` (`gemini-4-hydrogen`), or `codex exec` (falling back to the other CLIs)
-  names it: a kebab-case
+  names it (using the selected project names as context): a kebab-case
   slug, starting with the ticket key when the text names one; a slug whose folder exists gets
-  `-2`, `-3`, …. Paddock then makes the empty folder `~/.paddock/tasks/<task-slug>/` and opens the
+  `-2`, `-3`, …. Paddock then makes `~/.paddock/tasks/<task-slug>/` (saving any selected projects in
+  `.projects` without pre-linking repos) and opens the
   task's tab with a chat there whose first message is the text and images, so the agent starts at once. The agent
   decides per repo whether to make a worktree or work in the main checkout, and links the repo
   into the task folder either way (see the bridge's note below); the sidebar picks it up within
@@ -201,8 +204,10 @@ included). Menus and the palette show each action's key on the right.
   do instead ("No, and tell Claude what to do differently"). `"add_dirs"` in
   `~/.config/paddock/settings.json` (a list of absolute or `~/` directory paths) adds extra
   workspace directories to Antigravity (`--add-dir`) and Codex (`writableRoots`) sessions, alongside
-  each task's worktree root, linked repos, and the dedicated socket directories of `PADDOCK_SOCKET`
-  and `HC_TERMINAL_SOCKET`.
+  each task's worktree root, linked repos, selected context projects (which are also listed in
+  the system prompt and passed to Claude via `--add-dir`), and the dedicated socket directories of
+  `PADDOCK_SOCKET` and `HC_TERMINAL_SOCKET`. `"project_roots"` in `settings.json` lists parent
+  directories whose depth-1 subfolders populate the Create task project picker (none when unset).
 - **Questions** (AskUserQuestion): option buttons per question (several for a multi-select one)
   and a free-text answer; Send answers or Skip. A message typed while a question is open is the
   free-text answer to the first unanswered question; the answers go once each question has one.
@@ -268,7 +273,7 @@ Four crates in one Cargo workspace (ADR-0004):
   - `paddock bridge --session <id> [--agent claude|antigravity|codex] [--task <folder>] [--resume] [--bot] [--model <m>] [--effort <e>] [--permission-mode <p>]` runs inside each session's hc terminal.
   - `paddock split …` starts an agent split terminal and relays it to `paddock serve`.
   - `paddock ls [--all] [--json]` lists active (or all) tasks and sessions over `paddock.sock`.
-  - `paddock remote tasks | new-task <slug> | remove-task <folder> | reviews <folder> | new-bot <name> [agent] | remove-bot <name> | session <json>` reads and mutates another machine's tasks, bots, and sessions through `hc exec`.
+  - `paddock remote tasks | new-task <slug> [project...] | remove-task <folder> | reviews <folder> | new-bot <name> [agent] | remove-bot <name> | session <json>` reads and mutates another machine's tasks, bots, and sessions through `hc exec`.
 
 | Module | What it does |
 |---|---|

@@ -11,7 +11,7 @@ use gpui_kit::*;
 use paddock_protocol::agent::Agent;
 use paddock_protocol::layout::{Content, Dir, Layout};
 use paddock_protocol::model::{
-    BotInfo, Closing, MachineStatus, PendingTask, ProbesSnapshot, RepoStatus, Session,
+    BotInfo, Closing, MachineStatus, PendingTask, ProbesSnapshot, ProjectInfo, RepoStatus, Session,
     SessionOption, SessionView, SharedSettings, Status, TaskInfo, TerminalInfo, ThemeDef,
 };
 use paddock_protocol::wire::{ClientMsg, LayoutOp, ServerMsg, Snapshot};
@@ -58,6 +58,7 @@ pub struct Paddock {
     tasks: Vec<TaskInfo>,
     links: Vec<(PathBuf, PathBuf)>,
     machines: Vec<MachineStatus>,
+    projects: Vec<ProjectInfo>,
     bots: Vec<BotInfo>,
     pending: Vec<PendingTask>,
     themes: Vec<ThemeDef>,
@@ -232,6 +233,7 @@ impl Paddock {
             tasks: vec![],
             links: vec![],
             machines: vec![],
+            projects: vec![],
             bots: vec![],
             pending: vec![],
             themes: vec![],
@@ -368,10 +370,11 @@ impl Paddock {
                 self.notify_chats(cx);
                 cx.notify();
             }
-            ServerMsg::TasksChanged { tasks, links, machines } => {
+            ServerMsg::TasksChanged { tasks, links, machines, projects } => {
                 self.tasks = tasks;
                 self.links = links;
                 self.machines = machines;
+                self.projects = projects;
                 self.reconcile_new_task();
                 self.reconcile_bot_form();
                 cx.notify();
@@ -464,6 +467,7 @@ impl Paddock {
         self.tasks = snap.tasks;
         self.links = snap.links;
         self.machines = snap.machines;
+        self.projects = snap.projects;
         self.reviews = snap.reviews;
         self.bots = snap.bots;
         self.pending = snap.pending_tasks;
@@ -1012,6 +1016,18 @@ impl Paddock {
                 .iter()
                 .find(|m| m.name == name && m.error.is_none())
                 .map(|m| m.agents.as_slice())
+                .unwrap_or(&[]),
+        }
+    }
+
+    pub(super) fn projects_on(&self, machine: Option<&str>) -> &[ProjectInfo] {
+        match machine {
+            None => &self.projects,
+            Some(name) => self
+                .machines
+                .iter()
+                .find(|m| m.name == name && m.error.is_none())
+                .map(|m| m.projects.as_slice())
                 .unwrap_or(&[]),
         }
     }

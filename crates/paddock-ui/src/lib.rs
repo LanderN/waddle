@@ -18,7 +18,7 @@ use gpui_kit::*;
 use paddock_protocol::agent::Agent;
 
 gpui_kit::assets::icon_assets!(ExtraIcons, [
-    GitPullRequest, GitPullRequestDraft, GitPullRequestClosed, GitMerge, CircleSlash,
+    GitPullRequest, GitPullRequestDraft, GitPullRequestClosed, GitMerge, GitBranch, CircleSlash,
     Sparkles, Brain, ShieldCheck, Columns2, Rows2, Maximize2, Minimize2, FilePen, FilePlus,
     FolderSearch, ListTodo, Wrench, Pencil
 ]);
