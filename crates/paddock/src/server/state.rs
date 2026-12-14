@@ -1332,6 +1332,10 @@ impl ServerState {
     }
 
     fn remove_task(&mut self, shared: &SharedState, task: PathBuf) {
+        if !projects::is_task_folder(&task) {
+            self.broadcast(ServerMsg::Error { message: format!("Not a task folder: {}", task.display()) });
+            return;
+        }
         let ids: Vec<String> = self
             .sessions
             .iter()

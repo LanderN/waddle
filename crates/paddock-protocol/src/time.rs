@@ -58,6 +58,7 @@ pub fn is_issue_key(label: &str) -> bool {
 /// `~` for `home`, for display.
 pub fn tilde(path: &Path, home: &Path) -> String {
     match path.strip_prefix(home) {
+        Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
         Ok(rest) => format!("~/{}", rest.display()),
         Err(_) => path.display().to_string(),
     }

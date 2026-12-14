@@ -377,7 +377,7 @@ impl Paddock {
             (None, _) => format!("the folder {}", time::tilde(&task, &self.home)),
         });
         let what = format!(
-            "Removes {}, and archives its {chats} chat{}. Branches and main checkouts stay.{}",
+            "Removes {} and archives its {chats} chat{}. Branches and main checkouts stay.{}",
             parts.join(", "),
             plural(chats),
             if worktrees == 0 { "" } else { " A worktree with uncommitted changes stops it." }

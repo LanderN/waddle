@@ -282,7 +282,9 @@ impl Paddock {
             .into_iter()
             .map(|a| Some((a, Target::Task(task.to_path_buf()))))
             .collect();
-        items.extend([None, Some((Act::RemoveTask, Target::Task(task.to_path_buf())))]);
+        if task_slug(task, &self.home).is_some() {
+            items.extend([None, Some((Act::RemoveTask, Target::Task(task.to_path_buf())))]);
+        }
         let (show, agent, terminal) = (task.to_path_buf(), task.to_path_buf(), task.to_path_buf());
         let group = SharedString::from(format!("task-{key}"));
         let colour = badge_colour(&slug);

@@ -20,6 +20,16 @@ pub fn tasks_dir() -> PathBuf {
     crate::store::home().join(".paddock/tasks")
 }
 
+/// Whether `task` is a folder directly under `.paddock/tasks` on its machine.
+pub fn is_task_folder(task: &Path) -> bool {
+    let (machine, path) = crate::machine::split(task);
+    if machine.is_none() {
+        path.parent() == Some(tasks_dir().as_path())
+    } else {
+        path.parent().is_some_and(|p| p.ends_with(".paddock/tasks"))
+    }
+}
+
 /// Where the owner's rules put a task's worktrees: `~/.worktrees/<task-slug>`.
 pub(crate) fn worktrees_of(task: &Path) -> PathBuf {
     crate::store::home().join(".worktrees").join(name(task))
