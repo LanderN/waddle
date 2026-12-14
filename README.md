@@ -77,8 +77,9 @@ included). Menus and the palette show each action's key on the right.
   folder, worktrees, chats and terminals are all on that machine; its sidebar heading or bot tile
   carries the machine's name (ADR-0003). Its terminals outside its tasks are listed under Terminals
   with its machine tag, and *Shell* can open a shell in its home directory. The machine needs
-  `paddock` built for it on hc's `PATH` there, as new as this one; Paddock lists its tasks, bots and
-  installed agents every 10 seconds through it, and shows the error when that fails. Empty panes,
+  `paddock` built for it on hc's `PATH` there, as new as this one; Paddock lists its tasks, bots,
+  sessions and installed agents every 10 seconds through it (routing metadata edits back to that
+  machine's `sessions.json` or live `paddock serve`), and shows the error when that fails. Empty panes,
   task menus, and the command palette offer only the agents available on that task's machine. Bot
   names are unique across all connected machines. A `paddock split` there is placed
   when a chat runs it, not from a plain shell.
@@ -262,7 +263,7 @@ Four crates in one Cargo workspace (ADR-0004):
   - `paddock bridge --session <id> [--agent claude|antigravity|codex] [--task <folder>] [--resume] [--bot] [--model <m>] [--effort <e>] [--permission-mode <p>]` runs inside each session's hc terminal.
   - `paddock split …` starts an agent split terminal and relays it to `paddock serve`.
   - `paddock ls [--all] [--json]` lists active (or all) tasks and sessions over `paddock.sock`.
-  - `paddock remote tasks | new-task <slug> | remove-task <folder> | reviews <folder> | new-bot <name> [agent] | remove-bot <name>` reads and mutates another machine's tasks and bots through `hc exec`.
+  - `paddock remote tasks | new-task <slug> | remove-task <folder> | reviews <folder> | new-bot <name> [agent] | remove-bot <name> | session <json>` reads and mutates another machine's tasks, bots, and sessions through `hc exec`.
 
 | Module | What it does |
 |---|---|
@@ -271,8 +272,8 @@ Four crates in one Cargo workspace (ADR-0004):
 | `bridge_agy.rs` | Runs `agy acp` over stdio JSON-RPC and translates ACP updates (`agent_message_chunk`, `agent_thought_chunk`, `tool_call`/`tool_call_update` with unified diff hunks, `session/request_permission`, `ask_question`, `available_commands_update`, `config_option_update`, `session_info_update`, `usage_update`) into the same JSONL transcript format `chat.rs` reads. Supports image prompts, runtime model/effort/mode switching (`session/set_config_option`, plus bridge auto-approval in `bypass-permissions` mode), `session/cancel`, `/clear`, `session/resume`, `systemPrompt.append`, and bot context restarts at 70%. |
 | `bridge_codex.rs` | Runs `codex app-server --stdio` over JSON-RPC and translates thread/turn/item notifications (`item/agentMessage/delta`, `reasoning`, `commandExecution`, `fileChange` unified diff hunks, `mcpToolCall`, `webSearch`, `collabAgentToolCall`, `turn/plan/updated`, `thread/tokenUsage/updated`, `thread/name/updated`, `thread/compacted`) and approval/input requests (`item/commandExecution/requestApproval`, `item/fileChange/requestApproval`, `item/permissions/requestApproval`, `item/tool/requestUserInput`) into the same JSONL transcript format `chat.rs` reads. Supports image prompts, live `model/list` and `skills/list`, `turn/steer` mid-turn sends, `turn/interrupt`, `/clear`, `/compact`, `thread/resume`, `developerInstructions`, and bot context restarts at 70%. |
 | `hc.rs` | hc through its CLI: `hc run` starts a bridge (labels `app=paddock`, `session=<id>`, name `pd-<id8>` or `bot-<name>`), a pane's shell (`app=paddock`, removed when it exits) or a split's command, on the folder's machine, `hc send`, `hc interrupt`, `hc kill`, `hc ls`, `hc exec`, `hc file read`, `hc file write`, and `hc events` to know when to refresh; `hc connect` for `doc.get` and `doc.set`, which the CLI lacks. Sessions are matched to terminals by name and machine. |
-| `machine.rs` | Tasks and bots on other machines: the `<machine>:<path>` form of their folders, and `paddock remote …`, run there through `hc exec` to list tasks, links, bots and installed agents, make and remove tasks and bots, and look up merge requests. |
-| `control.rs` | `paddock split`, `paddock ls`, and the socket reaching the server: `$XDG_RUNTIME_DIR/paddock/paddock.sock`, else `run/paddock.sock` (both directories mode 0700) in Paddock's state folder; `PADDOCK_SOCKET` overrides both, and bridges here always get it. A bridge on another machine gets `PADDOCK_RELAY`, and its splits go through the hc document `paddock-splits` on that machine instead. |
+| `machine.rs` | Tasks, bots, and sessions on other machines: the `<machine>:<path>` form of their folders, and `paddock remote …`, run there through `hc exec` to list tasks, links, bots, local sessions and installed agents, make and remove tasks and bots, route session metadata patches, and look up merge requests. |
+| `control.rs` | `paddock split`, `paddock ls`, and `paddock.sock` (`$XDG_RUNTIME_DIR/paddock/paddock.sock`, else `run/paddock.sock`, both directories mode 0700; `PADDOCK_SOCKET` overrides both): bridges here send splits over it, `paddock ls` queries active/all sessions over it, and `paddock remote session` sends session patches over it so a running server updates in memory and saves `sessions.json`. A bridge on another machine gets `PADDOCK_RELAY`, and its splits go through the hc document `paddock-splits` on that machine instead. |
 | `attach.rs` | A terminal pane's stream: `hc connect` in framed mode, `terminal.attach` with 10 000 lines of history; output, size changes from hc, keys, replies and resizes. |
 | `server/` | Authoritative HTTP/WebSocket daemon (`paddock serve`): owns `sessions.json`, `layout.json`, `paddock.sock`, `hc` polling, server-side `ghostty-vt` terminal actors (`terminals.rs`), JSONL transcript tailing (`transcripts.rs`), host font/icon serving, and desktop discovery/auto-start. |
 | `terminal_view.rs` | A terminal pane in `paddock-ui`: draws server-streamed `TermFrame` cell rows in GPUI and sends key, paste, scroll, resize, and selection requests over WebSocket. |

@@ -1,20 +1,22 @@
 // Parts of this file are adapted from herdr-app's `src/control.rs`
 // (https://github.com/herdrdev/herdr-app), Copyright the herdr-app authors, licensed under the
 // Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0). Changed for Paddock:
-// split notifications and read-only session listing. See THIRD-PARTY-NOTICES.
+// splits (no reply), read-only session listing, and remote session patches (`ok`). See THIRD-PARTY-NOTICES.
 
-//! `paddock split` and `paddock ls`, talking to the running Paddock over a Unix socket:
-//! `$XDG_RUNTIME_DIR/paddock/paddock.sock`, else `paddock/run/paddock.sock` in the state folder
-//! (both dirs mode 0700); `PADDOCK_SOCKET` overrides both. One JSON line per request:
-//! - `Split` (no reply): tells Paddock where to place a split terminal pane beside the caller's
-//!   chat (`PADDOCK_SESSION`). Without a running Paddock the terminal still starts, and the
-//!   sidebar lists it under its task.
-//! - `{"op":"list","all":false}`: replies with one JSON line of `Vec<ListedSession>`.
+//! `paddock.sock`: `$XDG_RUNTIME_DIR/paddock/paddock.sock`, else `paddock/run/paddock.sock` in
+//! the state folder (both dirs mode 0700); `PADDOCK_SOCKET` overrides both. One JSON line per request:
+//! - `paddock split` (`Split`, no reply): tells Paddock where to place a split terminal pane
+//!   beside the caller's chat (`PADDOCK_SESSION`). Without a running Paddock the terminal still
+//!   starts, and the sidebar lists it under its task.
+//! - `paddock ls` (`{"op":"list","all":false}`): replies with one JSON line of `Vec<ListedSession>`.
+//! - `paddock remote session`: forwards a `SessionPatch` to the running `paddock serve` so it
+//!   updates in memory, saves `sessions.json`, and replies `ok`.
 //!
 //! A bridge on another machine has `RELAY` set instead: there splits go into the hc document
 //! `SPLITS` on that machine, whose change reaches Paddock as an hc event (see `take`).
 
 use std::io::{BufRead, BufReader, Read, Write};
+use std::net::Shutdown;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -23,6 +25,8 @@ use std::time::Duration;
 
 pub use paddock_protocol::model::Split;
 use serde::{Deserialize, Serialize};
+
+use crate::machine::SessionPatch;
 
 /// Set for a bridge on another machine (see `hc::start`).
 pub const RELAY: &str = "PADDOCK_RELAY";
@@ -47,12 +51,16 @@ pub struct ListedSession {
     pub repos: Vec<String>,
 }
 
-/// Request received over `paddock.sock`.
-pub enum ControlRequest {
+/// A request arriving on `paddock.sock`.
+pub enum Request {
     Split(Split),
     List {
         all: bool,
         reply: mpsc::SyncSender<Vec<ListedSession>>,
+    },
+    Session {
+        patch: SessionPatch,
+        reply: mpsc::SyncSender<()>,
     },
 }
 
@@ -67,12 +75,63 @@ pub fn socket() -> PathBuf {
     dir.join("paddock.sock")
 }
 
+fn candidate_sockets() -> Vec<PathBuf> {
+    if let Some(path) = std::env::var_os("PADDOCK_SOCKET") {
+        return vec![path.into()];
+    }
+    let mut paths = vec![socket()];
+    let state_sock = crate::store::state_dir().join("run").join("paddock.sock");
+    if !paths.contains(&state_sock) {
+        paths.push(state_sock);
+    }
+    #[cfg(unix)]
+    {
+        // SAFETY: `geteuid` has no preconditions.
+        let uid = unsafe { libc::geteuid() };
+        for runtime_sock in [
+            PathBuf::from(format!("/run/user/{uid}/paddock/paddock.sock")),
+            PathBuf::from(format!("/run/user/{uid}/paddock.sock")),
+        ] {
+            if !paths.contains(&runtime_sock) {
+                paths.push(runtime_sock);
+            }
+        }
+    }
+    paths
+}
+
+/// Sends a session patch to the running local `paddock serve` over `paddock.sock` and waits for it
+/// to apply and save it; returns `false` when no compatible server answers.
+pub fn send_session_patch(patch: &SessionPatch) -> bool {
+    send_session_patch_to(&candidate_sockets(), patch)
+}
+
+fn send_session_patch_to(paths: &[PathBuf], patch: &SessionPatch) -> bool {
+    let payload = serde_json::json!({ "session_patch": patch });
+    let Ok(line) = serde_json::to_string(&payload) else { return false };
+    let write_timeout = Some(Duration::from_secs(2));
+    // Longer than the server's reply wait (3 s) so we do not fall back to disk mid-apply.
+    let read_timeout = Some(Duration::from_secs(6));
+    for path in paths {
+        let Ok(mut stream) = UnixStream::connect(path) else { continue };
+        stream.set_write_timeout(write_timeout).ok();
+        stream.set_read_timeout(read_timeout).ok();
+        if writeln!(stream, "{line}").is_err() { continue }
+        stream.shutdown(Shutdown::Write).ok();
+        let mut reply = String::new();
+        if BufReader::new(&stream).read_line(&mut reply).is_ok() && reply.trim() == "ok" {
+            return true;
+        }
+    }
+    false
+}
+
 /// Serves the socket, passing each request on. A live socket means another Paddock serves it.
-pub fn listen(tx: async_channel::Sender<ControlRequest>) -> Result<(), String> {
+pub fn listen(tx: async_channel::Sender<Request>) -> Result<(), String> {
     listen_at(socket(), tx)
 }
 
-fn listen_at(path: PathBuf, tx: async_channel::Sender<ControlRequest>) -> Result<(), String> {
+fn listen_at(path: PathBuf, tx: async_channel::Sender<Request>) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).ok();
     }
@@ -92,7 +151,7 @@ fn listen_at(path: PathBuf, tx: async_channel::Sender<ControlRequest>) -> Result
     Ok(())
 }
 
-fn handle_client(mut stream: UnixStream, tx: &async_channel::Sender<ControlRequest>) {
+fn handle_client(mut stream: UnixStream, tx: &async_channel::Sender<Request>) {
     let timeout = Some(Duration::from_secs(2));
     stream.set_read_timeout(timeout).ok();
     stream.set_write_timeout(timeout).ok();
@@ -104,15 +163,25 @@ fn handle_client(mut stream: UnixStream, tx: &async_channel::Sender<ControlReque
     if v["op"].as_str() == Some("list") {
         let all = v["all"].as_bool().unwrap_or(false);
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-        if tx.send_blocking(ControlRequest::List { all, reply: reply_tx }).is_ok()
+        if tx.send_blocking(Request::List { all, reply: reply_tx }).is_ok()
             && let Ok(items) = reply_rx.recv_timeout(Duration::from_secs(2))
             && let Ok(encoded) = serde_json::to_string(&items)
         {
             let _ = writeln!(stream, "{encoded}");
             let _ = stream.flush();
         }
+    } else if let Some(raw_patch) = v.get("session_patch") {
+        if let Ok(patch) = serde_json::from_value::<SessionPatch>(raw_patch.clone()) {
+            let (reply, rx) = mpsc::sync_channel(1);
+            if tx.send_blocking(Request::Session { patch, reply }).is_ok()
+                && rx.recv_timeout(Duration::from_secs(3)).is_ok()
+            {
+                let _ = writeln!(stream, "ok");
+                let _ = stream.flush();
+            }
+        }
     } else if let Ok(split) = serde_json::from_value::<Split>(v) {
-        tx.send_blocking(ControlRequest::Split(split)).ok();
+        tx.send_blocking(Request::Split(split)).ok();
     }
 }
 
@@ -334,7 +403,7 @@ mod tests {
 
     #[test]
     fn control_socket_handles_list_and_split_requests() {
-        let dir = std::env::temp_dir().join(format!("paddock-ctrl-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("paddock-ctrl-list-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let sock = dir.join("paddock.sock");
         let (tx, rx) = async_channel::unbounded();
@@ -355,15 +424,15 @@ mod tests {
 
         let server = std::thread::spawn(move || {
             match rx.recv_blocking().unwrap() {
-                ControlRequest::List { all, reply } => {
+                Request::List { all, reply } => {
                     assert!(all);
                     reply.send(expected_clone).unwrap();
                 }
-                ControlRequest::Split(_) => panic!("expected list request"),
+                _ => panic!("expected list request"),
             }
             match rx.recv_blocking().unwrap() {
-                ControlRequest::Split(s) => s,
-                ControlRequest::List { .. } => panic!("expected split request"),
+                Request::Split(s) => s,
+                _ => panic!("expected split request"),
             }
         });
 
@@ -381,5 +450,30 @@ mod tests {
         assert!(table.contains("Build paddock ls"));
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn session_patch_round_trips_over_control_socket_and_falls_back_when_absent() {
+        let dir = std::env::temp_dir().join(format!("paddock-ctrl-patch-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("paddock.sock");
+        let patch = super::SessionPatch::SetArchived { id: "s1".into(), archived: true };
+
+        assert!(!super::send_session_patch_to(std::slice::from_ref(&sock), &patch));
+
+        let (tx, rx) = async_channel::unbounded();
+        super::listen_at(sock.clone(), tx).unwrap();
+        let expected = patch.clone();
+        let worker = std::thread::spawn(move || match rx.recv_blocking().unwrap() {
+            super::Request::Session { patch, reply } => {
+                assert_eq!(patch, expected);
+                reply.send(()).unwrap();
+            }
+            _ => panic!("expected session patch"),
+        });
+
+        assert!(super::send_session_patch_to(std::slice::from_ref(&sock), &patch));
+        worker.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

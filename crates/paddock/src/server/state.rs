@@ -17,7 +17,7 @@ use paddock_protocol::model::{
 };
 use paddock_protocol::wire::{ClientMsg, LayoutOp, ServerMsg, Snapshot};
 use serde_json::Value;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, mpsc};
 
 use crate::server::terminals::{ClientId, ClientSink, TerminalHub, TerminalTheme};
 use crate::server::transcripts::{TranscriptHub, read_background_tail, transcript_path};
@@ -34,6 +34,16 @@ pub struct ServerState {
     next_client: ClientId,
     clients: HashMap<ClientId, ClientSink>,
     sessions: Vec<Session>,
+    /// Pending remote session patches sent in FIFO order by the background writer.
+    remote_patch_tx: mpsc::UnboundedSender<(String, String, machine::SessionPatch)>,
+    /// In-flight remote session patch counts per session id (guards against stale poll overwrites).
+    pending_remote_ops: HashMap<String, usize>,
+    /// Last start/completion time of a remote session patch per session id.
+    remote_dirty_at: HashMap<String, Instant>,
+    /// Remote sessions whose initial `Upsert` failed and should be retried on the next listing.
+    needs_upsert: HashSet<String>,
+    /// Sessions currently running background auto-title generation.
+    naming: HashSet<String>,
     /// All terminals from the last `hc ls --all --json` (with linked cwds normalized).
     all_terminals: Vec<TerminalInfo>,
     /// Matched session_id -> TerminalInfo (live wins over finished).
@@ -94,10 +104,16 @@ impl ServerState {
             Arc::new(move || ended_flag.store(true, Ordering::Relaxed)),
             rt.clone(),
         );
+        let (remote_patch_tx, remote_patch_rx) = mpsc::unbounded_channel();
         let mut st = ServerState {
             next_client: 1,
             clients: HashMap::new(),
             sessions: store::load(),
+            remote_patch_tx,
+            pending_remote_ops: HashMap::new(),
+            remote_dirty_at: HashMap::new(),
+            needs_upsert: HashSet::new(),
+            naming: HashSet::new(),
             all_terminals: vec![],
             session_terms: HashMap::new(),
             others: vec![],
@@ -132,7 +148,7 @@ impl ServerState {
             st.apply_terminals(list);
         }
         let shared = Arc::new(Mutex::new(st));
-        spawn_background_loops(shared.clone(), dirty, rt);
+        spawn_background_loops(shared.clone(), dirty, remote_patch_rx, rt);
         shared
     }
 
@@ -295,6 +311,105 @@ impl ServerState {
         let links = self.links.clone();
         let machines = self.machine_statuses();
         self.broadcast(ServerMsg::TasksChanged { tasks, links, machines });
+    }
+
+    fn remote_legacy_sessions(&self, machine: &str) -> bool {
+        self.listings
+            .get(machine)
+            .is_some_and(|r| r.as_ref().is_ok_and(|l| l.sessions.is_none()))
+    }
+
+    fn sync_remote_session(&mut self, session: &Session, patch: machine::SessionPatch) {
+        let Some(machine) = session.machine().map(str::to_string) else { return };
+        if self.remote_legacy_sessions(&machine) {
+            return;
+        }
+        if !matches!(patch, machine::SessionPatch::Upsert { .. })
+            && session.title.is_empty()
+            && session.bot.is_none()
+        {
+            return;
+        }
+        let patch = if self.needs_upsert.contains(&session.id) {
+            machine::SessionPatch::upsert(&machine, session)
+        } else {
+            patch
+        };
+        *self.pending_remote_ops.entry(session.id.clone()).or_default() += 1;
+        self.remote_dirty_at.insert(session.id.clone(), Instant::now());
+        let _ = self.remote_patch_tx.send((machine, session.id.clone(), patch));
+    }
+
+    fn finish_remote_session_op(&mut self, id: &str, was_upsert: bool, succeeded: bool) {
+        if let Some(count) = self.pending_remote_ops.get_mut(id) {
+            if *count <= 1 {
+                self.pending_remote_ops.remove(id);
+            } else {
+                *count -= 1;
+            }
+        }
+        if was_upsert {
+            if succeeded {
+                self.needs_upsert.remove(id);
+            } else {
+                self.needs_upsert.insert(id.to_string());
+            }
+        }
+        self.remote_dirty_at.insert(id.to_string(), Instant::now());
+    }
+
+    fn refresh_remote_sessions(&mut self, poll_started: Instant) -> bool {
+        // Clear `needs_upsert` if the remote already has it, or retry once the machine is back.
+        let mut retries: Vec<(String, Session)> = Vec::new();
+        for (machine, res) in &self.listings {
+            let Some(incoming) = res.as_ref().ok().and_then(|l| l.sessions.as_deref()) else { continue };
+            for s in &self.sessions {
+                if s.machine() == Some(machine.as_str())
+                    && self.needs_upsert.contains(&s.id)
+                    && !self.pending_remote_ops.contains_key(&s.id)
+                {
+                    if incoming.iter().any(|r| r.id == s.id) {
+                        retries.push((String::new(), s.clone()));
+                    } else {
+                        retries.push((machine.clone(), s.clone()));
+                    }
+                }
+            }
+        }
+        for (machine, session) in retries {
+            if machine.is_empty() {
+                self.needs_upsert.remove(&session.id);
+            } else {
+                self.sync_remote_session(&session, machine::SessionPatch::upsert(&machine, &session));
+            }
+        }
+        let remote: Vec<(&str, &[Session])> = self
+            .listings
+            .iter()
+            .filter_map(|(m, res)| Some((m.as_str(), res.as_ref().ok()?.sessions.as_deref()?)))
+            .collect();
+        let mut protected: HashSet<String> = self.pending_remote_ops.keys().cloned().collect();
+        protected.extend(self.needs_upsert.iter().cloned());
+        for (id, at) in &self.remote_dirty_at {
+            if *at >= poll_started {
+                protected.insert(id.clone());
+            }
+        }
+        self.remote_dirty_at
+            .retain(|id, at| self.pending_remote_ops.contains_key(id) || *at >= poll_started);
+        reconcile_remote_sessions(&mut self.sessions, remote, &self.bots, &protected)
+    }
+
+    fn apply_incoming_session_patch(&mut self, patch: machine::SessionPatch) {
+        if patch.apply(&mut self.sessions) {
+            store::save(&self.sessions);
+            self.emit_sessions();
+            if self.listed {
+                let terms = self.all_terminals.clone();
+                self.apply_terminals(terms);
+                self.notify_changes();
+            }
+        }
     }
 
     fn refresh_bots(&mut self) -> bool {
@@ -661,10 +776,20 @@ impl ServerState {
 
     fn retire_session(&mut self, shared: &SharedState, id: &str) {
         self.end_session(shared, id);
-        if let Some(s) = self.sessions.iter_mut().find(|s| s.id == id && s.bot.is_none()) {
-            s.archived = true;
+        let archived = self
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == id && s.bot.is_none())
+            .and_then(|s| {
+                if s.archived { return None }
+                s.archived = true;
+                Some(s.clone())
+            });
+        if let Some(session) = archived {
+            store::save(&self.sessions);
+            let id = session.id.clone();
+            self.sync_remote_session(&session, machine::SessionPatch::SetArchived { id, archived: true });
         }
-        store::save(&self.sessions);
     }
 
     fn end_owned(&self, shared: &SharedState, closing: &[(u64, Content)]) {
@@ -735,7 +860,7 @@ impl ServerState {
         let ended: Vec<String> = self
             .sessions
             .iter()
-            .filter(|s| !s.titled && s.bot.is_none() && !s.title.is_empty())
+            .filter(|s| !s.titled && s.bot.is_none() && !s.title.is_empty() && !self.naming.contains(&s.id))
             .filter(|s| {
                 self.last_status.get(&s.id).is_some_and(|old| *old != Status::Done)
                     && Status::of(self.word(&s.id)) == Status::Done
@@ -744,11 +869,11 @@ impl ServerState {
             .collect();
         for id in ended {
             let Some(path) = self.transcript_of(&id) else { continue };
-            let s = self.sessions.iter_mut().find(|s| s.id == id).expect("listed");
-            s.titled = true;
+            let s = self.sessions.iter().find(|s| s.id == id).expect("listed");
+            let before_title = s.title.clone();
             let in_task = s.task.is_some();
             let agent = s.agent;
-            store::save(&self.sessions);
+            self.naming.insert(id.clone());
             let shared = shared.clone();
             self.rt.spawn(async move {
                 let res = tokio::task::spawn_blocking(move || {
@@ -760,13 +885,20 @@ impl ServerState {
                 })
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()));
-                if let Ok(title) = res {
-                    let mut st = shared.lock().await;
-                    if let Some(s) = st.sessions.iter_mut().find(|s| s.id == id) {
-                        s.title = title;
-                        store::save(&st.sessions);
-                        st.emit_sessions();
-                    }
+                let mut st = shared.lock().await;
+                st.naming.remove(&id);
+                if let Ok(title) = res
+                    && let Some(s) = st.sessions.iter_mut().find(|s| s.id == id && !s.titled && s.title == before_title)
+                {
+                    s.title = title.clone();
+                    s.titled = true;
+                    let session = s.clone();
+                    store::save(&st.sessions);
+                    st.emit_sessions();
+                    st.sync_remote_session(
+                        &session,
+                        machine::SessionPatch::SetTitle { id, title, titled: true, only_if_untitled: true },
+                    );
                 }
             });
         }
@@ -845,10 +977,15 @@ impl ServerState {
                 if let Some(s) = self.sessions.iter_mut().find(|s| s.id == id && s.bot.is_none())
                     && !(s.titled && s.title == title)
                 {
-                    s.title = title;
+                    s.title = title.clone();
                     s.titled = true;
+                    let session = s.clone();
                     store::save(&self.sessions);
                     self.emit_sessions();
+                    self.sync_remote_session(
+                        &session,
+                        machine::SessionPatch::SetTitle { id, title, titled: true, only_if_untitled: false },
+                    );
                 }
             }
             ClientMsg::Interrupt { session: id } => {
@@ -876,11 +1013,17 @@ impl ServerState {
                 self.emit_layout();
             }
             ClientMsg::Unarchive { session: id } => {
-                if let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) {
+                let unarchived = self.sessions.iter_mut().find(|s| s.id == id).and_then(|s| {
+                    if !s.archived { return None }
                     s.archived = false;
+                    Some(s.clone())
+                });
+                if let Some(session) = unarchived {
+                    store::save(&self.sessions);
+                    self.emit_sessions();
+                    let sid = session.id.clone();
+                    self.sync_remote_session(&session, machine::SessionPatch::SetArchived { id: sid, archived: false });
                 }
-                store::save(&self.sessions);
-                self.emit_sessions();
                 if self.listed && !self.live_or_starting(&id)
                     && let Some(resume) = self.session(&id).map(|s| self.has_transcript(s))
                 {
@@ -1118,9 +1261,13 @@ impl ServerState {
                     ..Default::default()
                 };
                 let id = session.id.clone();
+                let created = session.clone();
                 self.sessions.push(session);
                 store::save(&self.sessions);
                 self.emit_sessions();
+                if let Some(m) = created.machine().map(str::to_string) {
+                    self.sync_remote_session(&created, machine::SessionPatch::upsert(&m, &created));
+                }
                 let _ = self.start_session(shared, &id, None, false);
                 id
             }
@@ -1315,12 +1462,18 @@ impl ServerState {
                         return;
                     };
                     let seen = Some((t.address.clone(), t.turn));
-                    if let Some(s) = self.sessions.iter_mut().find(|s| s.id == id)
-                        && s.seen != seen
-                    {
-                        s.seen = seen;
+                    let updated = self.sessions.iter_mut().find(|s| s.id == id).and_then(|s| {
+                        if s.seen == seen { return None }
+                        s.seen = seen.clone();
+                        Some(s.clone())
+                    });
+                    if let Some(session) = updated {
                         store::save(&self.sessions);
                         self.emit_sessions();
+                        if let (Some(m), Some(seen)) = (session.machine().map(str::to_string), seen) {
+                            let sid = session.id.clone();
+                            self.sync_remote_session(&session, machine::SessionPatch::set_seen(&m, sid, seen));
+                        }
                     }
                 }
                 Content::Terminal { address, .. } => {
@@ -1341,22 +1494,29 @@ impl ServerState {
     }
 
     fn send_message(&mut self, shared: &SharedState, id: &str, line: String, force: bool) -> Result<(), String> {
-        if self.session(id).is_none() {
+        let Some(existing) = self.session(id).cloned() else {
             return Err("This chat is gone; its message was not sent".into());
-        }
+        };
         if !self.listed {
             return Err("hc has not listed its terminals yet; the message was not sent".into());
         }
-        let mut titled_changed = false;
+        // Validate remote machine reachability before mutating a draft session into a titled one.
+        if !self.live_or_starting(id) || line.len() > 64 * 1024 {
+            self.state_of(&existing)?;
+        }
+        let mut titled_session = None;
         if let Some(s) = self.sessions.iter_mut().find(|s| s.id == id)
             && s.title.is_empty()
         {
             s.title = title_of(&line);
+            titled_session = Some(s.clone());
             store::save(&self.sessions);
-            titled_changed = true;
         }
-        if titled_changed {
+        if let Some(session) = titled_session {
             self.emit_sessions();
+            if let Some(m) = session.machine().map(str::to_string) {
+                self.sync_remote_session(&session, machine::SessionPatch::upsert(&m, &session));
+            }
         }
         let session = self.session(id).expect("found above").clone();
         if self.live_or_starting(id) {
@@ -1378,30 +1538,54 @@ impl ServerState {
     }
 
     fn set_option(&mut self, shared: &SharedState, id: &str, option: SessionOption, value: Option<String>) {
-        let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) else { return };
-        let mut preferred_mode = None;
-        let request = match option {
-            SessionOption::Model => {
-                s.model = value.clone();
-                serde_json::json!({"subtype": "set_model", "model": value.as_deref().unwrap_or("default")})
-            }
-            SessionOption::Effort => {
-                s.effort = value.clone();
-                serde_json::json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": value}})
-            }
-            SessionOption::Mode => {
-                let normalized = s.agent.normalize_mode(value.as_deref());
-                s.mode = normalized.clone();
-                preferred_mode = Some(normalized.clone());
-                serde_json::json!({"subtype": "set_permission_mode", "mode": normalized.as_deref().unwrap_or("default")})
-            }
+        let (request, updated_value, preferred_mode, changed, session) = {
+            let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) else { return };
+            let mut preferred_mode = None;
+            let (request, updated_value, changed) = match option {
+                SessionOption::Model => {
+                    let changed = s.model != value;
+                    s.model = value.clone();
+                    (
+                        serde_json::json!({"subtype": "set_model", "model": value.as_deref().unwrap_or("default")}),
+                        value,
+                        changed,
+                    )
+                }
+                SessionOption::Effort => {
+                    let changed = s.effort != value;
+                    s.effort = value.clone();
+                    (
+                        serde_json::json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": value}}),
+                        value,
+                        changed,
+                    )
+                }
+                SessionOption::Mode => {
+                    let normalized = s.agent.normalize_mode(value.as_deref());
+                    let changed = s.mode != normalized;
+                    s.mode = normalized.clone();
+                    preferred_mode = Some(normalized.clone());
+                    (
+                        serde_json::json!({"subtype": "set_permission_mode", "mode": normalized.as_deref().unwrap_or("default")}),
+                        normalized,
+                        changed,
+                    )
+                }
+            };
+            (request, updated_value, preferred_mode, changed, s.clone())
         };
-        store::save(&self.sessions);
-        self.emit_sessions();
+        if changed {
+            store::save(&self.sessions);
+            self.emit_sessions();
+            self.sync_remote_session(
+                &session,
+                machine::SessionPatch::SetOption { id: session.id.clone(), option, value: updated_value },
+            );
+        }
         if let Some(mode) = preferred_mode {
             self.set_preferred_mode(mode);
         }
-        if self.live_or_starting(id) {
+        if changed && self.live_or_starting(id) {
             let line = serde_json::json!({
                 "type": "control_request",
                 "request_id": bridge::new_uuid(),
@@ -1594,10 +1778,18 @@ impl ServerState {
                     {
                         listing.bots.retain(|b| b.name != name);
                     }
+                    let mut archived_sessions = Vec::new();
                     for s in st.sessions.iter_mut().filter(|s| ids.contains(&s.id)) {
-                        s.archived = true;
+                        if !s.archived {
+                            s.archived = true;
+                            archived_sessions.push(s.clone());
+                        }
                     }
                     store::save(&st.sessions);
+                    for session in archived_sessions {
+                        let sid = session.id.clone();
+                        st.sync_remote_session(&session, machine::SessionPatch::SetArchived { id: sid, archived: true });
+                    }
                     for (_, pane, content) in st.layout.all() {
                         if matches!(&content, Content::Chat(s) | Content::Subagent { session: s, .. } if ids.contains(s)) {
                             st.layout.set(pane, Content::Empty);
@@ -1627,7 +1819,12 @@ fn spawn_hc_bg(
     });
 }
 
-fn spawn_background_loops(shared: SharedState, dirty: Arc<AtomicBool>, rt: tokio::runtime::Handle) {
+fn spawn_background_loops(
+    shared: SharedState,
+    dirty: Arc<AtomicBool>,
+    mut remote_patch_rx: mpsc::UnboundedReceiver<(String, String, machine::SessionPatch)>,
+    rt: tokio::runtime::Handle,
+) {
     // 1. hc::watch + control::listen (paddock.sock & relayed remote splits)
     let (ctrl_tx, ctrl_rx) = async_channel::unbounded();
     let relayed = ctrl_tx.clone();
@@ -1636,7 +1833,7 @@ fn spawn_background_loops(shared: SharedState, dirty: Arc<AtomicBool>, rt: tokio
         flag.store(true, Ordering::Relaxed);
         if let Some(m) = control::relayed(event) {
             for split in control::take(&m).unwrap_or_default() {
-                relayed.send_blocking(control::ControlRequest::Split(split)).ok();
+                relayed.send_blocking(control::Request::Split(split)).ok();
             }
         }
         true
@@ -1648,14 +1845,36 @@ fn spawn_background_loops(shared: SharedState, dirty: Arc<AtomicBool>, rt: tokio
     rt.spawn(async move {
         while let Ok(req) = ctrl_rx.recv().await {
             match req {
-                control::ControlRequest::Split(split) => {
+                control::Request::Split(split) => {
                     let mut st = st_ctrl.lock().await;
                     st.place_split(split);
                 }
-                control::ControlRequest::List { all, reply } => {
+                control::Request::List { all, reply } => {
                     let st = st_ctrl.lock().await;
                     let _ = reply.send(st.listed_sessions(all));
                 }
+                control::Request::Session { patch, reply } => {
+                    let mut st = st_ctrl.lock().await;
+                    st.apply_incoming_session_patch(patch);
+                    let _ = reply.send(());
+                }
+            }
+        }
+    });
+
+    // 1b. Remote session metadata patches (FIFO per server so creates land before edits)
+    let st_patch = shared.clone();
+    rt.spawn(async move {
+        while let Some((machine, session_id, patch)) = remote_patch_rx.recv().await {
+            let was_upsert = matches!(patch, machine::SessionPatch::Upsert { .. });
+            let m_bg = machine.clone();
+            let res = tokio::task::spawn_blocking(move || machine::patch_session(&m_bg, &patch))
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+            let mut st = st_patch.lock().await;
+            st.finish_remote_session_op(&session_id, was_upsert, res.is_ok());
+            if let Err(e) = res {
+                st.broadcast(ServerMsg::Error { message: format!("Sync session on {machine}: {e}") });
             }
         }
     });
@@ -1701,6 +1920,7 @@ fn spawn_background_loops(shared: SharedState, dirty: Arc<AtomicBool>, rt: tokio
     let st_mach = shared.clone();
     rt.spawn(async move {
         loop {
+            let poll_started = Instant::now();
             let listings: Vec<(String, Result<machine::Listing, String>)> =
                 tokio::task::spawn_blocking(|| {
                     hc::machines()
@@ -1734,6 +1954,21 @@ fn spawn_background_loops(shared: SharedState, dirty: Arc<AtomicBool>, rt: tokio
                     let bots = st.bots.clone();
                     st.broadcast(ServerMsg::BotsChanged { bots });
                 }
+                if st.refresh_remote_sessions(poll_started) {
+                    store::save(&st.sessions);
+                    st.emit_sessions();
+                    if st.listed {
+                        let prev = st.all_terminals.clone();
+                        st.apply_terminals(prev.clone());
+                        if st.all_terminals != prev {
+                            let terms = st.all_terminals.clone();
+                            let listed = st.listed;
+                            st.broadcast(ServerMsg::TerminalsChanged { terminals: terms, listed });
+                        }
+                        st.notify_changes();
+                        st.settle_panes();
+                    }
+                }
                 let fresh: Vec<PathBuf> = st
                     .listings
                     .values()
@@ -1754,9 +1989,16 @@ fn spawn_background_loops(shared: SharedState, dirty: Arc<AtomicBool>, rt: tokio
     let st_rev = shared.clone();
     rt.spawn(async move {
         loop {
-            let tasks = {
+            let tasks: Vec<PathBuf> = {
                 let st = st_rev.lock().await;
                 st.tasks_ordered()
+                    .into_iter()
+                    .filter(|t| {
+                        machine::split(t)
+                            .0
+                            .is_none_or(|m| st.listings.get(m).is_some_and(Result::is_ok))
+                    })
+                    .collect()
             };
             {
                 let st = st_rev.lock().await;
@@ -1913,6 +2155,38 @@ fn spawn_background_loops(shared: SharedState, dirty: Arc<AtomicBool>, rt: tokio
     });
 }
 
+fn reconcile_remote_sessions(
+    sessions: &mut Vec<Session>,
+    mut remote: Vec<(&str, &[Session])>,
+    bots: &[BotInfo],
+    protected: &HashSet<String>,
+) -> bool {
+    remote.sort_by_key(|(m, _)| *m);
+    let mut changed = false;
+    for (_, incoming) in remote {
+        for remote_session in incoming {
+            if protected.contains(&remote_session.id) {
+                continue;
+            }
+            if let Some(bot_name) = remote_session.bot.as_deref()
+                && bots.iter().any(|b| b.name == bot_name && b.machine.as_deref() != remote_session.machine())
+            {
+                continue;
+            }
+            if let Some(existing) = sessions.iter_mut().find(|s| s.id == remote_session.id) {
+                if existing.machine() == remote_session.machine() && *existing != *remote_session {
+                    *existing = remote_session.clone();
+                    changed = true;
+                }
+            } else {
+                sessions.push(remote_session.clone());
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
 fn merge_bots(local: Vec<BotInfo>, mut remote: Vec<(&str, &[BotInfo])>) -> (Vec<BotInfo>, Vec<(String, String)>) {
     let mut seen: HashSet<String> = HashSet::new();
     let mut out = Vec::new();
@@ -2040,5 +2314,44 @@ mod tests {
             conflicts,
             vec![("helper".into(), "alpha".into()), ("ops".into(), "beta".into())]
         );
+    }
+
+    #[test]
+    fn reconcile_remote_sessions_merges_updates_and_preserves_protected_and_legacy() {
+        let mk = |id: &str, title: &str, cwd: &str, bot: Option<&str>, archived: bool| Session {
+            id: id.into(),
+            title: title.into(),
+            cwd: PathBuf::from(cwd),
+            task: bot.is_none().then(|| PathBuf::from(cwd)),
+            bot: bot.map(String::from),
+            archived,
+            ..Default::default()
+        };
+        let mut sessions = vec![
+            mk("local", "Local", "/home/a/t1", None, false),
+            mk("s1", "Old title", "box:/home/b/t1", None, false),
+            mk("s2", "Optimistic", "box:/home/b/t2", None, true),
+            mk("legacy", "Legacy remote", "box:/home/b/old", None, false),
+        ];
+        let incoming = vec![
+            mk("s1", "New title", "box:/home/b/t1", None, false),
+            mk("s2", "Stale remote", "box:/home/b/t2", None, false),
+            mk("bot1", "pat", "box:/home/b/.config/paddock/bots/pat", Some("pat"), false),
+            mk("bot_dup", "localbot", "box:/home/b/.config/paddock/bots/localbot", Some("localbot"), false),
+        ];
+        let bots = vec![
+            BotInfo { name: "localbot".into(), agent: Agent::Claude, machine: None },
+            BotInfo { name: "pat".into(), agent: Agent::Claude, machine: Some("box".into()) },
+        ];
+        let protected: HashSet<String> = ["s2".to_string()].into_iter().collect();
+
+        assert!(reconcile_remote_sessions(&mut sessions, vec![("box", &incoming)], &bots, &protected));
+        assert!(!reconcile_remote_sessions(&mut sessions, vec![("box", &incoming)], &bots, &protected));
+        assert_eq!(sessions.iter().find(|s| s.id == "s1").unwrap().title, "New title");
+        assert_eq!(sessions.iter().find(|s| s.id == "s2").unwrap().title, "Optimistic");
+        assert!(sessions.iter().find(|s| s.id == "s2").unwrap().archived);
+        assert!(sessions.iter().any(|s| s.id == "legacy"));
+        assert_eq!(sessions.iter().find(|s| s.id == "bot1").unwrap().bot.as_deref(), Some("pat"));
+        assert!(!sessions.iter().any(|s| s.id == "bot_dup"));
     }
 }

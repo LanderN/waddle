@@ -1,5 +1,5 @@
-//! Tasks and bots on other machines: the machines hc reaches (`hc machine`), each running hc and
-//! Paddock's own binary as `paddock` on hc's `PATH` there (ADR-0003).
+//! Tasks, bots, and sessions on other machines: the machines hc reaches (`hc machine`), each
+//! running hc and Paddock's own binary as `paddock` on hc's `PATH` there (ADR-0003).
 //!
 //! A path on another machine is written `<machine>:<path>` (`eevee:/home/agent/.paddock/tasks/x`)
 //! wherever Paddock keys by folder: a session's `cwd` and `task`, a tab's task, the sidebar's
@@ -7,17 +7,17 @@
 //! `split` takes it apart where Paddock calls hc.
 //!
 //! Paddock asks a machine's `paddock remote …` (see `serve`) for what it reads from disk here:
-//! its home, state, task, and bot folders, installed agents, making and removing tasks and bots,
-//! and its tasks' merge requests.
+//! its home, state, task, and bot folders, local sessions, installed agents, making and removing
+//! tasks and bots, applying session metadata patches, and its tasks' merge requests.
 
 use std::path::{Path, PathBuf};
 
-use paddock_protocol::model::BotInfo;
+use paddock_protocol::model::{BotInfo, Session, SessionOption};
 use serde::{Deserialize, Serialize};
 
 use crate::agent::Agent;
 use crate::forge::RepoStatus;
-use crate::{bots, forge, hc, projects, store};
+use crate::{bots, control, forge, hc, projects, store};
 
 /// `path` on `machine`, as Paddock keys it.
 pub fn place(machine: &str, path: &Path) -> PathBuf {
@@ -37,7 +37,7 @@ pub fn split(path: &Path) -> (Option<&str>, &Path) {
 /// What `paddock remote tasks` reports: the machine's state folder (where its bridges write
 /// transcripts, see `store`), its home and bots folders, its task folders with their repos' names
 /// (see `forge::repos`), the checkouts they link to (see `projects::links`), the agents installed
-/// on its `PATH`, and its bots.
+/// on its `PATH`, its bots, and its own started/bot sessions.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Listing {
     pub state: PathBuf,
@@ -51,6 +51,8 @@ pub struct Listing {
     pub agents: Option<Vec<Agent>>,
     #[serde(default)]
     pub bots: Vec<BotInfo>,
+    #[serde(default)]
+    pub sessions: Option<Vec<Session>>,
 }
 
 impl Listing {
@@ -71,6 +73,164 @@ impl Listing {
                     b
                 })
                 .collect(),
+            sessions: self.sessions.map(|list| {
+                list.into_iter()
+                    .filter(|s| is_local_session(s) && (!s.title.is_empty() || s.bot.is_some()))
+                    .map(|s| place_session(machine, s))
+                    .collect()
+            }),
+        }
+    }
+}
+
+fn is_local_session(s: &Session) -> bool {
+    s.machine().is_none() && s.task.as_deref().is_none_or(|t| split(t).0.is_none())
+}
+
+/// Rewrites a machine-local session so its paths and `seen` address carry `machine`.
+fn place_session(machine: &str, mut s: Session) -> Session {
+    s.cwd = place(machine, &s.cwd);
+    s.task = s.task.map(|t| place(machine, &t));
+    s.seen = s.seen.map(|(addr, turn)| {
+        let addr = if addr.contains('/') { addr } else { format!("{machine}/{addr}") };
+        (addr, turn)
+    });
+    s
+}
+
+/// Rewrites a `<machine>:` session back to paths and `seen` address local to `machine`.
+fn unplace_session(machine: &str, mut s: Session) -> Session {
+    s.cwd = split(&s.cwd).1.to_path_buf();
+    s.task = s.task.map(|t| split(&t).1.to_path_buf());
+    s.seen = s.seen.map(|(addr, turn)| (strip_machine_addr(machine, &addr), turn));
+    s
+}
+
+fn strip_machine_addr(machine: &str, addr: &str) -> String {
+    addr.strip_prefix(machine)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .unwrap_or(addr)
+        .to_string()
+}
+
+/// A session metadata mutation routed to the machine that owns the session.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum SessionPatch {
+    Upsert {
+        session: Session,
+    },
+    SetTitle {
+        id: String,
+        title: String,
+        titled: bool,
+        #[serde(default)]
+        only_if_untitled: bool,
+    },
+    SetArchived {
+        id: String,
+        archived: bool,
+    },
+    SetOption {
+        id: String,
+        option: SessionOption,
+        value: Option<String>,
+    },
+    SetSeen {
+        id: String,
+        seen: (String, u64),
+    },
+}
+
+impl SessionPatch {
+    pub fn upsert(machine: &str, session: &Session) -> Self {
+        Self::Upsert { session: unplace_session(machine, session.clone()) }
+    }
+
+    pub fn set_seen(machine: &str, id: String, seen: (String, u64)) -> Self {
+        Self::SetSeen { id, seen: (strip_machine_addr(machine, &seen.0), seen.1) }
+    }
+
+    /// Applies this patch to a machine's local session list; returns whether anything changed.
+    pub fn apply(&self, sessions: &mut Vec<Session>) -> bool {
+        match self {
+            Self::Upsert { session } => {
+                if !is_local_session(session) {
+                    return false;
+                }
+                if let Some(existing) = sessions.iter_mut().find(|s| s.id == session.id) {
+                    if !is_local_session(existing) || *existing == *session {
+                        false
+                    } else {
+                        *existing = session.clone();
+                        true
+                    }
+                } else {
+                    if session.bot.is_some()
+                        && !session.archived
+                        && sessions.iter().any(|s| is_local_session(s) && s.bot == session.bot && !s.archived)
+                    {
+                        return false;
+                    }
+                    sessions.push(session.clone());
+                    true
+                }
+            }
+            Self::SetTitle { id, title, titled, only_if_untitled } => {
+                let Some(s) = sessions.iter_mut().find(|s| s.id == *id && s.bot.is_none() && is_local_session(s)) else {
+                    return false;
+                };
+                if *only_if_untitled && s.titled && !s.title.is_empty() {
+                    return false;
+                }
+                if s.title == *title && s.titled == *titled {
+                    return false;
+                }
+                s.title = title.clone();
+                s.titled = *titled;
+                true
+            }
+            Self::SetArchived { id, archived } => {
+                let Some(s) = sessions.iter_mut().find(|s| s.id == *id && is_local_session(s)) else {
+                    return false;
+                };
+                if s.archived == *archived {
+                    return false;
+                }
+                s.archived = *archived;
+                true
+            }
+            Self::SetOption { id, option, value } => {
+                let Some(s) = sessions.iter_mut().find(|s| s.id == *id && is_local_session(s)) else {
+                    return false;
+                };
+                match option {
+                    SessionOption::Model => {
+                        if s.model == *value { return false }
+                        s.model = value.clone();
+                    }
+                    SessionOption::Effort => {
+                        if s.effort == *value { return false }
+                        s.effort = value.clone();
+                    }
+                    SessionOption::Mode => {
+                        let normalized = s.agent.normalize_mode(value.as_deref());
+                        if s.mode == normalized { return false }
+                        s.mode = normalized;
+                    }
+                }
+                true
+            }
+            Self::SetSeen { id, seen } => {
+                let Some(s) = sessions.iter_mut().find(|s| s.id == *id && is_local_session(s)) else {
+                    return false;
+                };
+                if s.seen.as_ref().is_some_and(|(a, t)| a == &seen.0 && *t >= seen.1) {
+                    return false;
+                }
+                s.seen = Some(seen.clone());
+                true
+            }
         }
     }
 }
@@ -114,6 +274,12 @@ pub fn reviews(task: &Path, names: &[String]) -> Vec<RepoStatus> {
         .map(|repo| RepoStatus { repo: repo.clone(), branch: None, review: forge::Review::Unknown, main: false, on_default: false }).collect())
 }
 
+/// Routes a session metadata patch to `machine`.
+pub fn patch_session(machine: &str, patch: &SessionPatch) -> Result<(), String> {
+    let json = serde_json::to_string(patch).map_err(|e| e.to_string())?;
+    remote(machine, &["session", &json], 30).map(|_| ())
+}
+
 /// Writes the file `path`, here or on its machine.
 pub fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     match split(path) {
@@ -129,7 +295,7 @@ fn remote(machine: &str, args: &[&str], timeout: u32) -> Result<String, String> 
     hc::exec(machine, &argv, timeout).map_err(|e| format!("{machine}: {e}"))
 }
 
-const USAGE: &str = "usage: paddock remote tasks | new-task <slug> | remove-task <folder> | reviews <folder> | new-bot <name> [agent] | remove-bot <name>";
+const USAGE: &str = "usage: paddock remote tasks | new-task <slug> | remove-task <folder> | reviews <folder> | new-bot <name> [agent] | remove-bot <name> | session <json>";
 
 /// `paddock remote …`, run by another machine's Paddock through `hc exec`: prints JSON (a path for
 /// `new-task` / `new-bot`) and exits 0, or prints why to stderr and exits 1.
@@ -139,6 +305,10 @@ pub fn serve(args: &[String]) -> i32 {
         (Some("tasks"), None, None) => {
             let folders = projects::task_folders();
             let tasks = folders.iter().map(|f| (f.clone(), forge::repo_names(f))).collect();
+            let sessions = store::load()
+                .into_iter()
+                .filter(|s| is_local_session(s) && (!s.title.is_empty() || s.bot.is_some()))
+                .collect();
             let listing = Listing {
                 state: store::state_dir(),
                 home: Some(store::home()),
@@ -147,6 +317,7 @@ pub fn serve(args: &[String]) -> i32 {
                 tasks,
                 agents: Some(crate::agent::installed()),
                 bots: bots::list_info(),
+                sessions: Some(sessions),
             };
             Ok(serde_json::to_string(&listing).unwrap())
         }
@@ -161,6 +332,14 @@ pub fn serve(args: &[String]) -> i32 {
             },
         },
         (Some("remove-bot"), Some(name), None) => bots::remove(name).map(|_| String::new()),
+        (Some("session"), Some(raw), None) => serde_json::from_str::<SessionPatch>(raw)
+            .map_err(|e| format!("invalid session patch: {e}"))
+            .map(|patch| {
+                if !control::send_session_patch(&patch) {
+                    store::update_sessions(|sessions| patch.apply(sessions));
+                }
+                String::new()
+            }),
         _ => Err(USAGE.to_string()),
     };
     match out {
@@ -183,11 +362,11 @@ mod tests {
     }
 
     #[test]
-    fn listing_preserves_agents_bots_and_defaults_legacy_fields() {
+    fn listing_preserves_agents_bots_sessions_and_defaults_legacy_fields() {
         use crate::agent::Agent;
 
         let full: super::Listing = serde_json::from_str(
-            r#"{"state":"/s","home":"/h","bots_dir":"/c/bots","tasks":[["/t",[]]],"links":[],"agents":["claude","codex"],"bots":[{"name":"helper","agent":"codex"}]}"#,
+            r#"{"state":"/s","home":"/h","bots_dir":"/c/bots","tasks":[["/t",[]]],"links":[],"agents":["claude","codex"],"bots":[{"name":"helper","agent":"codex"}],"sessions":[{"id":"s1","title":"Fix bug","titled":true,"cwd":"/t/a","task":"/t/a","seen":["t4",2],"created_ms":1},{"id":"draft","title":"","cwd":"/t/a","task":"/t/a","created_ms":2},{"id":"other","title":"Foreign","cwd":"peer:/t/b","task":"peer:/t/b","created_ms":3},{"id":"b1","title":"helper","cwd":"/c/bots/helper","bot":"helper","created_ms":4}]}"#,
         )
         .unwrap();
         let placed = full.on("box");
@@ -198,6 +377,15 @@ mod tests {
         assert_eq!(placed.bots[0].name, "helper");
         assert_eq!(placed.bots[0].agent, Agent::Codex);
         assert_eq!(placed.bots[0].machine.as_deref(), Some("box"));
+        let sessions = placed.sessions.as_ref().unwrap();
+        assert_eq!(sessions.len(), 2);
+        assert_eq!(sessions[0].id, "s1");
+        assert_eq!(sessions[0].cwd, Path::new("box:/t/a"));
+        assert_eq!(sessions[0].task.as_deref(), Some(Path::new("box:/t/a")));
+        assert_eq!(sessions[0].seen, Some(("box/t4".into(), 2)));
+        assert_eq!(sessions[1].id, "b1");
+        assert_eq!(sessions[1].cwd, Path::new("box:/c/bots/helper"));
+        assert_eq!(sessions[1].bot.as_deref(), Some("helper"));
 
         let empty_agents: super::Listing =
             serde_json::from_str(r#"{"state":"/s","tasks":[],"links":[],"agents":[]}"#).unwrap();
@@ -210,5 +398,82 @@ mod tests {
         assert_eq!(placed_legacy.home, None);
         assert_eq!(placed_legacy.bots_dir, None);
         assert!(placed_legacy.bots.is_empty());
+        assert_eq!(placed_legacy.sessions, None);
+    }
+
+    #[test]
+    fn session_patch_applies_mutations_and_guards_races() {
+        use paddock_protocol::model::{Session, SessionOption};
+
+        let remote_session = Session {
+            id: "s1".into(),
+            title: "First".into(),
+            cwd: Path::new("box:/t/a").into(),
+            task: Some(Path::new("box:/t/a").into()),
+            seen: Some(("box/t1".into(), 1)),
+            agent: crate::agent::Agent::Claude,
+            ..Default::default()
+        };
+        let mut sessions = vec![];
+        let upsert = super::SessionPatch::upsert("box", &remote_session);
+        assert!(upsert.apply(&mut sessions));
+        assert!(!upsert.apply(&mut sessions));
+        assert_eq!(sessions[0].cwd, Path::new("/t/a"));
+        assert_eq!(sessions[0].task.as_deref(), Some(Path::new("/t/a")));
+        assert_eq!(sessions[0].seen, Some(("t1".into(), 1)));
+
+        // Non-local session upserts are ignored.
+        assert!(!super::SessionPatch::Upsert { session: remote_session }.apply(&mut sessions));
+
+        // only_if_untitled sets title once, then ignores competing auto-titles.
+        assert!(super::SessionPatch::SetTitle {
+            id: "s1".into(),
+            title: "Auto A".into(),
+            titled: true,
+            only_if_untitled: true,
+        }.apply(&mut sessions));
+        assert!(!super::SessionPatch::SetTitle {
+            id: "s1".into(),
+            title: "Auto B".into(),
+            titled: true,
+            only_if_untitled: true,
+        }.apply(&mut sessions));
+        assert_eq!(sessions[0].title, "Auto A");
+        // Forced title update (agent-reported) replaces it.
+        assert!(super::SessionPatch::SetTitle {
+            id: "s1".into(),
+            title: "Agent Title".into(),
+            titled: true,
+            only_if_untitled: false,
+        }.apply(&mut sessions));
+        assert_eq!(sessions[0].title, "Agent Title");
+
+        // Options and archive.
+        assert!(super::SessionPatch::SetOption {
+            id: "s1".into(),
+            option: SessionOption::Model,
+            value: Some("opus".into()),
+        }.apply(&mut sessions));
+        assert_eq!(sessions[0].model.as_deref(), Some("opus"));
+        assert!(super::SessionPatch::SetArchived { id: "s1".into(), archived: true }.apply(&mut sessions));
+        assert!(sessions[0].archived);
+
+        // Seen strips machine prefix and never regresses turn on the same terminal.
+        assert!(!super::SessionPatch::set_seen("box", "s1".into(), ("box/t1".into(), 1)).apply(&mut sessions));
+        assert!(super::SessionPatch::set_seen("box", "s1".into(), ("box/t1".into(), 3)).apply(&mut sessions));
+        assert_eq!(sessions[0].seen, Some(("t1".into(), 3)));
+        assert!(!super::SessionPatch::set_seen("box", "s1".into(), ("box/t1".into(), 2)).apply(&mut sessions));
+
+        // Duplicate active bot session upserts with a different UUID are ignored.
+        let bot_a = Session {
+            id: "b1".into(),
+            title: "pat".into(),
+            cwd: Path::new("/c/bots/pat").into(),
+            bot: Some("pat".into()),
+            ..Default::default()
+        };
+        let bot_b = Session { id: "b2".into(), ..bot_a.clone() };
+        assert!(super::SessionPatch::Upsert { session: bot_a }.apply(&mut sessions));
+        assert!(!super::SessionPatch::Upsert { session: bot_b }.apply(&mut sessions));
     }
 }
