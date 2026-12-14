@@ -1,5 +1,5 @@
-//! Paddock: desktop GUI, `paddock serve` daemon, `paddock bridge`, `paddock split`, and
-//! `paddock remote`.
+//! Paddock: desktop GUI, `paddock serve` daemon, `paddock bridge`, `paddock split`, `paddock ls`,
+//! and `paddock remote`.
 
 mod agent;
 mod attach;
@@ -24,47 +24,112 @@ mod store;
 mod titles;
 mod transport;
 
+const HELP: &str = "\
+usage: paddock [--url <url>]
+       paddock <command> [args…]
+
+Commands:
+  ls [--all] [--json]               list active tasks and sessions
+  split [--place right|down] [--folder <dir>] [--name <name>] -- <cmd> [args…]
+                                    run a command in a split pane beside this chat
+  serve [--bind <ip>] [--port <port>] [--web-dir <dir>]
+                                    run the Paddock server
+  bridge --session <id> […]         run a session bridge inside an hc terminal
+  remote <subcommand> […]           inspect or mutate tasks on a remote machine
+
+Options:
+  --url <url>                       connect desktop UI to a running server
+  -h, --help                        show this help
+  -V, --version                     show version";
+
+enum DesktopArgs {
+    Run(Option<String>),
+    Help,
+    Version,
+    Error(String),
+}
+
+fn parse_desktop_args(args: &[String]) -> DesktopArgs {
+    match args {
+        [] => DesktopArgs::Run(None),
+        [flag] if matches!(flag.as_str(), "-h" | "--help" | "help") => DesktopArgs::Help,
+        [flag] if matches!(flag.as_str(), "-V" | "--version") => DesktopArgs::Version,
+        [flag, url] if flag == "--url" => DesktopArgs::Run(Some(url.clone())),
+        [flag] if flag == "--url" => DesktopArgs::Error("missing --url value".into()),
+        [other, ..] => DesktopArgs::Error(format!("unknown command or option: {other}")),
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    if args.get(1).map(String::as_str) == Some("split") {
-        std::process::exit(control::split(&args[2..]));
-    }
-    if args.get(1).map(String::as_str) == Some("serve") {
-        std::process::exit(server::run(&args[2..]));
-    }
-    if args.get(1).map(String::as_str) == Some("remote") {
-        std::process::exit(machine::serve(&args[2..]));
-    }
-    if args.get(1).map(String::as_str) == Some("bridge") {
-        let flag = |name: &str| args.iter().any(|a| a == name);
-        let value = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
-        let session = value("--session").unwrap_or_else(|| {
-            eprintln!("usage: paddock bridge --session <id> [--agent claude|antigravity|codex] [--task <folder>] [--resume] [--bot]");
-            std::process::exit(2)
-        });
-        let agent = match value("--agent") {
-            Some(a) => agent::Agent::parse(&a).unwrap_or_else(|| {
-                eprintln!("paddock bridge: unknown agent {a}");
+    let rest = args.get(1..).unwrap_or(&[]);
+    match rest.first().map(String::as_str) {
+        Some("split") => std::process::exit(control::split(&rest[1..])),
+        Some("ls") => std::process::exit(control::ls(&rest[1..])),
+        Some("serve") => std::process::exit(server::run(&rest[1..])),
+        Some("remote") => std::process::exit(machine::serve(&rest[1..])),
+        Some("bridge") => {
+            if rest[1..].iter().any(|a| a == "-h" || a == "--help") {
+                println!("usage: paddock bridge --session <id> [--agent claude|antigravity|codex] [--task <folder>] [--resume] [--bot] [--model <m>] [--effort <e>] [--permission-mode <p>]");
+                return;
+            }
+            let flag = |name: &str| rest[1..].iter().any(|a| a == name);
+            let value = |name: &str| rest[1..].iter().position(|a| a == name).and_then(|i| rest[1..].get(i + 1)).cloned();
+            let session = value("--session").unwrap_or_else(|| {
+                eprintln!("usage: paddock bridge --session <id> [--agent claude|antigravity|codex] [--task <folder>] [--resume] [--bot]");
                 std::process::exit(2)
-            }),
-            None => agent::Agent::Claude,
-        };
-        bridge::run(bridge::Args {
-            session,
-            agent,
-            task: value("--task").map(Into::into),
-            resume: flag("--resume"),
-            bot: flag("--bot"),
-            model: value("--model"),
-            effort: value("--effort"),
-            mode: value("--permission-mode"),
-        });
+            });
+            let agent = match value("--agent") {
+                Some(a) => agent::Agent::parse(&a).unwrap_or_else(|| {
+                    eprintln!("paddock bridge: unknown agent {a}");
+                    std::process::exit(2)
+                }),
+                None => agent::Agent::Claude,
+            };
+            bridge::run(bridge::Args {
+                session,
+                agent,
+                task: value("--task").map(Into::into),
+                resume: flag("--resume"),
+                bot: flag("--bot"),
+                model: value("--model"),
+                effort: value("--effort"),
+                mode: value("--permission-mode"),
+            });
+        }
+        _ => match parse_desktop_args(rest) {
+            DesktopArgs::Run(url) => desktop::run(url.as_deref()),
+            DesktopArgs::Help => println!("{HELP}"),
+            DesktopArgs::Version => println!("paddock {}", env!("CARGO_PKG_VERSION")),
+            DesktopArgs::Error(msg) => {
+                eprintln!("paddock: {msg}\n\n{HELP}");
+                std::process::exit(2);
+            }
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(items: &[&str]) -> Vec<String> {
+        items.iter().map(|i| (*i).to_string()).collect()
     }
 
-    let url = args
-        .iter()
-        .position(|a| a == "--url")
-        .and_then(|i| args.get(i + 1))
-        .map(String::as_str);
-    desktop::run(url);
+    #[test]
+    fn parse_desktop_args_handles_help_version_url_and_unknown() {
+        assert!(matches!(parse_desktop_args(&s(&[])), DesktopArgs::Run(None)));
+        assert!(matches!(parse_desktop_args(&s(&["--help"])), DesktopArgs::Help));
+        assert!(matches!(parse_desktop_args(&s(&["-h"])), DesktopArgs::Help));
+        assert!(matches!(parse_desktop_args(&s(&["help"])), DesktopArgs::Help));
+        assert!(matches!(parse_desktop_args(&s(&["--version"])), DesktopArgs::Version));
+        assert!(matches!(
+            parse_desktop_args(&s(&["--url", "http://127.0.0.1:7420"])),
+            DesktopArgs::Run(Some(ref u)) if u == "http://127.0.0.1:7420"
+        ));
+        assert!(matches!(parse_desktop_args(&s(&["--url"])), DesktopArgs::Error(_)));
+        assert!(matches!(parse_desktop_args(&s(&["--bogus"])), DesktopArgs::Error(_)));
+        assert!(matches!(parse_desktop_args(&s(&["tasks"])), DesktopArgs::Error(_)));
+    }
 }

@@ -28,8 +28,8 @@ use crate::store;
 
 /// The share of the context window after which a bot saves its memory and starts over.
 pub(crate) const BOT_CONTEXT_LIMIT: f64 = 0.7;
-/// Tells the agent about `paddock split` (see `control`).
-const SPLIT_NOTE: &str = "To run something long-running or interactive that the person should see (a dev server, a watcher, a test run, logs), run `paddock split [--place right|down] -- <command> [args…]`: it opens the command in a terminal pane beside this chat and prints its hc address, for `hc read` (while it runs: hc keeps no screen once it exits), `hc wait`, `hc send` and `hc kill`.";
+/// Tells the agent about `paddock split` and `paddock ls` (see `control`).
+const SPLIT_NOTE: &str = "To run something long-running or interactive that the person should see (a dev server, a watcher, a test run, logs), run `paddock split [--place right|down] -- <command> [args…]`: it opens the command in a terminal pane beside this chat and prints its hc address, for `hc read` (while it runs: hc keeps no screen once it exits), `hc wait`, `hc send` and `hc kill`. Run `paddock ls [--all] [--json]` to list Paddock's active tasks and sessions.";
 
 /// Tells the agent where a task's repos go, so the sidebar shows them (see `forge::repos`).
 fn task_note(task: &std::path::Path) -> String {
@@ -78,10 +78,60 @@ fn configured_add_dirs(settings: &Value, home: &std::path::Path) -> Vec<PathBuf>
     dirs
 }
 
-/// Extra workspace directories for a session: `add_dirs` from `settings.json` plus, in a task
-/// folder, its worktree root (`~/.worktrees/<slug>`) and any repo links already in the folder.
+/// Dedicated parent directories of `PADDOCK_SOCKET` and `HC_TERMINAL_SOCKET` so sandboxed agents
+/// can run `paddock split`, `paddock ls`, and `hc`. Skips shared runtime roots (`/`, `/tmp`,
+/// `/run`, `/run/user/<uid>`, `$XDG_RUNTIME_DIR`).
+fn socket_dirs() -> Vec<PathBuf> {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .map(|p| std::fs::canonicalize(&p).unwrap_or(p));
+    let candidates = [
+        std::env::var_os("PADDOCK_SOCKET").map(PathBuf::from),
+        std::env::var_os("HC_TERMINAL_SOCKET").map(PathBuf::from),
+    ];
+    socket_dirs_from(&candidates, runtime.as_deref())
+}
+
+fn is_shared_runtime_root(dir: &std::path::Path, runtime: Option<&std::path::Path>) -> bool {
+    if runtime.is_some_and(|r| dir == r) {
+        return true;
+    }
+    if matches!(dir.to_str(), Some("/" | "/tmp" | "/run" | "/var/run")) {
+        return true;
+    }
+    // Never expose all of `/run/user/<uid>` (holds D-Bus, systemd, Wayland/X11, ssh-agent).
+    dir.parent() == Some(std::path::Path::new("/run/user"))
+}
+
+fn socket_dirs_from(sockets: &[Option<PathBuf>], runtime: Option<&std::path::Path>) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for sock in sockets.iter().flatten() {
+        let Some(parent) = sock.parent() else { continue };
+        if !parent.is_absolute() || !parent.is_dir() {
+            continue;
+        }
+        let real = std::fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+        if is_shared_runtime_root(&real, runtime) {
+            continue;
+        }
+        if !dirs.iter().any(|d| real.starts_with(d)) {
+            dirs.retain(|d| !d.starts_with(&real));
+            dirs.push(real);
+        }
+    }
+    dirs
+}
+
+/// Extra workspace directories for a session: `add_dirs` from `settings.json`, dedicated socket
+/// directories (`PADDOCK_SOCKET`, `HC_TERMINAL_SOCKET`), plus, in a task folder, its worktree
+/// root (`~/.worktrees/<slug>`) and any repo links already in the folder.
 pub(crate) fn extra_dirs(task: Option<&std::path::Path>) -> Vec<PathBuf> {
-    let configured = configured_add_dirs(&crate::store::settings(), &crate::store::home());
+    let mut configured = configured_add_dirs(&crate::store::settings(), &crate::store::home());
+    for dir in socket_dirs() {
+        if !configured.iter().any(|d| dir.starts_with(d)) {
+            configured.push(dir);
+        }
+    }
     let task = task.filter(|t| t.parent() == Some(&crate::projects::tasks_dir()));
     let worktrees = task.map(crate::projects::worktrees_of);
     extra_dirs_for(task, worktrees, configured)
@@ -851,6 +901,38 @@ mod tests {
             vec![dev_canon.clone(), wts_root_canon.clone(), std::fs::canonicalize(&other_repo).unwrap()]
         );
         assert_eq!(extra_dirs_for(None, None, configured), vec![dev_canon, wts_root_canon]);
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn socket_dirs_includes_dedicated_subdirs_and_skips_shared_roots() {
+        let root = std::env::temp_dir().join(format!("paddock-sock-dirs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let runtime = root.join("runtime");
+        let paddock_dir = runtime.join("paddock");
+        let hc_dir = runtime.join("herdr-core");
+        std::fs::create_dir_all(&paddock_dir).unwrap();
+        std::fs::create_dir_all(&hc_dir).unwrap();
+
+        let rt_canon = std::fs::canonicalize(&runtime).unwrap();
+        let paddock_canon = std::fs::canonicalize(&paddock_dir).unwrap();
+        let hc_canon = std::fs::canonicalize(&hc_dir).unwrap();
+
+        let found = socket_dirs_from(
+            &[
+                Some(paddock_dir.join("paddock.sock")),
+                Some(hc_dir.join("default.sock")),
+                Some(runtime.join("paddock.sock")),
+                Some(PathBuf::from("/tmp/loose.sock")),
+                Some(root.join("missing/a.sock")),
+                None,
+            ],
+            Some(&rt_canon),
+        );
+        assert_eq!(found, vec![paddock_canon, hc_canon]);
+        assert!(is_shared_runtime_root(std::path::Path::new("/run/user/568"), None));
+        assert!(!is_shared_runtime_root(std::path::Path::new("/run/user/568/paddock"), None));
 
         std::fs::remove_dir_all(&root).ok();
     }

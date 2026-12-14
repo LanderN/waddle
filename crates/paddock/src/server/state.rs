@@ -375,6 +375,58 @@ impl ServerState {
         }
     }
 
+    pub(crate) fn listed_sessions(&self, all: bool) -> Vec<control::ListedSession> {
+        let mut items: Vec<(bool, control::ListedSession)> = self
+            .sessions
+            .iter()
+            .filter(|s| !s.archived)
+            .filter_map(|s| {
+                let live = self.live_or_starting(&s.id);
+                if !all && !live {
+                    return None;
+                }
+                let folder = s.folder();
+                let address = self.session_terms.get(&s.id).filter(|t| t.live()).map(|t| t.address.clone());
+                let repos = match self.reviews.get(folder) {
+                    Some(list) if !list.is_empty() => list
+                        .iter()
+                        .map(|r| match &r.branch {
+                            Some(b) => format!("{}@{b}", r.repo),
+                            None => r.repo.clone(),
+                        })
+                        .collect(),
+                    _ => self.repo_names(folder).unwrap_or_default(),
+                };
+                Some((
+                    live,
+                    control::ListedSession {
+                        id: s.id.clone(),
+                        address,
+                        task: s.bot.clone().unwrap_or_else(|| projects::name(folder)),
+                        title: s.title.clone(),
+                        agent: s.agent.id().to_string(),
+                        status: self.word(&s.id).to_string(),
+                        machine: s.machine().map(String::from),
+                        bot: s.bot.clone(),
+                        repos,
+                    },
+                ))
+            })
+            .collect();
+        items.sort_by(|(live_a, a), (live_b, b)| {
+            a.machine
+                .is_some()
+                .cmp(&b.machine.is_some())
+                .then_with(|| a.machine.cmp(&b.machine))
+                .then_with(|| live_b.cmp(live_a))
+                .then_with(|| Status::of(&a.status).rank().cmp(&Status::of(&b.status).rank()))
+                .then_with(|| a.task.cmp(&b.task))
+                .then_with(|| a.title.cmp(&b.title))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        items.into_iter().map(|(_, item)| item).collect()
+    }
+
     fn apply_terminals(&mut self, mut list: Vec<TerminalInfo>) {
         for t in &mut list {
             t.cwd = projects::through_links(&t.cwd, &self.links);
@@ -1385,26 +1437,34 @@ fn spawn_hc_bg(
 
 fn spawn_background_loops(shared: SharedState, dirty: Arc<AtomicBool>, rt: tokio::runtime::Handle) {
     // 1. hc::watch + control::listen (paddock.sock & relayed remote splits)
-    let (splits_tx, splits_rx) = async_channel::unbounded();
-    let relayed = splits_tx.clone();
+    let (ctrl_tx, ctrl_rx) = async_channel::unbounded();
+    let relayed = ctrl_tx.clone();
     let flag = dirty.clone();
     hc::watch(move |event| {
         flag.store(true, Ordering::Relaxed);
         if let Some(m) = control::relayed(event) {
             for split in control::take(&m).unwrap_or_default() {
-                relayed.send_blocking(split).ok();
+                relayed.send_blocking(control::ControlRequest::Split(split)).ok();
             }
         }
         true
     });
-    if let Err(e) = control::listen(splits_tx) {
+    if let Err(e) = control::listen(ctrl_tx) {
         eprintln!("paddock serve: control socket: {e}");
     }
-    let st_splits = shared.clone();
+    let st_ctrl = shared.clone();
     rt.spawn(async move {
-        while let Ok(split) = splits_rx.recv().await {
-            let mut st = st_splits.lock().await;
-            st.place_split(split);
+        while let Ok(req) = ctrl_rx.recv().await {
+            match req {
+                control::ControlRequest::Split(split) => {
+                    let mut st = st_ctrl.lock().await;
+                    st.place_split(split);
+                }
+                control::ControlRequest::List { all, reply } => {
+                    let st = st_ctrl.lock().await;
+                    let _ = reply.send(st.listed_sessions(all));
+                }
+            }
         }
     });
 

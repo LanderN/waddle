@@ -1,42 +1,81 @@
 // Parts of this file are adapted from herdr-app's `src/control.rs`
 // (https://github.com/herdrdev/herdr-app), Copyright the herdr-app authors, licensed under the
 // Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0). Changed for Paddock:
-// one request (a split), no replies. See THIRD-PARTY-NOTICES.
+// split notifications and read-only session listing. See THIRD-PARTY-NOTICES.
 
-//! `paddock split`: an agent runs a command in an hc terminal shown in a pane beside its own chat.
-//! The CLI starts the terminal, then tells the running Paddock over a socket where to show it:
-//! `$XDG_RUNTIME_DIR/paddock.sock`, else `paddock/run/paddock.sock` in the state folder (mode
-//! 0700); `PADDOCK_SOCKET` overrides both. One JSON line per request. The
-//! caller is the session in `PADDOCK_SESSION`, which each bridge sets for its claude. Without a
-//! running Paddock the terminal still starts, and the sidebar lists it under its task.
+//! `paddock split` and `paddock ls`, talking to the running Paddock over a Unix socket:
+//! `$XDG_RUNTIME_DIR/paddock/paddock.sock`, else `paddock/run/paddock.sock` in the state folder
+//! (both dirs mode 0700); `PADDOCK_SOCKET` overrides both. One JSON line per request:
+//! - `Split` (no reply): tells Paddock where to place a split terminal pane beside the caller's
+//!   chat (`PADDOCK_SESSION`). Without a running Paddock the terminal still starts, and the
+//!   sidebar lists it under its task.
+//! - `{"op":"list","all":false}`: replies with one JSON line of `Vec<ListedSession>`.
 //!
-//! A bridge on another machine has `RELAY` set instead: there the split goes into the hc document
+//! A bridge on another machine has `RELAY` set instead: there splits go into the hc document
 //! `SPLITS` on that machine, whose change reaches Paddock as an hc event (see `take`).
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::time::Duration;
 
 pub use paddock_protocol::model::Split;
+use serde::{Deserialize, Serialize};
 
 /// Set for a bridge on another machine (see `hc::start`).
 pub const RELAY: &str = "PADDOCK_RELAY";
 /// The hc document holding a machine's splits until Paddock places them: a list of `Split`s.
 pub const SPLITS: &str = "paddock-splits";
 
+/// One Paddock session returned by `paddock ls`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListedSession {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    pub task: String,
+    pub title: String,
+    pub agent: String,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repos: Vec<String>,
+}
+
+/// Request received over `paddock.sock`.
+pub enum ControlRequest {
+    Split(Split),
+    List {
+        all: bool,
+        reply: mpsc::SyncSender<Vec<ListedSession>>,
+    },
+}
+
 pub fn socket() -> PathBuf {
     if let Some(path) = std::env::var_os("PADDOCK_SOCKET") { return path.into() }
-    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") { return PathBuf::from(dir).join("paddock.sock") }
-    let dir = crate::store::state_dir().join("run");
+    let dir = match std::env::var_os("XDG_RUNTIME_DIR") {
+        Some(runtime) => PathBuf::from(runtime).join("paddock"),
+        None => crate::store::state_dir().join("run"),
+    };
     std::fs::create_dir_all(&dir).ok();
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).ok();
     dir.join("paddock.sock")
 }
 
-/// Serves the socket, passing each split on. A live socket means another Paddock serves it.
-pub fn listen(tx: async_channel::Sender<Split>) -> Result<(), String> {
-    let path = socket();
+/// Serves the socket, passing each request on. A live socket means another Paddock serves it.
+pub fn listen(tx: async_channel::Sender<ControlRequest>) -> Result<(), String> {
+    listen_at(socket(), tx)
+}
+
+fn listen_at(path: PathBuf, tx: async_channel::Sender<ControlRequest>) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).ok();
+    }
     if UnixStream::connect(&path).is_ok() {
         return Err(format!("another Paddock serves {}", path.display()));
     }
@@ -47,20 +86,38 @@ pub fn listen(tx: async_channel::Sender<Split>) -> Result<(), String> {
         for stream in listener.incoming().flatten() {
             let tx = tx.clone();
             // Each client on its own thread, with a time and size limit, so one cannot hold up the rest.
-            std::thread::spawn(move || {
-                stream.set_read_timeout(Some(std::time::Duration::from_secs(2))).ok();
-                let mut line = String::new();
-                if BufReader::new((&stream).take(64 * 1024)).read_line(&mut line).is_ok()
-                    && let Ok(split) = serde_json::from_str::<Split>(&line) {
-                        tx.send_blocking(split).ok();
-                    }
-            });
+            std::thread::spawn(move || handle_client(stream, &tx));
         }
     });
     Ok(())
 }
 
+fn handle_client(mut stream: UnixStream, tx: &async_channel::Sender<ControlRequest>) {
+    let timeout = Some(Duration::from_secs(2));
+    stream.set_read_timeout(timeout).ok();
+    stream.set_write_timeout(timeout).ok();
+    let mut line = String::new();
+    if BufReader::new((&stream).take(64 * 1024)).read_line(&mut line).is_err() {
+        return;
+    }
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else { return };
+    if v["op"].as_str() == Some("list") {
+        let all = v["all"].as_bool().unwrap_or(false);
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        if tx.send_blocking(ControlRequest::List { all, reply: reply_tx }).is_ok()
+            && let Ok(items) = reply_rx.recv_timeout(Duration::from_secs(2))
+            && let Ok(encoded) = serde_json::to_string(&items)
+        {
+            let _ = writeln!(stream, "{encoded}");
+            let _ = stream.flush();
+        }
+    } else if let Ok(split) = serde_json::from_value::<Split>(v) {
+        tx.send_blocking(ControlRequest::Split(split)).ok();
+    }
+}
+
 const USAGE: &str = "usage: paddock split [--place right|down] [--folder <dir>] [--name <name>] -- <command> [args…]";
+const LS_USAGE: &str = "usage: paddock ls [--all] [--json]";
 
 /// The `paddock split` command: prints the terminal's hc address.
 pub fn split(args: &[String]) -> i32 {
@@ -68,6 +125,10 @@ pub fn split(args: &[String]) -> i32 {
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
+            "-h" | "--help" => {
+                println!("{USAGE}");
+                return 0;
+            }
             "--place" => match it.next().map(String::as_str) {
                 Some("right") => down = false,
                 Some("down") => down = true,
@@ -95,6 +156,130 @@ pub fn split(args: &[String]) -> i32 {
     }
     println!("{address}");
     0
+}
+
+/// The `paddock ls` command: queries the running Paddock over `paddock.sock`.
+pub fn ls(args: &[String]) -> i32 {
+    let (mut all, mut json) = (false, false);
+    for arg in args {
+        match arg.as_str() {
+            "-h" | "--help" => {
+                println!("{LS_USAGE}");
+                return 0;
+            }
+            "-a" | "--all" => all = true,
+            "--json" => json = true,
+            _ => {
+                eprintln!("paddock ls: {LS_USAGE}");
+                return 2;
+            }
+        }
+    }
+    if std::env::var_os(RELAY).is_some() && std::env::var_os("PADDOCK_SOCKET").is_none() {
+        eprintln!("paddock ls: not available on a relayed machine; use `hc ls`");
+        return 1;
+    }
+    let path = socket();
+    let items = match query_list(&path, all) {
+        Ok(items) => items,
+        Err(e) => {
+            eprintln!("paddock ls: {e}");
+            return 1;
+        }
+    };
+    if json {
+        println!("{}", serde_json::to_string_pretty(&items).unwrap());
+    } else if items.is_empty() {
+        println!("No active sessions.");
+    } else {
+        let current = std::env::var("PADDOCK_SESSION").ok();
+        print!("{}", format_table(&items, current.as_deref()));
+    }
+    0
+}
+
+fn query_list(path: &Path, all: bool) -> Result<Vec<ListedSession>, String> {
+    let mut stream = UnixStream::connect(path)
+        .map_err(|e| format!("cannot connect to {}: {e} (is paddock serve running?)", path.display()))?;
+    let timeout = Some(Duration::from_secs(2));
+    stream.set_read_timeout(timeout).ok();
+    stream.set_write_timeout(timeout).ok();
+    writeln!(stream, "{}", serde_json::json!({"op": "list", "all": all}))
+        .map_err(|e| format!("write failed: {e}"))?;
+    stream.flush().map_err(|e| format!("flush failed: {e}"))?;
+    let mut line = String::new();
+    BufReader::new((&stream).take(4 * 1024 * 1024))
+        .read_line(&mut line)
+        .map_err(|e| format!("read failed: {e}"))?;
+    if line.is_empty() {
+        return Err("empty response from Paddock (server may need restart)".into());
+    }
+    serde_json::from_str(&line).map_err(|e| format!("invalid response: {e}"))
+}
+
+fn format_table(items: &[ListedSession], current: Option<&str>) -> String {
+    let rows: Vec<[String; 6]> = items
+        .iter()
+        .map(|item| {
+            let mut addr = match (&item.address, &item.machine) {
+                (Some(a), _) => a.clone(),
+                (None, Some(m)) => format!("{m}/-"),
+                (None, None) => "-".into(),
+            };
+            if current == Some(item.id.as_str()) {
+                addr.push_str(" *");
+            }
+            let repos = if item.repos.is_empty() { "-".into() } else { item.repos.join(", ") };
+            let title = single_line(&item.title, 72);
+            [addr, item.status.clone(), item.agent.clone(), item.task.clone(), repos, title]
+        })
+        .collect();
+    let headers = ["ADDRESS", "STATUS", "AGENT", "TASK", "REPOS", "TITLE"];
+    let mut widths = headers.map(str::len);
+    for row in &rows {
+        for (i, cell) in row.iter().enumerate() {
+            widths[i] = widths[i].max(cell.chars().count());
+        }
+    }
+    let mut out = String::new();
+    let push_row = |out: &mut String, cols: &[&str; 6]| {
+        for (i, col) in cols.iter().enumerate() {
+            if i > 0 {
+                out.push_str("  ");
+            }
+            out.push_str(col);
+            if i < 5 {
+                for _ in col.chars().count()..widths[i] {
+                    out.push(' ');
+                }
+            }
+        }
+        out.push('\n');
+    };
+    push_row(&mut out, &headers);
+    for row in &rows {
+        let refs = [
+            row[0].as_str(),
+            row[1].as_str(),
+            row[2].as_str(),
+            row[3].as_str(),
+            row[4].as_str(),
+            row[5].as_str(),
+        ];
+        push_row(&mut out, &refs);
+    }
+    out
+}
+
+fn single_line(text: &str, max_chars: usize) -> String {
+    let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= max_chars {
+        flat
+    } else {
+        let mut s: String = flat.chars().take(max_chars.saturating_sub(1)).collect();
+        s.push('…');
+        s
+    }
 }
 
 /// Adds the split to this machine's `SPLITS` document, retrying when another write got in first.
@@ -137,11 +322,64 @@ fn fail(message: &str) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn a_machines_splits_document_event_names_the_machine() {
         let doc = |name: &str| format!(r#"{{"jsonrpc":"2.0","method":"event","params":{{"data":{{"name":"{name}","version":4}},"machine":"eevee","seq":181,"type":"doc"}}}}"#);
-        assert_eq!(super::relayed(&doc(super::SPLITS)).as_deref(), Some("eevee"));
-        assert_eq!(super::relayed(&doc("other")), None);
-        assert_eq!(super::relayed(r#"{"jsonrpc":"2.0","method":"event","params":{"terminal":"t1","type":"status"}}"#), None);
+        assert_eq!(relayed(&doc(SPLITS)).as_deref(), Some("eevee"));
+        assert_eq!(relayed(&doc("other")), None);
+        assert_eq!(relayed(r#"{"jsonrpc":"2.0","method":"event","params":{"terminal":"t1","type":"status"}}"#), None);
+    }
+
+    #[test]
+    fn control_socket_handles_list_and_split_requests() {
+        let dir = std::env::temp_dir().join(format!("paddock-ctrl-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let sock = dir.join("paddock.sock");
+        let (tx, rx) = async_channel::unbounded();
+        listen_at(sock.clone(), tx).unwrap();
+
+        let expected = vec![ListedSession {
+            id: "sess-1".into(),
+            address: Some("t20".into()),
+            task: "paddock-feature-dev".into(),
+            title: "Build paddock ls".into(),
+            agent: "antigravity".into(),
+            status: "working".into(),
+            machine: None,
+            bot: None,
+            repos: vec!["paddock@main".into()],
+        }];
+        let expected_clone = expected.clone();
+
+        let server = std::thread::spawn(move || {
+            match rx.recv_blocking().unwrap() {
+                ControlRequest::List { all, reply } => {
+                    assert!(all);
+                    reply.send(expected_clone).unwrap();
+                }
+                ControlRequest::Split(_) => panic!("expected list request"),
+            }
+            match rx.recv_blocking().unwrap() {
+                ControlRequest::Split(s) => s,
+                ControlRequest::List { .. } => panic!("expected split request"),
+            }
+        });
+
+        let got = query_list(&sock, true).unwrap();
+        assert_eq!(got, expected);
+
+        let mut stream = UnixStream::connect(&sock).unwrap();
+        let sent = Split { address: "t99".into(), session: Some("sess-1".into()), down: true };
+        writeln!(stream, "{}", serde_json::to_string(&sent).unwrap()).unwrap();
+        assert_eq!(server.join().unwrap(), sent);
+
+        let table = format_table(&got, Some("sess-1"));
+        assert!(table.contains("t20 *"));
+        assert!(table.contains("paddock@main"));
+        assert!(table.contains("Build paddock ls"));
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

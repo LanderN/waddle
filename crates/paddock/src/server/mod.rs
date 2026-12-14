@@ -173,6 +173,10 @@ pub fn run(args: &[String]) -> i32 {
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
+            "-h" | "--help" => {
+                println!("usage: paddock serve [--bind <ip>] [--port <port>] [--web-dir <dir>]");
+                return 0;
+            }
             "--bind" => match it.next() {
                 Some(v) => host = v.clone(),
                 None => { eprintln!("paddock serve: missing --bind value"); return 2 }
