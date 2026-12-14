@@ -1,0 +1,63 @@
+# AGENTS.md
+
+Practical notes for working in this repository. For architecture, module responsibilities, and feature behavior, see [README.md](README.md) and [docs/adr/](docs/adr/).
+
+## Workspace layout
+
+- Four crates in one Cargo workspace (`edition = "2024"`, `resolver = "3"`):
+  - `crates/paddock-protocol`: shared models, layout tree, transcript parser, terminal frames, WebSocket wire protocol (native + `wasm32`).
+  - `crates/paddock-ui`: shared GPUI views (native + `wasm32`).
+  - `crates/paddock-web`: `wasm32-unknown-unknown` browser entry point plus static assets in `crates/paddock-web/web/` (`index.html`, `manifest.webmanifest`, `sw.js`, icons).
+  - `crates/paddock`: native binary only (no `lib` target — target it with `-p paddock --bin paddock`).
+- `default-members` omits `paddock-web` because it only compiles for `wasm32-unknown-unknown`. Run `cargo test` (uses `default-members`) or `cargo test --workspace --exclude paddock-web`, not bare `cargo test --workspace`.
+- `templates/bot/AGENTS.md` and `templates/bot/CLAUDE.md` are templates copied into new bot folders, not instructions for this repo.
+- Keep `README.md` and the relevant ADR in `docs/adr/` updated in the same change when behavior, CLI flags, settings keys, or wire protocols change.
+
+## Building and testing
+
+- **Native tests:** `cargo test`
+- **Native lint:** `cargo clippy --all-targets -- -D warnings`
+- **Web / WASM check & lint:**
+  ```bash
+  cargo check -p paddock-web --target wasm32-unknown-unknown
+  cargo clippy -p paddock-web --target wasm32-unknown-unknown -- -D warnings
+  ```
+- **Web bundle:** `scripts/build-web.sh` (debug) or `scripts/build-web.sh --release` (runs `wasm-bindgen`, optional `wasm-opt -O3`, copies `crates/paddock-web/web/*` and `assets/paddock.svg` into `web-dist/`).
+- **`ghostty-vt-sys` build dependency:** compiling `crates/paddock` into a cold `target/` directory or after `Cargo.lock` changes invokes `ghostty-vt-sys`'s build script, which downloads the `libghostty-vt` release tarball or builds with Zig. In a network-less or PATH-restricted sandbox, that fails with DNS errors or missing `zig`; run the `cargo` step outside the sandbox, or supply `GHOSTTY_RELEASE_DIR` / `ZIG`.
+- **Reusing `target/` from worktrees:** full GPUI/`wgpu` builds take several minutes and gigabytes of disk. Pass `--target-dir <main-checkout>/target` when building/testing from a worktree (avoid running two `cargo` invocations against the same `target/` at once).
+- **Temp dirs in unit tests:** tests in `control.rs`, `bridge.rs`, and `projects.rs` create directories in `std::env::temp_dir()`. Give every test a distinct prefix plus `std::process::id()` so parallel `cargo test` runs do not collide.
+
+## Runtime, sockets, and sandboxes
+
+- **CLI behavior:** bare `paddock` (or `paddock --url <url>`) launches the desktop GUI. In headless/agent shells, always pass an explicit subcommand (`paddock --help`, `paddock ls`, `paddock split`, `paddock serve`, `paddock bridge`, `paddock remote`).
+- **Control socket:** `paddock serve` listens on `$XDG_RUNTIME_DIR/paddock/paddock.sock` (fallback `$XDG_STATE_HOME/paddock/run/paddock.sock`, both directories mode `0700`; `PADDOCK_SOCKET` overrides).
+  - Speaks one JSON line per connection: `Split` (no reply), `{"op":"list","all":bool}` (`paddock ls`, replies with `Vec<ListedSession>`), and `{"session_patch":...}` (`paddock remote session`, replies `ok`).
+  - Keep new request/response fields backward-compatible (`#[serde(default)]`) so rolling restarts and remote machines running slightly older builds do not break.
+- **Sandbox socket exposure:** `bridge.rs` adds dedicated parent directories of `PADDOCK_SOCKET` and `HC_TERMINAL_SOCKET` to `extra_dirs` (Antigravity `--add-dir`, Codex `writableRoots`) so sandboxed agents can run `paddock split`, `paddock ls`, and `hc`. It skips shared roots (`/`, `/tmp`, `/run`, `/var/run`, `/run/user/<uid>`, `$XDG_RUNTIME_DIR`). Never expose `$XDG_RUNTIME_DIR` directly.
+- **`HC_TERMINAL_ID`:** `hc::command()` strips `HC_TERMINAL_ID` because running `hc send` from inside an hc terminal wraps payloads in `<hc from="...">...</hc>`, which breaks Paddock's JSON control/queue messages. Keep `UnsetEnvironment=HC_TERMINAL_ID` in systemd units running `paddock serve`.
+- **Remote machines:** `paddock remote …` runs on connected machines via `hc exec` using the `paddock` binary on that machine's `PATH`. Remote machines must be updated when `Listing` or `paddock remote` subcommands gain required capabilities; keep new `Listing` fields `#[serde(default)]`.
+
+## State on disk and task cleanup
+
+- `paddock serve` keeps authoritative state in memory and writes `$XDG_STATE_HOME/paddock/sessions.json` and `layout.json` on updates. Do not edit those files on disk while `paddock serve` is running — it will overwrite your changes.
+- To archive/remove a task against a running server, send `ClientMsg::RemoveTask` (`{"type":"remove_task","task":"<path>"}`) over `/ws` (or stop the service before editing state files).
+- `projects::remove_task` only runs `git worktree remove` for linked worktrees under `~/.worktrees/<task-slug>/` (refusing dirty worktrees) and removes the task folder with `remove_dir` (which fails if non-symlink files or subdirectories remain inside `~/.paddock/tasks/<task-slug>/`). Non-standard worktree paths and extra files in the task folder must be cleaned up separately.
+
+## Local dev and redeploying a server host
+
+- **Desktop live-reload:** `scripts/dev.sh` watches the workspace with `watchexec` and replaces only the desktop window, leaving running `paddock bridge` sessions alive.
+- **Desktop entry:** `scripts/install-desktop.sh [path-to-binary]` installs the desktop file and icon with the current shell's `PATH` embedded so GUI launchers find `hc`, `claude`, `agy`, `codex`, `glab`, and `gh`.
+- **Redeploying `paddock serve` (release):**
+  1. `cargo build --release -p paddock --bin paddock`
+  2. `scripts/build-web.sh --release`
+  3. Install the binary atomically to avoid `ETXTBSY` on the running executable:
+     ```bash
+     install -m 755 target/release/paddock ~/.local/bin/paddock.new
+     mv ~/.local/bin/paddock.new ~/.local/bin/paddock
+     ```
+  4. Sync `web-dist/` to the server's `--web-dir` (default `~/.local/share/paddock/web/`):
+     ```bash
+     rsync -a --delete web-dist/ ~/.local/share/paddock/web/
+     ```
+  5. Restart the user service (`systemctl --user restart paddock.service`; set `XDG_RUNTIME_DIR=/run/user/$(id -u)` in SSH or non-graphical sessions).
+  6. Verify service health (`systemctl --user status paddock.service`, `GET /health`, `GET /sw.js`, and `paddock ls`).
