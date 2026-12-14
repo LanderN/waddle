@@ -34,19 +34,22 @@ impl Render for Paddock {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = window.viewport_size();
         let visible = window.fully_visible_bounds();
+        let top_inset = visible.top().max(px(0.));
         let bottom_inset = (viewport.height - visible.bottom()).max(px(0.));
+        let left_inset = visible.left().max(px(0.));
+        let right_inset = (viewport.width - visible.right()).max(px(0.));
         let touch = crate::platform::is_touch(cx);
         let keyboard_open = crate::platform::touch_keyboard_open(window, cx);
         if self.sidebar_drag.is_some() && !cx.has_active_drag() {
             self.sidebar_drag = None;
             self.save_sidebar_width();
         }
-        let width = viewport.width / window.rem_size();
+        let width = (viewport.width - left_inset - right_inset) / window.rem_size();
         let roomy = roomy(width);
         self.sidebar_over &= !roomy;
         let beside = roomy && self.sidebar;
         let sidebar_w = clamp_sidebar(self.sidebar_width, width);
-        let height = (viewport.height - bottom_inset) / window.rem_size();
+        let height = (viewport.height - top_inset - bottom_inset) / window.rem_size();
         let bar_h = if keyboard_open { 0. } else if touch { theme::TOUCH.0 } else { theme::BAR.0 };
         self.layout.area = (
             width - if beside { sidebar_w } else { 0. } - 2. * theme::PANE_GAP.0,
@@ -101,13 +104,14 @@ impl Render for Paddock {
                     .when(dragging_sidebar, |d| d.bg(theme::primary()))
                     .when(!dragging_sidebar, |d| d.group_hover("sidebar-border", |s| s.bg(theme::faint()))),
             );
-        div().relative().size_full().pb(bottom_inset).flex().flex_col().bg(theme::sidebar()).text_color(theme::text())
+        div().relative().size_full().pt(top_inset).pb(bottom_inset).pl(left_inset).pr(right_inset).flex().flex_col().bg(theme::sidebar()).text_color(theme::text())
             .font_family(theme::font_ui()).text_size(theme::TEXT)
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::command_key))
             .on_drag_move(cx.listener(|this, e: &DragMoveEvent<SidebarBorder>, window, cx| {
-                let viewport_w = window.viewport_size().width / window.rem_size();
-                let target = (e.event.position.x - e.bounds.left()) / window.rem_size();
+                let visible = window.fully_visible_bounds();
+                let viewport_w = visible.size.width / window.rem_size();
+                let target = (e.event.position.x - e.bounds.left() - visible.left().max(px(0.))) / window.rem_size();
                 let clamped = clamp_sidebar(target, viewport_w);
                 let started = this.sidebar_drag.is_none();
                 this.sidebar_drag.get_or_insert(this.sidebar_width);
@@ -132,7 +136,7 @@ impl Render for Paddock {
                 .when(beside, |d| d.child(sidebar_handle))
                 .children(over))
             .when(!keyboard_open, |d| d.child({ let alerts = self.alerts(cx); self.status_bar(alerts, width, window, cx) }))
-            .children(overlay.map(|o| div().absolute().top_0().left_0().right_0().bottom(bottom_inset).child(o)))
+            .children(overlay.map(|o| div().absolute().top(top_inset).left(left_inset).right(right_inset).bottom(bottom_inset).child(o)))
     }
 }
 
@@ -160,7 +164,7 @@ fn zone(x: f32, y: f32) -> Drop {
 
 impl Paddock {
     pub(super) fn toggle_sidebar(&mut self, window: &Window) {
-        if roomy(window.viewport_size().width / window.rem_size()) {
+        if roomy(window.fully_visible_bounds().size.width / window.rem_size()) {
             self.sidebar = !self.sidebar;
             if let Err(e) = (self.hooks.save_pref)("sidebar", if self.sidebar { "true" } else { "false" }) {
                 self.error = Some(format!("settings: {e}"));

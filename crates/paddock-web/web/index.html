@@ -2,30 +2,55 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
-  <meta name="theme-color" content="#0d1016" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#1a1a1c" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="black" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="Paddock" />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
   <title>Paddock</title>
   <style>
+    :root {
+      --paddock-chrome: #1a1a1c;
+    }
     html, body {
       margin: 0;
       padding: 0;
       width: 100%;
       height: 100%;
       overflow: hidden;
-      background: #0d1016;
+      background: var(--paddock-chrome);
       color: #d8dee9;
       font-family: system-ui, -apple-system, sans-serif;
+    }
+    /* Solid fixed top strip so iOS 26 WebKit's edge color sampler treats the top edge as a hard
+       solid pocket rather than painting a soft blur gradient over the pane header. */
+    #top-chrome {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: env(safe-area-inset-top, 0px);
+      background: var(--paddock-chrome);
+      z-index: 1;
+    }
+    @media (display-mode: standalone) {
+      html, body {
+        height: 100vh;
+      }
+      #top-chrome {
+        /* WebKit samples a 2px band 4px from the top edge; >=7px stays inside the 8px pane gap
+           when safe-area-inset-top is 0 (e.g. an existing Home Screen icon caching status-bar=black). */
+        height: max(env(safe-area-inset-top, 0px), 7px);
+      }
     }
     #loading {
       position: fixed;
       inset: 0;
+      z-index: 2;
       display: flex;
       align-items: center;
       justify-content: center;
@@ -38,6 +63,7 @@
   </style>
 </head>
 <body>
+  <div id="top-chrome" aria-hidden="true"></div>
   <div id="loading">Loading Paddock…</div>
   <script type="module">
     const showError = (msg) => {

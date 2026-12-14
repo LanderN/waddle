@@ -52,7 +52,8 @@ pub fn is_touch(cx: &App) -> bool {
 
 /// Whether a touch device's on-screen keyboard is currently open.
 pub fn touch_keyboard_open(window: &Window, cx: &App) -> bool {
-    is_touch(cx) && (window.viewport_size().height - window.fully_visible_bounds().bottom()) > gpui_kit::px(80.)
+    let bottom_obscured = window.viewport_size().height - window.fully_visible_bounds().bottom();
+    is_touch(cx) && (bottom_obscured - window.insets().safe_area.bottom) > gpui_kit::px(80.)
 }
 
 pub fn new_uuid() -> String {

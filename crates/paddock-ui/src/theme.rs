@@ -187,6 +187,8 @@ pub fn status_dot(s: Status) -> gpui_kit::Div {
 fn apply(theme: Theme, cx: &mut App) {
     *ACTIVE.write().unwrap() = Arc::new(theme);
     GENERATION.fetch_add(1, Ordering::Relaxed);
+    #[cfg(target_family = "wasm")]
+    sync_web_chrome(sidebar());
     let mode = if pane().l < 0.5 { ThemeMode::Dark } else { ThemeMode::Light };
     // Switch mode first; `Theme::update` loads the mode's palette if `t.mode` changes inside it.
     ComponentTheme::change(mode, None, cx);
@@ -234,6 +236,25 @@ fn apply(theme: Theme, cx: &mut App) {
         k.warning = warning();
         k.success = success();
     });
+}
+
+#[cfg(target_family = "wasm")]
+fn sync_web_chrome(color: Hsla) {
+    use wasm_bindgen::JsCast;
+    let rgba = color.to_rgb();
+    let hex = format!(
+        "#{:02x}{:02x}{:02x}",
+        (rgba.r.clamp(0., 1.) * 255.).round() as u8,
+        (rgba.g.clamp(0., 1.) * 255.).round() as u8,
+        (rgba.b.clamp(0., 1.) * 255.).round() as u8,
+    );
+    let Some(doc) = web_sys::window().and_then(|w| w.document()) else { return };
+    if let Some(root) = doc.document_element().and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok()) {
+        let _ = root.style().set_property("--paddock-chrome", &hex);
+    }
+    if let Ok(Some(meta)) = doc.query_selector("meta[name='theme-color']") {
+        let _ = meta.set_attribute("content", &hex);
+    }
 }
 
 pub fn scrim() -> Hsla {
