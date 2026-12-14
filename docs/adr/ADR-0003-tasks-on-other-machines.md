@@ -19,7 +19,7 @@ act on. Paddock read its tasks, transcripts and first messages from this machine
   hc. Local paths are absolute, so the two never mix.
 - Each machine runs `paddock` from hc's `PATH` there, built by the owner for that machine. Its
   bridge runs chats as here, and `paddock remote …` (through `hc exec`) does what Paddock does on
-  disk here: list the task folders and links, make and remove a task, look up merge requests with
+  disk here: list the task folders, links and installed agents, make and remove a task, look up merge requests with
   that machine's `git`, `glab` and `gh`.
 - Paddock reads a remote transcript through hc's `file.read`, whole lines at a time, twice a second,
   and writes first messages and large messages there with `hc file write`.

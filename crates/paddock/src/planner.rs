@@ -32,16 +32,33 @@ pub fn ask_with_fallback(agent: Agent, claude_model: &str, agy_model: &str, syst
         Agent::Antigravity => ask_agy(agy_model, system, prompt, schema),
         Agent::Codex => ask_codex(system, prompt, schema),
     };
-    let first = match run(agent) {
+    let order = fallback_order(agent, &crate::agent::installed());
+    let mut iter = order.into_iter();
+    let first_agent = iter.next().unwrap_or(agent);
+    let first = match run(first_agent) {
         Ok(v) => return Ok(v),
         Err(e) => e,
     };
-    for fallback in Agent::ALL.into_iter().filter(|&a| a != agent) {
+    for fallback in iter {
         if let Ok(v) = run(fallback) {
             return Ok(v);
         }
     }
     Err(first)
+}
+
+fn fallback_order(preferred: Agent, installed: &[Agent]) -> Vec<Agent> {
+    let pool: &[Agent] = if installed.is_empty() { &Agent::ALL } else { installed };
+    let mut order = Vec::with_capacity(pool.len());
+    if pool.contains(&preferred) {
+        order.push(preferred);
+    }
+    for &a in pool {
+        if !order.contains(&a) {
+            order.push(a);
+        }
+    }
+    order
 }
 
 /// A one-shot `claude -p` with `model`: its answer to `prompt`, a JSON value matching `schema`.
@@ -184,5 +201,21 @@ mod tests {
         assert_eq!(parse_codex_reply(true, Some(r#"{"slug":"paddock-codex"}"#), b"").unwrap(), json!({"slug": "paddock-codex"}));
         assert!(parse_codex_reply(false, None, b"auth expired").unwrap_err().contains("auth expired"));
         assert!(parse_codex_reply(true, None, b"").is_err());
+    }
+
+    #[test]
+    fn fallback_order_prefers_installed_agents() {
+        assert_eq!(
+            fallback_order(Agent::Codex, &[Agent::Antigravity, Agent::Codex]),
+            vec![Agent::Codex, Agent::Antigravity]
+        );
+        assert_eq!(
+            fallback_order(Agent::Claude, &[Agent::Antigravity, Agent::Codex]),
+            vec![Agent::Antigravity, Agent::Codex]
+        );
+        assert_eq!(
+            fallback_order(Agent::Codex, &[]),
+            vec![Agent::Codex, Agent::Claude, Agent::Antigravity]
+        );
     }
 }

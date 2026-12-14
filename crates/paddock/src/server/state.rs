@@ -214,13 +214,41 @@ impl ServerState {
             .collect()
     }
 
+    fn agents_on(&self, machine: Option<&str>) -> Vec<Agent> {
+        let local = crate::agent::installed();
+        match machine {
+            None => local,
+            Some(name) => self
+                .listings
+                .get(name)
+                .and_then(|res| res.as_ref().ok())
+                .map(|l| l.agents.clone().unwrap_or(local))
+                .unwrap_or_default(),
+        }
+    }
+
+    fn default_agent_on(&self, machine: Option<&str>) -> Agent {
+        let avail = self.agents_on(machine);
+        if avail.contains(&self.settings.agent) {
+            self.settings.agent
+        } else {
+            avail.first().copied().unwrap_or(self.settings.agent)
+        }
+    }
+
     fn machine_statuses(&self) -> Vec<MachineStatus> {
+        let local = crate::agent::installed();
         let mut out: Vec<MachineStatus> = self
             .listings
             .iter()
             .map(|(name, res)| MachineStatus {
                 name: name.clone(),
                 error: res.as_ref().err().cloned(),
+                agents: res
+                    .as_ref()
+                    .ok()
+                    .map(|l| l.agents.clone().unwrap_or_else(|| local.clone()))
+                    .unwrap_or_default(),
             })
             .collect();
         out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -814,6 +842,10 @@ impl ServerState {
     }
 
     fn set_preferred_agent(&mut self, agent: Agent) {
+        let local = crate::agent::installed();
+        if !local.is_empty() && !local.contains(&agent) {
+            return;
+        }
         if self.settings.agent != agent {
             self.settings.agent = agent;
             let _ = crate::agent::set_preferred(agent);
@@ -930,12 +962,18 @@ impl ServerState {
                 match latest {
                     Some(id) => self.open_content(Some(&task), Content::Chat(id)),
                     None => {
-                        let agent = self.settings.agent;
-                        let mode = self.settings.mode.clone();
-                        let id = self.new_chat(self.cwd_in(&task), Some(task.clone()), agent, None, None, mode.as_deref());
-                        self.layout.show_task(&task);
-                        self.layout.place(Content::Chat(id));
-                        self.emit_layout();
+                        let machine = machine::split(&task).0;
+                        if self.agents_on(machine).is_empty() {
+                            self.layout.show_task(&task);
+                            self.emit_layout();
+                        } else {
+                            let agent = self.default_agent_on(machine);
+                            let mode = self.settings.mode.clone();
+                            let id = self.new_chat(self.cwd_in(&task), Some(task.clone()), agent, None, None, mode.as_deref());
+                            self.layout.show_task(&task);
+                            self.layout.place(Content::Chat(id));
+                            self.emit_layout();
+                        }
                     }
                 }
             }
@@ -958,12 +996,13 @@ impl ServerState {
             }
             LayoutOp::AddAgent { task, agent, area } => {
                 self.layout.area = area;
+                let machine = machine::split(&task).0;
                 let agent = match agent {
                     Some(a) => {
                         self.set_preferred_agent(a);
                         a
                     }
-                    None => self.settings.agent,
+                    None => self.default_agent_on(machine),
                 };
                 let mode = self.settings.mode.clone();
                 let id = self.new_chat(self.cwd_in(&task), Some(task.clone()), agent, None, None, mode.as_deref());

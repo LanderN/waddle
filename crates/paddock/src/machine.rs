@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::agent::Agent;
 use crate::forge::RepoStatus;
 use crate::{forge, hc, projects};
 
@@ -32,13 +33,15 @@ pub fn split(path: &Path) -> (Option<&str>, &Path) {
 }
 
 /// What `paddock remote tasks` reports: the machine's state folder (where its bridges write
-/// transcripts, see `store`), its task folders with their repos' names (see `forge::repos`), and
-/// the checkouts they link to (see `projects::links`).
+/// transcripts, see `store`), its task folders with their repos' names (see `forge::repos`),
+/// the checkouts they link to (see `projects::links`), and the agents installed on its `PATH`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Listing {
     pub state: PathBuf,
     pub tasks: Vec<(PathBuf, Vec<String>)>,
     pub links: Vec<(PathBuf, PathBuf)>,
+    #[serde(default)]
+    pub agents: Option<Vec<Agent>>,
 }
 
 impl Listing {
@@ -48,6 +51,7 @@ impl Listing {
             state: place(machine, &self.state),
             tasks: self.tasks.into_iter().map(|(t, repos)| (place(machine, &t), repos)).collect(),
             links: self.links.into_iter().map(|(real, link)| (place(machine, &real), place(machine, &link))).collect(),
+            agents: self.agents,
         }
     }
 }
@@ -104,7 +108,12 @@ pub fn serve(args: &[String]) -> i32 {
         (Some("tasks"), None) => {
             let folders = projects::task_folders();
             let tasks = folders.iter().map(|f| (f.clone(), forge::repo_names(f))).collect();
-            let listing = Listing { state: crate::store::state_dir(), links: projects::links(&folders), tasks };
+            let listing = Listing {
+                state: crate::store::state_dir(),
+                links: projects::links(&folders),
+                tasks,
+                agents: Some(crate::agent::installed()),
+            };
             Ok(serde_json::to_string(&listing).unwrap())
         }
         (Some("new-task"), Some(slug)) => projects::create_task(slug).map(|dir| dir.display().to_string()),
@@ -129,5 +138,25 @@ mod tests {
         assert_eq!(super::split(&on), (Some("eevee"), Path::new("/home/agent/.paddock/tasks/x")));
         assert!(on.join("repo").starts_with(&on));
         assert_eq!(super::split(Path::new("/home/a:b/c")), (None, Path::new("/home/a:b/c")));
+    }
+
+    #[test]
+    fn listing_preserves_agents_and_defaults_missing_field_to_none() {
+        use crate::agent::Agent;
+
+        let with_agents: super::Listing = serde_json::from_str(
+            r#"{"state":"/s","tasks":[["/t",[]]],"links":[],"agents":["claude","codex"]}"#,
+        )
+        .unwrap();
+        let placed = with_agents.on("box");
+        assert_eq!(placed.agents, Some(vec![Agent::Claude, Agent::Codex]));
+
+        let empty_agents: super::Listing =
+            serde_json::from_str(r#"{"state":"/s","tasks":[],"links":[],"agents":[]}"#).unwrap();
+        assert_eq!(empty_agents.on("box").agents, Some(vec![]));
+
+        let legacy: super::Listing =
+            serde_json::from_str(r#"{"state":"/s","tasks":[],"links":[]}"#).unwrap();
+        assert_eq!(legacy.on("box").agents, None);
     }
 }

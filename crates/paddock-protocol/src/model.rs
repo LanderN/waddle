@@ -150,6 +150,8 @@ pub struct TaskInfo {
 pub struct MachineStatus {
     pub name: String,
     pub error: Option<String>,
+    #[serde(default)]
+    pub agents: Vec<Agent>,
 }
 
 /// A bot folder on the server.

@@ -324,6 +324,7 @@ impl Paddock {
                 self.tasks = tasks;
                 self.links = links;
                 self.machines = machines;
+                self.reconcile_new_task();
                 cx.notify();
             }
             ServerMsg::ReviewsChanged { task, repos } => {
@@ -421,6 +422,7 @@ impl Paddock {
         self.active_theme = snap.active_theme;
         self.settings = snap.settings;
         self.available_agents = snap.available_agents;
+        self.reconcile_new_task();
         theme::apply_server_theme(&self.active_theme, &self.themes, cx);
         let area = self.layout.area;
         self.layout = snap.layout;
@@ -495,12 +497,18 @@ impl Paddock {
         for (_, _, content) in &panes {
             match content {
                 Content::Chat(id) if !self.chats.contains_key(id) => {
-                    let initial_agent = self.session(id).map(|s| s.agent).unwrap_or_else(|| self.default_agent());
+                    let initial_agent = self
+                        .session(id)
+                        .map(|s| s.agent)
+                        .unwrap_or_else(|| self.default_agent_on(self.tab_machine()));
                     let (id, weak, client) = (id.clone(), weak.clone(), self.client.clone());
                     self.chats.insert(id.clone(), cx.new(|cx| ChatView::new(id, None, initial_agent, client, weak, window, cx)));
                 }
                 Content::Subagent { session, tool } if !self.agents.contains_key(&(session.clone(), tool.clone())) => {
-                    let initial_agent = self.session(session).map(|s| s.agent).unwrap_or_else(|| self.default_agent());
+                    let initial_agent = self
+                        .session(session)
+                        .map(|s| s.agent)
+                        .unwrap_or_else(|| self.default_agent_on(self.tab_machine()));
                     let (key, weak, client) = ((session.clone(), tool.clone()), weak.clone(), self.client.clone());
                     let view = cx.new(|cx| ChatView::new(session.clone(), Some(tool.clone()), initial_agent, client, weak, window, cx));
                     self.agents.insert(key, view);
@@ -668,9 +676,12 @@ impl Paddock {
                     actions::chord(&actions::stroke(k)),
                     Some(Act::ChooseTerminal)
                 )
-                || (actions::chord(&actions::stroke(k)) == Some(Act::ChooseChat) && self.has_agent(Agent::Claude))
-                || (actions::chord(&actions::stroke(k)) == Some(Act::ChooseAntigravity) && self.has_agent(Agent::Antigravity))
-                || (actions::chord(&actions::stroke(k)) == Some(Act::ChooseCodex) && self.has_agent(Agent::Codex)))
+                || (actions::chord(&actions::stroke(k)) == Some(Act::ChooseChat)
+                    && self.has_agent_on(self.tab_machine(), Agent::Claude))
+                || (actions::chord(&actions::stroke(k)) == Some(Act::ChooseAntigravity)
+                    && self.has_agent_on(self.tab_machine(), Agent::Antigravity))
+                || (actions::chord(&actions::stroke(k)) == Some(Act::ChooseCodex)
+                    && self.has_agent_on(self.tab_machine(), Agent::Codex)))
         {
             match actions::chord(&actions::stroke(k)) {
                 Some(Act::ChooseChat) => self.choose(pane, Some(Agent::Claude), window, cx),
@@ -840,19 +851,45 @@ impl Paddock {
         cx.notify();
     }
 
-    pub(super) fn has_agent(&self, agent: Agent) -> bool {
-        self.available_agents.contains(&agent)
+    pub(super) fn tab_machine(&self) -> Option<&str> {
+        self.layout
+            .tab()
+            .task
+            .as_deref()
+            .and_then(|t| paddock_protocol::time::split_machine(t).0)
     }
 
-    pub(super) fn has_any_agent(&self) -> bool {
+    pub(super) fn agents_on(&self, machine: Option<&str>) -> &[Agent] {
+        match machine {
+            None => &self.available_agents,
+            Some(name) => self
+                .machines
+                .iter()
+                .find(|m| m.name == name && m.error.is_none())
+                .map(|m| m.agents.as_slice())
+                .unwrap_or(&[]),
+        }
+    }
+
+    pub(super) fn has_agent_on(&self, machine: Option<&str>, agent: Agent) -> bool {
+        self.agents_on(machine).contains(&agent)
+    }
+
+    pub(super) fn has_any_agent_on(&self, machine: Option<&str>) -> bool {
+        !self.agents_on(machine).is_empty()
+    }
+
+    pub(super) fn has_any_agent_anywhere(&self) -> bool {
         !self.available_agents.is_empty()
+            || self.machines.iter().any(|m| m.error.is_none() && !m.agents.is_empty())
     }
 
-    pub(super) fn default_agent(&self) -> Agent {
-        if self.has_agent(self.settings.agent) {
+    pub(super) fn default_agent_on(&self, machine: Option<&str>) -> Agent {
+        let avail = self.agents_on(machine);
+        if avail.contains(&self.settings.agent) {
             self.settings.agent
         } else {
-            self.available_agents.first().copied().unwrap_or(self.settings.agent)
+            avail.first().copied().unwrap_or(self.settings.agent)
         }
     }
 
@@ -860,7 +897,7 @@ impl Paddock {
         self.bot_open = open;
         self.bot_error = None;
         if open {
-            self.bot_agent = self.default_agent();
+            self.bot_agent = self.default_agent_on(None);
             self.bot_name.update(cx, |s, cx| { s.set_value("", window, cx); s.focus(window, cx) });
         } else {
             self.sync_views(window, cx);

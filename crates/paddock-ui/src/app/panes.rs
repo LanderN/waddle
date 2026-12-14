@@ -373,9 +373,10 @@ impl Paddock {
                 .child(div().flex_1().min_w_0().truncate().child(a.label))
                 .when(!touch, |d| d.when_some(a.key.map(crate::actions::hint), |d, h| d.child(super::commands::hint(h))))
         };
-        let show_claude = self.has_agent(paddock_protocol::agent::Agent::Claude);
-        let show_agy = self.has_agent(paddock_protocol::agent::Agent::Antigravity);
-        let show_codex = self.has_agent(paddock_protocol::agent::Agent::Codex);
+        let machine = self.tab_machine();
+        let show_claude = self.has_agent_on(machine, paddock_protocol::agent::Agent::Claude);
+        let show_agy = self.has_agent_on(machine, paddock_protocol::agent::Agent::Antigravity);
+        let show_codex = self.has_agent_on(machine, paddock_protocol::agent::Agent::Codex);
         div().size_full().p(theme::CONTENT_PAD).flex().flex_col().gap(theme::SECTION_GAP).items_center().justify_center()
             .child(div().w_full().max_w(theme::CHOOSER).flex().flex_col().gap(theme::ICON_GAP)
                 .when(show_claude, |d| d.child(row(Act::ChooseChat, crate::agent_icon(paddock_protocol::agent::Agent::Claude), cx)))

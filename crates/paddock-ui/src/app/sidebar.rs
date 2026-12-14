@@ -181,7 +181,7 @@ impl Paddock {
             .gap(theme::ROW_GAP)
             .border_b_1()
             .border_color(theme::divider())
-            .when(self.has_any_agent(), |d| d.child(self.top_row("new-task", IconName::Plus, Act::NewTask, cx)))
+            .when(self.has_any_agent_anywhere(), |d| d.child(self.top_row("new-task", IconName::Plus, Act::NewTask, cx)))
             .child(self.top_row("search", IconName::Search, Act::Palette, cx))
             .child(self.top_row("shell", IconName::SquareTerminal, Act::ShellTab, cx));
         let touch = platform::is_touch(cx);
@@ -262,11 +262,12 @@ impl Paddock {
             Some(slug) => names::task_name(&slug, repos),
             None => names::TaskName { key: None, name: slug.clone() },
         };
+        let machine = time::split_machine(task).0;
         let mut acts = vec![Act::Open];
-        if self.has_any_agent() {
+        if self.has_any_agent_on(machine) {
             acts.push(Act::AddAgent);
-            let default = self.default_agent();
-            for &a in &self.available_agents {
+            let default = self.default_agent_on(machine);
+            for &a in self.agents_on(machine) {
                 if a != default {
                     acts.push(match a {
                         Agent::Claude => Act::AddClaude,
@@ -350,7 +351,7 @@ impl Paddock {
                         .bg(theme::pane())
                         .invisible()
                         .group_hover(group.clone(), |s| s.visible())
-                        .when(self.has_any_agent(), |d| {
+                        .when(self.has_any_agent_on(machine), |d| {
                             d.child(link(
                                 SharedString::from(format!("add-agent-{key}")),
                                 "+ agent",
@@ -502,7 +503,7 @@ impl Paddock {
             .justify_between()
             .pr(theme::TIGHT_GAP)
             .child(section("Bots"))
-            .when(self.has_any_agent(), |d| d.child(div().pt(theme::SECTION_GAP).child(popover)))
+            .when(self.has_any_agent_on(None), |d| d.child(div().pt(theme::SECTION_GAP).child(popover)))
     }
 
     fn bot_tile(&self, name: String, selected: Option<&str>, cx: &mut Context<Self>) -> AnyElement {

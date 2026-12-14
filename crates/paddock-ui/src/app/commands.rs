@@ -172,7 +172,9 @@ impl Paddock {
                         Act::ChooseCodex => Some(Agent::Codex),
                         _ => None,
                     };
-                    self.choose(pane, agent, window, cx);
+                    if agent.is_none_or(|a| self.has_agent_on(self.tab_machine(), a)) {
+                        self.choose(pane, agent, window, cx);
+                    }
                 }
             }
             Act::ClosePane => self.close(Closing::Pane, false, window, cx),
@@ -189,10 +191,26 @@ impl Paddock {
             Act::NextTab => self.step_task(1, None, window, cx),
             Act::PrevTab => self.step_task(-1, None, window, cx),
             Act::CloseTab => self.close(Closing::Tab, false, window, cx),
-            Act::AddAgent => if let Some(t) = task { self.add_agent(t, None, window, cx) },
-            Act::AddClaude => if let Some(t) = task { self.add_agent(t, Some(Agent::Claude), window, cx) },
-            Act::AddAntigravity => if let Some(t) = task { self.add_agent(t, Some(Agent::Antigravity), window, cx) },
-            Act::AddCodex => if let Some(t) = task { self.add_agent(t, Some(Agent::Codex), window, cx) },
+            Act::AddAgent => if let Some(t) = task
+                && self.has_any_agent_on(paddock_protocol::time::split_machine(&t).0)
+            {
+                self.add_agent(t, None, window, cx);
+            },
+            Act::AddClaude => if let Some(t) = task
+                && self.has_agent_on(paddock_protocol::time::split_machine(&t).0, Agent::Claude)
+            {
+                self.add_agent(t, Some(Agent::Claude), window, cx);
+            },
+            Act::AddAntigravity => if let Some(t) = task
+                && self.has_agent_on(paddock_protocol::time::split_machine(&t).0, Agent::Antigravity)
+            {
+                self.add_agent(t, Some(Agent::Antigravity), window, cx);
+            },
+            Act::AddCodex => if let Some(t) = task
+                && self.has_agent_on(paddock_protocol::time::split_machine(&t).0, Agent::Codex)
+            {
+                self.add_agent(t, Some(Agent::Codex), window, cx);
+            },
             Act::AddTerminal => if let Some(t) = task { self.add_terminal(t, window, cx) },
             Act::RemoveTask => if let Some(t) = task {
                 self.removing = Some(t);
@@ -257,8 +275,11 @@ impl Paddock {
 
     fn palette_items(&self) -> Vec<Pick> {
         let mut acts = vec![];
-        if self.has_any_agent() {
-            acts.extend([Act::NewTask, Act::NewBot]);
+        if self.has_any_agent_anywhere() {
+            acts.push(Act::NewTask);
+        }
+        if self.has_any_agent_on(None) {
+            acts.push(Act::NewBot);
         }
         acts.extend([
             Act::Themes, Act::ZoomIn, Act::ZoomOut, Act::ZoomReset,
@@ -266,17 +287,18 @@ impl Paddock {
             Act::FocusLeft, Act::FocusRight, Act::FocusUp, Act::FocusDown, Act::ResizeMode,
             Act::NextTab, Act::PrevTab, Act::CloseTab,
         ]);
-        if self.tab_task().is_some() {
-            if self.has_any_agent() {
+        if let Some(task) = self.tab_task() {
+            let machine = paddock_protocol::time::split_machine(&task).0;
+            if self.has_any_agent_on(machine) {
                 acts.push(Act::AddAgent);
             }
-            if self.has_agent(Agent::Claude) {
+            if self.has_agent_on(machine, Agent::Claude) {
                 acts.push(Act::AddClaude);
             }
-            if self.has_agent(Agent::Antigravity) {
+            if self.has_agent_on(machine, Agent::Antigravity) {
                 acts.push(Act::AddAntigravity);
             }
-            if self.has_agent(Agent::Codex) {
+            if self.has_agent_on(machine, Agent::Codex) {
                 acts.push(Act::AddCodex);
             }
             acts.extend([Act::AddTerminal, Act::RemoveTask]);

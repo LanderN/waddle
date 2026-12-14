@@ -27,11 +27,64 @@ pub(super) struct NewTask {
     _subs: Vec<Subscription>,
 }
 
+impl NewTask {
+    fn set_agent(&mut self, a: Agent) {
+        if self.agent == a {
+            return;
+        }
+        self.agent = a;
+        if !self.model.as_deref().is_some_and(|m| a.models().iter().any(|(v, _)| *v == Some(m))) {
+            self.model = None;
+        }
+        if !self.effort.as_deref().is_some_and(|e| a.efforts().iter().any(|(v, _)| *v == Some(e))) {
+            self.effort = None;
+        }
+        self.mode = a.normalize_mode(self.mode.as_deref());
+    }
+}
+
 impl Paddock {
+    fn task_machines(&self) -> Vec<Option<String>> {
+        let mut out = Vec::new();
+        if self.has_any_agent_on(None) {
+            out.push(None);
+        }
+        let mut others: Vec<&String> = self
+            .machines
+            .iter()
+            .filter(|m| m.error.is_none() && !m.agents.is_empty())
+            .map(|m| &m.name)
+            .collect();
+        others.sort();
+        out.extend(others.into_iter().map(|m| Some(m.clone())));
+        out
+    }
+
+    pub(super) fn reconcile_new_task(&mut self) {
+        let Some(form) = &self.new_task else { return };
+        let machine = form.machine.clone();
+        let agent = form.agent;
+        if !self.has_any_agent_on(machine.as_deref()) {
+            if let Some(next_machine) = self.task_machines().into_iter().next() {
+                let next_agent = self.default_agent_on(next_machine.as_deref());
+                if let Some(form) = &mut self.new_task {
+                    form.machine = next_machine;
+                    form.set_agent(next_agent);
+                }
+            }
+        } else if !self.has_agent_on(machine.as_deref(), agent) {
+            let next_agent = self.default_agent_on(machine.as_deref());
+            if let Some(form) = &mut self.new_task {
+                form.set_agent(next_agent);
+            }
+        }
+    }
+
     pub(super) fn new_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let agent = self.default_agent();
+        let machine = self.task_machines().into_iter().next().flatten();
+        let agent = self.default_agent_on(machine.as_deref());
         let mode = agent.normalize_mode(self.settings.mode.as_deref());
-        self.open_new_task(String::new(), vec![], agent, None, None, mode, None, None, window, cx);
+        self.open_new_task(String::new(), vec![], agent, None, None, mode, machine, None, window, cx);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -88,12 +141,21 @@ impl Paddock {
     }
 
     fn create_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(form) = &mut self.new_task else { return };
+        let Some(form) = &self.new_task else { return };
         let text = form.text.read(cx).value().trim().to_string();
         if text.is_empty() {
-            form.error = Some("Describe the task".into());
+            if let Some(form) = &mut self.new_task {
+                form.error = Some("Describe the task".into());
+            }
             return cx.notify();
         }
+        if !self.has_agent_on(form.machine.as_deref(), form.agent) {
+            if let Some(form) = &mut self.new_task {
+                form.error = Some("Selected agent is not available on this machine".into());
+            }
+            return cx.notify();
+        }
+        let Some(form) = &mut self.new_task else { return };
         let agent = form.agent;
         let model = form.model.take();
         let effort = form.effort.take();
@@ -197,8 +259,16 @@ impl Paddock {
             .collect()
     }
 
-    fn agent_choice(&self, picked: Agent, touch: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.available_agents.len() <= 1 {
+    fn agent_choice(
+        &self,
+        machine: Option<&str>,
+        picked: Agent,
+        show_single: bool,
+        touch: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let agents = self.agents_on(machine);
+        if agents.is_empty() || (agents.len() == 1 && !show_single) {
             return None;
         }
         Some(
@@ -207,7 +277,7 @@ impl Paddock {
                 .flex_wrap()
                 .items_center()
                 .gap(if touch { theme::ICON_GAP } else { theme::TIGHT_GAP })
-                .children(self.available_agents.iter().copied().enumerate().map(|(i, a)| {
+                .children(agents.iter().copied().enumerate().map(|(i, a)| {
                     let on = a == picked;
                     div()
                         .id(("agent-choice", i))
@@ -225,15 +295,8 @@ impl Paddock {
                         .when(on, |d| d.bg(theme::selected()).text_color(theme::text()))
                         .when(!on, |d| d.text_color(theme::secondary()).hover(|s| s.bg(theme::surface())))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(form) = &mut this.new_task && form.agent != a {
-                                form.agent = a;
-                                if !form.model.as_deref().is_some_and(|m| a.models().iter().any(|(v, _)| *v == Some(m))) {
-                                    form.model = None;
-                                }
-                                if !form.effort.as_deref().is_some_and(|e| a.efforts().iter().any(|(v, _)| *v == Some(e))) {
-                                    form.effort = None;
-                                }
-                                form.mode = a.normalize_mode(form.mode.as_deref());
+                            if let Some(form) = &mut this.new_task {
+                                form.set_agent(a);
                             }
                             cx.notify();
                         }))
@@ -245,22 +308,17 @@ impl Paddock {
     }
 
     fn machine_choice(&self, picked: Option<&str>, touch: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let mut others: Vec<&String> = self
-            .machines
-            .iter()
-            .filter(|m| m.error.is_none())
-            .map(|m| &m.name)
-            .collect();
-        if others.is_empty() { return None }
-        others.sort();
-        let choices = std::iter::once(None).chain(others.into_iter().map(|m| Some(m.clone())));
+        let choices = self.task_machines();
+        if choices.is_empty() || (choices.len() == 1 && choices[0].is_none()) {
+            return None;
+        }
         Some(
             div()
                 .flex()
                 .flex_wrap()
                 .items_center()
                 .gap(if touch { theme::ICON_GAP } else { theme::TIGHT_GAP })
-                .children(choices.enumerate().map(|(i, m)| {
+                .children(choices.into_iter().enumerate().map(|(i, m)| {
                     let on = m.as_deref() == picked;
                     let label = m.clone().unwrap_or_else(|| "This machine".into());
                     div()
@@ -278,7 +336,16 @@ impl Paddock {
                         .when(on, |d| d.bg(theme::selected()).text_color(theme::text()))
                         .when(!on, |d| d.text_color(theme::secondary()).hover(|s| s.bg(theme::surface())))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(form) = &mut this.new_task { form.machine = m.clone() }
+                            let next_agent = this.new_task.as_ref().and_then(|form| {
+                                (!this.has_agent_on(m.as_deref(), form.agent))
+                                    .then(|| this.default_agent_on(m.as_deref()))
+                            });
+                            if let Some(form) = &mut this.new_task {
+                                form.machine = m.clone();
+                                if let Some(a) = next_agent {
+                                    form.set_agent(a);
+                                }
+                            }
                             cx.notify();
                         }))
                         .child(label)
@@ -362,10 +429,9 @@ impl Paddock {
                     .ok();
             },
         );
-        let selectors = match (
-            self.agent_choice(form.agent, touch, cx),
-            self.machine_choice(form.machine.as_deref(), touch, cx),
-        ) {
+        let machine_row = self.machine_choice(form.machine.as_deref(), touch, cx);
+        let agent_row = self.agent_choice(form.machine.as_deref(), form.agent, machine_row.is_some(), touch, cx);
+        let selectors = match (agent_row, machine_row) {
             (Some(a), Some(m)) => Some(
                 div()
                     .flex()
