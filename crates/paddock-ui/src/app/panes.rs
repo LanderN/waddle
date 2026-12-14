@@ -35,11 +35,16 @@ impl Render for Paddock {
         let viewport = window.viewport_size();
         let visible = window.fully_visible_bounds();
         let top_inset = visible.top().max(px(0.));
-        let bottom_inset = (viewport.height - visible.bottom()).max(px(0.));
         let left_inset = visible.left().max(px(0.));
         let right_inset = (viewport.width - visible.right()).max(px(0.));
         let touch = crate::platform::is_touch(cx);
         let keyboard_open = crate::platform::touch_keyboard_open(window, cx);
+        let bottom_inset = if keyboard_open {
+            (viewport.height - visible.bottom()).max(px(0.))
+        } else {
+            crate::platform::safe_area_bottom(window)
+        };
+        let drop_bottom_gap = keyboard_open || (touch && bottom_inset >= theme::PANE_GAP.to_pixels(window.rem_size()));
         if self.sidebar_drag.is_some() && !cx.has_active_drag() {
             self.sidebar_drag = None;
             self.save_sidebar_width();
@@ -53,7 +58,7 @@ impl Render for Paddock {
         let bar_h = if touch || keyboard_open { 0. } else { theme::BAR.0 };
         self.layout.area = (
             width - if beside { sidebar_w } else { 0. } - 2. * theme::PANE_GAP.0,
-            height - bar_h - 2. * theme::PANE_GAP.0,
+            height - bar_h - if drop_bottom_gap { theme::PANE_GAP.0 } else { 2. * theme::PANE_GAP.0 },
         );
         #[cfg(target_family = "wasm")]
         self.accepts_paste_images.set(self.accepts_pasted_images());
@@ -131,7 +136,7 @@ impl Render for Paddock {
             }))
             .child(div().relative().flex_1().min_h_0().flex()
                 .when(beside, |d| d.child(self.sidebar(rems(sidebar_w), cx)))
-                .child(div().flex_1().min_w_0().min_h_0().flex().p(theme::PANE_GAP).when(keyboard_open, |d| d.pb_0())
+                .child(div().flex_1().min_w_0().min_h_0().flex().p(theme::PANE_GAP).when(drop_bottom_gap, |d| d.pb_0())
                     .child(self.node(&root, focused, !alone, vec![], cx)))
                 .when(beside, |d| d.child(sidebar_handle))
                 .children(over))

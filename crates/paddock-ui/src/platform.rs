@@ -73,6 +73,24 @@ pub fn touch_keyboard_open(window: &Window, cx: &App) -> bool {
     is_touch(cx) && (bottom_obscured - window.insets().safe_area.bottom) > gpui_kit::px(80.)
 }
 
+/// True CSS `env(safe-area-inset-bottom)` on wasm, or GPUI's `safe_area.bottom` on native.
+///
+/// On iOS standalone PWAs with `height: 100vh`, WebKit reports `documentElement.clientHeight`
+/// shorter than `100vh` by `safe-area-inset-top`, which causes `gpui-pre-web` to add that
+/// shortfall onto `window.insets().safe_area.bottom`.
+pub fn safe_area_bottom(window: &Window) -> gpui_kit::Pixels {
+    #[cfg(target_family = "wasm")]
+    {
+        if let Some(el) = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.get_element_by_id("safe-bottom-probe"))
+        {
+            return gpui_kit::px(el.get_bounding_client_rect().height().max(0.) as f32);
+        }
+    }
+    window.insets().safe_area.bottom.max(gpui_kit::px(0.))
+}
+
 pub fn new_uuid() -> String {
     uuid::Uuid::new_v4().to_string()
 }

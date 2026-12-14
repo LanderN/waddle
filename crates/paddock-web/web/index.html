@@ -37,7 +37,22 @@
       background: var(--paddock-chrome);
       z-index: 1;
     }
+    #safe-bottom-probe {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 0;
+      height: env(safe-area-inset-bottom, 0px);
+      visibility: hidden;
+      pointer-events: none;
+    }
     @media (display-mode: standalone) {
+      /* On iOS standalone PWAs with viewport-fit=cover + black-translucent, WebKit sizes `100%`
+         and `documentElement.clientHeight` shorter than the screen by `safe-area-inset-top`;
+         `100vh` stretches the canvas to the full physical screen height. */
+      html, body {
+        height: 100vh;
+      }
       #top-chrome {
         /* WebKit samples a 2px band 4px from the top edge; >=7px stays inside the 8px pane gap
            when safe-area-inset-top is 0 (e.g. an existing Home Screen icon caching status-bar=black). */
@@ -61,6 +76,7 @@
 </head>
 <body>
   <div id="top-chrome" aria-hidden="true"></div>
+  <div id="safe-bottom-probe" aria-hidden="true"></div>
   <div id="loading">Loading Paddock…</div>
   <script type="module">
     const showError = (msg) => {
