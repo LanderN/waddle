@@ -19,6 +19,27 @@ use crate::client::Client;
 use crate::{platform, theme};
 
 const LINE_HEIGHT: f32 = 1.25;
+const KEY_CONTEXT: &str = "Terminal";
+
+struct TerminalKeysBound;
+impl Global for TerminalKeysBound {}
+
+/// Unbinds `gpui-base`'s `Root` keybindings (`tab`/`shift-tab` focus traversal and `ctrl-c` copy)
+/// inside focused terminals so those keys reach `TerminalView::key_down`.
+fn terminal_key_bindings() -> [KeyBinding; 3] {
+    [
+        KeyBinding::new("tab", NoAction, Some(KEY_CONTEXT)),
+        KeyBinding::new("shift-tab", NoAction, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-c", NoAction, Some(KEY_CONTEXT)),
+    ]
+}
+
+fn ensure_key_bindings(cx: &mut App) {
+    if !cx.has_global::<TerminalKeysBound>() {
+        cx.set_global(TerminalKeysBound);
+        cx.bind_keys(terminal_key_bindings());
+    }
+}
 
 pub struct TerminalView {
     pub address: String,
@@ -44,6 +65,7 @@ pub struct TerminalView {
 
 impl TerminalView {
     pub fn new(address: String, client: Client, cx: &mut Context<Self>) -> Self {
+        ensure_key_bindings(cx);
         client.send(ClientMsg::TermAttach { address: address.clone(), cols: 80, rows: 24 });
         TerminalView {
             address,
@@ -510,7 +532,7 @@ impl Render for TerminalView {
         let touch = platform::is_touch(cx);
         let keyboard_open = platform::touch_keyboard_open(window, cx);
 
-        div().id("terminal").size_full().flex().flex_col().bg(theme::pane()).track_focus(&self.focus)
+        div().id("terminal").key_context(KEY_CONTEXT).size_full().flex().flex_col().bg(theme::pane()).track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
             .child(
                 div().flex_1().min_h_0().w_full().cursor_text()
@@ -618,8 +640,10 @@ fn paint(
 
 #[cfg(test)]
 mod tests {
-    use super::char_to_key_event;
+    use gpui_kit::{KeyBinding, KeyContext, Keymap, Keystroke};
     use paddock_protocol::terminal::TermMods;
+
+    use super::{KEY_CONTEXT, char_to_key_event, terminal_key_bindings};
 
     #[test]
     fn sticky_ctrl_lowercases_key_and_drops_key_char() {
@@ -635,5 +659,35 @@ mod tests {
         let enter = char_to_key_event(ch, &mut crlf, TermMods::default());
         assert_eq!(enter.key, "enter");
         assert!(crlf.next().is_none());
+    }
+
+    #[test]
+    fn terminal_context_suppresses_root_tab_and_ctrl_c_bindings() {
+        gpui_kit::actions!(terminal_view_test, [RootTab, RootTabPrev, RootCopy]);
+        let mut keymap = Keymap::default();
+        keymap.add_bindings([
+            KeyBinding::new("tab", RootTab, Some("Root")),
+            KeyBinding::new("shift-tab", RootTabPrev, Some("Root")),
+            KeyBinding::new("ctrl-c", RootCopy, Some("Root")),
+        ]);
+        keymap.add_bindings(terminal_key_bindings());
+
+        let root_only = [KeyContext::parse("Root").unwrap()];
+        let in_terminal = [
+            KeyContext::parse("Root").unwrap(),
+            KeyContext::parse(KEY_CONTEXT).unwrap(),
+        ];
+
+        for stroke in ["tab", "shift-tab", "ctrl-c"] {
+            let ks = [Keystroke::parse(stroke).unwrap()];
+            assert!(
+                !keymap.bindings_for_input(&ks, &root_only).0.is_empty(),
+                "{stroke} should stay bound outside Terminal"
+            );
+            assert!(
+                keymap.bindings_for_input(&ks, &in_terminal).0.is_empty(),
+                "{stroke} must not bind inside Terminal"
+            );
+        }
     }
 }
