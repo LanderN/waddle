@@ -17,6 +17,9 @@ use crate::theme;
 struct Border(Vec<bool>);
 
 #[derive(Clone)]
+struct SidebarBorder;
+
+#[derive(Clone)]
 struct PaneDrag(u64);
 
 struct Nothing;
@@ -34,14 +37,19 @@ impl Render for Paddock {
         let bottom_inset = (viewport.height - visible.bottom()).max(px(0.));
         let touch = crate::platform::is_touch(cx);
         let keyboard_open = crate::platform::touch_keyboard_open(window, cx);
+        if self.sidebar_drag.is_some() && !cx.has_active_drag() {
+            self.sidebar_drag = None;
+            self.save_sidebar_width();
+        }
         let width = viewport.width / window.rem_size();
         let roomy = roomy(width);
         self.sidebar_over &= !roomy;
         let beside = roomy && self.sidebar;
+        let sidebar_w = clamp_sidebar(self.sidebar_width, width);
         let height = (viewport.height - bottom_inset) / window.rem_size();
         let bar_h = if keyboard_open { 0. } else if touch { theme::TOUCH.0 } else { theme::BAR.0 };
         self.layout.area = (
-            width - if beside { theme::SIDEBAR.0 } else { 0. } - 2. * theme::PANE_GAP.0,
+            width - if beside { sidebar_w } else { 0. } - 2. * theme::PANE_GAP.0,
             height - bar_h - 2. * theme::PANE_GAP.0,
         );
         #[cfg(target_family = "wasm")]
@@ -58,27 +66,70 @@ impl Render for Paddock {
             .or_else(|| self.removing_bot_overlay(cx))
             .or_else(|| self.closing_overlay(cx))
             .or_else(|| self.image_overlay(cx));
+        let over_w = rems(self.sidebar_width.clamp(theme::SIDEBAR_MIN.0, theme::SIDEBAR_MAX.0));
         let over = self.sidebar_over.then(|| {
             div().absolute().inset_0().occlude()
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| { this.sidebar_over = false; cx.notify() }))
                 .child(div().absolute().inset_0().bg(theme::scrim()))
-                .child(div().absolute().top_0().bottom_0().left_0().w(theme::SIDEBAR).max_w(relative(0.85)).flex().shadow(theme::shadow())
+                .child(div().absolute().top_0().bottom_0().left_0().w(over_w).max_w(relative(0.85)).flex().shadow(theme::shadow())
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(self.sidebar(cx)))
+                    .child(self.sidebar(over_w, cx)))
         });
+        let dragging_sidebar = self.sidebar_drag.is_some();
+        let sidebar_handle = div()
+            .id("sidebar-border")
+            .group("sidebar-border")
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(rems(sidebar_w - theme::PANE_GAP.0 * 0.5))
+            .w(theme::PANE_GAP)
+            .flex()
+            .justify_center()
+            .cursor_col_resize()
+            .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
+                if ev.click_count() == 2 {
+                    this.reset_sidebar_width(cx);
+                }
+            }))
+            .on_drag(SidebarBorder, |_, _, _, cx| cx.new(|_| Nothing))
+            .child(
+                div()
+                    .id("sidebar-border-line")
+                    .w(px(2.))
+                    .h_full()
+                    .when(dragging_sidebar, |d| d.bg(theme::primary()))
+                    .when(!dragging_sidebar, |d| d.group_hover("sidebar-border", |s| s.bg(theme::faint()))),
+            );
         div().relative().size_full().pb(bottom_inset).flex().flex_col().bg(theme::sidebar()).text_color(theme::text())
             .font_family(theme::font_ui()).text_size(theme::TEXT)
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::command_key))
-            .capture_any_mouse_up(cx.listener(|this, _, _, _| {
+            .on_drag_move(cx.listener(|this, e: &DragMoveEvent<SidebarBorder>, window, cx| {
+                let viewport_w = window.viewport_size().width / window.rem_size();
+                let target = (e.event.position.x - e.bounds.left()) / window.rem_size();
+                let clamped = clamp_sidebar(target, viewport_w);
+                let started = this.sidebar_drag.is_none();
+                this.sidebar_drag.get_or_insert(this.sidebar_width);
+                if started || (this.sidebar_width - clamped).abs() > 0.01 {
+                    this.sidebar_width = clamped;
+                    cx.notify();
+                }
+            }))
+            .capture_any_mouse_up(cx.listener(|this, _, _, cx| {
                 if let Some((path, ratio)) = this.dragged.take() {
                     this.send_layout(LayoutOp::SetRatio { path, ratio });
                 }
+                if this.sidebar_drag.take().is_some() {
+                    this.save_sidebar_width();
+                    cx.notify();
+                }
             }))
             .child(div().relative().flex_1().min_h_0().flex()
-                .when(beside, |d| d.child(self.sidebar(cx)))
+                .when(beside, |d| d.child(self.sidebar(rems(sidebar_w), cx)))
                 .child(div().flex_1().min_w_0().min_h_0().flex().p(theme::PANE_GAP).when(keyboard_open, |d| d.pb_0())
                     .child(self.node(&root, focused, !alone, vec![], cx)))
+                .when(beside, |d| d.child(sidebar_handle))
                 .children(over))
             .when(!keyboard_open, |d| d.child({ let alerts = self.alerts(cx); self.status_bar(alerts, width, window, cx) }))
             .children(overlay.map(|o| div().absolute().top_0().left_0().right_0().bottom(bottom_inset).child(o)))
@@ -87,6 +138,18 @@ impl Render for Paddock {
 
 fn roomy(width: f32) -> bool {
     width >= theme::SIDEBAR.0 + theme::MAIN_MIN.0
+}
+
+pub(super) fn parse_sidebar_width(pref: Option<&str>) -> f32 {
+    pref.and_then(|s| s.parse::<f32>().ok())
+        .filter(|w| w.is_finite())
+        .map(|px| (px / theme::REM).clamp(theme::SIDEBAR_MIN.0, theme::SIDEBAR_MAX.0))
+        .unwrap_or(theme::SIDEBAR.0)
+}
+
+fn clamp_sidebar(desired: f32, viewport_width: f32) -> f32 {
+    let max = (viewport_width - theme::MAIN_MIN.0).clamp(theme::SIDEBAR_MIN.0, theme::SIDEBAR_MAX.0);
+    desired.clamp(theme::SIDEBAR_MIN.0, max)
 }
 
 fn zone(x: f32, y: f32) -> Drop {
@@ -105,6 +168,20 @@ impl Paddock {
         } else {
             self.sidebar_over = !self.sidebar_over;
         }
+    }
+
+    fn save_sidebar_width(&mut self) {
+        let px = (self.sidebar_width * theme::REM).round();
+        if let Err(e) = (self.hooks.save_pref)("sidebar_width", &format!("{px:.0}")) {
+            self.error = Some(format!("settings: {e}"));
+        }
+    }
+
+    fn reset_sidebar_width(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_drag = None;
+        self.sidebar_width = theme::SIDEBAR.0;
+        self.save_sidebar_width();
+        cx.notify();
     }
 
     fn alerts(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -335,5 +412,26 @@ impl Paddock {
             items.extend(self.session_acts(id).into_iter().map(|a| Some((a, t.clone()))));
         }
         items
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{clamp_sidebar, parse_sidebar_width};
+    use crate::theme;
+
+    #[test]
+    fn sidebar_width_parses_and_clamps_to_bounds() {
+        assert_eq!(parse_sidebar_width(None), theme::SIDEBAR.0);
+        assert_eq!(parse_sidebar_width(Some("not-a-number")), theme::SIDEBAR.0);
+        assert_eq!(parse_sidebar_width(Some("NaN")), theme::SIDEBAR.0);
+        assert_eq!(parse_sidebar_width(Some("50")), theme::SIDEBAR_MIN.0);
+        assert_eq!(parse_sidebar_width(Some("1200")), theme::SIDEBAR_MAX.0);
+        assert_eq!(parse_sidebar_width(Some("400")), 400. / theme::REM);
+
+        assert_eq!(clamp_sidebar(5., 100.), theme::SIDEBAR_MIN.0);
+        assert_eq!(clamp_sidebar(80., 100.), theme::SIDEBAR_MAX.0);
+        assert_eq!(clamp_sidebar(35., 55.), 55. - theme::MAIN_MIN.0);
+        assert_eq!(clamp_sidebar(35., 35.), theme::SIDEBAR_MIN.0);
     }
 }

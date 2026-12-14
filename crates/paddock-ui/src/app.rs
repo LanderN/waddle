@@ -74,6 +74,10 @@ pub struct Paddock {
     zoomed: Option<u64>,
     sidebar: bool,
     sidebar_over: bool,
+    /// Preferred sidebar width in rems; clamped against viewport on render.
+    sidebar_width: f32,
+    /// Sidebar width before an active border drag; saved on mouse-up, restored on Esc.
+    sidebar_drag: Option<f32>,
     show_archived: HashSet<PathBuf>,
     closing: Option<Closing>,
     image: Option<Arc<Image>>,
@@ -102,6 +106,7 @@ impl Paddock {
         let sidebar = (hooks.load_pref)("sidebar")
             .and_then(|s| s.parse::<bool>().ok())
             .unwrap_or(true);
+        let sidebar_width = panes::parse_sidebar_width((hooks.load_pref)("sidebar_width").as_deref());
 
         let bot_name = cx.new(|cx| InputState::new(window, cx).placeholder("Bot name"));
         let sub = cx.subscribe_in(&bot_name, window, |this: &mut Self, _, ev: &InputEvent, window, cx| {
@@ -201,6 +206,8 @@ impl Paddock {
             zoomed: None,
             sidebar,
             sidebar_over: false,
+            sidebar_width,
+            sidebar_drag: None,
             show_archived: HashSet::new(),
             closing: None,
             image: None,
@@ -605,6 +612,9 @@ impl Paddock {
         if k.key == "escape" && cx.has_active_drag() {
             cx.stop_active_drag(window);
             self.drop_at = None;
+            if let Some(prev) = self.sidebar_drag.take() {
+                self.sidebar_width = prev;
+            }
         } else if self.sidebar_over && k.key == "escape" {
             self.sidebar_over = false;
         } else if self.bot_open && k.key == "escape" {

@@ -275,7 +275,7 @@ pub fn width_probe(width: std::rc::Rc<std::cell::Cell<f32>>, view: EntityId) -> 
     }, |_, _, _, _| {}).absolute().size_full()
 }
 
-const REM: f32 = 16.;
+pub const REM: f32 = 16.;
 
 const fn r(px: f32) -> Rems {
     Rems(px / REM)
@@ -341,6 +341,8 @@ pub const RADIUS_LG: Rems = r(9.);
 pub const RADIUS_XL: Rems = r(12.);
 
 pub const SIDEBAR: Rems = r(310.);
+pub const SIDEBAR_MIN: Rems = r(200.);
+pub const SIDEBAR_MAX: Rems = r(600.);
 pub const MAIN_MIN: Rems = r(480.);
 pub const INDENT: Rems = r(12. + 18. + 8.);
 pub const DIALOG: Rems = r(500.);

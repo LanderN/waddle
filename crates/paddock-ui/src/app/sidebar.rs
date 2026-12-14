@@ -22,7 +22,7 @@ use crate::actions::{self, Act};
 use crate::{platform, theme};
 
 impl Paddock {
-    pub(super) fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn sidebar(&self, width: Rems, cx: &mut Context<Self>) -> impl IntoElement {
         let selected = self.selected();
         let shown = match self.layout.focused().1 {
             Content::Terminal { address, .. } => Some(address),
@@ -212,7 +212,7 @@ impl Paddock {
                     }),
             );
         div()
-            .w(theme::SIDEBAR)
+            .w(width)
             .max_w_full()
             .flex_none()
             .flex()
@@ -250,7 +250,7 @@ impl Paddock {
             .text_color(theme::secondary())
             .on_click(cx.listener(move |this, _, window, cx| this.run(act, Target::Focused, window, cx)))
             .child(Icon::new(icon).size(theme::ICON))
-            .child(div().flex_1().child(label))
+            .child(div().flex_1().min_w_0().truncate().child(label))
             .when(!touch, |d| d.when_some(a.key.map(actions::hint), |d, h| d.child(hint(h))))
     }
 

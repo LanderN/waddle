@@ -47,6 +47,10 @@ pub fn run(explicit_url: Option<&str>) {
         save_pref: Arc::new(|key, value| {
             let val = match key {
                 "sidebar" => serde_json::Value::Bool(value == "true"),
+                "sidebar_width" => value
+                    .parse::<f64>()
+                    .map(|n| serde_json::json!(n.round() as i64))
+                    .unwrap_or(serde_json::json!(310)),
                 "ui_scale" => value
                     .parse::<f64>()
                     .map(|n| serde_json::json!((n * 100.).round() / 100.))

@@ -103,7 +103,8 @@ included). Menus and the palette show each action's key on the right.
 - **Sidebar**: `ctrl+b` `b` or the button at the start of the top left pane's header shows or
   hides it. In a window too narrow for it beside a readable chat it is hidden, and opening it
   shows it over the panes until a click outside, Esc, or opening something from it; in a wider
-  window, whether it shows is kept as `sidebar` in `settings.json`. It lists bots pinned at the top as tiles (an avatar in a colour from the name, its status dot
+  window, whether it shows is kept as `sidebar` in `settings.json`, and dragging its right border
+  resizes it (double-clicking resets to default), kept as `sidebar_width`. It lists bots pinned at the top as tiles (an avatar in a colour from the name, its status dot
   on it unless idle or ended, its name under it; both dimmed while the bot's claude isn't running), then each task as a card: a heading with a letter badge,
   the task's name and its state dot, under it one line per repo for its merge request (number,
   state, the pipeline as a coloured icon and the branch; "no MR" without one, "no remote" without a forge, "?"
