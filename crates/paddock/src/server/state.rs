@@ -79,7 +79,9 @@ pub struct ServerState {
     last_status: HashMap<String, Status>,
     layout: Layout,
     layout_rev: u64,
-    split_from: HashMap<u64, PathBuf>,
+    /// A split's empty pane: the folder it starts in, and the transcript of the local Claude chat
+    /// it was split from, whose folder now a shell there starts in (see `bridge::claude_cwd`).
+    split_from: HashMap<u64, (PathBuf, Option<PathBuf>)>,
     folders: Vec<PathBuf>,
     links: Vec<(PathBuf, PathBuf)>,
     projects: Vec<ProjectInfo>,
@@ -1557,19 +1559,28 @@ impl ServerState {
                     .focused_folder()
                     .or(self.layout.tab().task.clone())
                     .unwrap_or_else(store::home);
+                let claude = match self.layout.focused().1 {
+                    Content::Chat(id) => self
+                        .session(&id)
+                        .filter(|s| s.agent == Agent::Claude && s.machine().is_none())
+                        .and_then(|_| self.transcript_of(&id)),
+                    _ => None,
+                };
                 let pane = self.layout.split(dir, Content::Empty);
-                self.split_from.insert(pane, from);
+                self.split_from.insert(pane, (from, claude));
                 self.emit_layout();
             }
             LayoutOp::Choose { pane, agent } => {
                 let task = self.layout.tab().task.clone();
-                let cwd = self
-                    .split_from
-                    .remove(&pane)
-                    .or(task.clone())
-                    .unwrap_or_else(store::home);
+                let (from, claude) = self.split_from.remove(&pane).unzip();
+                let cwd = from.or(task.clone()).unwrap_or_else(store::home);
                 let Some(agent) = agent else {
-                    self.start_shell(shared, pane, cwd);
+                    // A Claude chat's `from` is its session's cwd, where its claude started.
+                    let claude = claude.flatten();
+                    self.start_shell_with(shared, pane, move || {
+                        let now = claude.and_then(|t| bridge::claude_cwd(&bridge::claude_config_dir(), &cwd, &t));
+                        hc::shell(&now.unwrap_or(cwd))
+                    });
                     return;
                 };
                 if task.is_none() {

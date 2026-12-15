@@ -125,7 +125,10 @@ included). Menus and the palette show each action's key on the right.
   than a minimum and stacked they would not; likewise right instead of under for a minimum
   height. When neither way fits, it goes the way asked. An empty pane offers Terminal, then Claude,
   Antigravity and Codex, numbered in that order; the digit picks one. It opens in that pane: in the folder of the pane it was split from,
-  else the tab's task folder, else `~`. A tab with no task offers only Terminal. A new chat belongs to the tab's task and remembers its agent
+  else the tab's task folder, else `~`. A Terminal split from a Claude chat on this machine (in
+  Paddock's chat or its CLI) starts where that chat's Bash commands run now, after any `cd`: the
+  `cwd` on the last line of Claude Code's own transcript of the conversation that has one, if that
+  folder still exists. A tab with no task offers only Terminal. A new chat belongs to the tab's task and remembers its agent
   as the default for `+ agent` (the task menu and command palette also offer the other agent). Esc closes it. Dragging the
   border between two panes resizes them. To move a pane, drag the grip that shows at the top
   centre of its header on hover: dropped on the centre of another pane the two swap, on an edge it

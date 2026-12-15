@@ -825,6 +825,22 @@ pub(crate) fn claude_transcript(config: &Path, cwd: &Path, id: &str) -> PathBuf 
     config.join("projects").join(project).join(format!("{id}.jsonl"))
 }
 
+/// The folder the Bash tool of the claude that Paddock's `transcript` records runs in now (a `cd`
+/// moves it): the `cwd` on the last line of claude's own transcript that has one, given claude's
+/// config folder and the `cwd` it started in. None when `transcript` names no claude session id,
+/// or the folder is gone.
+pub(crate) fn claude_cwd(config: &Path, cwd: &Path, transcript: &Path) -> Option<PathBuf> {
+    let id = last_session_id_in(&std::fs::read_to_string(transcript).ok()?)?;
+    let log = std::fs::read_to_string(claude_transcript(config, cwd, &id)).ok()?;
+    last_cwd_in(&log).filter(|dir| dir.is_dir())
+}
+
+/// The `cwd` of the last line of a claude transcript that has one.
+fn last_cwd_in(text: &str) -> Option<PathBuf> {
+    text.lines().rev()
+        .find_map(|l| serde_json::from_str::<Value>(l).ok()?["cwd"].as_str().map(PathBuf::from))
+}
+
 /// Whether claude keeps a conversation with this id.
 pub(crate) fn claude_has_session(id: &str) -> bool {
     std::fs::read_dir(claude_config_dir().join("projects")).into_iter().flatten().flatten()
@@ -924,6 +940,17 @@ mod tests {
     fn claude_transcript_is_under_the_cwd_named_as_claude_names_it() {
         let path = claude_transcript(Path::new("/h/.claude"), Path::new("/h/.paddock/tasks/my_task"), "s1");
         assert_eq!(path, Path::new("/h/.claude/projects/-h--paddock-tasks-my-task/s1.jsonl"));
+    }
+
+    #[test]
+    fn last_cwd_is_the_last_line_with_one() {
+        let log = concat!(
+            r#"{"type":"user","cwd":"/home/u/.paddock/tasks/t","sessionId":"s1"}"#, "\n",
+            r#"{"type":"assistant","cwd":"/home/u/dev/api","sessionId":"s1"}"#, "\n",
+            r#"{"type":"last-prompt","sessionId":"s1"}"#, "\n",
+        );
+        assert_eq!(last_cwd_in(log), Some(PathBuf::from("/home/u/dev/api")));
+        assert_eq!(last_cwd_in(r#"0","cwd":"/cut"}"#), None);
     }
 
     #[test]
