@@ -138,8 +138,15 @@ pub fn shell_home(machine: Option<&str>) -> Result<String, String> {
     }
 }
 
+/// The shell is hc's own (`terminal.run` without argv). On this machine it gets `desktop_env`
+/// through the API's `env`, which the CLI lacks; hc keeps that `env` for a recovered shell too.
 fn shell_at(machine: Option<&str>, cwd: Option<&std::path::Path>) -> Result<String, String> {
     let cwd = cwd.map(|p| p.to_string_lossy().into_owned());
+    let desktop = if machine.is_none() { desktop_env(std::env::vars_os()) } else { Vec::new() };
+    if !desktop.is_empty() {
+        let v = call("terminal.run", shell_params(cwd.as_deref(), &desktop))?;
+        return v["address"].as_str().map(String::from).ok_or_else(|| format!("hc terminal.run: {v}"));
+    }
     let mut args = vec!["run", "--bg", "--json", "--no-parent", "--no-notify", "--outlive-parent", "--rm",
         "--label", APP_LABEL];
     if let Some(cwd) = cwd.as_deref() { args.extend(["--cwd", cwd]) }
@@ -147,6 +154,16 @@ fn shell_at(machine: Option<&str>, cwd: Option<&std::path::Path>) -> Result<Stri
     let out = hc(&args)?;
     let v: serde_json::Value = serde_json::from_str(&out).map_err(|e| e.to_string())?;
     v["address"].as_str().map(String::from).ok_or_else(|| format!("hc run: {out}"))
+}
+
+/// `terminal.run`'s params for a shell on this machine with `env` (`KEY=value` each), matching
+/// `shell_at`'s CLI flags.
+fn shell_params(cwd: Option<&str>, env: &[String]) -> serde_json::Value {
+    let (key, value) = APP_LABEL.split_once('=').unwrap();
+    let env: serde_json::Map<_, _> = env.iter().filter_map(|kv| kv.split_once('='))
+        .map(|(k, v)| (k.to_string(), v.into())).collect();
+    serde_json::json!({"cwd": cwd, "no_parent": true, "no_notify": true, "outlive_parent": true, "rm": true,
+        "labels": {key: value}, "env": env})
 }
 
 /// Starts `argv` in `cwd` for an agent's split (see `control`). It stays listed after it exits,
@@ -303,5 +320,13 @@ mod tests {
         let vars = [("KDE_SESSION_VERSION", "6"), ("QT_QPA_PLATFORM", "wayland"), ("PATH", "/bin"), ("XKDE_X", "1")]
             .map(|(k, v)| (k.into(), v.into()));
         assert_eq!(desktop_env(vars.into_iter()), ["KDE_SESSION_VERSION=6", "QT_QPA_PLATFORM=wayland"]);
+    }
+
+    #[test]
+    fn shell_params_pass_env_as_a_map() {
+        let params = shell_params(Some("/home/u"), &["KDE_SESSION_VERSION=6".into(), "QT_X=a=b".into()]);
+        assert_eq!(params, serde_json::json!({"cwd": "/home/u", "no_parent": true, "no_notify": true,
+            "outlive_parent": true, "rm": true, "labels": {"app": "paddock"},
+            "env": {"KDE_SESSION_VERSION": "6", "QT_X": "a=b"}}));
     }
 }
