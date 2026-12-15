@@ -58,7 +58,10 @@ included). Menus and the palette show each action's key on the right.
   chats, closes its tab, and removes the worktrees its links point to under
   `~/.worktrees/<task-slug>/` (`git worktree remove`, which stops at one with uncommitted changes)
   and that folder once empty, then its links and its folder. Branches and main checkouts stay as
-  they are.
+  they are. When the folder holds anything besides its links (a `scratchpad/`, say), it asks
+  before anything is removed: *Move to trash* moves those to the freedesktop trash and removes the
+  task, *Keep* leaves the task as it is. A task on another machine is not checked first; its
+  removal stops with what its folder still holds.
 - **New task**: describe the task in the composer (Enter makes a new line; `Ctrl+Enter` or the send
   button creates it; `+` or `Ctrl+V` attaches images, sent with the text, as in a chat), pick
   Claude, Antigravity, or Codex (remembered as the default for `+ agent` and new tasks in `settings.json`),

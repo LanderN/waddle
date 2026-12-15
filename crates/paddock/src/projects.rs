@@ -182,16 +182,44 @@ pub fn own_worktrees(task: &Path) -> Vec<PathBuf> {
         .filter_map(|p| std::fs::canonicalize(p).ok()).filter(|t| t.starts_with(&root)).collect()
 }
 
-/// Removes a task (see `remove`), its worktrees being those under `~/.worktrees/<task-slug>/`.
-pub fn remove_task(task: &Path) -> Result<(), String> {
-    remove(task, &worktrees_of(task))
+/// What in a task folder `remove` would leave behind: everything but its links and projects file.
+pub fn leftovers(task: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(task).into_iter().flatten().flatten()
+        .filter(|e| !e.path().is_symlink() && e.file_name() != PROJECTS_FILE)
+        .map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    names
 }
+
+/// Moves `path` to the freedesktop trash with `gio trash`, else `trash` (trash-cli); it stays when
+/// neither works.
+pub fn trash(path: &Path) -> Result<(), String> {
+    let mut failure = "neither gio nor trash is installed".to_string();
+    for (program, args) in [("gio", &["trash"][..]), ("trash", &[][..])] {
+        match Command::new(program).args(args).arg(path).output() {
+            Ok(out) if out.status.success() => return Ok(()),
+            Ok(out) => failure = format!("{program}: {}", String::from_utf8_lossy(&out.stderr).trim()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => failure = format!("{program}: {e}"),
+        }
+    }
+    Err(failure)
+}
+
+/// Removes a task (see `remove`), its worktrees being those under `~/.worktrees/<task-slug>/`,
+/// moving its `leftovers` to the trash first when `trash_leftovers`.
+pub fn remove_task(task: &Path, trash_leftovers: bool) -> Result<(), String> {
+    remove(task, &worktrees_of(task), trash_leftovers.then_some(&trash))
+}
+
+/// Moves a path out of the way, as `trash` does.
+type Trash<'a> = &'a dyn Fn(&Path) -> Result<(), String>;
 
 /// Removes the task folder `task`: the worktrees its links point to under `worktrees`
 /// (`git worktree remove`, which refuses one with changes; it stops at the first that cannot go),
-/// then `worktrees` if that leaves it empty, then the links, then the folder. Branches and main
-/// checkouts stay as they are.
-fn remove(task: &Path, worktrees: &Path) -> Result<(), String> {
+/// then `worktrees` if that leaves it empty, then the links, then the leftovers through `trash`
+/// when given, then the folder. Branches and main checkouts stay as they are.
+fn remove(task: &Path, worktrees: &Path, trash: Option<Trash>) -> Result<(), String> {
     let entries: Vec<PathBuf> = std::fs::read_dir(task).map_err(|e| e.to_string())?.flatten().map(|e| e.path()).collect();
     let root = std::fs::canonicalize(worktrees).unwrap_or_else(|_| worktrees.to_path_buf());
     for link in entries.iter().filter(|p| p.is_symlink() && p.join(".git").is_file()) {
@@ -211,6 +239,11 @@ fn remove(task: &Path, worktrees: &Path) -> Result<(), String> {
     let meta = task.join(PROJECTS_FILE);
     if meta.is_file() {
         std::fs::remove_file(&meta).map_err(|e| format!("{PROJECTS_FILE}: {e}"))?;
+    }
+    if let Some(trash) = trash {
+        for name in leftovers(task) {
+            trash(&task.join(&name)).map_err(|e| format!("{name}: {e}"))?;
+        }
     }
     std::fs::remove_dir(task).map_err(|_| {
         let left: Vec<String> = std::fs::read_dir(task).into_iter().flatten().flatten()
@@ -263,10 +296,29 @@ mod tests {
         assert_eq!(super::task_projects_in(&task, &root), vec![main.clone()]);
         assert!(super::is_main(&task.join("main-alpha")) && !super::is_main(&task.join("alpha")));
         assert_eq!(super::links(std::slice::from_ref(&task)).len(), 2);
-        super::remove(&task, &wts).unwrap();
+        super::remove(&task, &wts, None).unwrap();
         assert!(!task.exists() && !wts.exists());
         assert_eq!(std::fs::read_to_string(main.join("work.txt")).unwrap(), "kept");
         git(&main, &["rev-parse", "--verify", "-q", "refs/heads/fix/t"]);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn leftovers_block_removal_until_trashed() {
+        let root = std::env::temp_dir().join(format!("paddock-leftovers-{}", std::process::id()));
+        let (task, bin, main) = (root.join("tasks/t"), root.join("bin"), root.join("dev/alpha"));
+        std::fs::create_dir_all(task.join("scratchpad")).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(main.join(".git")).unwrap();
+        std::fs::write(task.join("notes.txt"), "x").unwrap();
+        std::os::unix::fs::symlink(&main, task.join("alpha")).unwrap();
+        super::write_projects_in(&task, &[main.to_string_lossy().into_owned()], &root).unwrap();
+        assert_eq!(super::leftovers(&task), ["notes.txt", "scratchpad"]);
+        let err = super::remove(&task, &root.join("worktrees/t"), None).unwrap_err();
+        assert!(err.ends_with("still holds notes.txt, scratchpad") || err.ends_with("still holds scratchpad, notes.txt"), "{err}");
+        let to_bin = |p: &Path| std::fs::rename(p, bin.join(p.file_name().unwrap())).map_err(|e| e.to_string());
+        super::remove(&task, &root.join("worktrees/t"), Some(&to_bin)).unwrap();
+        assert!(!task.exists() && bin.join("scratchpad").is_dir() && bin.join("notes.txt").is_file() && main.exists());
         std::fs::remove_dir_all(&root).ok();
     }
 

@@ -142,6 +142,12 @@ pub enum ServerMsg {
         address: String,
         text: String,
     },
+    /// Reply to `RemoveTask` without `trash_leftovers` when the task folder holds more than its
+    /// links: nothing was removed, and `leftovers` names what it holds.
+    TaskLeftovers {
+        task: PathBuf,
+        leftovers: Vec<String>,
+    },
     /// Reply to `CreateBot` when validation fails so the popover shows the error inline.
     BotError {
         message: String,
@@ -230,6 +236,9 @@ pub enum ClientMsg {
     },
     RemoveTask {
         task: PathBuf,
+        /// Moves what else the task folder holds to the trash (see `ServerMsg::TaskLeftovers`).
+        #[serde(default)]
+        trash_leftovers: bool,
     },
     CreateBot {
         name: String,

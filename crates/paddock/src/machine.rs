@@ -252,9 +252,19 @@ pub fn create_task(machine: &str, slug: &str, projects: &[String]) -> Result<Pat
     Ok(place(machine, Path::new(out.trim())))
 }
 
-/// Removes a task on its machine (see `projects::remove_task`).
-pub fn remove_task(task: &Path) -> Result<(), String> {
-    let (Some(machine), path) = split(task) else { return projects::remove_task(task) };
+/// What removing a task would leave in its folder (see `projects::leftovers`). Tasks on other
+/// machines are not checked: removing one that holds more fails with what it still holds.
+pub fn leftovers(task: &Path) -> Vec<String> {
+    match split(task) {
+        (Some(_), _) => Vec::new(),
+        (None, _) => projects::leftovers(task),
+    }
+}
+
+/// Removes a task on its machine (see `projects::remove_task`); `trash_leftovers` applies to this
+/// machine's tasks only (see `leftovers`).
+pub fn remove_task(task: &Path, trash_leftovers: bool) -> Result<(), String> {
+    let (Some(machine), path) = split(task) else { return projects::remove_task(task, trash_leftovers) };
     remote(machine, &["remove-task", &path.to_string_lossy()], 600).map(|_| ())
 }
 
@@ -342,7 +352,7 @@ pub fn serve(args: &[String]) -> i32 {
             }
             Ok(dir.display().to_string())
         }),
-        (Some("remove-task"), Some(task), None) => projects::remove_task(Path::new(task)).map(|_| String::new()),
+        (Some("remove-task"), Some(task), None) => projects::remove_task(Path::new(task), false).map(|_| String::new()),
         (Some("reviews"), Some(task), None) => Ok(serde_json::to_string(&forge::statuses(Path::new(task))).unwrap()),
         (Some("new-bot"), Some(name), agent_arg) if args.len() <= 3 => match agent_arg {
             None => bots::create(name, Agent::Claude).map(|dir| dir.display().to_string()),

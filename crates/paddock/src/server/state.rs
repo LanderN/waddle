@@ -1140,8 +1140,8 @@ impl ServerState {
                 self.pending.retain(|p| p.id != id);
                 self.emit_pending();
             }
-            ClientMsg::RemoveTask { task } => {
-                self.remove_task(shared, task);
+            ClientMsg::RemoveTask { task, trash_leftovers } => {
+                self.remove_task(shared, client, task, trash_leftovers);
             }
             ClientMsg::CreateBot { name, agent, machine, area } => {
                 self.create_bot(shared, client, name, agent, machine, area);
@@ -1872,10 +1872,17 @@ impl ServerState {
         });
     }
 
-    fn remove_task(&mut self, shared: &SharedState, task: PathBuf) {
+    fn remove_task(&mut self, shared: &SharedState, client: ClientId, task: PathBuf, trash_leftovers: bool) {
         if !projects::is_task_folder(&task) {
             self.broadcast(ServerMsg::Error { message: format!("Not a task folder: {}", task.display()) });
             return;
+        }
+        if !trash_leftovers {
+            let leftovers = machine::leftovers(&task);
+            if !leftovers.is_empty() {
+                self.send_to(client, ServerMsg::TaskLeftovers { task, leftovers });
+                return;
+            }
         }
         let ids: Vec<String> = self
             .sessions
@@ -1906,7 +1913,7 @@ impl ServerState {
         let gone = task.clone();
         let shared = shared.clone();
         self.rt.spawn(async move {
-            let res = tokio::task::spawn_blocking(move || machine::remove_task(&gone))
+            let res = tokio::task::spawn_blocking(move || machine::remove_task(&gone, trash_leftovers))
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()));
             let mut st = shared.lock().await;

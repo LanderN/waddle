@@ -237,7 +237,7 @@ impl Paddock {
             },
             Act::AddTerminal => if let Some(t) = task { self.add_terminal(t, window, cx) },
             Act::RemoveTask => if let Some(t) = task {
-                self.removing = Some(t);
+                self.removing = Some((t, Vec::new()));
                 window.focus(&self.focus, cx);
             },
             Act::RemoveBot => if let Target::Bot(name) = target {
@@ -404,7 +404,20 @@ impl Paddock {
     }
 
     pub(super) fn removing_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let task = self.removing.clone()?;
+        let (task, leftovers) = self.removing.clone()?;
+        let name = super::sidebar::task_name(&task, &self.home);
+        let cancel = cx.listener(|this, _: &(), window, cx| { this.removing = None; this.sync_views(window, cx) });
+        if !leftovers.is_empty() {
+            return Some(dialog(
+                format!("{name} still holds {}", leftovers.join(", ")),
+                String::new(),
+                "Move to trash",
+                "Keep",
+                crate::platform::is_touch(cx),
+                cx.listener(move |this, _, window, cx| this.remove_task(task.clone(), true, window, cx)),
+                cancel,
+            ));
+        }
         let chats = self
             .sessions
             .iter()
@@ -432,12 +445,13 @@ impl Paddock {
         );
         let confirm = task.clone();
         Some(dialog(
-            format!("Remove task {}?", super::sidebar::task_name(&task, &self.home)),
+            format!("Remove task {name}?"),
             what,
             "Remove task",
+            "Cancel",
             crate::platform::is_touch(cx),
-            cx.listener(move |this, _, window, cx| this.remove_task(confirm.clone(), window, cx)),
-            cx.listener(|this, _: &(), window, cx| { this.removing = None; this.sync_views(window, cx) }),
+            cx.listener(move |this, _, window, cx| this.remove_task(confirm.clone(), false, window, cx)),
+            cancel,
         ))
     }
 
@@ -455,6 +469,7 @@ impl Paddock {
             format!("Remove bot {name}?"),
             format!("Its folder{on} with SOUL.md and MEMORY.md moves to the trash and its chat ends."),
             "Remove",
+            "Cancel",
             crate::platform::is_touch(cx),
             cx.listener(move |this, _, window, cx| this.remove_bot(confirm.clone(), window, cx)),
             cx.listener(|this, _: &(), window, cx| { this.removing_bot = None; this.sync_views(window, cx) }),
@@ -467,6 +482,7 @@ impl Paddock {
             "An agent is still working. Close and stop it?".into(),
             String::new(),
             "Close",
+            "Cancel",
             crate::platform::is_touch(cx),
             cx.listener(move |this, _, window, cx| this.close(what, true, window, cx)),
             cx.listener(|this, _: &(), window, cx| { this.closing = None; this.sync_views(window, cx) }),
@@ -613,6 +629,7 @@ fn dialog(
     title: String,
     text: String,
     confirm: &'static str,
+    cancel_label: &'static str,
     touch: bool,
     on_confirm: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_cancel: impl Fn(&(), &mut Window, &mut App) + 'static,
@@ -655,7 +672,7 @@ fn dialog(
                 .flex()
                 .justify_end()
                 .gap(theme::ICON_GAP)
-                .child(button("dialog-cancel", "Cancel", theme::selected(), theme::text()).on_click(move |_, window, cx| cancel2(&(), window, cx)))
+                .child(button("dialog-cancel", cancel_label, theme::selected(), theme::text()).on_click(move |_, window, cx| cancel2(&(), window, cx)))
                 .child(button("dialog-confirm", confirm, theme::error(), theme::pane()).on_click(on_confirm)),
         );
     div()

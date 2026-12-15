@@ -46,22 +46,12 @@ pub fn list() -> Vec<String> {
     names
 }
 
-/// Moves a bot's folder to the freedesktop trash with `gio trash`, else `trash` (trash-cli); the
-/// folder stays when neither works.
+/// Moves a bot's folder to the trash (see `projects::trash`).
 pub fn remove(name: &str) -> Result<(), String> {
     if !valid_name(name) { return Err("a bot name is a-z, 0-9 and -".into()) }
     let folder = dir().join(name);
     if !folder.join("SOUL.md").exists() { return Err(format!("no bot {name}")) }
-    let mut failure = "neither gio nor trash is installed".to_string();
-    for (program, args) in [("gio", &["trash"][..]), ("trash", &[][..])] {
-        match std::process::Command::new(program).args(args).arg(&folder).output() {
-            Ok(out) if out.status.success() => return Ok(()),
-            Ok(out) => failure = format!("{program}: {}", String::from_utf8_lossy(&out.stderr).trim()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => failure = format!("{program}: {e}"),
-        }
-    }
-    Err(failure)
+    crate::projects::trash(&folder)
 }
 
 /// Which agent backend a bot uses (`agent` file in its folder, defaulting to Claude).

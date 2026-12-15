@@ -76,7 +76,9 @@ pub struct Paddock {
     automations: Vec<Automation>,
     /// Context window per model, learned from any session's transcript. See `Transcript::share_window`.
     context_windows: HashMap<String, u64>,
-    removing: Option<PathBuf>,
+    /// The task the remove dialog is for, and what its folder holds besides links (see
+    /// `ServerMsg::TaskLeftovers`), empty until the server reports some.
+    removing: Option<(PathBuf, Vec<String>)>,
     removing_bot: Option<String>,
     /// Active border drag `(split_path, latest_ratio)` sent to server on mouse-up.
     dragged: Option<(Vec<bool>, f32)>,
@@ -461,6 +463,11 @@ impl Paddock {
                 self.error = Some(message);
                 cx.notify();
             }
+            ServerMsg::TaskLeftovers { task, leftovers } => {
+                self.removing = Some((task, leftovers));
+                window.focus(&self.focus, cx);
+                cx.notify();
+            }
             ServerMsg::BotError { message } => {
                 self.bot_open = true;
                 self.bot_error = Some(message);
@@ -780,10 +787,10 @@ impl Paddock {
                 "enter" => self.close(what, true, window, cx),
                 _ => {}
             }
-        } else if let Some(task) = self.removing.clone() {
+        } else if let Some((task, leftovers)) = self.removing.clone() {
             match k.key.as_str() {
                 "escape" => { self.removing = None; self.sync_views(window, cx) }
-                "enter" => self.remove_task(task, window, cx),
+                "enter" => self.remove_task(task, !leftovers.is_empty(), window, cx),
                 _ => {}
             }
         } else if let Some(name) = self.removing_bot.clone() {
@@ -1220,9 +1227,9 @@ impl Paddock {
         self.send_layout(LayoutOp::StepTask { by, nth });
     }
 
-    fn remove_task(&mut self, task: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    fn remove_task(&mut self, task: PathBuf, trash_leftovers: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.removing = None;
-        self.client.send(ClientMsg::RemoveTask { task });
+        self.client.send(ClientMsg::RemoveTask { task, trash_leftovers });
         self.sync_views(window, cx);
     }
 
