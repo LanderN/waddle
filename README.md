@@ -55,9 +55,10 @@ included). Menus and the palette show each action's key on the right.
   the shell. `ctrl+b` `n` / `p` and `1`–`9` skip
   such tabs. A tab with nothing in it closes once another opens. Chats started before tasks existed are
   listed under their own folder. *Remove task…* in a task's menu asks first, then removes the
-  worktrees its links point to under `~/.worktrees/<task-slug>/` (`git worktree remove`, which
-  stops at one with uncommitted changes) and that folder once empty, then its links and its
-  folder, and then archives its chats and closes its tab; when removal stops, they stay. Branches
+  worktrees its links point to under `~/.worktrees/<task-slug>/` (`git worktree remove --force`,
+  submodules included) and that folder once empty, then its links and its folder, and then
+  archives its chats and closes its tab. When any of those worktrees has uncommitted changes, in
+  a submodule too, nothing is removed; when removal stops, the chats and tab stay. Branches
   and main checkouts stay as they are. When the folder holds anything besides its links (a `scratchpad/`, say), it asks
   before anything is removed: *Move to trash* moves those to the freedesktop trash and removes the
   task, *Keep* leaves the task as it is. A task on another machine is not checked first; its

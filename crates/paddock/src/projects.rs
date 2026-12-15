@@ -232,9 +232,11 @@ pub fn remove_task(task: &Path, trash_leftovers: bool) -> Result<(), String> {
 /// Moves a path out of the way, as `trash` does.
 type Trash<'a> = &'a dyn Fn(&Path) -> Result<(), String>;
 
-/// Removes the task folder `task`: the worktrees its links point to under `worktrees`
-/// (`git worktree remove`, which refuses one with changes; it stops at the first that cannot go),
-/// then `worktrees` if that leaves it empty, then the links, then the leftovers through `trash`
+/// Removes the task folder `task`: the worktrees its links point to under `worktrees`, once
+/// none of them has changes (`git status --ignore-submodules=none`, the check `git worktree
+/// remove` makes; one with changes stops it before anything is removed), with `git worktree
+/// remove --force`, which also removes a worktree holding submodules; then `worktrees` if that
+/// leaves it empty, then the links, then the leftovers through `trash`
 /// when given, then the folder. Branches and main checkouts stay as they are. A missing folder is
 /// already removed.
 fn remove(task: &Path, worktrees: &Path, trash: Option<Trash>) -> Result<(), String> {
@@ -244,11 +246,19 @@ fn remove(task: &Path, worktrees: &Path, trash: Option<Trash>) -> Result<(), Str
         Err(e) => return Err(e.to_string()),
     };
     let root = std::fs::canonicalize(worktrees).unwrap_or_else(|_| worktrees.to_path_buf());
-    for link in entries.iter().filter(|p| p.is_symlink() && p.join(".git").is_file()) {
-        let Ok(wt) = std::fs::canonicalize(link) else { continue };
-        if !wt.starts_with(&root) { continue }
-        let common = git(&wt, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
-        let out = Command::new("git").arg("--git-dir").arg(common.trim()).args(["worktree", "remove"]).arg(&wt)
+    let own: Vec<(&PathBuf, PathBuf)> = entries.iter().filter(|p| p.is_symlink() && p.join(".git").is_file())
+        .filter_map(|link| Some((link, std::fs::canonicalize(link).ok()?)))
+        .filter(|(_, wt)| wt.starts_with(&root)).collect();
+    for (link, wt) in &own {
+        let changes = git(wt, &["status", "--porcelain", "--ignore-submodules=none"])
+            .map_err(|e| format!("{}: {e}", self::name(link)))?;
+        if !changes.trim().is_empty() {
+            return Err(format!("{}: {} has uncommitted changes", self::name(link), crate::store::tilde(wt)));
+        }
+    }
+    for (link, wt) in &own {
+        let common = git(wt, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
+        let out = Command::new("git").arg("--git-dir").arg(common.trim()).args(["worktree", "remove", "--force"]).arg(wt)
             .output().map_err(|e| e.to_string())?;
         if !out.status.success() {
             return Err(format!("{}: {}", self::name(link), String::from_utf8_lossy(&out.stderr).trim()));
@@ -323,6 +333,40 @@ mod tests {
         super::remove(&task, &wts, None).unwrap();
         assert_eq!(std::fs::read_to_string(main.join("work.txt")).unwrap(), "kept");
         git(&main, &["rev-parse", "--verify", "-q", "refs/heads/fix/t"]);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_task_with_a_dirty_submodule_stays_whole_and_a_clean_one_is_removed() {
+        let root = std::env::temp_dir().join(format!("paddock-submodules-{}", std::process::id()));
+        let git = |dir: &Path, args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "protocol.file.allow=always"]).args(args)
+            .output().unwrap().status.success(), "git {args:?}");
+        let (lib, sup, alpha) = (root.join("dev/lib"), root.join("dev/super"), root.join("dev/alpha"));
+        let (wts, task) = (root.join("worktrees/t"), root.join("tasks/t"));
+        for repo in [&lib, &sup, &alpha] {
+            std::fs::create_dir_all(repo).unwrap();
+            git(repo, &["init", "-q", "-b", "main"]);
+        }
+        std::fs::write(lib.join("lib.txt"), "lib").unwrap();
+        git(&lib, &["add", "."]);
+        git(&lib, &["commit", "-q", "-m", "lib"]);
+        git(&alpha, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        git(&sup, &["submodule", "add", "-q", lib.to_str().unwrap(), "lib"]);
+        git(&sup, &["commit", "-q", "-m", "add lib"]);
+        std::fs::create_dir_all(&task).unwrap();
+        for (repo, name) in [(&sup, "super"), (&alpha, "alpha")] {
+            git(repo, &["worktree", "add", "-q", "-b", "fix/t", wts.join(name).to_str().unwrap()]);
+            std::os::unix::fs::symlink(wts.join(name), task.join(name)).unwrap();
+        }
+        git(&wts.join("super"), &["submodule", "update", "-q", "--init"]);
+        std::fs::write(wts.join("super/lib/lib.txt"), "changed").unwrap();
+        let err = super::remove(&task, &wts, None).unwrap_err();
+        assert!(err.starts_with("super: ") && err.ends_with("has uncommitted changes"), "{err}");
+        assert!(wts.join("alpha/.git").is_file() && wts.join("super/.git").is_file() && task.join("alpha").is_symlink());
+        std::fs::write(wts.join("super/lib/lib.txt"), "lib").unwrap();
+        super::remove(&task, &wts, None).unwrap();
+        assert!(!task.exists() && !wts.exists());
         std::fs::remove_dir_all(&root).ok();
     }
 

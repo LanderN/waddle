@@ -41,7 +41,7 @@ Practical notes for working in this repository. For architecture, module respons
 
 - `paddock serve` keeps authoritative state in memory and writes `$XDG_STATE_HOME/paddock/sessions.json` and `layout.json` on updates. Do not edit those files on disk while `paddock serve` is running — it will overwrite your changes.
 - To archive/remove a task against a running server, run `paddock task remove [--trash-leftovers] <folder>` or send `ClientMsg::RemoveTask` (`{"type":"remove_task","task":"<path>"}`; add `"trash_leftovers":true` to move other files in the task folder to the trash, else a folder holding any gets `ServerMsg::TaskLeftovers` back and nothing is removed) over `/ws` (or stop the service before editing state files).
-- `projects::remove_task` only runs `git worktree remove` for linked worktrees under `~/.worktrees/<task-slug>/` (refusing dirty worktrees) and removes the task folder with `remove_dir`, after moving other files and subdirectories in `~/.paddock/tasks/<task-slug>/` to the trash when `trash_leftovers` is set (else `remove_dir` fails on them). Non-standard worktree paths must be cleaned up separately.
+- `projects::remove_task` only runs `git worktree remove --force` for linked worktrees under `~/.worktrees/<task-slug>/`, after checking that none has changes (`git status --porcelain --ignore-submodules=none`; one with changes stops it before anything is removed) and removes the task folder with `remove_dir`, after moving other files and subdirectories in `~/.paddock/tasks/<task-slug>/` to the trash when `trash_leftovers` is set (else `remove_dir` fails on them). Non-standard worktree paths must be cleaned up separately.
 
 ## Local dev and redeploying a server host
 
