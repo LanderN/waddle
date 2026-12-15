@@ -262,6 +262,8 @@ impl Paddock {
                 Target::Focused | Target::Pane(_) => {}
             },
             Act::Interrupt => if let Some(id) = session { self.interrupt(&id, cx) },
+            Act::Background => if let Some(id) = session.filter(|id| self.word(id) == "working"
+                && self.session(id).is_some_and(|s| s.agent == Agent::Claude && !s.cli)) { self.background(&id, None, cx) },
             Act::End => if let Some(id) = session { self.end(&id, cx) },
             Act::Resume => if let Some(id) = session { self.resume(&id, cx) },
             Act::Archive => if let Some(id) = session { self.archive(&id, cx) },

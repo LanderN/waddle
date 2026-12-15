@@ -180,7 +180,9 @@ included). Menus and the palette show each action's key on the right.
   subagent runs, its Agent call shows its latest progress in a faint line, and a panel above the
   composer, as in Claude Code, lists "main" in the chat's status colour and then each running
   subagent: its type, what it does, its time and its tokens (a subagent counts as ended when
-  claude restarts or exits). While shell commands run in the background (started so, or moved
+  claude restarts or exits). A Bash call claude waits on has a Background button, and `ctrl+b`
+  `ctrl+b` in the chat moves every command and subagent the turn waits on, as Claude Code's
+  ctrl+b does (`background_tasks`). While shell commands run in the background (started so, or moved
   there), a pill above the composer counts them ("1 background task"); its tooltip lists what
   each does. Clicking the pill opens a panel under it with each command: what it does, how long
   it has run, its command (whole in a tooltip), the last 10 lines of its output file (reread

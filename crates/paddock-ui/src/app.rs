@@ -799,7 +799,7 @@ impl Paddock {
         } else if self.picker.is_some() {
             return;
         } else if self.resizing {
-            match actions::after_prefix(&k.key, false) {
+            match actions::after_prefix(&k.key, false, false) {
                 Some(Act::FocusLeft) => self.send_layout(LayoutOp::Resize { dir: Dir::Right, delta: -0.05 }),
                 Some(Act::FocusRight) => self.send_layout(LayoutOp::Resize { dir: Dir::Right, delta: 0.05 }),
                 Some(Act::FocusUp) => self.send_layout(LayoutOp::Resize { dir: Dir::Down, delta: -0.05 }),
@@ -808,7 +808,7 @@ impl Paddock {
             }
         } else if self.prefix {
             self.prefix = false;
-            if let Some(act) = actions::after_prefix(&k.key, m.shift) {
+            if let Some(act) = actions::after_prefix(&k.key, m.shift, m.control) {
                 self.run(act, Target::Focused, window, cx);
             } else if !m.shift && k.key.len() == 1 && ("1"..="9").contains(&k.key.as_str()) {
                 self.step_task(0, Some(k.key.parse::<usize>().unwrap() - 1), window, cx);
@@ -988,6 +988,15 @@ impl Paddock {
 
     pub fn interrupt(&mut self, id: &str, _cx: &mut Context<Self>) {
         self.client.send(ClientMsg::Interrupt { session: id.to_string() });
+    }
+
+    /// Moves what claude's turn waits on to the background, as Claude Code's ctrl+b does
+    /// (`background_tasks`): the command `tool` started, or every running command and subagent.
+    pub fn background(&mut self, id: &str, tool: Option<&str>, cx: &mut Context<Self>) {
+        let mut request = serde_json::json!({"subtype": "background_tasks"});
+        if let Some(tool) = tool { request["tool_use_id"] = tool.into() }
+        let line = serde_json::json!({"type": "control_request", "request_id": crate::platform::new_uuid(), "request": request}).to_string();
+        self.send(id, line, true, cx).ok();
     }
 
     pub fn resume(&mut self, id: &str, _cx: &mut Context<Self>) {

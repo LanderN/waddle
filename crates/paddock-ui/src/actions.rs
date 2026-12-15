@@ -41,6 +41,7 @@ pub enum Act {
     Open,
     OpenMemory,
     Interrupt,
+    Background,
     End,
     Resume,
     Archive,
@@ -107,6 +108,8 @@ pub const ACTIONS: &[Action] = &[
     a(Act::Open, "Open", None),
     a(Act::OpenMemory, "Open MEMORY.md", None),
     a(Act::Interrupt, "Interrupt", Some(Chord("escape"))),
+    // Claude Code's ctrl+b, pressed twice as in tmux, since ctrl+b is the prefix here.
+    a(Act::Background, "Run in background", Some(Prefix("ctrl-b"))),
     a(Act::End, "End session", None),
     a(Act::Resume, "Resume session", None),
     a(Act::Archive, "Archive chat", None),
@@ -118,11 +121,13 @@ pub fn action(act: Act) -> &'static Action {
     ACTIONS.iter().find(|a| a.act == act).expect("every Act is in ACTIONS")
 }
 
-/// The action a key after ctrl+b runs; arrows move focus like h/j/k/l.
-pub fn after_prefix(key: &str, shift: bool) -> Option<Act> {
+/// The action a key after ctrl+b runs; arrows move focus like h/j/k/l. With ctrl held, a key
+/// without its own ctrl action runs the plain key's.
+pub fn after_prefix(key: &str, shift: bool, ctrl: bool) -> Option<Act> {
     let key = match key { "left" => "h", "right" => "l", "up" => "k", "down" => "j", k => k };
     let name = if shift { format!("shift-{key}") } else { key.to_string() };
-    ACTIONS.iter().find(|a| matches!(a.key, Some(Prefix(k)) if k == name)).map(|a| a.act)
+    let find = |name: &str| ACTIONS.iter().find(|a| matches!(a.key, Some(Prefix(k)) if k == name)).map(|a| a.act);
+    ctrl.then(|| find(&format!("ctrl-{name}"))).flatten().or_else(|| find(&name))
 }
 
 /// The action a single keystroke runs, e.g. "ctrl-shift-p".
@@ -161,8 +166,11 @@ mod tests {
 
     #[test]
     fn keys_and_hints_come_from_one_table() {
-        assert_eq!(after_prefix("right", false), Some(Act::FocusRight));
-        assert_eq!(after_prefix("x", true), Some(Act::CloseTab));
+        assert_eq!(after_prefix("right", false, false), Some(Act::FocusRight));
+        assert_eq!(after_prefix("x", true, false), Some(Act::CloseTab));
+        assert_eq!(after_prefix("h", false, true), Some(Act::FocusLeft));
+        assert_eq!(after_prefix("b", false, true), Some(Act::Background));
+        assert_eq!(hint(action(Act::Background).key.unwrap()), "⌃B ⌃B");
         assert_eq!(chord("ctrl-shift-p"), Some(Act::Palette));
         assert_eq!(hint(action(Act::CloseTab).key.unwrap()), "⌃B ⇧X");
         assert_eq!(hint(action(Act::Palette).key.unwrap()), "⌃⇧P");

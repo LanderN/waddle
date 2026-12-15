@@ -780,8 +780,19 @@ impl ChatView {
             }
             Item::Tool(tool) => {
                 let open = self.open.contains(&ix);
+                // A Bash call claude waits on can move to the background, as with ctrl+b in Claude Code.
+                let foreground = working && self.agent.is_none() && tool.name == "Bash" && tool.result.is_none()
+                    && self.session_agent(cx) == Agent::Claude;
+                let (app, session, tool_id) = (self.app.clone(), self.session.clone(), tool.id.clone());
+                let header = div().flex().items_center().gap(theme::ICON_GAP)
+                    .child(tool_header(tool, ix, entity, self.transcript.cwd.as_deref(), &home, touch).flex_1().min_w_0())
+                    .when(foreground, |d| d.child(Button::new(("background-tool", ix)).ghost()
+                        .when(!touch, |b| b.xsmall())
+                        .when(touch, |b| b.h(theme::TOUCH_SM).px(theme::ROW_PAD_X))
+                        .label("Background")
+                        .on_click(move |_, _, cx| { app.update(cx, |app, cx| app.background(&session, Some(&tool_id), cx)).ok(); })));
                 div().px(theme::CONTENT_PAD).py(theme::ROW_GAP).flex().flex_col()
-                    .child(tool_header(tool, ix, entity, self.transcript.cwd.as_deref(), &home, touch))
+                    .child(header)
                     .when_some(tool.run.as_ref().and_then(|r| r.activity.clone()), |d, p| d.child(div().ml(theme::NEST).text_xs().text_color(theme::faint()).truncate().child(p)))
                     .when_some(tool.denied.clone(), |d, why| d.child(div().ml(theme::NEST).text_xs().text_color(theme::error()).truncate().child(format!("Denied: {why}"))))
                     .when(open, |d| d.child(tool_body(tool, ix, cx)))
