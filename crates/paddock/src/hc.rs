@@ -156,11 +156,23 @@ pub fn run(cwd: &std::path::Path, name: Option<&str>, argv: &[String]) -> Result
     let mut args = vec!["run", "--bg", "--json", "--no-parent", "--no-notify", "--outlive-parent",
         "--cwd", &cwd, "--label", APP_LABEL];
     if let Some(name) = name { args.extend(["--name", name]) }
-    args.push("--");
+    let desktop = desktop_env(std::env::vars_os());
+    args.extend(["--", "env"]);
+    args.extend(desktop.iter().map(String::as_str));
     args.extend(argv.iter().map(String::as_str));
     let out = hc(&args)?;
     let v: serde_json::Value = serde_json::from_str(&out).map_err(|e| e.to_string())?;
     v["address"].as_str().map(String::from).ok_or_else(|| format!("hc run: {out}"))
+}
+
+/// `KEY=value` for each `KDE_*` and `QT_*` variable, to pass to a program started through hc on
+/// this machine: hc passes on only a fixed list of desktop variables, and without
+/// `KDE_SESSION_VERSION` `xdg-open` falls back to `kfmclient` and opens nothing.
+fn desktop_env(vars: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>) -> Vec<String> {
+    vars.filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+        .filter(|(k, _)| k.starts_with("KDE_") || k.starts_with("QT_"))
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect()
 }
 
 /// The name a session's terminal goes by, so other agents can `hc send` it.
@@ -210,6 +222,7 @@ pub fn start(session: &Session, resume: bool) -> Result<String, String> {
             let exe = own_exe().map_err(|e| e.to_string())?.to_string_lossy().into_owned();
             let mut env = vec![format!("PADDOCK_SOCKET={}", crate::control::socket().display())];
             env.extend(std::env::var("XDG_STATE_HOME").ok().map(|d| format!("XDG_STATE_HOME={d}")));
+            env.extend(desktop_env(std::env::vars_os()));
             (exe, env)
         }
         Some(_) => ("paddock".to_string(), vec![format!("{}=1", crate::control::RELAY)]),
@@ -283,5 +296,12 @@ mod tests {
     fn command_strips_hc_terminal_id() {
         let cmd = command();
         assert!(cmd.get_envs().any(|(k, v)| k == "HC_TERMINAL_ID" && v.is_none()));
+    }
+
+    #[test]
+    fn desktop_env_keeps_kde_and_qt_vars() {
+        let vars = [("KDE_SESSION_VERSION", "6"), ("QT_QPA_PLATFORM", "wayland"), ("PATH", "/bin"), ("XKDE_X", "1")]
+            .map(|(k, v)| (k.into(), v.into()));
+        assert_eq!(desktop_env(vars.into_iter()), ["KDE_SESSION_VERSION=6", "QT_QPA_PLATFORM=wayland"]);
     }
 }
