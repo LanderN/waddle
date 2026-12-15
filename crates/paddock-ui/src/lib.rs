@@ -6,6 +6,7 @@ pub mod chat_view;
 pub mod client;
 pub mod composer;
 pub mod diff_view;
+pub mod image_viewer;
 pub mod platform;
 pub mod sidebar_footer;
 pub mod status_line;

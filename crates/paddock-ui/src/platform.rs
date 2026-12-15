@@ -343,6 +343,68 @@ pub fn listen_web_paste_images(
     cb.forget();
 }
 
+#[cfg(target_family = "wasm")]
+thread_local! {
+    static TOUCH_PINCHING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the current or last touch on a touchscreen put two fingers down (`listen_web_pinch`):
+/// GPUI still reports the first finger's pan, and its momentum after the fingers lift. Always
+/// false on native.
+pub fn touch_pinching() -> bool {
+    #[cfg(target_family = "wasm")]
+    { TOUCH_PINCHING.with(|p| p.get()) }
+    #[cfg(not(target_family = "wasm"))]
+    { false }
+}
+
+/// Reports two-finger pinches on the page as `(scale factor, centre, previous centre)` in
+/// window coordinates: GPUI's touch recognizer has no pinch on the web.
+#[cfg(target_family = "wasm")]
+pub fn listen_web_pinch(on_pinch: impl Fn(f32, gpui_kit::Point<gpui_kit::Pixels>, gpui_kit::Point<gpui_kit::Pixels>) + 'static) {
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+    use std::rc::Rc;
+    use gpui_kit::{point, px};
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen::closure::Closure;
+
+    let Some(window) = web_sys::window() else { return };
+    let touches: Rc<RefCell<BTreeMap<i32, (f32, f32)>>> = Rc::default();
+    let pair = |t: &BTreeMap<i32, (f32, f32)>| {
+        let mut it = t.values();
+        let (a, b) = (it.next()?, it.next()?);
+        let centre = point(px((a.0 + b.0) / 2.), px((a.1 + b.1) / 2.));
+        Some((centre, ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt()))
+    };
+    let cb = Closure::<dyn FnMut(web_sys::PointerEvent)>::new(move |ev: web_sys::PointerEvent| {
+        if ev.pointer_type() != "touch" { return }
+        let mut t = touches.borrow_mut();
+        let at = (ev.offset_x() as f32, ev.offset_y() as f32);
+        match ev.type_().as_str() {
+            "pointerdown" => {
+                if t.is_empty() { TOUCH_PINCHING.with(|p| p.set(false)) }
+                t.insert(ev.pointer_id(), at);
+            }
+            "pointermove" if t.contains_key(&ev.pointer_id()) => {
+                let before = pair(&t);
+                t.insert(ev.pointer_id(), at);
+                if let (Some((c0, d0)), Some((c1, d1))) = (before, pair(&t))
+                    && d0 > 0.
+                {
+                    on_pinch(d1 / d0, c1, c0);
+                }
+            }
+            _ => { t.remove(&ev.pointer_id()); }
+        }
+        if t.len() >= 2 { TOUCH_PINCHING.with(|p| p.set(true)) }
+    });
+    for name in ["pointerdown", "pointermove", "pointerup", "pointercancel"] {
+        let _ = window.add_event_listener_with_callback_and_bool(name, cb.as_ref().unchecked_ref(), true);
+    }
+    cb.forget();
+}
+
 /// Handles GPUI's `Paste` action on wasm (e.g. iOS Safari's touch edit menu "Paste" button or
 /// `Cmd+V`/`Ctrl+V`), where synchronous `read_from_clipboard()` is always `None`.
 ///

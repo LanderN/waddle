@@ -496,12 +496,14 @@ impl Paddock {
     }
 
     pub fn show_image(&mut self, image: Arc<Image>, window: &mut Window, cx: &mut Context<Self>) {
+        self.image_view.show(Some(&image));
         self.images = vec![image];
         self.sync_views(window, cx);
     }
 
     pub(super) fn close_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.images.remove(0);
+        self.image_view.show(self.images.first().map(|i| &**i));
         self.sync_views(window, cx);
     }
 
@@ -509,6 +511,14 @@ impl Paddock {
         let image = self.images.first()?.clone();
         let touch = crate::platform::is_touch(cx);
         let close = cx.listener(|this, _, window, cx| this.close_image(window, cx));
+        let view = &self.image_view;
+        let cell = view.view_cell();
+        let picture = match view.image_bounds() {
+            Some(b) => img(image).absolute().left(b.origin.x).top(b.origin.y).w(b.size.width).h(b.size.height),
+            // Not measured yet: the next frame places it.
+            None => img(image).size_full().opacity(0.),
+        };
+        let label = view.scale().map(|s| format!("{:.0}%", s * 100.));
         Some(
             div()
                 .id("image-scrim")
@@ -516,17 +526,78 @@ impl Paddock {
                 .inset_0()
                 .occlude()
                 .p(if touch { theme::PANEL_PAD } else { theme::CARD_PAD })
-                .flex()
-                .items_center()
-                .justify_center()
                 .bg(theme::scrim())
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_image(window, cx)))
                 .child(
-                    img(image)
+                    div()
+                        .id("image-view")
+                        .relative()
                         .size_full()
-                        .object_fit(ObjectFit::Contain)
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+                        .overflow_hidden()
+                        .when(view.pannable(), |d| d.cursor(if view.dragging() { CursorStyle::ClosedHand } else { CursorStyle::OpenHand }))
+                        .child(
+                            canvas(move |bounds, window, _| {
+                                if cell.get() != Some(bounds) {
+                                    cell.set(Some(bounds));
+                                    window.refresh();
+                                }
+                            }, |_, _, _, _| {})
+                            .absolute()
+                            .size_full(),
+                        )
+                        .child(picture)
+                        .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            if ev.click_count >= 2 {
+                                this.image_view.reset();
+                            } else {
+                                this.image_view.start_drag(ev.position);
+                            }
+                            cx.notify();
+                        }))
+                        .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                            if ev.pressed_button != Some(MouseButton::Left) {
+                                if this.image_view.dragging() {
+                                    this.image_view.end_drag();
+                                    cx.notify();
+                                }
+                            } else if this.image_view.drag_to(ev.position) {
+                                cx.notify();
+                            }
+                        }))
+                        .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                            this.image_view.end_drag();
+                            cx.notify();
+                        }))
+                        .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
+                            match ev.source {
+                                // A one-finger drag on a touchscreen pans; a pinch zooms instead (`listen_web_pinch`).
+                                ScrollSource::Touch if crate::platform::touch_pinching() => return,
+                                ScrollSource::Touch => this.image_view.pan_by(ev.delta.pixel_delta(px(0.))),
+                                ScrollSource::Pointer => {
+                                    this.image_view.zoom_by(crate::image_viewer::scroll_factor(&ev.delta), Some(ev.position))
+                                }
+                            }
+                            cx.stop_propagation();
+                            cx.notify();
+                        }))
+                        .on_pinch(cx.listener(|this, ev: &PinchEvent, _, cx| {
+                            this.image_view.zoom_by(1. + ev.delta, Some(ev.position));
+                            cx.notify();
+                        })),
                 )
+                .children(label.map(|l| {
+                    div()
+                        .absolute()
+                        .bottom(theme::PANEL_PAD)
+                        .right(theme::PANEL_PAD)
+                        .px(theme::TIGHT_GAP)
+                        .rounded(theme::RADIUS_SM)
+                        .bg(theme::selected())
+                        .text_size(theme::TEXT_TINY)
+                        .text_color(theme::faint())
+                        .child(l)
+                }))
                 .child(
                     div()
                         .id("image-close")

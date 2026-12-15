@@ -100,6 +100,13 @@ included). Menus and the palette show each action's key on the right.
   each) in the image viewer of the windows looking at the calling chat (`PADDOCK_SESSION`), or of
   every window when none is; closing one shows the next. It exits 1 with the reason when there is
   no server or window, or a file is missing or not such an image.
+- **Image viewer**: an image opens at 100% (one image pixel per logical pixel), or scaled down to
+  fit the window when larger, never above 100%. The mouse wheel (also with Ctrl), a trackpad
+  pinch, a two-finger pinch on a touchscreen in the web client, and `+`/`=` and `-` zoom, around
+  the pointer or the pinch centre, from 10% (or the fit, when smaller) up to 800%. Dragging (one
+  finger on a touchscreen) pans an image larger than the view, up to its edges. Double-click or
+  `0` goes back to the opening size, `1` shows 100%. The zoom shows faintly in the bottom left
+  corner.
 - **Other machines**: while hc is connected to another machine (`hc machine add`), New task and New
   bot also offer it (with the agents installed on that machine's `PATH`), and the task's or bot's
   folder, worktrees, chats and terminals are all on that machine; its sidebar heading or bot tile

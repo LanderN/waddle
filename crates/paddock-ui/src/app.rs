@@ -99,6 +99,8 @@ pub struct Paddock {
     closing: Option<Closing>,
     /// What the image viewer shows, one at a time: closing it shows the next.
     images: Vec<Arc<Image>>,
+    /// Zoom and pan of `images[0]`.
+    image_view: crate::image_viewer::ImageView,
     drop_at: Option<(u64, paddock_protocol::layout::Drop)>,
     widths: std::cell::RefCell<HashMap<u64, std::rc::Rc<std::cell::Cell<f32>>>>,
     focus: FocusHandle,
@@ -227,6 +229,24 @@ impl Paddock {
             }));
         }
 
+        #[cfg(target_family = "wasm")]
+        {
+            let (pinch_tx, pinch_rx) = async_channel::unbounded::<(f32, Point<Pixels>, Point<Pixels>)>();
+            crate::platform::listen_web_pinch(move |scale, centre, before| {
+                let _ = pinch_tx.try_send((scale, centre, before));
+            });
+            tasks.push(cx.spawn_in(window, async move |this, cx| {
+                while let Ok((scale, centre, before)) = pinch_rx.recv().await {
+                    let alive = this.update(cx, |this, cx| {
+                        if this.images.is_empty() { return }
+                        this.image_view.pinch(scale, Some(before), Some(centre));
+                        cx.notify();
+                    });
+                    if alive.is_err() { break }
+                }
+            }));
+        }
+
         let mut app = Paddock {
             client,
             hooks,
@@ -277,6 +297,7 @@ impl Paddock {
             show_closed: false,
             closing: None,
             images: vec![],
+            image_view: Default::default(),
             drop_at: None,
             widths: Default::default(),
             focus: cx.focus_handle(),
@@ -482,6 +503,7 @@ impl Paddock {
                     .filter_map(|bytes| Some(ImageBytes { kind: ImageKind::sniff(&bytes)?, bytes: bytes.into() }))
                     .map(|b| crate::chat_view::to_gpui_image(&b))
                     .collect();
+                self.image_view.show(self.images.first().map(|i| &**i));
                 self.sync_views(window, cx);
             }
             ServerMsg::BotError { message } => {
@@ -825,7 +847,11 @@ impl Paddock {
         } else if self.bot_open && k.key == "escape" {
             self.adding_bot(false, window, cx);
         } else if !self.images.is_empty() {
-            if k.key == "escape" { self.close_image(window, cx) }
+            if k.key == "escape" {
+                self.close_image(window, cx)
+            } else if !self.image_view.key(&k.key) && let Some(c) = &k.key_char {
+                self.image_view.key(c);
+            }
         } else if let Some(what) = self.closing {
             match k.key.as_str() {
                 "escape" => { self.closing = None; self.sync_views(window, cx) }
