@@ -212,7 +212,7 @@ impl Paddock {
                     .when(!touch, |b| b.small())
                     .when(touch, |b| b.size(theme::TOUCH_SM))
                     .icon(IconName::Settings)
-                    .dropdown_menu(move |menu, _, _| {
+                    .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _, _| {
                         let themes: MenuItems = vec![Some((Act::Themes, Target::Focused))];
                         let mut menu = fill_menu(menu, &weak, &themes);
                         if let Some(push) = &push_hooks {
