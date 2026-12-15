@@ -345,6 +345,12 @@ fn run_claude(mut args: Args) -> ! {
                                 .iter().map(|k| u[k].as_u64().unwrap_or(0)).sum();
                         }
                     }
+                    // claude starts every turn with `init`, also one it starts itself for a
+                    // subagent's report, a task notification or another session's message.
+                    Some("system") if v["subtype"] == "init" => {
+                        status("working");
+                        turn_running = true;
+                    }
                     Some("system") => {
                         if track_task(&v, &mut tasks) && tasks.is_empty() && !turn_running {
                             status("done");
