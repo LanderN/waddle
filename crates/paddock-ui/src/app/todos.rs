@@ -57,8 +57,9 @@ impl Paddock {
         if self.show_closed {
             columns.push(self.todo_column("Closed this week", None, &closed, cx));
         }
-        let board = div().flex().gap(theme::PANE_GAP).items_start()
-            .map(|d| if width < BOARD_MIN { d.flex_col() } else { d.flex_row() })
+        // Side by side, columns stretch to the tallest so a card drops anywhere below the last one.
+        let board = div().flex().gap(theme::PANE_GAP)
+            .map(|d| if width < BOARD_MIN { d.flex_col() } else { d.flex_row().items_stretch() })
             .children(columns);
         div().id(("todos", pane as usize)).size_full().overflow_y_scrollbar().p(theme::PANEL_PAD)
             .flex().flex_col().gap(theme::PANE_GAP)
@@ -86,8 +87,8 @@ impl Paddock {
 
     fn todo_card(&self, todo: &Todo, cx: &mut Context<Self>) -> AnyElement {
         let id = todo.id.clone();
-        let note = todo.waiting_on.as_ref().map(|w| format!("Waiting on {w}"))
-            .or_else(|| todo.description.as_ref().and_then(|d| d.lines().find(|l| !l.trim().is_empty())).map(String::from));
+        let note = todo.waiting_on.clone()
+            .or_else(|| todo.description.as_ref().and_then(|d| d.lines().find(|l| !l.trim().is_empty())).map(plain));
         let links = div().flex().flex_wrap().gap_x(theme::SUBLINE_GAP).gap_y(theme::ROW_GAP)
             .children(todo.links.iter().enumerate().map(|(i, url)| self.todo_link(&id, i, url)));
         let check = todo.status.is_open().then(|| {
@@ -174,5 +175,35 @@ impl Paddock {
         self.layout.focus(pane);
         self.send_layout(paddock_protocol::wire::LayoutOp::Focus { pane });
         chat.update(cx, |c, cx| c.insert_text(&format!("About todo {id} ({title}): "), window, cx));
+    }
+}
+
+/// A markdown line as plain text: `[text](url)` as its text, without backticks.
+fn plain(line: &str) -> String {
+    let mut out = String::new();
+    let mut rest = line;
+    while let Some(open) = rest.find('[') {
+        let after = &rest[open + 1..];
+        match after.find("](").map(|close| (close, &after[close + 2..])) {
+            Some((close, tail)) if tail.contains(')') => {
+                out.push_str(&rest[..open]);
+                out.push_str(&after[..close]);
+                rest = &tail[tail.find(')').unwrap() + 1..];
+            }
+            _ => {
+                out.push_str(&rest[..=open]);
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out.replace('`', "")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn markdown_lines_read_as_plain_text() {
+        assert_eq!(super::plain("[COR-1545](https://linear.app/x). Picked up on `~/dev` [a] b"), "COR-1545. Picked up on ~/dev [a] b");
     }
 }
