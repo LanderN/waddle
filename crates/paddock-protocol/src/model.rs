@@ -192,6 +192,9 @@ pub struct BotInfo {
     pub agent: Agent,
     #[serde(default)]
     pub machine: Option<String>,
+    /// The bot's picture, PNG or JPEG bytes in base64 (see `bots::avatar` in the server).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
 }
 
 /// A bot's scheduled prompt (`schedule.toml` in its folder), as the Automations pane shows it.

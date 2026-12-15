@@ -157,7 +157,7 @@ included). Menus and the palette show each action's key on the right.
   hides it. In a window too narrow for it beside a readable chat it is hidden, and opening it
   shows it over the panes until a click outside, Esc, or opening something from it; in a wider
   window, whether it shows is kept as `sidebar` in `settings.json`, and dragging its right border
-  resizes it (double-clicking resets to default), kept as `sidebar_width`. It lists bots pinned at the top as tiles (an avatar in a colour from the name, its status dot
+  resizes it (double-clicking resets to default), kept as `sidebar_width`. It lists bots pinned at the top as tiles (an avatar: `avatar.png` or `avatar.jpg` from the bot's folder, PNG or JPEG up to 1 MB, picked up on the next bot refresh, else its first letter in a colour from the name; its status dot
   on it unless idle or ended, its name under it; both dimmed while the bot's claude isn't running; a count of the other
   terminals in the bot's folder on its bottom corner, which opens the only one or lists them; its menu opens each too), then each task as a card: a heading with a letter badge,
   the task's name and its state dot, under it one line per repo: the repo's name, its merge request
@@ -420,7 +420,7 @@ Four crates in one Cargo workspace (ADR-0004):
 | `tool_view.rs` | How tool calls read in the chat, after tcode's: a verb and argument per call, and each edit's hunks (claude's `structuredPatch`, else the call's input). |
 | `diff_view.rs` | An edit's hunks as a diff: line-number gutter, removed and added lines tinted, text highlighted with gpui-component's highlighter by the file's extension (`tree-sitter` on native, `syntect` on `wasm32`). |
 | `sidebar_footer.rs`, `status_line.rs`, `probes.rs` | The sidebar footer, the composer context ring + git status footer popovers, and server polls: Claude OAuth usage API (token passed to curl on stdin), `agy usage --json`, `codex app-server` `account/rateLimits/read`, `tracker.ts status`, the issue's title, project and labels from `metrognome.ts search` (run through deno), heavy-build scopes, and resources (Linux: `/proc/stat`, `/proc/meminfo`, coretemp, `/run/power-status/status.json`, `nvidia-smi` while the dGPU is awake, `df`; macOS: `iostat`, `vm_stat`, `sysctl hw.memsize vm.swapusage`, `df` of `/System/Volumes/Data`). |
-| `bots.rs` | Bot folders and the template in `templates/bot/`. |
+| `bots.rs` | Bot folders, their avatars (sent in `BotInfo` as base64), and the template in `templates/bot/`. |
 | `notify.rs` | Desktop notifications on a session's status changes, through `notify-send`. |
 | `push.rs` | Web Push (VAPID + `aes128gcm` + Declarative Web Push payloads) persisted in `web-push.json`, pruning expired `404`/`410` endpoints. |
 | `theme.rs`, `themes/` | Themes: colour roles from JSON, the active one, and the gpui-component theme made from it; the UI scale and every size, in rems of the scaled base: one spacing scale (2–24 px) and the roles every view uses (row padding, gaps, panel and card padding). |

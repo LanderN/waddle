@@ -1471,7 +1471,7 @@ impl ServerState {
                     if let Some(Ok(listing)) = st.listings.get_mut(&m)
                         && !listing.bots.iter().any(|b| b.name == name)
                     {
-                        listing.bots.push(BotInfo { name: name.clone(), agent, machine: Some(m.clone()) });
+                        listing.bots.push(BotInfo { name: name.clone(), agent, machine: Some(m.clone()), avatar: None });
                     }
                     st.emit_bots();
                     st.layout.area = area;
@@ -2889,22 +2889,22 @@ mod tests {
 
     #[test]
     fn merge_bots_keeps_local_over_remote_and_reports_duplicates() {
-        let local = vec![BotInfo { name: "helper".into(), agent: Agent::Claude, machine: None }];
+        let local = vec![BotInfo { name: "helper".into(), agent: Agent::Claude, machine: None, avatar: None }];
         let box_a = vec![
-            BotInfo { name: "helper".into(), agent: Agent::Codex, machine: Some("alpha".into()) },
-            BotInfo { name: "ops".into(), agent: Agent::Antigravity, machine: Some("alpha".into()) },
+            BotInfo { name: "helper".into(), agent: Agent::Codex, machine: Some("alpha".into()), avatar: None },
+            BotInfo { name: "ops".into(), agent: Agent::Antigravity, machine: Some("alpha".into()), avatar: None },
         ];
         let box_b = vec![
-            BotInfo { name: "ops".into(), agent: Agent::Claude, machine: Some("beta".into()) },
-            BotInfo { name: "zeta".into(), agent: Agent::Codex, machine: Some("beta".into()) },
+            BotInfo { name: "ops".into(), agent: Agent::Claude, machine: Some("beta".into()), avatar: None },
+            BotInfo { name: "zeta".into(), agent: Agent::Codex, machine: Some("beta".into()), avatar: None },
         ];
         let (merged, conflicts) = merge_bots(local, vec![("beta", &box_b), ("alpha", &box_a)]);
         assert_eq!(
             merged,
             vec![
-                BotInfo { name: "helper".into(), agent: Agent::Claude, machine: None },
-                BotInfo { name: "ops".into(), agent: Agent::Antigravity, machine: Some("alpha".into()) },
-                BotInfo { name: "zeta".into(), agent: Agent::Codex, machine: Some("beta".into()) },
+                BotInfo { name: "helper".into(), agent: Agent::Claude, machine: None, avatar: None },
+                BotInfo { name: "ops".into(), agent: Agent::Antigravity, machine: Some("alpha".into()), avatar: None },
+                BotInfo { name: "zeta".into(), agent: Agent::Codex, machine: Some("beta".into()), avatar: None },
             ]
         );
         assert_eq!(
@@ -2937,8 +2937,8 @@ mod tests {
             mk("bot_dup", "localbot", "box:/home/b/.config/paddock/bots/localbot", Some("localbot"), false),
         ];
         let bots = vec![
-            BotInfo { name: "localbot".into(), agent: Agent::Claude, machine: None },
-            BotInfo { name: "pat".into(), agent: Agent::Claude, machine: Some("box".into()) },
+            BotInfo { name: "localbot".into(), agent: Agent::Claude, machine: None, avatar: None },
+            BotInfo { name: "pat".into(), agent: Agent::Claude, machine: Some("box".into()), avatar: None },
         ];
         let protected: HashSet<String> = ["s2".to_string()].into_iter().collect();
 

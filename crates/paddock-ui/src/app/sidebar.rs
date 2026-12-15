@@ -658,18 +658,21 @@ impl Paddock {
             .filter(|s| !matches!(s, Status::Idle | Status::Ended));
         let dim = if session.is_some_and(|s| self.live_or_starting(&s.id)) { 1. } else { theme::ENDED_OPACITY };
         let colour = theme::name_colour(&name);
-        let avatar = div()
-            .relative()
-            .size(theme::AVATAR)
-            .rounded(theme::RADIUS)
-            .bg(colour)
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_sm()
-            .font_weight(FontWeight::BOLD)
-            .text_color(gpui_kit::white())
-            .child(name.chars().next().unwrap_or('?').to_uppercase().to_string())
+        let avatar = div().relative().size(theme::AVATAR);
+        let avatar = match self.avatars.get(&name) {
+            Some(image) => avatar.child(img(image.clone()).size_full().rounded(theme::RADIUS).object_fit(ObjectFit::Cover)),
+            None => avatar
+                .rounded(theme::RADIUS)
+                .bg(colour)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_sm()
+                .font_weight(FontWeight::BOLD)
+                .text_color(gpui_kit::white())
+                .child(name.chars().next().unwrap_or('?').to_uppercase().to_string()),
+        };
+        let avatar = avatar
             .when_some(dot, |d, s| {
                 d.child(
                     theme::status_dot(s)
@@ -1141,7 +1144,7 @@ mod tests {
     use super::{in_bot_folder, owner_task};
 
     fn bot(name: &str, machine: Option<&str>) -> BotInfo {
-        BotInfo { name: name.into(), agent: Agent::Claude, machine: machine.map(Into::into) }
+        BotInfo { name: name.into(), agent: Agent::Claude, machine: machine.map(Into::into), avatar: None }
     }
 
     #[test]

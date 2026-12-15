@@ -65,6 +65,8 @@ pub struct Paddock {
     machines: Vec<MachineStatus>,
     projects: Vec<ProjectInfo>,
     bots: Vec<BotInfo>,
+    /// Decoded `BotInfo::avatar` by bot name; a bot missing here gets the letter avatar.
+    avatars: HashMap<String, Arc<Image>>,
     pending: Vec<PendingTask>,
     themes: Vec<ThemeDef>,
     active_theme: String,
@@ -250,6 +252,7 @@ impl Paddock {
             machines: vec![],
             projects: vec![],
             bots: vec![],
+            avatars: HashMap::new(),
             pending: vec![],
             themes: vec![],
             active_theme: "Paseo Dark".into(),
@@ -418,7 +421,7 @@ impl Paddock {
                 cx.notify();
             }
             ServerMsg::BotsChanged { bots } => {
-                self.bots = bots;
+                self.set_bots(bots);
                 cx.notify();
             }
             ServerMsg::PendingTasksChanged { pending } => {
@@ -534,7 +537,7 @@ impl Paddock {
         self.machines = snap.machines;
         self.projects = snap.projects;
         self.reviews = snap.reviews;
-        self.bots = snap.bots;
+        self.set_bots(snap.bots);
         self.pending = snap.pending_tasks;
         self.probes = snap.probes;
         self.themes = snap.themes;
@@ -599,6 +602,14 @@ impl Paddock {
 
     pub fn home(&self) -> &Path {
         &self.home
+    }
+
+    fn set_bots(&mut self, bots: Vec<BotInfo>) {
+        self.avatars = bots
+            .iter()
+            .filter_map(|b| Some((b.name.clone(), decode_avatar(b.avatar.as_deref()?)?)))
+            .collect();
+        self.bots = bots;
     }
 
     pub fn bots_dir(&self) -> &Path {
@@ -1292,4 +1303,13 @@ fn unless_seen(status: Status, t: &TerminalInfo, seen: Option<u64>) -> Status {
     } else {
         status
     }
+}
+
+/// A bot's base64 avatar as an image, when it is a PNG or JPEG that decodes.
+fn decode_avatar(b64: &str) -> Option<Arc<Image>> {
+    use base64::Engine as _;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
+    let kind = ImageKind::sniff(&bytes).filter(|k| matches!(k, ImageKind::Png | ImageKind::Jpeg))?;
+    image::load_from_memory(&bytes).ok()?;
+    Some(crate::chat_view::to_gpui_image(&ImageBytes { kind, bytes: bytes.into() }))
 }
