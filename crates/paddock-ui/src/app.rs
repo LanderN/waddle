@@ -693,6 +693,8 @@ impl Paddock {
                 let handle = t.read(cx).focus.clone();
                 window.focus(&handle, cx)
             }
+            // Its chat view has no composer (see `ChatView::cli`).
+            Content::Chat(id) if self.session(&id).is_some_and(|s| s.cli) => window.focus(&self.focus, cx),
             Content::Chat(id) => if let Some(chat) = self.chats.get(&id).cloned() {
                 chat.update(cx, |c, cx| c.focus(window, cx))
             },

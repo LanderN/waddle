@@ -22,8 +22,9 @@ them. The owner wants to pick between the two.
   applied only under workspace-write as the bridge's are) and system note; Antigravity only the
   model and effort, the flags Paddock already uses with it. The first message is the prompt. hc recognises the agent and reports
   its status, which drives the sidebar dots and notifications as the bridge's own reports do.
-- The pane of a CLI session draws its live terminal. Once the CLI exits, the pane shows the chat
-  view with its Resume button and composer, which start the CLI again.
+- The pane of a CLI session draws its live terminal. Once the CLI exits, the pane shows "Session
+  ended" with a Resume button, which starts the CLI again, and the folder footer; no transcript or
+  composer, since the CLI takes input in its terminal.
 - Each start writes a `started` line with `cli: true` to the transcript, with claude's session
   id. A start resumes only after such a line, so a session that ran in Paddock's chat (a bot that
   switched) starts fresh. Claude starts with `--session-id <session>`, or a new id when claude

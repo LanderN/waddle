@@ -165,8 +165,8 @@ included). Menus and the palette show each action's key on the right.
   status hc reads from the agent. Claude and Codex start with the chat's model, effort,
   permission mode, extra directories and Paddock's system note; Antigravity with its model and
   effort only. New task's text is the first prompt; its images, and a text over 64 KiB, are saved
-  under `sessions/<id>.files/` and passed as files. Once the CLI exits, the pane shows the chat's
-  Resume button and composer, which start it again: Claude resumes its conversation by id, Codex
+  under `sessions/<id>.files/` and passed as files. Once the CLI exits, the pane shows "Session ended"
+  and a Resume button, which starts it again: Claude resumes its conversation by id, Codex
   the latest in the folder, and Antigravity starts afresh. Paddock keeps no transcript of a CLI
   chat, so it has no history view, subagent panes or generated title, and a bot in a CLI is not
   restarted at 70% context: the agent compacts it. A machine running CLI chats needs this

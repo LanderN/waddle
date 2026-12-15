@@ -306,11 +306,16 @@ impl ChatView {
     }
 
     /// Whether the chat has a conversation and its claude isn't running: it shows "Session ended"
-    /// and sending resumes it. Never in a subagent's view. A CLI chat that ran has its conversation
-    /// in the CLI, not the transcript (see `Session::cli`).
+    /// and sending resumes it. Never in a subagent's view.
     fn ended(&self, cx: &App) -> bool {
-        let cli = self.app.upgrade().is_some_and(|a| a.read(cx).session_view(&self.session).is_some_and(|s| s.session.cli && s.has_transcript));
-        self.agent.is_none() && (cli || !self.transcript.items.is_empty()) && self.status(cx) == Status::Ended
+        self.agent.is_none() && !self.transcript.items.is_empty() && self.status(cx) == Status::Ended
+    }
+
+    /// Whether the session runs the agent's own CLI (see `Session::cli`). Its pane shows this view
+    /// only while the CLI's terminal isn't live, and it takes input in that terminal, so the view
+    /// has no transcript or composer.
+    fn cli(&self, cx: &App) -> bool {
+        self.agent.is_none() && self.app.upgrade().is_some_and(|a| a.read(cx).session(&self.session).is_some_and(|s| s.cli))
     }
 
     /// Sends the composer's message. With `queue`, while claude works, the bridge holds it until
@@ -913,6 +918,16 @@ impl ChatView {
 impl Render for ChatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let status = self.status(cx);
+        if self.cli(cx) {
+            let touch = platform::is_touch(cx);
+            let compact = touch || self.width.get() < 34.0;
+            return div().size_full().flex().flex_col().min_h_0()
+                .child(theme::width_probe(self.width.clone(), cx.entity_id()))
+                .child(div().flex_1().min_h_0().flex().items_center().justify_center()
+                    .when(status == Status::Ended, |d| d.child(self.ended_line(cx))))
+                .child(div().px(theme::CONTENT_PAD).pb(theme::PANEL_PAD).child(self.footer(self.cwd(cx), compact, touch, cx)))
+                .into_any_element();
+        }
         let working = match self.agent {
             Some(_) => self.agent_running(),
             None => status == Status::Working,
@@ -954,6 +969,7 @@ impl Render for ChatView {
                 .size_full()))
             .when(ended, |d| d.child(self.ended_line(cx)))
             .when(self.agent.is_none(), |d| d.children(self.subagents(status, cx)).children(self.todos(working, cx)).children(self.background(cx)).child(self.composer(working, window, cx)))
+            .into_any_element()
     }
 }
 
@@ -1140,11 +1156,34 @@ impl ChatView {
             })))
     }
 
+    /// The folder the footer shows: the transcript's, else the session's.
+    fn cwd(&self, cx: &App) -> String {
+        let home = self.home(cx);
+        self.transcript.cwd.as_deref().map(|p| time::tilde(p, &home)).or_else(|| self.app.upgrade()
+            .and_then(|app| app.read(cx).session(&self.session).map(|s| time::tilde(&s.cwd, &home)))).unwrap_or_default()
+    }
+
+    /// The git status, or the folder, under the composer (see `status_line::git_footer`).
+    fn footer(&self, cwd: String, compact: bool, touch: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let repos = self.app.upgrade().map(|app| app.read(cx).session_repos(&self.session)).unwrap_or_default();
+        let selected_repo = self
+            .selected_repo
+            .filter(|&i| i < repos.len())
+            .unwrap_or_else(|| crate::status_line::default_repo_index(&repos));
+        let entity = cx.entity().downgrade();
+        crate::status_line::git_footer(repos, selected_repo, cwd, compact, touch, move |i, cx| {
+            entity
+                .update(cx, |this, cx| {
+                    this.selected_repo = Some(i);
+                    cx.notify();
+                })
+                .ok();
+        })
+    }
+
     fn composer(&self, working: bool, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let touch = platform::is_touch(cx);
-        let home = self.home(cx);
-        let cwd = self.transcript.cwd.as_deref().map(|p| time::tilde(p, &home)).or_else(|| self.app.upgrade()
-            .and_then(|app| app.read(cx).session(&self.session).map(|s| time::tilde(&s.cwd, &home)))).unwrap_or_default();
+        let cwd = self.cwd(cx);
         let empty = self.input.read(cx).value().trim().is_empty() && self.attachments.is_empty();
         let agent_name = self.session_agent(cx).label();
         let hint = self.pending().map(|ix| match &self.transcript.items[ix] {
@@ -1173,14 +1212,7 @@ impl ChatView {
         let choices = self.option_choices(cx);
         let session_agent = self.session_agent(cx);
         let active_model = choices.as_ref().and_then(|c| c.model.clone()).or_else(|| self.transcript.model.clone());
-        let (probes, repos) = self
-            .app
-            .upgrade()
-            .map(|app| {
-                let app = app.read(cx);
-                (app.probes.clone(), app.session_repos(&self.session))
-            })
-            .unwrap_or_default();
+        let probes = self.app.upgrade().map(|app| app.read(cx).probes.clone()).unwrap_or_default();
         let ctx_ring = crate::status_line::context_ring(
             &self.transcript,
             session_agent,
@@ -1192,7 +1224,6 @@ impl ChatView {
         );
         let on_images_entity = cx.entity().downgrade();
         let on_remove_entity = cx.entity().downgrade();
-        let on_repo_entity = cx.entity().downgrade();
         let err_app = self.app.clone();
         let opt_app = self.app.clone();
         let opt_session = self.session.clone();
@@ -1229,25 +1260,12 @@ impl ChatView {
                 opt_app.update(cx, |app, cx| app.set_option(&opt_session, option, value, cx)).ok();
             },
         );
-        let selected_repo = self
-            .selected_repo
-            .filter(|&i| i < repos.len())
-            .unwrap_or_else(|| crate::status_line::default_repo_index(&repos));
         let keyboard_open = platform::touch_keyboard_open(window, cx);
         div().px(theme::CONTENT_PAD).pb(if keyboard_open { theme::TIGHT_GAP } else { theme::PANEL_PAD }).pt(theme::TIGHT_GAP).flex().flex_col().gap(theme::TIGHT_GAP)
             .when_some(hint, |d, h| d.child(div().px(theme::TIGHT_GAP).text_xs().text_color(theme::warning()).child(h)))
             .children(menu)
             .child(composer_box)
-            .when(!keyboard_open, |d| {
-                d.child(crate::status_line::git_footer(repos, selected_repo, cwd, compact, touch, move |i, cx| {
-                    on_repo_entity
-                        .update(cx, |this, cx| {
-                            this.selected_repo = Some(i);
-                            cx.notify();
-                        })
-                        .ok();
-                }))
-            })
+            .when(!keyboard_open, |d| d.child(self.footer(cwd, compact, touch, cx)))
     }
 }
 
