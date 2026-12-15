@@ -24,6 +24,8 @@ pub enum Content {
     Terminal { address: String, owned: bool, #[serde(default)] split: bool },
     /// The owner's todo list.
     Todos,
+    /// Every bot's scheduled prompts.
+    Automations,
 }
 
 impl Content {

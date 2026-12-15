@@ -11,7 +11,7 @@ use paddock_protocol::agent::Agent;
 use paddock_protocol::chat::image_message;
 use paddock_protocol::layout::{Content, Dir, Layout};
 use paddock_protocol::model::{
-    BotInfo, Closing, MachineStatus, PendingTask, ProbesSnapshot, ProjectInfo, RepoStatus, Session,
+    Automation, BotInfo, Closing, MachineStatus, PendingTask, ProbesSnapshot, ProjectInfo, RepoStatus, Session,
     SessionOption, SessionView, SharedSettings, Split, Status, TaskInfo, TerminalInfo, ThemeDef,
     notify_event,
 };
@@ -81,6 +81,7 @@ pub struct ServerState {
     /// What the Todos pane shows (see `shown_todos`).
     todos: Vec<Todo>,
     link_states: HashMap<String, LinkState>,
+    automations: Vec<Automation>,
     _dirty: Arc<AtomicBool>,
     transcripts: TranscriptHub,
     term_hub: TerminalHub,
@@ -174,6 +175,7 @@ impl ServerState {
                 vec![]
             }),
             link_states: HashMap::new(),
+            automations: vec![],
             _dirty: dirty.clone(),
             transcripts: TranscriptHub::new(),
             term_hub,
@@ -239,6 +241,7 @@ impl ServerState {
             listed: self.listed,
             todos: self.todos.clone(),
             link_states: self.link_states.clone(),
+            automations: self.automations.clone(),
         }
     }
 
@@ -704,7 +707,7 @@ impl ServerState {
                 .chain(self.session_terms.values())
                 .find(|t| t.address == address)
                 .map(|t| t.cwd.clone()),
-            Content::Empty | Content::Todos => None,
+            Content::Empty | Content::Todos | Content::Automations => None,
         }
     }
 
@@ -2227,18 +2230,18 @@ fn spawn_background_loops(
         }
     });
 
-    // 4c. Bots' scheduled prompts, checked at the start of every minute
+    // 4c. Bots' scheduled prompts, read at start and at the start of every minute
     let st_sched = shared.clone();
     rt.spawn(async move {
         // The last error each bot's schedule gave, so it shows once, not every minute.
         let mut errors: HashMap<String, String> = HashMap::new();
-        // The last minute checked, counted from the epoch; the minute the server starts in is not.
+        // The last minute checked, counted from the epoch. The minute the server starts in is not,
+        // so the first read only fills the Automations pane.
         let mut last = store::now_ms() / 60_000;
         loop {
-            let now = store::now_ms();
-            tokio::time::sleep(Duration::from_millis(60_000 - now % 60_000 + 200)).await;
             // Minutes a slow round of reads held up are checked late; a longer gap (a suspend) is skipped.
             let minute = store::now_ms() / 60_000;
+            let secs = (minute * 60) as i64;
             let minutes: Vec<schedules::Minute> = (last + 1..=minute).rev().take(5)
                 .map(|m| schedules::Minute::local((m * 60) as i64)).collect();
             last = minute;
@@ -2259,6 +2262,7 @@ fn spawn_background_loops(
                 }).collect::<Vec<_>>()
             }).await.unwrap_or_default();
             let mut st = st_sched.lock().await;
+            let mut automations = vec![];
             for (name, schedule) in read {
                 match schedule {
                     Ok(runs) => {
@@ -2269,6 +2273,14 @@ fn spawn_background_loops(
                         if !due.is_empty() {
                             st.run_scheduled(&st_sched, &name, &due.join("\n\n"));
                         }
+                        for run in runs {
+                            automations.push(Automation {
+                                bot: name.clone(),
+                                schedule: schedules::describe(&run.line),
+                                next_run: run.cron.next_after(secs),
+                                prompt: run.prompt,
+                            });
+                        }
                     }
                     Err(e) if errors.get(&name) != Some(&e) => {
                         errors.insert(name, e.clone());
@@ -2277,6 +2289,14 @@ fn spawn_background_loops(
                     Err(_) => {}
                 }
             }
+            automations.sort_by_key(|a| (a.next_run.is_none(), a.next_run, a.bot.clone()));
+            if st.automations != automations {
+                st.automations = automations.clone();
+                st.broadcast(ServerMsg::AutomationsChanged { automations });
+            }
+            drop(st);
+            let now = store::now_ms();
+            tokio::time::sleep(Duration::from_millis(60_000 - now % 60_000 + 200)).await;
         }
     });
 

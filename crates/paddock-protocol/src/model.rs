@@ -185,6 +185,17 @@ pub struct BotInfo {
     pub machine: Option<String>,
 }
 
+/// A bot's scheduled prompt (`schedule.toml` in its folder), as the Automations pane shows it.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Automation {
+    pub bot: String,
+    /// The cron line in plain words where it is simple, otherwise the line itself.
+    pub schedule: String,
+    /// The next run in seconds since the epoch; none when the line matches no date soon.
+    pub next_run: Option<i64>,
+    pub prompt: String,
+}
+
 /// A task currently being named/created by `planner`, or one whose naming failed.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct PendingTask {

@@ -32,6 +32,8 @@ struct RawRun {
 
 pub struct Run {
     pub cron: Cron,
+    /// The cron line as written.
+    pub line: String,
     pub prompt: String,
 }
 
@@ -41,7 +43,7 @@ pub fn parse(text: &str) -> Result<Vec<Run>, String> {
     let file: File = toml::from_str(text).map_err(|e| e.to_string())?;
     file.run.into_iter().map(|r| {
         if r.prompt.trim().is_empty() { return Err(format!("{}: the prompt is empty", r.cron)) }
-        Ok(Run { cron: Cron::parse(&r.cron)?, prompt: r.prompt.trim().to_string() })
+        Ok(Run { cron: Cron::parse(&r.cron)?, line: r.cron, prompt: r.prompt.trim().to_string() })
     }).collect()
 }
 

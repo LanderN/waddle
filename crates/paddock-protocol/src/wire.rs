@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::agent::Agent;
 use crate::layout::{Content, Dir, Drop, Layout};
 use crate::model::{
-    BotInfo, Closing, MachineStatus, PendingTask, ProbesSnapshot, ProjectInfo, RepoStatus,
+    Automation, BotInfo, Closing, MachineStatus, PendingTask, ProbesSnapshot, ProjectInfo, RepoStatus,
     SessionOption, SessionView, SharedSettings, TaskInfo, TerminalInfo, ThemeDef,
 };
 use crate::terminal::{
@@ -47,6 +47,9 @@ pub struct Snapshot {
     /// The state of the merge requests and issues the todos link, by URL.
     #[serde(default)]
     pub link_states: HashMap<String, LinkState>,
+    /// Every bot's scheduled prompts, soonest first.
+    #[serde(default)]
+    pub automations: Vec<Automation>,
 }
 
 /// Server-to-client WebSocket messages.
@@ -97,6 +100,9 @@ pub enum ServerMsg {
     },
     LinkStatesChanged {
         states: HashMap<String, LinkState>,
+    },
+    AutomationsChanged {
+        automations: Vec<Automation>,
     },
     /// Status transition worth notifying if the client isn't actively viewing `session`.
     Notify {

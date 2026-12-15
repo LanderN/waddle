@@ -29,6 +29,12 @@ a schedule (every weekday morning) without the owner asking. Paddock already cal
   same path as the owner's messages (`paddock_queue` to a running bot, a first message to start
   one). Minutes a slow read held up are checked late; a gap of more than five minutes (the server
   down, a suspend) is not caught up.
+- The Automations pane is a pane content like the Todos pane and lists every bot's scheduled
+  prompts. The server sends them (`automations` in the snapshot, `AutomationsChanged`) from the
+  same minute read that sends due prompts, plus one read at start, so the list costs no extra file
+  reads and covers bots on remote machines. Each carries the cron line in plain words (or as
+  written) and the next run in seconds since the epoch, both from `schedules.rs`; the client
+  formats the next run in its own local time. The pane is read-only.
 - Cron lines are matched by a small parser in `schedules.rs` rather than a cron crate, which would
   bring a date-time library for five fields matched against `localtime_r`.
 
@@ -36,5 +42,9 @@ a schedule (every weekday morning) without the owner asking. Paddock already cal
 
 - An agent in a sandbox that cannot write the state folder cannot change the list.
 - A server that was down at a scheduled minute skips that run; the owner asks the bot instead.
+- A change to `schedule.toml` shows in the Automations pane at the next minute, not at once. A bot
+  whose file doesn't parse drops out of the list until it does; the error shows in the window.
+- The plain-words schedule is in the server's local time, the next run in the client's; they differ
+  for a web client in another time zone.
 - Link states cost one `glab api graphql` call per GitLab host and one Linear query every
   2 minutes, whatever the number of todos.

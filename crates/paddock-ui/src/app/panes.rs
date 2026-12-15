@@ -320,6 +320,7 @@ impl Paddock {
             }
             Content::Empty => "Empty".into(),
             Content::Todos => "Todos".into(),
+            Content::Automations => "Automations".into(),
         }
     }
 
@@ -340,6 +341,7 @@ impl Paddock {
             },
             Content::Empty => self.chooser(id, cx),
             Content::Todos => self.todos_pane(id, cx),
+            Content::Automations => self.automations_pane(id, cx),
         };
         let items = self.pane_menu(id, content);
         let weak = cx.entity().downgrade();

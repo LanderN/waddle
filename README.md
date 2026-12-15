@@ -340,10 +340,10 @@ Four crates in one Cargo workspace (ADR-0004):
 | `titles.rs` | Titles a chat from an agent-reported title (`session_info_update`, `thread/name/updated`) or from its first exchange once the first turn ends. |
 | `forge.rs` | A task's repos' merge requests and pipelines, from `glab` or `gh`. |
 | `todos.rs`, `links.rs` | `paddock todo` and `todos.json`: every change is a read-modify-write under a `flock` on `todos.json.lock`, written through a temp file and a rename, so the CLI and the server don't drop each other's change. `links.rs` fetches the state of the todos' GitLab merge requests (`glab api graphql`) and Linear issues (the key goes to `curl` on stdin). |
-| `schedules.rs` | Bots' `schedule.toml`: cron lines and the matching of a local minute. |
+| `schedules.rs` | Bots' `schedule.toml`: cron lines, the matching of a local minute, the next matching minute, and the line in plain words for the Automations pane. |
 | `chat.rs` | Reads a transcript into chat items: messages, thinking, tool calls with results, images and a subagent's prompt and messages (by `parent_tool_use_id`, under its Agent call; `view` gives a subagent's view its items), permission requests and questions with their answers or withdrawal, messages sent or queued and not yet taken in (until claude replays them), slash commands as typed, the running subagents and background shell commands (from `task_*` events; a command's output file from its Bash call's `backgroundOutputPath`), `/clear`, restarts, errors, compaction, system events, and anything else as a collapsed item; keeps claude's latest prompt suggestion until the next turn starts or claude starts, exits or restarts. |
 | `actions.rs` | Every action with its label and key: the keymap, menus, palette and hints read it. |
-| `app.rs`, `app/` | The GPUI view root in `paddock-ui`: renders tasks, sessions, and terminals from server snapshots and streams, forwarding user actions over WebSocket. `sidebar.rs`, `panes.rs` (panes, headers, border drags), `commands.rs` (running actions, menus, the palette and theme picker), `new_task.rs` (the New task modal and pending rows). |
+| `app.rs`, `app/` | The GPUI view root in `paddock-ui`: renders tasks, sessions, and terminals from server snapshots and streams, forwarding user actions over WebSocket. `sidebar.rs`, `panes.rs` (panes, headers, border drags), `commands.rs` (running actions, menus, the palette and theme picker), `new_task.rs` (the New task modal and pending rows), `todos.rs` and `automations.rs` (the Todos and Automations panes). |
 | `composer.rs` | Shared composer card for `chat_view.rs` and `new_task.rs`: image thumbnails, paste and `+` attach menu, model/effort/permission-mode dropdowns, and send/stop button. |
 | `chat_view.rs` | One chat, or read-only a subagent's: messages (markdown) with Copy and Edit, thinking, tool calls, diffs, images (they shrink with the pane; a click opens one large, closed by Esc, a click outside or the close button), permission and question cards, the running subagents and the background commands' pill and panel above the composer, composer with a menu of claude's slash commands and claude's suggested next message as its placeholder. Loads older history a page at a time when its top row comes into view. |
 | `tool_view.rs` | How tool calls read in the chat, after tcode's: a verb and argument per call, and each edit's hunks (claude's `structuredPatch`, else the call's input). |
@@ -390,6 +390,14 @@ back, is skipped. Times are wall-clock minutes, so a run in the hour daylight sa
 happen, and one in the hour it repeats happens twice. A file that doesn't parse, or has a field
 other than `run`, `cron` and `prompt`, shows as an error in the connected windows, again only when
 the error changes.
+
+The calendar button at the bottom left of the sidebar (or *Automations* in the palette) opens the
+Automations pane beside the focused pane, or focuses it when it is open: every bot's scheduled
+prompts, on this machine and on remote machines, soonest first. Each shows the bot, the cron line
+in plain words where it is simple (`Weekdays 08:30`, `Every 15 minutes`) or as written, the next
+run in the client's local time (`Wed 08:30`, `in 12d` beyond the coming week) and the prompt's
+first line. Clicking one opens the bot's chat. The list follows the files at the start of each
+minute.
 
 ### Extending
 

@@ -194,8 +194,18 @@ impl Paddock {
             .px(theme::LIST_PAD)
             .flex()
             .items_center()
+            .justify_between()
             .border_t_1()
             .border_color(theme::divider())
+            .child(
+                Button::new("automations")
+                    .ghost()
+                    .when(!touch, |b| b.small())
+                    .when(touch, |b| b.size(theme::TOUCH_SM))
+                    .icon(IconName::CalendarClock)
+                    .tooltip(actions::action(Act::Automations).label)
+                    .on_click(cx.listener(|this, _, window, cx| this.run(Act::Automations, Target::Focused, window, cx))),
+            )
             .child(
                 Button::new("settings")
                     .ghost()

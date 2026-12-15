@@ -11,7 +11,7 @@ use gpui_kit::*;
 use paddock_protocol::agent::Agent;
 use paddock_protocol::layout::{Content, Dir, Layout};
 use paddock_protocol::model::{
-    BotInfo, Closing, MachineStatus, PendingTask, ProbesSnapshot, ProjectInfo, RepoStatus, Session,
+    Automation, BotInfo, Closing, MachineStatus, PendingTask, ProbesSnapshot, ProjectInfo, RepoStatus, Session,
     SessionOption, SessionView, SharedSettings, Status, TaskInfo, TerminalInfo, ThemeDef,
 };
 use paddock_protocol::todo::{LinkState, Todo};
@@ -24,6 +24,7 @@ use crate::platform::HostHooks;
 use crate::terminal_view::TerminalView;
 use crate::theme;
 
+mod automations;
 mod commands;
 mod names;
 mod new_task;
@@ -72,6 +73,7 @@ pub struct Paddock {
     link_states: HashMap<String, LinkState>,
     /// The Todos pane shows the last week's closed todos.
     show_closed: bool,
+    automations: Vec<Automation>,
     /// Context window per model, learned from any session's transcript. See `Transcript::share_window`.
     context_windows: HashMap<String, u64>,
     removing: Option<PathBuf>,
@@ -263,6 +265,7 @@ impl Paddock {
             show_archived: HashSet::new(),
             todos: vec![],
             link_states: HashMap::new(),
+            automations: vec![],
             show_closed: false,
             closing: None,
             image: None,
@@ -442,6 +445,10 @@ impl Paddock {
                 self.link_states = states;
                 cx.notify();
             }
+            ServerMsg::AutomationsChanged { automations } => {
+                self.automations = automations;
+                cx.notify();
+            }
             ServerMsg::Notify { session, title, body } => {
                 let looking = window.is_window_active() && self.selected().as_deref() == Some(session.as_str());
                 if !looking && self.settings.notifications {
@@ -511,6 +518,7 @@ impl Paddock {
         self.available_agents = snap.available_agents;
         self.todos = snap.todos;
         self.link_states = snap.link_states;
+        self.automations = snap.automations;
         self.reconcile_new_task();
         self.reconcile_bot_form();
         theme::apply_server_theme(&self.active_theme, &self.themes, cx);
@@ -680,7 +688,7 @@ impl Paddock {
                 let handle = t.read(cx).focus.clone();
                 window.focus(&handle, cx)
             },
-            Content::Subagent { .. } | Content::Empty | Content::Todos => window.focus(&self.focus, cx),
+            Content::Subagent { .. } | Content::Empty | Content::Todos | Content::Automations => window.focus(&self.focus, cx),
         }
     }
 
@@ -1036,7 +1044,7 @@ impl Paddock {
                             app.session(id).map(|s| s.machine())
                         }
                         Content::Terminal { address, .. } => Some(address.split_once('/').map(|(m, _)| m)),
-                        Content::Empty | Content::Todos => None,
+                        Content::Empty | Content::Todos | Content::Automations => None,
                     };
                     let Some(m) = machine else { return true };
                     match *found {
