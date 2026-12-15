@@ -44,6 +44,15 @@ pub struct TermFrame {
     pub cursor: Option<(u16, u16)>,
     /// Viewport row index and its runs of styled text.
     pub rows_patch: Vec<(u16, Vec<TermSpan>)>,
+    /// Viewport rows the terminal wrapped onto the next row.
+    #[serde(default)]
+    pub wrapped: Vec<u16>,
+    /// Selected cells as `(row, first col, last col)`, inclusive, for each viewport row with any.
+    #[serde(default)]
+    pub selection: Vec<(u16, u16, u16)>,
+    /// The program asked for mouse reports.
+    #[serde(default)]
+    pub mouse_tracking: bool,
 }
 
 /// Modifier bits for `TermKeyEvent`.
@@ -61,4 +70,46 @@ pub struct TermKeyEvent {
     pub key_char: Option<String>,
     pub mods: TermMods,
     pub is_held: bool,
+}
+
+/// A pointer position in pixels from the grid's top-left (outside the grid while a drag leaves
+/// it), with the cell size the client measured it in.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TermPointer {
+    pub x: f32,
+    pub y: f32,
+    pub cell_width: f32,
+    pub cell_height: f32,
+}
+
+/// One step of a left-button selection gesture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TermSelect {
+    /// `clicks` is the click count (2 selects a word, 3 a line); `extend` moves the end of the
+    /// selection there is instead (Shift+click).
+    Press { clicks: u8, extend: bool },
+    Drag,
+    /// Ends the gesture and copies the selection to the client that made it.
+    Release,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TermMouseAction {
+    Press,
+    Release,
+    Motion,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TermMouseButton {
+    Left,
+    Middle,
+    Right,
+    WheelUp,
+    WheelDown,
+    WheelLeft,
+    WheelRight,
 }

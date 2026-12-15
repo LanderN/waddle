@@ -11,7 +11,9 @@ use crate::model::{
     BotInfo, Closing, MachineStatus, PendingTask, ProbesSnapshot, ProjectInfo, RepoStatus,
     SessionOption, SessionView, SharedSettings, TaskInfo, TerminalInfo, ThemeDef,
 };
-use crate::terminal::{TermFrame, TermKeyEvent};
+use crate::terminal::{
+    TermFrame, TermKeyEvent, TermMods, TermMouseAction, TermMouseButton, TermPointer, TermSelect,
+};
 use crate::todo::{LinkState, Todo, TodoStatus};
 
 /// Full initial state pushed immediately upon WebSocket connect.
@@ -288,10 +290,30 @@ pub enum ClientMsg {
         address: String,
         delta: i32,
     },
+    /// Copies the terminal's selection, or, from clients that select locally, the viewport cells
+    /// `from`..=`to`.
     TermCopy {
         address: String,
-        from: (u16, u32),
-        to: (u16, u32),
+        #[serde(default)]
+        from: Option<(u16, u32)>,
+        #[serde(default)]
+        to: Option<(u16, u32)>,
+    },
+    TermSelect {
+        address: String,
+        step: TermSelect,
+        pointer: TermPointer,
+    },
+    TermSelectAll {
+        address: String,
+    },
+    /// A mouse event for a program that asked for mouse reports.
+    TermMouse {
+        address: String,
+        action: TermMouseAction,
+        button: Option<TermMouseButton>,
+        mods: TermMods,
+        pointer: TermPointer,
     },
     /// Reports which session this client window is actively looking at (none when unfocused or
     /// showing something else), so `paddock serve` can suppress Web Push for already-seen chats.
@@ -300,4 +322,16 @@ pub enum ClientMsg {
     },
     /// Application-level keepalive probe so browser clients detect half-open sockets.
     Ping,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ClientMsg;
+
+    #[test]
+    fn term_copy_from_clients_that_select_locally_keeps_its_range() {
+        let json = r#"{"type":"term_copy","address":"a","from":[0,1],"to":[3,1]}"#;
+        let msg: ClientMsg = serde_json::from_str(json).unwrap();
+        assert!(matches!(msg, ClientMsg::TermCopy { from: Some((0, 1)), to: Some((3, 1)), .. }));
+    }
 }

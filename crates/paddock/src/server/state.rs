@@ -1231,7 +1231,12 @@ impl ServerState {
             ClientMsg::TermPaste { address, text } => self.term_hub.paste(&address, client, text),
             ClientMsg::TermResize { address, cols, rows } => self.term_hub.resize(&address, client, cols, rows),
             ClientMsg::TermScroll { address, delta } => self.term_hub.scroll(&address, client, delta),
-            ClientMsg::TermCopy { address, from, to } => self.term_hub.copy(&address, client, from, to),
+            ClientMsg::TermCopy { address, from, to } => self.term_hub.copy(&address, client, from.zip(to)),
+            ClientMsg::TermSelect { address, step, pointer } => self.term_hub.select(&address, client, step, pointer),
+            ClientMsg::TermSelectAll { address } => self.term_hub.select_all(&address),
+            ClientMsg::TermMouse { address, action, button, mods, pointer } => {
+                self.term_hub.mouse(&address, client, action, button, mods, pointer)
+            }
             ClientMsg::SetViewing { session } => {
                 self.viewing.insert(client, session);
             }

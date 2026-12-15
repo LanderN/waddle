@@ -1,9 +1,10 @@
 //! A terminal pane backed by server-side `ghostty-vt`: paints `TermFrame` cell spans in GPUI and
-//! sends key, paste, resize, scroll, and copy requests over `Client`.
+//! sends key, paste, resize, scroll, selection, mouse, and copy requests over `Client`.
 
 use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
@@ -11,11 +12,12 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use paddock_protocol::terminal::{
     FLAG_BOLD, FLAG_FAINT, FLAG_ITALIC, FLAG_UNDERLINE, Rgb, TermFrame, TermKeyEvent, TermMods,
-    TermSpan,
+    TermMouseAction, TermMouseButton, TermPointer, TermSelect, TermSpan,
 };
 use paddock_protocol::wire::ClientMsg;
 
 use crate::client::Client;
+use crate::terminal_links::{self, Link};
 use crate::{platform, theme};
 
 const LINE_HEIGHT: f32 = 1.25;
@@ -54,9 +56,25 @@ pub struct TerminalView {
     grid: (u16, u16),
     cell: Size<Pixels>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
-    /// Active drag selection `(anchor, current)` in viewport cells for instant local highlight.
-    selection: Option<((u16, u32), (u16, u32))>,
-    dragging: bool,
+    /// Selected cells from the server: `(row, first col, last col)`.
+    selection: Vec<(u16, u16, u16)>,
+    /// Rows the terminal wrapped onto the next one.
+    wrapped: Vec<u16>,
+    /// The program asked for mouse reports.
+    mouse_tracking: bool,
+    /// A left-button selection drag is in progress.
+    selecting: bool,
+    /// Where the selection drag's pointer is, for autoscroll.
+    drag_at: Point<Pixels>,
+    _autoscroll: Option<Task<()>>,
+    /// Where the pointer is over the pane.
+    hover: Option<Point<Pixels>>,
+    /// The link under the pointer while the link modifier is held.
+    link: Option<Link>,
+    /// Buttons whose press went to the program: their drags and releases follow it.
+    reported: Vec<MouseButton>,
+    /// The cell of the last motion report, so moving within a cell sends nothing.
+    reported_cell: Option<(u16, u32)>,
     scrolled: f32,
     sticky_ctrl: bool,
     sticky_alt: bool,
@@ -78,8 +96,16 @@ impl TerminalView {
             grid: (80, 24),
             cell: size(px(8.), px(16.)),
             bounds: Rc::default(),
-            selection: None,
-            dragging: false,
+            selection: Vec::new(),
+            wrapped: Vec::new(),
+            mouse_tracking: false,
+            selecting: false,
+            drag_at: Point::default(),
+            _autoscroll: None,
+            hover: None,
+            link: None,
+            reported: Vec::new(),
+            reported_cell: None,
             scrolled: 0.,
             sticky_ctrl: false,
             sticky_alt: false,
@@ -100,6 +126,9 @@ impl TerminalView {
         self.title = frame.title;
         self.closed = frame.closed;
         self.cursor = frame.cursor;
+        self.selection = frame.selection;
+        self.wrapped = frame.wrapped;
+        self.mouse_tracking = frame.mouse_tracking;
         if frame.full {
             self.rows = vec![Vec::new(); frame.rows as usize];
         }
@@ -109,6 +138,9 @@ impl TerminalView {
                 self.rows.resize_with(i + 1, Vec::new);
             }
             self.rows[i] = spans;
+        }
+        if self.link.is_some() {
+            self.link = self.hover.and_then(|pos| self.link_under(pos));
         }
         cx.notify();
     }
@@ -128,18 +160,22 @@ impl TerminalView {
     fn key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
         let m = k.modifiers;
-        if m.control && m.shift && k.key == "c" {
-            self.request_copy();
+        let key = |name: &str, ctrl: bool, shift: bool| k.key == name && m.control == ctrl && m.shift == shift && !m.alt;
+        if key("c", true, true) || key("insert", true, false) || (m.platform && k.key == "c") {
+            self.client.send(ClientMsg::TermCopy { address: self.address.clone(), from: None, to: None });
             return;
         }
-        if m.control && m.shift && k.key == "v" {
+        if key("v", true, true) || key("insert", false, true) || (m.platform && k.key == "v") {
             if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
                 self.client.send(ClientMsg::TermPaste { address: self.address.clone(), text });
             }
             return;
         }
+        if m.platform && k.key == "a" {
+            self.client.send(ClientMsg::TermSelectAll { address: self.address.clone() });
+            return;
+        }
         if m.platform { return }
-        self.selection = None;
         let ctrl = m.control || std::mem::take(&mut self.sticky_ctrl);
         let alt = m.alt || std::mem::take(&mut self.sticky_alt);
         let key = if ctrl || alt { k.key.to_ascii_lowercase() } else { k.key.clone() };
@@ -157,12 +193,6 @@ impl TerminalView {
         cx.notify();
     }
 
-    fn request_copy(&self) {
-        if let Some((from, to)) = self.selection {
-            self.client.send(ClientMsg::TermCopy { address: self.address.clone(), from, to });
-        }
-    }
-
     fn cell_at(&self, pos: Point<Pixels>) -> (u16, u32) {
         let b = self.bounds.get();
         let x = f32::from(pos.x - b.origin.x) / f32::from(self.cell.width);
@@ -172,35 +202,144 @@ impl TerminalView {
         (x, y)
     }
 
-    fn mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus, cx);
-        crate::platform::apply_web_text_input_config(&TextInputConfiguration::default());
-        window.request_virtual_keyboard();
-        let cell = self.cell_at(ev.position);
-        self.selection = Some((cell, cell));
-        self.dragging = true;
-        cx.notify();
+    fn pointer(&self, pos: Point<Pixels>) -> TermPointer {
+        let b = self.bounds.get();
+        TermPointer {
+            x: f32::from(pos.x - b.origin.x),
+            y: f32::from(pos.y - b.origin.y),
+            cell_width: f32::from(self.cell.width),
+            cell_height: f32::from(self.cell.height),
+        }
     }
 
-    fn mouse_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.dragging || ev.pressed_button != Some(MouseButton::Left) { return }
-        let here = self.cell_at(ev.position);
-        if let Some((anchor, _)) = self.selection {
-            self.selection = Some((anchor, here));
+    fn link_under(&self, pos: Point<Pixels>) -> Option<Link> {
+        if !self.bounds.get().contains(&pos) { return None }
+        let (col, row) = self.cell_at(pos);
+        terminal_links::link_at(&self.rows, &self.wrapped, col, row as u16)
+    }
+
+    /// Underlines the link under the pointer while the link modifier is held.
+    fn update_link(&mut self, mods: &Modifiers, cx: &mut Context<Self>) {
+        let link = self.hover.filter(|_| link_mods(mods)).and_then(|pos| self.link_under(pos));
+        if link != self.link {
+            self.link = link;
             cx.notify();
         }
     }
 
-    fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.dragging) {
-            if let Some((a, b)) = self.selection {
-                if a == b {
-                    self.selection = None;
-                } else {
-                    self.request_copy();
-                }
+    fn select(&self, step: TermSelect, pos: Point<Pixels>) {
+        self.client.send(ClientMsg::TermSelect { address: self.address.clone(), step, pointer: self.pointer(pos) });
+    }
+
+    /// Sends a mouse event to the program when it asked for mouse reports and Shift, which keeps
+    /// the mouse for selecting, isn't held; a drag or release follows its press. Returns whether
+    /// the program got it.
+    fn report(&mut self, action: TermMouseAction, button: Option<MouseButton>, pos: Point<Pixels>, mods: Modifiers) -> bool {
+        let takes = self.mouse_tracking && !mods.shift;
+        match (action, button) {
+            (TermMouseAction::Press, Some(b)) if takes => self.reported.push(b),
+            (TermMouseAction::Release, Some(b)) if self.reported.contains(&b) => self.reported.retain(|r| *r != b),
+            (TermMouseAction::Motion, Some(b)) if self.reported.contains(&b) => {}
+            (TermMouseAction::Motion, None) if takes => {}
+            _ => return false,
+        }
+        if action == TermMouseAction::Motion {
+            let cell = self.cell_at(pos);
+            if self.reported_cell.replace(cell) == Some(cell) { return true }
+        }
+        let button = button.and_then(|b| match b {
+            MouseButton::Left => Some(TermMouseButton::Left),
+            MouseButton::Middle => Some(TermMouseButton::Middle),
+            MouseButton::Right => Some(TermMouseButton::Right),
+            _ => None,
+        });
+        self.send_mouse(action, button, pos, mods);
+        true
+    }
+
+    fn send_mouse(&self, action: TermMouseAction, button: Option<TermMouseButton>, pos: Point<Pixels>, mods: Modifiers) {
+        self.client.send(ClientMsg::TermMouse {
+            address: self.address.clone(),
+            action,
+            button,
+            mods: TermMods { shift: mods.shift, ctrl: mods.control, alt: mods.alt },
+            pointer: self.pointer(pos),
+        });
+    }
+
+    fn mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        crate::platform::apply_web_text_input_config(&TextInputConfiguration::default());
+        window.request_virtual_keyboard();
+        if link_mods(&ev.modifiers) && let Some(link) = self.link_under(ev.position) {
+            cx.open_url(&link.target);
+            return;
+        }
+        if self.report(TermMouseAction::Press, Some(ev.button), ev.position, ev.modifiers) { return }
+        self.selecting = true;
+        self.drag_at = ev.position;
+        let clicks = ev.click_count.min(usize::from(u8::MAX)) as u8;
+        self.select(TermSelect::Press { clicks, extend: ev.modifiers.shift && clicks <= 1 }, ev.position);
+        // While the pointer is held above or below the grid, the selection keeps scrolling.
+        self._autoscroll = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(50)).await;
+                let held = this.update(cx, |this, _| {
+                    let b = this.bounds.get();
+                    let (y, top) = (this.drag_at.y, b.origin.y);
+                    if this.selecting && (y < top || y >= top + b.size.height) {
+                        this.select(TermSelect::Drag, this.drag_at);
+                    }
+                    this.selecting
+                });
+                if !held.unwrap_or(false) { break }
             }
-            cx.notify();
+        }));
+    }
+
+    fn finish_selection(&mut self, pos: Point<Pixels>) {
+        self.selecting = false;
+        self._autoscroll = None;
+        self.select(TermSelect::Release, pos);
+    }
+
+    /// Pointer moves anywhere in the window, so drags continue outside the pane.
+    fn window_mouse_move(&mut self, ev: &MouseMoveEvent) {
+        if self.selecting {
+            self.drag_at = ev.position;
+            if ev.pressed_button == Some(MouseButton::Left) {
+                self.select(TermSelect::Drag, ev.position);
+            } else {
+                // The release happened where this view didn't see it.
+                self.finish_selection(ev.position);
+            }
+        } else if ev.pressed_button.is_some() {
+            self.report(TermMouseAction::Motion, ev.pressed_button, ev.position, ev.modifiers);
+        }
+    }
+
+    fn window_mouse_up(&mut self, ev: &MouseUpEvent) {
+        if self.selecting && ev.button == MouseButton::Left {
+            self.finish_selection(ev.position);
+        } else {
+            self.report(TermMouseAction::Release, Some(ev.button), ev.position, ev.modifiers);
+        }
+    }
+
+    fn hover_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.hover = Some(ev.position);
+        self.update_link(&ev.modifiers, cx);
+        if ev.pressed_button.is_none() {
+            self.report(TermMouseAction::Motion, None, ev.position, ev.modifiers);
+        }
+    }
+
+    fn middle_down(&mut self, ev: &MouseDownEvent, _: &mut Window, _cx: &mut Context<Self>) {
+        let _taken = self.report(TermMouseAction::Press, Some(ev.button), ev.position, ev.modifiers);
+        // Pastes the primary selection, which only Linux has.
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        if !_taken && let Some(text) = _cx.read_from_primary().and_then(|item| item.text()).filter(|t| !t.is_empty()) {
+            self.client.send(ClientMsg::TermPaste { address: self.address.clone(), text });
         }
     }
 
@@ -209,10 +348,17 @@ impl TerminalView {
         let lines = self.scrolled.trunc();
         if lines != 0. {
             self.scrolled -= lines;
-            self.client.send(ClientMsg::TermScroll {
-                address: self.address.clone(),
-                delta: -(lines as i32),
-            });
+            if self.mouse_tracking {
+                let button = if lines > 0. { TermMouseButton::WheelUp } else { TermMouseButton::WheelDown };
+                for _ in 0..lines.abs() as u32 {
+                    self.send_mouse(TermMouseAction::Press, Some(button), ev.position, ev.modifiers);
+                }
+            } else {
+                self.client.send(ClientMsg::TermScroll {
+                    address: self.address.clone(),
+                    delta: -(lines as i32),
+                });
+            }
             cx.notify();
         }
     }
@@ -225,7 +371,6 @@ impl TerminalView {
     }
 
     fn send_named_key(&mut self, key: &str, key_char: Option<&str>, cx: &mut Context<Self>) {
-        self.selection = None;
         let mods = self.take_sticky_mods();
         let key = if mods.ctrl || mods.alt { key.to_ascii_lowercase() } else { key.to_string() };
         self.client.send(ClientMsg::TermKey {
@@ -241,7 +386,6 @@ impl TerminalView {
     }
 
     fn send_text_input(&mut self, text: &str) {
-        self.selection = None;
         let mut chars = text.chars().peekable();
         while let Some(ch) = chars.next() {
             let mods = self.take_sticky_mods();
@@ -429,7 +573,6 @@ impl EntityInputHandler for TerminalView {
 
     fn paste(&mut self, item: ClipboardItem, _window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = item.text() {
-            self.selection = None;
             self.client.send(ClientMsg::TermPaste { address: self.address.clone(), text });
             cx.notify();
         }
@@ -445,7 +588,6 @@ impl EntityInputHandler for TerminalView {
         if text.is_empty() {
             let removed = range.map(|r| 1usize.saturating_sub(r.start)).unwrap_or(0);
             for _ in 0..removed {
-                self.selection = None;
                 let mods = self.take_sticky_mods();
                 self.client.send(ClientMsg::TermKey {
                     address: self.address.clone(),
@@ -523,11 +665,13 @@ impl Render for TerminalView {
 
         let rows = self.rows.clone();
         let cursor = self.cursor.map(|(x, y)| (x, y, self.focus.is_focused(window)));
-        let selection = self.selection.filter(|(a, b)| a != b);
-        let grid_cols = self.grid.0;
+        let selection = self.selection.clone();
+        let link = self.link.as_ref().map(|l| l.cells.clone()).unwrap_or_default();
+        let on_link = self.link.is_some();
         let cell = self.cell;
         let bounds = self.bounds.clone();
         let entity = cx.entity().downgrade();
+        let pointer_view = entity.clone();
         let input_entity = cx.entity();
         let focus = self.focus.clone();
         let current = self.size;
@@ -536,11 +680,23 @@ impl Render for TerminalView {
 
         div().id("terminal").key_context(KEY_CONTEXT).size_full().flex().flex_col().bg(theme::pane()).track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
+            .on_modifiers_changed(cx.listener(|this, ev: &ModifiersChangedEvent, _, cx| this.update_link(&ev.modifiers, cx)))
             .child(
-                div().flex_1().min_h_0().w_full().cursor_text()
+                div().id("terminal-grid").flex_1().min_h_0().w_full()
+                    .map(|d| if on_link { d.cursor_pointer() } else { d.cursor_text() })
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
-                    .on_mouse_move(cx.listener(Self::mouse_move))
-                    .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
+                    .on_mouse_down(MouseButton::Middle, cx.listener(Self::middle_down))
+                    .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &MouseDownEvent, _, _| {
+                        this.report(TermMouseAction::Press, Some(ev.button), ev.position, ev.modifiers);
+                    }))
+                    .on_mouse_move(cx.listener(Self::hover_move))
+                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                        if !hovered {
+                            this.hover = None;
+                            this.link = None;
+                            cx.notify();
+                        }
+                    }))
                     .on_scroll(cx.listener(Self::scroll))
                     .child(canvas(
                         move |b, _, cx| {
@@ -553,7 +709,20 @@ impl Render for TerminalView {
                         },
                         move |b, _, window, cx| {
                             window.handle_input(&focus, ElementInputHandler::new(b, input_entity.clone()), cx);
-                            paint(b, &rows, cursor, selection, grid_cols, cell, font, font_size, window, cx);
+                            paint(b, &rows, cursor, &selection, &link, cell, font, font_size, window, cx);
+                            // Captured window-wide, so a drag keeps going outside the pane.
+                            let view = pointer_view.clone();
+                            window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                                if phase == DispatchPhase::Capture {
+                                    view.update(cx, |this, _| this.window_mouse_move(ev)).ok();
+                                }
+                            });
+                            let view = pointer_view.clone();
+                            window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
+                                if phase == DispatchPhase::Capture {
+                                    view.update(cx, |this, _| this.window_mouse_up(ev)).ok();
+                                }
+                            });
                         },
                     ).size_full()),
             )
@@ -567,6 +736,12 @@ impl Focusable for TerminalView {
     }
 }
 
+/// The modifier that makes links clickable: Cmd on macOS, Ctrl elsewhere (as in herdr-app).
+fn link_mods(m: &Modifiers) -> bool {
+    let key = if cfg!(target_os = "macos") { m.platform && !m.control } else { m.control && !m.platform };
+    key && !m.alt && !m.shift
+}
+
 fn hsla_of(c: Rgb) -> Hsla {
     rgb(u32::from(c.r) << 16 | u32::from(c.g) << 8 | u32::from(c.b)).into()
 }
@@ -576,15 +751,14 @@ fn paint(
     b: Bounds<Pixels>,
     rows: &[Vec<TermSpan>],
     cursor: Option<(u16, u16, bool)>,
-    selection: Option<((u16, u32), (u16, u32))>,
-    grid_cols: u16,
+    selection: &[(u16, u16, u16)],
+    link: &[(u16, u16, u16)],
     cell: Size<Pixels>,
     base: Font,
     font_size: Pixels,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let sel_range = selection.map(|(a, b)| if (a.1, a.0) <= (b.1, b.0) { (a, b) } else { (b, a) });
     let sel_bg = theme::active().terminal.as_ref().map_or_else(theme::selected, |t| theme::c(t.selection));
 
     for (y, spans) in rows.iter().enumerate() {
@@ -613,21 +787,21 @@ fn paint(
             let line = window.text_system().shape_line(s.text.clone().into(), font_size, &[run], Some(cell.width));
             line.paint(point(left, top), cell.height, TextAlign::Left, None, window, cx).ok();
         }
-        // Highlight selected cells on top with translucent selection tint.
-        if let Some(((sx, sy), (ex, ey))) = sel_range {
-            let y32 = y as u32;
-            if y32 >= sy && y32 <= ey {
-                let c0 = if y32 == sy { sx } else { 0 };
-                let c1 = if y32 == ey { ex.saturating_add(1) } else { grid_cols };
-                if c1 > c0 {
-                    let rect = Bounds::new(
-                        point(b.origin.x + cell.width * f32::from(c0), top),
-                        size(cell.width * f32::from(c1 - c0), cell.height),
-                    );
-                    window.paint_quad(fill(rect, sel_bg.opacity(0.45)));
-                }
-            }
-        }
+    }
+    let cells = |&(y, c0, c1): &(u16, u16, u16)| {
+        Bounds::new(
+            point(b.origin.x + cell.width * f32::from(c0), b.origin.y + cell.height * f32::from(y)),
+            size(cell.width * f32::from(c1.saturating_sub(c0) + 1), cell.height),
+        )
+    };
+    // Selected cells get a translucent tint on top.
+    for range in selection {
+        window.paint_quad(fill(cells(range), sel_bg.opacity(0.45)));
+    }
+    let link_color = theme::active().terminal.as_ref().map_or_else(theme::text, |t| theme::c(t.foreground));
+    for range in link {
+        let at = cells(range);
+        window.paint_quad(fill(Bounds::new(point(at.origin.x, at.bottom() - px(1.)), size(at.size.width, px(1.))), link_color));
     }
     if let Some((x, y, focused)) = cursor {
         let at = Bounds::new(point(b.origin.x + cell.width * f32::from(x), b.origin.y + cell.height * f32::from(y)), cell);

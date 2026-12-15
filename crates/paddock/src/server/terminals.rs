@@ -1,19 +1,26 @@
 //! Server-side `ghostty-vt` terminal hub: owns one `ghostty_vt::Terminal` + `hc::Attach` per
-//! active terminal pane, handles PTY replies locally, encodes client keys, formats selections, and
-//! streams dirty-row `TermFrame`s to subscribed clients.
+//! active terminal pane, handles PTY replies locally, encodes client keys and mouse reports, keeps
+//! the mouse selection, and streams dirty-row `TermFrame`s to subscribed clients.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use ghostty_vt::key::{self, Key, Mods};
+use ghostty_vt::mouse;
 use ghostty_vt::render::{CellIterator, RowIterator};
+use ghostty_vt::screen::Screen;
+use ghostty_vt::selection::gesture::{
+    Autoscroll, AutoscrollTickEvent, DragEvent, Geometry, Gesture, PressEvent, ReleaseEvent,
+};
 use ghostty_vt::selection::{FormatOptions, Selection};
 use ghostty_vt::style::{Palette, RgbColor, Underline};
 use ghostty_vt::terminal::{Mode, Point as GridPoint, PointCoordinate, ScrollViewport};
 use ghostty_vt::{Event, RenderState, Terminal, TerminalOptions};
 use paddock_protocol::terminal::{
-    FLAG_BOLD, FLAG_FAINT, FLAG_ITALIC, FLAG_UNDERLINE, Rgb, TermFrame, TermKeyEvent, TermSpan,
+    FLAG_BOLD, FLAG_FAINT, FLAG_ITALIC, FLAG_UNDERLINE, Rgb, TermFrame, TermKeyEvent, TermMods,
+    TermMouseAction, TermMouseButton, TermPointer, TermSelect, TermSpan,
 };
 use paddock_protocol::wire::ServerMsg;
 use serde_json::Value;
@@ -70,7 +77,10 @@ enum TermCmd {
     Paste { client: ClientId, text: String },
     Resize { client: ClientId, cols: u16, rows: u16 },
     Scroll { client: ClientId, delta: i32 },
-    Copy { client: ClientId, from: (u16, u32), to: (u16, u32) },
+    Copy { client: ClientId, range: Option<((u16, u32), (u16, u32))> },
+    Select { client: ClientId, step: TermSelect, pointer: TermPointer },
+    SelectAll,
+    Mouse { client: ClientId, action: TermMouseAction, button: Option<TermMouseButton>, mods: TermMods, pointer: TermPointer },
     SetTheme(TerminalTheme),
     Shutdown,
 }
@@ -141,34 +151,50 @@ impl TerminalHub {
         }
     }
 
-    pub fn key(&self, address: &str, client: ClientId, event: TermKeyEvent) {
+    fn send(&self, address: &str, cmd: TermCmd) {
         if let Some(h) = self.terms.get(address) {
-            h.cmd.try_send(TermCmd::Key { client, event }).ok();
+            h.cmd.try_send(cmd).ok();
         }
+    }
+
+    pub fn key(&self, address: &str, client: ClientId, event: TermKeyEvent) {
+        self.send(address, TermCmd::Key { client, event });
     }
 
     pub fn paste(&self, address: &str, client: ClientId, text: String) {
-        if let Some(h) = self.terms.get(address) {
-            h.cmd.try_send(TermCmd::Paste { client, text }).ok();
-        }
+        self.send(address, TermCmd::Paste { client, text });
     }
 
     pub fn resize(&self, address: &str, client: ClientId, cols: u16, rows: u16) {
-        if let Some(h) = self.terms.get(address) {
-            h.cmd.try_send(TermCmd::Resize { client, cols: cols.max(1), rows: rows.max(1) }).ok();
-        }
+        self.send(address, TermCmd::Resize { client, cols: cols.max(1), rows: rows.max(1) });
     }
 
     pub fn scroll(&self, address: &str, client: ClientId, delta: i32) {
-        if let Some(h) = self.terms.get(address) {
-            h.cmd.try_send(TermCmd::Scroll { client, delta }).ok();
-        }
+        self.send(address, TermCmd::Scroll { client, delta });
     }
 
-    pub fn copy(&self, address: &str, client: ClientId, from: (u16, u32), to: (u16, u32)) {
-        if let Some(h) = self.terms.get(address) {
-            h.cmd.try_send(TermCmd::Copy { client, from, to }).ok();
-        }
+    pub fn copy(&self, address: &str, client: ClientId, range: Option<((u16, u32), (u16, u32))>) {
+        self.send(address, TermCmd::Copy { client, range });
+    }
+
+    pub fn select(&self, address: &str, client: ClientId, step: TermSelect, pointer: TermPointer) {
+        self.send(address, TermCmd::Select { client, step, pointer });
+    }
+
+    pub fn select_all(&self, address: &str) {
+        self.send(address, TermCmd::SelectAll);
+    }
+
+    pub fn mouse(
+        &self,
+        address: &str,
+        client: ClientId,
+        action: TermMouseAction,
+        button: Option<TermMouseButton>,
+        mods: TermMods,
+        pointer: TermPointer,
+    ) {
+        self.send(address, TermCmd::Mouse { client, action, button, mods, pointer });
     }
 
     /// `(closed, attached)` status for `settle_panes`.
@@ -213,6 +239,10 @@ fn spawn_terminal_actor(
         let Ok(mut rows_it) = RowIterator::new() else { return };
         let Ok(mut cells_it) = CellIterator::new() else { return };
         let Ok(mut encoder) = key::Encoder::new() else { return };
+        let Ok(mut mouse_encoder) = mouse::Encoder::new() else { return };
+        let Ok(mut selector) = Selector::new() else { return };
+        // Buttons pressed in the program, for its drag reports.
+        let mut pressed: Vec<TermMouseButton> = Vec::new();
 
         apply_theme(&mut term, base_palette, &theme);
 
@@ -248,7 +278,7 @@ fn spawn_terminal_actor(
                           closed: bool,
                           full: bool,
                           only: Option<ClientId>| {
-            let (rows, cursor) = snapshot(term, render, rows_it, cells_it, theme);
+            let Snap { rows, cursor, wrapped, selection } = snapshot(term, render, rows_it, cells_it, theme);
             let rows_patch: Vec<(u16, Vec<TermSpan>)> = if full || rows.len() != last_rows.len() {
                 rows.iter().enumerate().map(|(i, r)| (i as u16, r.clone())).collect()
             } else {
@@ -271,6 +301,9 @@ fn spawn_terminal_actor(
                 full: is_full,
                 cursor,
                 rows_patch,
+                wrapped,
+                selection,
+                mouse_tracking: term.is_mouse_tracking().unwrap_or(false),
             };
             if let Some(cid) = only {
                 if let Some(sink) = subscribers.get(&cid) {
@@ -382,6 +415,13 @@ fn spawn_terminal_actor(
                             if !bytes.is_empty() {
                                 term.scroll_viewport(ScrollViewport::Bottom);
                                 if let Some(a) = &attach { a.input(&bytes) }
+                                if clear_selection(&term) {
+                                    let closed = closed_flag.load(Ordering::Relaxed);
+                                    emit_frame(
+                                        &mut term, &mut render, &mut rows_it, &mut cells_it, &theme,
+                                        &mut last_rows, &mut subscribers, size, &title, closed, false, None,
+                                    );
+                                }
                             }
                         }
                         TermCmd::Paste { client, text } => {
@@ -396,6 +436,13 @@ fn spawn_terminal_actor(
                             if !out.is_empty() {
                                 term.scroll_viewport(ScrollViewport::Bottom);
                                 if let Some(a) = &attach { a.input(&out) }
+                                if clear_selection(&term) {
+                                    let closed = closed_flag.load(Ordering::Relaxed);
+                                    emit_frame(
+                                        &mut term, &mut render, &mut rows_it, &mut cells_it, &theme,
+                                        &mut last_rows, &mut subscribers, size, &title, closed, false, None,
+                                    );
+                                }
                             }
                         }
                         TermCmd::Resize { client, cols, rows } => {
@@ -413,7 +460,14 @@ fn spawn_terminal_actor(
                         }
                         TermCmd::Scroll { client, delta } => {
                             leader = Some(client);
-                            if delta != 0 {
+                            if delta != 0 && term.active_screen().ok() == Some(Screen::Alternate) {
+                                // The alternate screen has no scrollback: the wheel moves through
+                                // the program instead, as arrow keys.
+                                let key = if delta < 0 { "up" } else { "down" };
+                                let event = TermKeyEvent { key: key.into(), key_char: None, mods: TermMods::default(), is_held: false };
+                                let bytes = encode_key(&mut encoder, &term, &event).repeat(delta.unsigned_abs() as usize);
+                                if let Some(a) = &attach { a.input(&bytes) }
+                            } else if delta != 0 {
                                 term.scroll_viewport(ScrollViewport::Delta(delta as isize));
                                 let closed = closed_flag.load(Ordering::Relaxed);
                                 emit_frame(
@@ -422,21 +476,63 @@ fn spawn_terminal_actor(
                                 );
                             }
                         }
-                        TermCmd::Copy { client, from, to } => {
+                        TermCmd::Copy { client, range } => {
                             let at = |(x, y)| GridPoint::Viewport(PointCoordinate { x, y });
-                            if let (Ok(a), Ok(b)) = (term.grid_ref(at(from)), term.grid_ref(at(to))) {
-                                term.set_selection(Some(&Selection::new(a, b, false))).ok();
-                                let opts = FormatOptions::new().with_unwrap(true).with_trim(true);
-                                if let Ok(Some(bytes)) = term.format_selection_alloc(opts) {
-                                    let text = String::from_utf8_lossy(&bytes).into_owned();
-                                    if let Some(sink) = subscribers.get(&client) {
-                                        let _ = sink.send(ServerMsg::TermClipboard {
-                                            address: address.clone(),
-                                            text,
-                                        });
-                                    }
+                            let text = match range {
+                                Some((from, to)) => {
+                                    let (Ok(a), Ok(b)) = (term.grid_ref(at(from)), term.grid_ref(at(to))) else { continue };
+                                    term.set_selection(Some(&Selection::new(a, b, false))).ok();
+                                    let text = selection_text(&term);
+                                    term.set_selection(None).ok();
+                                    text
                                 }
-                                term.set_selection(None).ok();
+                                None => selection_text(&term),
+                            };
+                            if let (Some(text), Some(sink)) = (text, subscribers.get(&client)) {
+                                let _ = sink.send(ServerMsg::TermClipboard { address: address.clone(), text });
+                            }
+                        }
+                        TermCmd::Select { client, step, pointer } => {
+                            leader = Some(client);
+                            selector.step(&term, step, pointer, size);
+                            if step == TermSelect::Release
+                                && let (Some(text), Some(sink)) = (selection_text(&term), subscribers.get(&client))
+                            {
+                                let _ = sink.send(ServerMsg::TermClipboard { address: address.clone(), text });
+                            }
+                            let closed = closed_flag.load(Ordering::Relaxed);
+                            emit_frame(
+                                &mut term, &mut render, &mut rows_it, &mut cells_it, &theme,
+                                &mut last_rows, &mut subscribers, size, &title, closed, false, None,
+                            );
+                        }
+                        TermCmd::SelectAll => {
+                            if let Ok(Some(all)) = term.select_all() {
+                                term.set_selection(Some(&all)).ok();
+                            }
+                            let closed = closed_flag.load(Ordering::Relaxed);
+                            emit_frame(
+                                &mut term, &mut render, &mut rows_it, &mut cells_it, &theme,
+                                &mut last_rows, &mut subscribers, size, &title, closed, false, None,
+                            );
+                        }
+                        TermCmd::Mouse { client, action, button, mods, pointer } => {
+                            leader = Some(client);
+                            let wheel = matches!(button, Some(TermMouseButton::WheelUp | TermMouseButton::WheelDown | TermMouseButton::WheelLeft | TermMouseButton::WheelRight));
+                            match (action, button) {
+                                (TermMouseAction::Press, Some(b)) if !wheel => pressed.push(b),
+                                (TermMouseAction::Release, Some(b)) => pressed.retain(|p| *p != b),
+                                _ => {}
+                            }
+                            let bytes = encode_mouse(&mut mouse_encoder, &term, action, button, mods, pointer, size, !pressed.is_empty());
+                            if !bytes.is_empty() && let Some(a) = &attach { a.input(&bytes) }
+                            // The program took the click: an old selection ends, so a copy can't repeat it.
+                            if action == TermMouseAction::Press && !wheel && clear_selection(&term) {
+                                let closed = closed_flag.load(Ordering::Relaxed);
+                                emit_frame(
+                                    &mut term, &mut render, &mut rows_it, &mut cells_it, &theme,
+                                    &mut last_rows, &mut subscribers, size, &title, closed, false, None,
+                                );
                             }
                         }
                         TermCmd::SetTheme(next_theme) => {
@@ -477,25 +573,42 @@ fn apply_theme(term: &mut Terminal, base_palette: Option<Palette>, theme: &Termi
     term.set_default_color_palette(palette).ok();
 }
 
+/// The viewport as `TermFrame` carries it.
+#[derive(Default)]
+struct Snap {
+    rows: Vec<Vec<TermSpan>>,
+    cursor: Option<(u16, u16)>,
+    wrapped: Vec<u16>,
+    selection: Vec<(u16, u16, u16)>,
+}
+
 fn snapshot(
     term: &Terminal,
     render: &mut RenderState,
     rows_it: &mut RowIterator,
     cells_it: &mut CellIterator,
     theme: &TerminalTheme,
-) -> (Vec<Vec<TermSpan>>, Option<(u16, u16)>) {
-    let (mut rows, mut cursor) = (Vec::new(), None);
-    let Ok(snap) = render.update(term) else { return (rows, cursor) };
+) -> Snap {
+    let mut out = Snap::default();
+    let Snap { rows, cursor, wrapped, selection } = &mut out;
+    let Ok(snap) = render.update(term) else { return out };
     let colors = snap.colors().ok();
     let default_fg = colors.as_ref().map(|c| to_proto_rgb(c.foreground)).unwrap_or_else(|| to_proto_rgb(to_rgb(theme.text)));
     let default_bg = colors.as_ref().map(|c| to_proto_rgb(c.background)).unwrap_or_else(|| to_proto_rgb(to_rgb(theme.pane)));
     if let Ok(c) = snap.cursor()
         && c.visible && let Some(v) = c.viewport
     {
-        cursor = Some((v.x, v.y));
+        *cursor = Some((v.x, v.y));
     }
     if let Ok(mut it) = rows_it.update(&snap) {
         while let Some(row) = it.next() {
+            let y = rows.len() as u16;
+            if row.raw_row().and_then(|r| r.is_wrapped()).unwrap_or(false) {
+                wrapped.push(y);
+            }
+            if let Ok(Some(sel)) = row.selection() {
+                selection.push((y, sel.start_x, sel.end_x));
+            }
             let mut spans: Vec<TermSpan> = Vec::new();
             let Ok(mut cells) = cells_it.update(row) else { rows.push(spans); continue };
             let mut col = 0u16;
@@ -520,7 +633,7 @@ fn snapshot(
                     if s.invisible { fg = bg.unwrap_or(default_bg) }
                 }
                 let link = cell.raw_cell().and_then(|c| c.has_hyperlink()).unwrap_or(false)
-                    .then(|| hyperlink_uri(term, col, rows.len() as u16))
+                    .then(|| hyperlink_uri(term, col, y))
                     .flatten();
                 match spans.last_mut() {
                     Some(s) if s.fg == fg && s.bg == bg && s.flags == flags && s.link == link => s.text.push_str(&text),
@@ -532,7 +645,7 @@ fn snapshot(
         }
     }
     snap.clean().ok();
-    (rows, cursor)
+    out
 }
 
 fn hyperlink_uri(term: &Terminal, x: u16, y: u16) -> Option<String> {
@@ -546,6 +659,169 @@ fn hyperlink_uri(term: &Terminal, x: u16, y: u16) -> Option<String> {
         r => r.ok()?,
     };
     (len > 0).then(|| String::from_utf8_lossy(&buf[..len]).into_owned())
+}
+
+fn selection_text(term: &Terminal) -> Option<String> {
+    let opts = FormatOptions::new().with_unwrap(true).with_trim(true);
+    let bytes = term.format_selection_alloc(opts).ok()??;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    (!text.is_empty()).then_some(text)
+}
+
+/// Clears the selection; returns whether there was one.
+fn clear_selection(term: &Terminal) -> bool {
+    let had = term.selection().ok().flatten().is_some();
+    if had {
+        term.set_selection(None).ok();
+    }
+    had
+}
+
+/// Ghostty takes the cell width as a whole number: at fractional cell sizes "the middle of a cell"
+/// lands in the wrong place, so positions and geometry go in 1/64 px (as in herdr-app).
+const SUBPIXEL: f32 = 64.;
+
+/// The viewport cell under `p`, clamped to the grid.
+fn pointer_cell(p: TermPointer, (cols, rows): (u16, u16)) -> (u16, u16) {
+    let col = (p.x / p.cell_width.max(1.)).floor().max(0.) as u16;
+    let row = (p.y / p.cell_height.max(1.)).floor().max(0.) as u16;
+    (col.min(cols.saturating_sub(1)), row.min(rows.saturating_sub(1)))
+}
+
+/// Mouse selection through Ghostty's gesture state machine: click counting (word, line),
+/// granular drags, and autoscroll past the viewport's top and bottom.
+struct Selector {
+    gesture: Gesture,
+    press: PressEvent,
+    drag: DragEvent,
+    release: ReleaseEvent,
+    tick: AutoscrollTickEvent,
+    /// The client counts clicks with the platform's double-click rules, so presses get a stand-in
+    /// clock: repeats 1 ms apart, new clicks an hour apart.
+    clock: Duration,
+    /// This drag began with Shift+click on a selection: it moves that selection's end.
+    extending: bool,
+}
+
+impl Selector {
+    fn new() -> ghostty_vt::error::Result<Self> {
+        let mut press = PressEvent::new()?;
+        press.set_repeat_interval(Duration::from_millis(500))?.set_repeat_distance(f64::MAX)?;
+        Ok(Self {
+            gesture: Gesture::new()?,
+            press,
+            drag: DragEvent::new()?,
+            release: ReleaseEvent::new()?,
+            tick: AutoscrollTickEvent::new()?,
+            clock: Duration::ZERO,
+            extending: false,
+        })
+    }
+
+    /// Applies one gesture step to the terminal's selection.
+    fn step(&mut self, term: &Terminal, step: TermSelect, p: TermPointer, size: (u16, u16)) {
+        let (col, row) = pointer_cell(p, size);
+        let viewport = PointCoordinate { x: col, y: u32::from(row) };
+        let Ok(cell) = term.grid_ref(GridPoint::Viewport(viewport)) else { return };
+        let (x, y) = (f64::from(p.x * SUBPIXEL), f64::from(p.y * SUBPIXEL));
+        let geometry = Geometry {
+            columns: u32::from(size.0.max(1)),
+            cell_width: ((p.cell_width * SUBPIXEL).round() as u32).max(1),
+            padding_left: 0,
+            screen_height: ((p.cell_height * f32::from(size.1) * SUBPIXEL).round() as u32).max(1),
+        };
+        match step {
+            TermSelect::Press { clicks, extend } => {
+                self.extending = extend && term.selection().ok().flatten().is_some();
+                if self.extending {
+                    self.gesture.reset(term);
+                    extend_selection(term, cell);
+                    return;
+                }
+                self.clock += if clicks > 1 { Duration::from_millis(1) } else { Duration::from_secs(3600) };
+                let Ok(press) = self.press.set_position(x, y).and_then(|e| e.set_time(self.clock)) else { return };
+                let selection = press.apply(&mut self.gesture, term, cell).ok().flatten();
+                term.set_selection(selection.as_ref()).ok();
+            }
+            TermSelect::Drag if self.extending => extend_selection(term, cell),
+            TermSelect::Drag => {
+                let Ok(drag) = self.drag.set_position(x, y) else { return };
+                if let Ok(Some(selection)) = drag.apply(&mut self.gesture, term, cell, geometry) {
+                    term.set_selection(Some(&selection)).ok();
+                }
+                // One row per drag event past the edge; the client repeats drags while it's held there.
+                if self.gesture.autoscroll(term).is_ok_and(|a| a != Autoscroll::None)
+                    && let Ok(tick) = self.tick.set_position(x, y)
+                    && let Ok(Some(selection)) = tick.apply(&mut self.gesture, term, viewport, geometry)
+                {
+                    term.set_selection(Some(&selection)).ok();
+                }
+            }
+            TermSelect::Release => {
+                self.extending = false;
+                self.release.apply(&mut self.gesture, term, Some(cell)).ok();
+            }
+        }
+    }
+}
+
+/// Moves the selection's end to `end`, keeping its start (Shift+click).
+fn extend_selection<'t>(term: &'t Terminal, end: ghostty_vt::screen::GridRef<'t>) {
+    if let Ok(Some(selection)) = term.selection() {
+        term.set_selection(Some(&Selection::new(selection.start(), end, false))).ok();
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn encode_mouse(
+    encoder: &mut mouse::Encoder,
+    term: &Terminal,
+    action: TermMouseAction,
+    button: Option<TermMouseButton>,
+    mods: TermMods,
+    p: TermPointer,
+    (cols, rows): (u16, u16),
+    any_pressed: bool,
+) -> Vec<u8> {
+    let Ok(mut event) = mouse::Event::new() else { return vec![] };
+    let mut m = Mods::empty();
+    if mods.shift { m |= Mods::SHIFT }
+    if mods.ctrl { m |= Mods::CTRL }
+    if mods.alt { m |= Mods::ALT }
+    event
+        .set_action(match action {
+            TermMouseAction::Press => mouse::Action::Press,
+            TermMouseAction::Release => mouse::Action::Release,
+            TermMouseAction::Motion => mouse::Action::Motion,
+        })
+        .set_button(button.map(|b| match b {
+            TermMouseButton::Left => mouse::Button::Left,
+            TermMouseButton::Middle => mouse::Button::Middle,
+            TermMouseButton::Right => mouse::Button::Right,
+            TermMouseButton::WheelUp => mouse::Button::Four,
+            TermMouseButton::WheelDown => mouse::Button::Five,
+            TermMouseButton::WheelLeft => mouse::Button::Six,
+            TermMouseButton::WheelRight => mouse::Button::Seven,
+        }))
+        .set_mods(m)
+        .set_position(mouse::Position { x: p.x.max(0.), y: p.y.max(0.) });
+    let (cw, ch) = (p.cell_width.max(1.) as u32, p.cell_height.max(1.) as u32);
+    encoder
+        .set_options_from_terminal(term)
+        .set_size(mouse::EncoderSize {
+            screen_width: cw * u32::from(cols),
+            screen_height: ch * u32::from(rows),
+            cell_width: cw,
+            cell_height: ch,
+            padding_top: 0,
+            padding_bottom: 0,
+            padding_right: 0,
+            padding_left: 0,
+        })
+        .set_any_button_pressed(any_pressed);
+    let mut out = Vec::new();
+    let _ = encoder.encode_to_vec(&event, &mut out);
+    out
 }
 
 fn encode_key(encoder: &mut key::Encoder, term: &Terminal, ev: &TermKeyEvent) -> Vec<u8> {
@@ -594,4 +870,81 @@ fn key_code(name: &str) -> Option<Key> {
         _ if name.chars().count() == 1 => one(name.chars().next()?)?,
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use ghostty_vt::{Terminal, TerminalOptions};
+    use paddock_protocol::terminal::{TermMods, TermMouseAction, TermMouseButton, TermPointer, TermSelect};
+
+    use super::{Selector, encode_mouse, selection_text};
+
+    const SIZE: (u16, u16) = (20, 3);
+
+    fn term(text: &str) -> Terminal {
+        let mut t = Terminal::new(TerminalOptions { cols: SIZE.0, rows: SIZE.1, max_scrollback: 0 }).unwrap();
+        t.vt_write(text.as_bytes());
+        t
+    }
+
+    /// The middle of viewport cell `(col, row)` in 10×20 px cells.
+    fn at(col: u16, row: u16) -> TermPointer {
+        TermPointer { x: f32::from(col) * 10. + 5., y: f32::from(row) * 20. + 10., cell_width: 10., cell_height: 20. }
+    }
+
+    fn click(s: &mut Selector, t: &Terminal, clicks: u8, extend: bool, p: TermPointer) {
+        s.step(t, TermSelect::Press { clicks, extend }, p, SIZE);
+        s.step(t, TermSelect::Release, p, SIZE);
+    }
+
+    #[test]
+    fn repeated_clicks_select_word_then_line() {
+        let t = term("hello world foo\r\nnext");
+        let mut s = Selector::new().unwrap();
+        click(&mut s, &t, 1, false, at(7, 0));
+        assert_eq!(selection_text(&t), None, "a single click selects nothing");
+        click(&mut s, &t, 2, false, at(7, 0));
+        assert_eq!(selection_text(&t).as_deref(), Some("world"));
+        click(&mut s, &t, 3, false, at(7, 0));
+        assert_eq!(selection_text(&t).as_deref(), Some("hello world foo"));
+    }
+
+    #[test]
+    fn drag_selects_cells_and_shift_click_moves_its_end() {
+        let t = term("hello world foo");
+        let mut s = Selector::new().unwrap();
+        s.step(&t, TermSelect::Press { clicks: 1, extend: false }, at(0, 0), SIZE);
+        // Ghostty takes a cell once the pointer passes its middle.
+        let end = TermPointer { x: 48., ..at(4, 0) };
+        s.step(&t, TermSelect::Drag, end, SIZE);
+        s.step(&t, TermSelect::Release, end, SIZE);
+        assert_eq!(selection_text(&t).as_deref(), Some("hello"));
+        click(&mut s, &t, 1, true, at(10, 0));
+        assert_eq!(selection_text(&t).as_deref(), Some("hello world"));
+    }
+
+    #[test]
+    fn dragging_above_the_viewport_scrolls_into_history() {
+        let mut t = Terminal::new(TerminalOptions { cols: SIZE.0, rows: SIZE.1, max_scrollback: 1 << 20 }).unwrap();
+        t.vt_write(b"one\r\ntwo\r\nthree\r\nfour\r\nfive");
+        let mut s = Selector::new().unwrap();
+        s.step(&t, TermSelect::Press { clicks: 1, extend: false }, at(4, 2), SIZE);
+        let above = TermPointer { y: -10., ..at(0, 0) };
+        for _ in 0..2 {
+            s.step(&t, TermSelect::Drag, above, SIZE);
+        }
+        assert_eq!(selection_text(&t).as_deref(), Some("one\ntwo\nthree\nfour\nfive"));
+    }
+
+    #[test]
+    fn mouse_reports_follow_the_programs_mode() {
+        let t = term("");
+        let mut enc = ghostty_vt::mouse::Encoder::new().unwrap();
+        let press = |enc: &mut ghostty_vt::mouse::Encoder, t: &Terminal| {
+            encode_mouse(enc, t, TermMouseAction::Press, Some(TermMouseButton::Left), TermMods::default(), at(2, 1), SIZE, true)
+        };
+        assert!(press(&mut enc, &t).is_empty(), "no reports before the program asks");
+        let t = term("\x1b[?1000h\x1b[?1006h");
+        assert_eq!(press(&mut enc, &t), b"\x1b[<0;3;2M");
+    }
 }

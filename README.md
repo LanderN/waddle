@@ -108,8 +108,15 @@ included). Menus and the palette show each action's key on the right.
   outside any task opens in `~`.
 - **Terminal panes**: any live hc terminal, or a shell a pane started. Closing the pane ends a
   shell it started; other terminals keep running. When a terminal's program exits, its pane
-  closes, and so does a pane whose terminal has already finished when Paddock starts. Drag selects and copies; ctrl+shift+c copies,
-  ctrl+shift+v pastes, the wheel scrolls back.
+  closes, and so does a pane whose terminal has already finished when Paddock starts. Drag selects
+  and copies, also into the scrollback when dragged past the top or bottom; a double click selects
+  a word, a triple click a line, and shift+click moves the selection's end. The selection stays on
+  its text while output scrolls, and typing clears it. ctrl+shift+c or ctrl+insert copies,
+  ctrl+shift+v or shift+insert pastes, cmd+c, cmd+v and cmd+a copy, paste and select all; a middle
+  click pastes the primary selection (Linux). Ctrl+click (cmd+click on macOS) opens a URL or an
+  OSC 8 link; holding ctrl underlines the one under the pointer. A program that asks for the mouse gets
+  its clicks, drags and wheel (shift keeps them for selecting); on the alternate screen the wheel
+  sends arrow keys, elsewhere it scrolls back.
 - **Sidebar**: `ctrl+b` `b` or the button at the start of the top left pane's header shows or
   hides it. In a window too narrow for it beside a readable chat it is hidden, and opening it
   shows it over the panes until a click outside, Esc, or opening something from it; in a wider
