@@ -691,9 +691,9 @@ impl ServerState {
             .collect();
         let others = &self.others;
         self.layout.seen.retain(|a, _| others.iter().any(|t| t.address == *a));
-        let terms = &self.session_terms;
-        self.starting
-            .retain(|id, at| !terms.get(id).is_some_and(|t| t.live()) && at.elapsed().as_secs() < 30);
+        if settle_starting(&mut self.starting, &self.session_terms) {
+            self.emit_sessions();
+        }
     }
 
     fn focused_folder(&self) -> Option<PathBuf> {
@@ -2661,6 +2661,14 @@ fn shown_todos() -> Result<Vec<Todo>, String> {
         .collect())
 }
 
+/// Drops chats whose terminal is live or that waited 30 s for one; `true` when any dropped, so
+/// clients get the cleared `SessionView::starting` before they fall back on it once the terminal ends.
+fn settle_starting(starting: &mut HashMap<String, Instant>, terms: &HashMap<String, TerminalInfo>) -> bool {
+    let before = starting.len();
+    starting.retain(|id, at| !terms.get(id).is_some_and(|t| t.live()) && at.elapsed().as_secs() < 30);
+    starting.len() != before
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2729,5 +2737,25 @@ mod tests {
         assert_eq!(sessions.iter().find(|s| s.id == "bot1").unwrap().bot.as_deref(), Some("pat"));
         assert!(!sessions.iter().any(|s| s.id == "bot_dup"));
     }
-}
 
+    #[test]
+    fn settle_starting_reports_a_chat_whose_terminal_went_live() {
+        let term = |state: &str| TerminalInfo {
+            address: "t1".into(),
+            name: None,
+            state: state.into(),
+            status: None,
+            turn: 0,
+            agent: String::new(),
+            cwd: PathBuf::new(),
+            exit_code: None,
+            reason: None,
+        };
+        let mut starting: HashMap<String, Instant> = [("a".to_string(), Instant::now())].into();
+        let mut terms = HashMap::from([("a".to_string(), term("finished"))]);
+        assert!(!settle_starting(&mut starting, &terms));
+        terms.insert("a".into(), term("live"));
+        assert!(settle_starting(&mut starting, &terms));
+        assert!(starting.is_empty());
+    }
+}
