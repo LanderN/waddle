@@ -603,7 +603,8 @@ impl Transcript {
         if parent.is_none() { self.limit = None }
         if parent.is_none() {
             self.partial = Partial::default();
-            if let Some(model) = v["message"]["model"].as_str() { self.model = Some(model.into()) }
+            // claude labels the messages it makes up itself (errors, command output) `<synthetic>`.
+            if let Some(model) = v["message"]["model"].as_str().filter(|m| *m != "<synthetic>") { self.model = Some(model.into()) }
             if let Some(u) = v["message"].get("usage") {
                 self.last_used = ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"]
                     .iter().map(|k| u[k].as_u64().unwrap_or(0)).sum();
@@ -1236,6 +1237,15 @@ mod tests {
         assert!(matches!(&t.items[4], Item::Message { from, text } if from == "Testing session" && text == "Please apply the patch."));
         assert!(matches!(&t.items[5], Item::Message { from, text } if from == "general-purpose subagent" && text == "Done.\n\nTests pass."));
         assert_eq!(model_label("claude-opus-5-5[1m]"), "Opus 5.5");
+    }
+
+    #[test]
+    fn keeps_the_model_over_claudes_own_messages() {
+        let mut t = Transcript::default();
+        t.add(&json!({"type": "assistant", "parent_tool_use_id": null, "message": {"model": "claude-opus-5-5", "content": []}}));
+        t.add(&json!({"type": "assistant", "parent_tool_use_id": null, "error": null,
+            "message": {"model": "<synthetic>", "content": [{"type": "text", "text": "/design-login isn't available in this environment."}]}}));
+        assert_eq!(t.model.as_deref(), Some("claude-opus-5-5"));
     }
 
     #[test]
