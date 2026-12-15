@@ -25,6 +25,9 @@ pub struct TermSpan {
     pub bg: Option<Rgb>,
     #[serde(default)]
     pub flags: u8,
+    /// Target of the OSC 8 hyperlink these cells belong to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
 }
 
 /// A full or incremental viewport update produced by server-side `ghostty-vt`.

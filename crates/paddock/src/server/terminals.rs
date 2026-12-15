@@ -519,9 +519,12 @@ fn snapshot(
                     }
                     if s.invisible { fg = bg.unwrap_or(default_bg) }
                 }
+                let link = cell.raw_cell().and_then(|c| c.has_hyperlink()).unwrap_or(false)
+                    .then(|| hyperlink_uri(term, col, rows.len() as u16))
+                    .flatten();
                 match spans.last_mut() {
-                    Some(s) if s.fg == fg && s.bg == bg && s.flags == flags => s.text.push_str(&text),
-                    _ => spans.push(TermSpan { col, text, fg, bg, flags }),
+                    Some(s) if s.fg == fg && s.bg == bg && s.flags == flags && s.link == link => s.text.push_str(&text),
+                    _ => spans.push(TermSpan { col, text, fg, bg, flags, link }),
                 }
                 col += 1;
             }
@@ -530,6 +533,19 @@ fn snapshot(
     }
     snap.clean().ok();
     (rows, cursor)
+}
+
+fn hyperlink_uri(term: &Terminal, x: u16, y: u16) -> Option<String> {
+    let cell = term.grid_ref(GridPoint::Viewport(PointCoordinate { x, y: u32::from(y) })).ok()?;
+    let mut buf = vec![0u8; 512];
+    let len = match cell.hyperlink_uri(&mut buf) {
+        Err(ghostty_vt::Error::OutOfSpace { required }) => {
+            buf.resize(required, 0);
+            cell.hyperlink_uri(&mut buf).ok()?
+        }
+        r => r.ok()?,
+    };
+    (len > 0).then(|| String::from_utf8_lossy(&buf[..len]).into_owned())
 }
 
 fn encode_key(encoder: &mut key::Encoder, term: &Terminal, ev: &TermKeyEvent) -> Vec<u8> {

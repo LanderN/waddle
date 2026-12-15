@@ -12,6 +12,7 @@ serde_json.workspace = true
 base64.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 web-time.workspace = true
+fancy-regex = "0.16"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 gpui-kit = { version = "0.13", features = ["tree-sitter-rust", "tree-sitter-toml", "tree-sitter-markdown",

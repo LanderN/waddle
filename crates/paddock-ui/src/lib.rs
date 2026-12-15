@@ -9,6 +9,7 @@ pub mod diff_view;
 pub mod platform;
 pub mod status_bar;
 pub mod status_line;
+pub mod terminal_links;
 pub mod terminal_view;
 pub mod theme;
 pub mod tool_view;

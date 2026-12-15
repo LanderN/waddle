@@ -5693,6 +5693,7 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "base64 0.22.1",
+ "fancy-regex",
  "gpui-kit",
  "image",
  "js-sys",
