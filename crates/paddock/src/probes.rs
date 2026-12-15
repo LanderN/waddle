@@ -1,5 +1,5 @@
-//! The status bar's probes, each a blocking call run off the UI thread: Claude plan usage, the
-//! MetroGnome timer and local heavy builds.
+//! The sidebar footer's probes, each a blocking call run off the UI thread: Claude plan usage, the
+//! MetroGnome timer, local heavy builds and the machine's resources.
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-pub use paddock_protocol::model::{AgyUsage, CodexLimit, CodexUsage, Heavy, Issue, IssueLabel as Label, Limit, Timer, Usage};
+pub use paddock_protocol::model::{AgyUsage, CodexLimit, CodexUsage, Disk, Heavy, Issue, IssueLabel as Label, Limit, Power, Resources, Timer, Usage};
 pub use paddock_protocol::time::{is_issue_key, parse_utc};
 
 use crate::store::home;
@@ -222,6 +222,98 @@ fn parse_show(out: &str) -> Vec<(String, u64)> {
     }).collect()
 }
 
+/// One sample of this machine's resources: the cpu line of /proc/stat, the memory lines of
+/// /proc/meminfo, the coretemp package temperature, power-status.service's JSON, the dGPU's draw
+/// from nvidia-smi only while it is awake (nvidia-smi would wake it), and df's local filesystems
+/// except the boot and EFI partitions. Linux only. `cpu` carries the previous (idle, total)
+/// jiffies between calls.
+pub fn resources(cpu: &mut Option<(u64, u64)>) -> Resources {
+    let read = |p: &str| std::fs::read_to_string(p).unwrap_or_default();
+    let run = |cmd: &str, args: &[&str]| Command::new(cmd).args(args).stdin(Stdio::null()).stderr(Stdio::null())
+        .output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let stat = read("/proc/stat");
+    let busy = parse_cpu(stat.lines().next().unwrap_or("")).and_then(|now| {
+        let share = cpu.map(|(idle, total)| 1. - now.0.saturating_sub(idle) as f64 / (now.1.saturating_sub(total)).max(1) as f64);
+        *cpu = Some(now);
+        share
+    });
+    let mem = parse_meminfo(&read("/proc/meminfo"));
+    let kb = |k: &str| mem.iter().find(|(n, _)| n == k).map(|(_, v)| v * 1024);
+    let pair = |total: &str, free: &str| Some((kb(total)?.saturating_sub(kb(free)?), kb(total)?)).filter(|(_, t)| *t > 0);
+    let temp = std::fs::read_dir("/sys/class/hwmon").into_iter().flatten().flatten()
+        .find(|h| read(&h.path().join("name").to_string_lossy()).trim() == "coretemp")
+        .and_then(|h| read(&h.path().join("temp1_input").to_string_lossy()).trim().parse::<f64>().ok())
+        .map(|m| m / 1000.);
+    let gpu_awake = std::fs::read_dir("/sys/bus/pci/drivers/nvidia").into_iter().flatten().flatten()
+        .any(|d| read(&d.path().join("power/runtime_status").to_string_lossy()).trim() == "active");
+    let gpu = gpu_awake.then(|| run("nvidia-smi", &["--format=csv,noheader,nounits",
+        "--query-gpu=power.draw.average,enforced.power.limit,clocks_event_reasons.sw_power_cap,clocks_event_reasons.hw_power_brake_slowdown,clocks_event_reasons.sw_thermal_slowdown,clocks_event_reasons.hw_thermal_slowdown"]))
+        .and_then(|csv| parse_gpu(&csv));
+    let df = run("df", &["-lP", "-B1", "-x", "tmpfs", "-x", "devtmpfs", "-x", "efivarfs", "-x", "overlay", "-x", "squashfs"]);
+    Resources {
+        cpu: busy,
+        temp,
+        power: parse_power(&read("/run/power-status/status.json"), now() as f64),
+        gpu,
+        ram: pair("MemTotal", "MemAvailable"),
+        swap: pair("SwapTotal", "SwapFree"),
+        disks: parse_df(&df),
+    }
+}
+
+/// `cpu  user nice system idle iowait …` as (idle + iowait, total) jiffies.
+fn parse_cpu(line: &str) -> Option<(u64, u64)> {
+    let mut f = line.split_whitespace();
+    if f.next()? != "cpu" { return None }
+    let n: Vec<u64> = f.filter_map(|x| x.parse().ok()).collect();
+    Some((n.get(3)? + n.get(4)?, n.iter().sum()))
+}
+
+fn parse_meminfo(s: &str) -> Vec<(String, u64)> {
+    s.lines().filter_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        Some((k.to_string(), v.split_whitespace().next()?.parse().ok()?))
+    }).collect()
+}
+
+/// power-status.service's JSON: the system draw, its share the CPU package against PL1, and the
+/// PL1/PL2 limits capping it. Without MSR access the service reports no reasons; then the CPU
+/// counts as capped at PL1 while it sits within 5% of it. None when the file is over 10 s old.
+fn parse_power(json: &str, now: f64) -> Option<Power> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    if now - v["time"].as_f64()? > 10. { return None }
+    let package = v["package_w"].as_f64()?;
+    let pl1 = v["pl1"].as_f64();
+    let capped = match v["reasons"].as_array() {
+        Some(r) => r.iter().filter_map(Value::as_str).filter(|r| *r == "PL1" || *r == "PL2").map(String::from).collect(),
+        None => pl1.filter(|pl1| package >= 0.95 * pl1).map(|_| vec!["PL1".to_string()]).unwrap_or_default(),
+    };
+    let limit = pl1.filter(|l| *l > 0.).unwrap_or(package.max(1.));
+    Some(Power { watts: v["psys_w"].as_f64().unwrap_or(package), frac: package / limit, capped })
+}
+
+/// nvidia-smi's CSV line: draw, limit, then whether the power cap, power brake, thermal and HW
+/// thermal throttles are active.
+fn parse_gpu(csv: &str) -> Option<Power> {
+    let f: Vec<&str> = csv.trim().split(',').map(str::trim).collect();
+    if f.len() < 6 { return None }
+    let (watts, limit) = (f[0].parse::<f64>().ok()?, f[1].parse::<f64>().unwrap_or(0.));
+    let capped = ["power cap", "power brake", "thermal", "HW thermal"].iter().zip(&f[2..6])
+        .filter(|(_, on)| **on == "Active").map(|(r, _)| r.to_string()).collect();
+    Some(Power { watts, frac: watts / if limit > 0. { limit } else { 1. }, capped })
+}
+
+/// `df -lP -B1`: one disk per local filesystem, except /boot and /efi.
+fn parse_df(out: &str) -> Vec<Disk> {
+    out.lines().skip(1).filter_map(|l| {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        let mount = f.get(5..)?.join(" ");
+        if ["/boot", "/efi"].iter().any(|b| mount == *b || mount.starts_with(&format!("{b}/"))) { return None }
+        let (used, avail): (u64, u64) = (f.get(2)?.parse().ok()?, f.get(3)?.parse().ok()?);
+        Some(Disk { mount, used, total: used + avail })
+    }).collect()
+}
+
 /// A time as `2026-12-09T15:59:59Z`, as claude writes `written_at`.
 pub fn format_utc(t: i64) -> String {
     let tm = unsafe {
@@ -274,6 +366,21 @@ mod tests {
     fn parses_systemctl_show() {
         let out = "Description=[systemd-run] /usr/bin/cargo build -j 8\nMemoryCurrent=1073741824\n\nMemoryCurrent=5\nDescription=bitbake core-image\n";
         assert_eq!(parse_show(out), vec![("cargo build -j 8".into(), 1073741824), ("bitbake core-image".into(), 5)]);
+    }
+
+    #[test]
+    fn parses_resource_samples() {
+        assert_eq!(parse_cpu("cpu  10 0 5 80 5 0 0 0 0 0"), Some((85, 100)));
+        assert_eq!(parse_cpu("intr 1"), None);
+        let json = r#"{"time": 100.0, "psys_w": 60.0, "package_w": 48.0, "pl1": 50.0, "pl2": 77.0, "reasons": ["PL1", "THERM"]}"#;
+        assert_eq!(parse_power(json, 105.), Some(Power { watts: 60., frac: 0.96, capped: vec!["PL1".into()] }));
+        assert_eq!(parse_power(json, 120.), None);
+        let no_msr = r#"{"time": 100.0, "package_w": 49.0, "pl1": 50.0}"#;
+        assert_eq!(parse_power(no_msr, 100.).unwrap().capped, vec!["PL1".to_string()]);
+        let gpu = parse_gpu("6.20, 80.00, Not Active, Not Active, Active, Not Active\n").unwrap();
+        assert_eq!((gpu.watts, gpu.capped), (6.2, vec!["thermal".to_string()]));
+        let df = "Filesystem 1-blocks Used Available Capacity Mounted on\n/dev/a 100 60 40 60% /\n/dev/b 10 1 9 10% /boot\n/dev/c 10 2 8 20% /mnt/my disk\n";
+        assert_eq!(parse_df(df), vec![Disk { mount: "/".into(), used: 60, total: 100 }, Disk { mount: "/mnt/my disk".into(), used: 2, total: 10 }]);
     }
 
     #[test]

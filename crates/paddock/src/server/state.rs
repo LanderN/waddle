@@ -2411,16 +2411,19 @@ fn spawn_background_loops(
         }
     });
 
-    // 6. Status bar probes (Claude usage, Agy usage, MetroGnome timer, heavy builds)
+    // 6. Sidebar footer and composer probes (Claude usage, Agy usage, MetroGnome timer, heavy builds,
+    //    resources)
     let st_u = shared.clone();
     rt.spawn(async move {
         loop {
             let r = tokio::task::spawn_blocking(probes::usage).await.unwrap_or(Err(0));
             let wait = match &r { Err(secs) if *secs > 180 => *secs, _ => 180 };
-            if let Ok(u) = r {
+            // A rate limit keeps the last reading; any other failure hides it.
+            if !matches!(r, Err(secs) if secs > 0) {
+                let u = r.ok();
                 let mut st = st_u.lock().await;
-                if st.probes.usage.as_ref() != Some(&u) {
-                    st.probes.usage = Some(u);
+                if st.probes.usage != u {
+                    st.probes.usage = u;
                     let probes = Box::new(st.probes.clone());
                     st.broadcast(ServerMsg::ProbesChanged { probes });
                 }
@@ -2504,6 +2507,29 @@ fn spawn_background_loops(
                 }
             }
             tokio::time::sleep(Duration::from_secs(4)).await;
+        }
+    });
+
+    let st_r = shared.clone();
+    rt.spawn(async move {
+        let mut cpu = None;
+        loop {
+            let (r, prev) = tokio::task::spawn_blocking(move || {
+                let mut cpu = cpu;
+                (probes::resources(&mut cpu), cpu)
+            })
+            .await
+            .unwrap_or_default();
+            cpu = prev;
+            {
+                let mut st = st_r.lock().await;
+                if st.probes.resources != r {
+                    st.probes.resources = r;
+                    let probes = Box::new(st.probes.clone());
+                    st.broadcast(ServerMsg::ProbesChanged { probes });
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(3)).await;
         }
     });
 }

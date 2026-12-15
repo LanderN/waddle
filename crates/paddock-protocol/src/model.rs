@@ -404,6 +404,40 @@ pub struct ProbesSnapshot {
     /// None: not known yet; Some(None): no timer running.
     pub timer: Option<Option<Timer>>,
     pub heavy: Heavy,
+    #[serde(default)]
+    pub resources: Resources,
+}
+
+/// The server machine's load, sampled every 3 s (Linux only; empty elsewhere).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Resources {
+    /// Share of CPU time busy since the previous sample.
+    pub cpu: Option<f64>,
+    /// The coretemp package temperature in °C.
+    pub temp: Option<f64>,
+    pub power: Option<Power>,
+    /// Only while the dGPU is awake.
+    pub gpu: Option<Power>,
+    /// Used and total bytes.
+    pub ram: Option<(u64, u64)>,
+    /// Used and total bytes; none without swap.
+    pub swap: Option<(u64, u64)>,
+    pub disks: Vec<Disk>,
+}
+
+/// A power draw: watts, the share of its limit, and the limits that cap it (`PL1`, `power cap`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Power {
+    pub watts: f64,
+    pub frac: f64,
+    pub capped: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Disk {
+    pub mount: String,
+    pub used: u64,
+    pub total: u64,
 }
 
 /// A named theme JSON object sent from server to clients (shipped + user overrides).
@@ -456,7 +490,7 @@ pub struct Split {
     pub down: bool,
 }
 
-/// Status of a chat, bot or terminal in the sidebar and status bar.
+/// Status of a chat, bot or terminal in the sidebar and its footer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Status {
     Blocked,
@@ -467,7 +501,7 @@ pub enum Status {
 }
 
 impl Status {
-    /// Statuses worth counting in the status bar, most urgent first.
+    /// Statuses worth counting in the sidebar footer, most urgent first.
     pub const URGENT: [Status; 3] = [Status::Blocked, Status::Done, Status::Working];
 
     pub fn of(word: &str) -> Status {
