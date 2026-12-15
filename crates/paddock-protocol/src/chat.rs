@@ -82,6 +82,9 @@ pub enum Item {
     Restarted,
     /// A turn that ended in an error or was interrupted.
     Notice(String),
+    /// claude stopped on the plan's usage limit, which lifts at `resets` (seconds since the
+    /// epoch). Every limit message until the next reply or user message folds into one.
+    Limit { resets: Option<i64> },
     /// A message Paddock itself sent, such as a bot's request to save its memory.
     Info(String),
     /// A `/clear`: claude goes on in a new, empty conversation.
@@ -208,6 +211,8 @@ pub struct Transcript {
     pub outbox: Vec<Outgoing>,
     pub todos: Vec<Todo>,
     shells: Vec<Shell>,
+    /// The `Limit` row that further limit messages fold into.
+    limit: Option<usize>,
 }
 
 /// A shell command claude runs as a task (`local_bash`).
@@ -484,7 +489,7 @@ impl Transcript {
                     self.window = Some(window);
                     self.context = Some((self.last_used, window));
                 }
-                let noticed = matches!(self.items.last(), Some(Item::Notice(_)));
+                let noticed = matches!(self.items.last(), Some(Item::Notice(_))) || self.limit.is_some() && v["is_error"] == true;
                 if (v["is_error"] == true || v["subtype"] != "success") && !noticed {
                     let why = v["result"].as_str().or(v["subtype"].as_str()).unwrap_or("error");
                     self.items.push(Item::Notice(why.to_string()));
@@ -587,6 +592,15 @@ impl Transcript {
 
     fn add_assistant(&mut self, v: &Value) {
         let parent = v["parent_tool_use_id"].as_str().and_then(|p| self.tools.get(p).copied());
+        if let Some(resets) = usage_limit(v) {
+            match (parent, v["parent_tool_use_id"].as_str()) {
+                (Some((_, None)), Some(p)) => self.push_child(p, Item::Limit { resets }),
+                (Some(_), _) => {}
+                (None, _) => self.push_limit(resets),
+            }
+            return;
+        }
+        if parent.is_none() { self.limit = None }
         if parent.is_none() {
             self.partial = Partial::default();
             if let Some(model) = v["message"]["model"].as_str() { self.model = Some(model.into()) }
@@ -806,6 +820,18 @@ impl Transcript {
         }
     }
 
+    fn push_limit(&mut self, resets: Option<i64>) {
+        if let Some(i) = self.limit
+            && let Some(Item::Limit { resets: r }) = self.items.get_mut(i)
+        {
+            if resets.is_some() { *r = resets }
+            self.touch(i);
+            return;
+        }
+        self.limit = Some(self.items.len());
+        self.items.push(Item::Limit { resets });
+    }
+
     fn push_child(&mut self, parent: &str, item: Item) {
         let Some(t) = self.tool_mut(parent) else { return };
         let prompt = match (&item, t.children.as_slice()) {
@@ -818,7 +844,9 @@ impl Transcript {
     fn push_user(&mut self, mut text: String, images: Vec<ImageBytes>) {
         while let Some((before, rest)) = text.split_once("<task-notification>") {
             let Some((block, after)) = rest.split_once("</task-notification>") else { break };
-            if let Some(summary) = tag(block, "summary") {
+            if let Some(stopped) = self.limit_stopped(block) {
+                self.items.push(Item::Note(format!("↻ {stopped} stopped: usage limit")));
+            } else if let Some(summary) = tag(block, "summary") {
                 self.items.push(Item::Note(format!("↻ {}", summary.trim())));
             }
             text = format!("{before}{after}");
@@ -838,6 +866,7 @@ impl Transcript {
             self.command = None;
             return;
         }
+        self.limit = None;
         for i in 0..self.items.len() {
             if let Item::Question { answer, acp_prompt: true, .. } = &mut self.items[i]
                 && *answer == Answer::Pending
@@ -851,6 +880,28 @@ impl Transcript {
 }
 
 const RETRYING: &str = "Retrying API call";
+
+impl Transcript {
+    /// The description of the subagent a failed `<task-notification>` block reports, when the
+    /// subagent's last message was a usage limit.
+    fn limit_stopped(&self, block: &str) -> Option<String> {
+        if tag(block, "status")?.trim() != "failed" { return None }
+        let id = match tag(block, "tool-use-id") {
+            Some(id) => id.trim().to_string(),
+            None => self.tasks.get(tag(block, "task-id")?.trim())?.clone(),
+        };
+        let agent = self.subagent(&id)?;
+        if !matches!(agent.children.last(), Some(Item::Limit { .. })) { return None }
+        Some(agent.input["description"].as_str().unwrap_or("Agent").to_string())
+    }
+}
+
+/// claude's own message that the plan's usage limit is reached (model `<synthetic>`, `error`
+/// `rate_limit`): `Some` with the reset time when `v` is one.
+fn usage_limit(v: &Value) -> Option<Option<i64>> {
+    (v["api_error"] == "usage_limit_reached" || v["error"] == "rate_limit")
+        .then(|| v["api_error_params"]["rate_limit_info"]["resetsAt"].as_i64())
+}
 
 fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     let (_, rest) = text.split_once(&format!("<{name}>"))?;
@@ -1185,6 +1236,41 @@ mod tests {
         assert!(matches!(&t.items[4], Item::Message { from, text } if from == "Testing session" && text == "Please apply the patch."));
         assert!(matches!(&t.items[5], Item::Message { from, text } if from == "general-purpose subagent" && text == "Done.\n\nTests pass."));
         assert_eq!(model_label("claude-opus-5-5[1m]"), "Opus 5.5");
+    }
+
+    #[test]
+    fn folds_usage_limit_messages_into_one_row_per_hit() {
+        let limit = |parent: Value| json!({"type": "assistant", "parent_tool_use_id": parent,
+            "message": {"model": "<synthetic>", "role": "assistant", "content": [
+                {"type": "text", "text": "You've hit your 5-hour limit · resets 1:40pm (Europe/Brussels) · out of usage credits"}]},
+            "error": "rate_limit", "is_api_error_message": true, "api_error": "usage_limit_reached",
+            "api_error_params": {"rate_limit_info": {"status": "rejected", "resetsAt": 1797338400, "rateLimitType": "five_hour"}},
+            "api_error_type": "rate_limit_error"});
+        let result = json!({"type": "result", "subtype": "success", "is_error": true, "terminal_reason": "api_error",
+            "result": "You've hit your 5-hour limit · resets 1:40pm (Europe/Brussels) · out of usage credits"});
+        let mut t = Transcript::default();
+        t.add(&json!({"type": "assistant", "parent_tool_use_id": null, "message": {"model": "claude-opus-5-5", "content": [
+            {"type": "tool_use", "id": "toolu_a", "name": "Agent", "input": {"description": "Bot terminal count badge", "prompt": "Go."}}]}}));
+        t.add(&json!({"type": "system", "subtype": "task_started", "task_id": "adbd", "tool_use_id": "toolu_a", "task_type": "local_agent"}));
+        t.add(&json!({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": 1797338400, "rateLimitType": "five_hour"}}));
+        t.add(&limit(json!("toolu_a")));
+        t.add(&json!({"type": "system", "subtype": "task_notification", "task_id": "adbd", "tool_use_id": "toolu_a", "status": "failed",
+            "summary": "Agent terminated early due to an API error: You've hit your 5-hour limit · resets 1:40pm (Europe/Brussels) · out of usage credits (error type rate_limit, HTTP 429, request id req_1, model sent to the API: claude-opus-5-5)"}));
+        t.add(&json!({"type": "user", "parent_tool_use_id": null, "isReplay": true, "origin": {"kind": "task-notification"},
+            "message": {"role": "user", "content": "<task-notification>\n<task-id>adbd</task-id>\n<status>failed</status>\n<summary>Agent \"Bot terminal count badge\" failed: Agent terminated early due to an API error: You've hit your 5-hour limit (error type rate_limit, HTTP 429)</summary>\n</task-notification>"}}));
+        t.add(&limit(Value::Null));
+        t.add(&result);
+        t.add(&limit(Value::Null));
+        t.add(&result);
+        assert!(matches!(t.view(Some("toolu_a")).last(), Some(Item::Limit { resets: Some(1797338400) })));
+        assert!(matches!(&t.items[1], Item::Note(n) if n == "↻ Bot terminal count badge stopped: usage limit"));
+        assert!(matches!(&t.items[2], Item::Limit { resets: Some(1797338400) }));
+        assert_eq!(t.items.len(), 3);
+        t.add(&json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "add an auto-resume function"}]}}));
+        t.add(&limit(Value::Null));
+        t.add(&result);
+        assert!(matches!(&t.items[4], Item::Limit { .. }));
+        assert_eq!(t.items.len(), 5);
     }
 
     #[test]

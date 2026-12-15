@@ -213,7 +213,11 @@ included). Menus and the palette show each action's key on the right.
   command's queued/started/completed states) and shows
   the rest of what claude prints in faint text: a divider where the context was compacted (trigger,
   tokens before), each API message's tokens under it, one line for a
-  run of API retries ("Retrying API call (attempt 2/10)…"), a hook that failed, a line for any other
+  run of API retries ("Retrying API call (attempt 2/10)…"), one warning-coloured row per hit
+  of the plan's usage limit ("Usage limit · resets 13:40", from the reset time on claude's
+  `<synthetic>` limit message; the limit messages and error results that follow fold into it until
+  the next reply or user message), a subagent's notification when the limit stopped it
+  ("↻ <description> stopped: usage limit"), a hook that failed, a line for any other
   system event, and collapsed items, opening to their content, for hidden (meta or synthetic)
   messages, content blocks and line types Paddock doesn't render, and system lines too long for one. A faint row under
   the composer, after the owner's Claude Code status line, shows the folder claude runs in, the

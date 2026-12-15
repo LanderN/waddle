@@ -878,6 +878,13 @@ impl ChatView {
                 .child("── context restarted with MEMORY.md ──").into_any_element(),
             Item::Info(text) => div().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).text_sm().text_color(theme::faint()).child(text.clone()).into_any_element(),
             Item::Notice(text) => div().px(theme::CONTENT_PAD).py(theme::TIGHT_GAP).text_sm().text_color(theme::error()).child(text.clone()).into_any_element(),
+            Item::Limit { resets } => {
+                let text = match resets {
+                    Some(t) => format!("Usage limit · resets {}", clock_at(*t, platform::now_secs())),
+                    None => "Usage limit".to_string(),
+                };
+                div().px(theme::CONTENT_PAD).py(theme::ROW_GAP).text_sm().text_color(theme::warning()).child(text).into_any_element()
+            }
             Item::Compacted { trigger, pre_tokens } => {
                 let mut text = "Context compacted".to_string();
                 if let Some(t) = trigger { text += &format!(" · {t}") }
@@ -1359,6 +1366,13 @@ fn elapsed(secs: i64) -> String {
 }
 
 /// A line across the chat with `text` in the middle.
+/// A local time as `13:40`, with the weekday when it is a day or more away.
+fn clock_at(at: i64, now: i64) -> String {
+    const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    let (wday, hour, min) = platform::local(at);
+    if at - now >= 86400 { format!("{} {hour:02}:{min:02}", DAYS[wday.clamp(0, 6) as usize]) } else { format!("{hour:02}:{min:02}") }
+}
+
 fn divider(text: String) -> Div {
     div().px(theme::CONTENT_PAD).py(theme::PANEL_PAD).flex().items_center().gap(theme::ICON_GAP)
         .text_xs().text_color(theme::faint())
