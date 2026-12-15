@@ -190,7 +190,9 @@ included). Menus and the palette show each action's key on the right.
   showing it): its prompt, messages, tool calls and results and its report (or why it failed),
   as the chat shows them and updating while it runs, under a header with its description. It
   has no composer; close it like any pane. A task's notification shows as a faint line,
-  `↻` and its summary, so a turn it starts has a visible cause. A call the permission check refused
+  `↻` and its summary, so a turn it starts has a visible cause. A message from another Claude
+  session (Claude Code's messages between sessions), or a subagent's report whose Agent call isn't
+  in the chat, shows as "Message from" and the sender, with its text (collapsed when long). A call the permission check refused
   says why on its card ("Denied: …"). The chat leaves out the bookkeeping Claude Code's TUI doesn't
   show (background task lists, permission check progress, hooks that ran fine, heartbeats, each
   command's queued/started/completed states) and shows

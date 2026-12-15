@@ -90,6 +90,9 @@ pub enum Item {
     Compacted { trigger: Option<String>, pre_tokens: Option<u64> },
     /// One of claude's own events in a line: a system event.
     Note(String),
+    /// A message another Claude session sent this one (Claude Code's SendMessage between
+    /// sessions), or a subagent's report whose Agent call isn't in the chat.
+    Message { from: String, text: String },
     /// Something shown collapsed under a label, opening to `body`: a content block or line type
     /// Paddock doesn't render, a hidden message.
     Folded { label: String, body: String },
@@ -718,12 +721,20 @@ impl Transcript {
     fn add_user(&mut self, v: &Value) {
         if let Some(uuid) = v["uuid"].as_str() { self.outbox.retain(|o| o.uuid != uuid) }
         if v["isSynthetic"] == true && v["origin"]["kind"] == "peer" {
-            let tool = v["origin"]["from"].as_str().and_then(|t| self.tasks.get(t)).cloned();
-            if let Some(tool) = tool.and_then(|t| self.tool_mut(&t)) {
-                let body = v["origin"]["body"].as_str().unwrap_or("");
-                let report = body.split_once("The report follows:\n").map_or(body, |(_, r)| r);
-                let text = report.lines().map(|l| l.strip_prefix("  ").unwrap_or(l)).collect::<Vec<_>>().join("\n");
-                tool.children.push(Item::Assistant { text });
+            let origin = &v["origin"];
+            let body = origin["body"].as_str().or(v["message"]["content"].as_str()).unwrap_or("");
+            let text = match body.split_once("The report follows:\n") {
+                Some((_, report)) => report.lines().map(|l| l.strip_prefix("  ").unwrap_or(l)).collect::<Vec<_>>().join("\n"),
+                None => body.to_string(),
+            };
+            let tool = origin["from"].as_str().and_then(|t| self.tasks.get(t)).cloned();
+            match tool.and_then(|t| self.tool_mut(&t)) {
+                Some(tool) => tool.children.push(Item::Assistant { text }),
+                None => {
+                    let name = origin["name"].as_str().or(origin["from"].as_str()).unwrap_or("another session");
+                    let from = if origin["handback"] == true { format!("{name} subagent") } else { name.to_string() };
+                    self.items.push(Item::Message { from, text });
+                }
             }
             return;
         }
@@ -1163,6 +1174,16 @@ mod tests {
         t.add(&json!({"type": "system", "subtype": "task_notification", "task_id": "task1", "tool_use_id": "agent1", "status": "completed"}));
         assert!(t.running().is_empty());
         assert_eq!(t.items.len(), 4);
+        t.add(&json!({"type": "user", "isReplay": true, "isSynthetic": true, "parent_tool_use_id": null,
+            "message": {"role": "user", "content": "<cross-session-message from=\"uds:/run/user/1000/cc-socks/439810.sock\" from-name=\"Testing session\" from-mode=\"prompting\">\nPlease apply the patch.\n</cross-session-message>"},
+            "origin": {"kind": "peer", "from": "uds:/run/user/1000/cc-socks/439810.sock", "name": "Testing session",
+                "fromMode": "prompting", "body": "Please apply the patch."}}));
+        t.add(&json!({"type": "user", "isReplay": true, "isSynthetic": true, "parent_tool_use_id": null,
+            "message": {"role": "user", "content": "Another Claude session sent a message:\n<agent-message from=\"gone\">\n[Subagent hand-back] Preamble. The report follows:\n  Done.\n</agent-message>"},
+            "origin": {"kind": "peer", "from": "gone", "senderTaskId": "gone", "handback": true, "name": "general-purpose",
+                "body": "[Subagent hand-back] Preamble. The report follows:\n  Done.\n  \n  Tests pass."}}));
+        assert!(matches!(&t.items[4], Item::Message { from, text } if from == "Testing session" && text == "Please apply the patch."));
+        assert!(matches!(&t.items[5], Item::Message { from, text } if from == "general-purpose subagent" && text == "Done.\n\nTests pass."));
         assert_eq!(model_label("claude-opus-5-5[1m]"), "Opus 5.5");
     }
 

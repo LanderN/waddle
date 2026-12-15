@@ -871,6 +871,17 @@ impl ChatView {
             Item::Cleared => divider("Conversation cleared".into()).into_any_element(),
             Item::Note(text) => div().px(theme::CONTENT_PAD).py(theme::ROW_GAP).text_xs().text_color(theme::faint())
                 .child(text.clone()).into_any_element(),
+            Item::Message { from, text } => {
+                // A long message opens on a click, like a thought.
+                let long = text.lines().count() > 4 || text.chars().count() > 400;
+                let open = !long || self.open.contains(&ix);
+                let preview = (!open).then(|| text.lines().next().unwrap_or("").to_string());
+                div().px(theme::CONTENT_PAD).py(theme::ROW_GAP).flex().flex_col()
+                    .child(header_row(("message", ix), entity, ix, Icon::new(IconName::Inbox).size(theme::ICON_XS).text_color(theme::faint()).into_any_element(),
+                        "Message from".into(), Some(from.clone()), preview, false, touch))
+                    .when(open, |d| d.child(div().ml(theme::NEST).my(theme::TIGHT_GAP).child(cached_markdown(&mut self.markdown, ix, text, cx))))
+                    .into_any_element()
+            }
             Item::Folded { label, body } => {
                 let open = self.open.contains(&ix);
                 div().px(theme::CONTENT_PAD).py(theme::ROW_GAP).flex().flex_col()
