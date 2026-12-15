@@ -92,12 +92,23 @@ pub enum ServerMsg {
     Error {
         message: String,
     },
-    /// Raw UTF-8 JSONL lines appended to a session's transcript.
+    /// Raw UTF-8 JSONL lines appended to a session's transcript. A subscription from offset 0
+    /// starts at the transcript's tail; older lines come through `LoadTranscriptHistory`.
     TranscriptChunk {
         session: String,
         next_offset: u64,
         /// When true, client resets its `Transcript` before feeding `data`.
         reset: bool,
+        data: String,
+        /// The offset `data` starts at; after a reset, everything before it is unsent history.
+        #[serde(default)]
+        start: u64,
+    },
+    /// Reply to `LoadTranscriptHistory`: the complete lines from `start` up to `before`.
+    TranscriptHistory {
+        session: String,
+        start: u64,
+        before: u64,
         data: String,
     },
     BackgroundOutput {
@@ -218,6 +229,11 @@ pub enum ClientMsg {
     },
     UnsubscribeTranscript {
         session: String,
+    },
+    /// Asks for the page of a local transcript that ends at `before` (see `TranscriptHistory`).
+    LoadTranscriptHistory {
+        session: String,
+        before: u64,
     },
     ReadBackgroundOutput {
         session: String,

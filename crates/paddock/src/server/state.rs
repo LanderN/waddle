@@ -1137,6 +1137,14 @@ impl ServerState {
             ClientMsg::UnsubscribeTranscript { session } => {
                 self.transcripts.unsubscribe(&session, client);
             }
+            ClientMsg::LoadTranscriptHistory { session, before } => {
+                if let Some(path) = self.transcript_of(&session)
+                    && machine::split(&path).0.is_none()
+                    && let Some((start, data)) = crate::server::transcripts::history(&path, before)
+                {
+                    self.send_to(client, ServerMsg::TranscriptHistory { session, start, before, data });
+                }
+            }
             ClientMsg::ReadBackgroundOutput { session, task_id, path, lines } => {
                 let sess_machine = self.session(&session).and_then(|s| s.machine().map(String::from));
                 let shared = shared.clone();

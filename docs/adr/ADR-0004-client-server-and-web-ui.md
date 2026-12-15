@@ -15,6 +15,7 @@ ADR-0002 anticipated web and iOS clients talking to a server on top of herdr-cor
   - `paddock`: native binary housing `paddock serve`, the desktop GUI client, `paddock bridge`, `paddock split`, and `paddock remote`.
 - Desktop and web clients both connect to `paddock serve` over `/ws`. Starting `paddock` without `--url` discovers or auto-starts a local `paddock serve` daemon.
 - `paddock serve` is the single authority for `sessions.json`, `layout.json`, `paddock.sock`, `hc` polling, merge-request lookups, status probes, and transcript tailing. Pane layout syncs live across connected clients; window bounds, `ui_scale`, and sidebar toggle remain per-client.
+- A client subscribing to a local transcript from the start gets only its last 2 MiB, in whole lines; it asks for the page before that (`LoadTranscriptHistory`) when its chat shows its top row, and parses each page in front of what it holds. Remote transcripts (line offsets through `hc`) still replay in full.
 - `ghostty-vt` runs on `paddock serve`. Each attached terminal runs a server-side `ghostty-vt` actor that parses `hc` streams, handles PTY replies directly, encodes client key events, formats selections, and streams dirty-row `TermFrame` updates to subscribed clients. The most recently active client leads a terminal's `cols × rows`.
 - `paddock serve` hosts the static `paddock-web` bundle, `/api/fonts`, and `/assets/icons/*.svg` alongside `/ws`, relying on localhost or Tailscale (`tailscale serve`) for TLS and authentication.
 

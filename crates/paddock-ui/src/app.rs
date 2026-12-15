@@ -323,8 +323,8 @@ impl Paddock {
                 if self.error.as_deref().is_some_and(|e| e.starts_with("Connecting") || e.starts_with("Disconnected")) {
                     self.error = None;
                 }
-                for chat in self.chats.values() { chat.read(cx).reattach() }
-                for agent in self.agents.values() { agent.read(cx).reattach() }
+                for chat in self.chats.values() { chat.update(cx, |c, _| c.reattach()) }
+                for agent in self.agents.values() { agent.update(cx, |c, _| c.reattach()) }
                 for term in self.terms.values() { term.read(cx).reattach() }
                 cx.notify();
             }
@@ -336,6 +336,13 @@ impl Paddock {
             }
             TransportEvent::Msg(msg) => self.on_server_msg(*msg, window, cx),
         }
+    }
+
+    /// A session's chat and its subagent views, which all read the same transcript.
+    fn chat_views(&self, session: &str) -> Vec<Entity<ChatView>> {
+        self.chats.get(session).cloned().into_iter()
+            .chain(self.agents.iter().filter(|((sid, _), _)| sid == session).map(|(_, v)| v.clone()))
+            .collect()
     }
 
     fn on_server_msg(&mut self, msg: ServerMsg, window: &mut Window, cx: &mut Context<Self>) {
@@ -433,18 +440,14 @@ impl Paddock {
                 self.bot_error = Some(message);
                 cx.notify();
             }
-            ServerMsg::TranscriptChunk { session, next_offset, reset, data } => {
-                if let Some(chat) = self.chats.get(&session).cloned() {
-                    chat.update(cx, |c, cx| c.apply_transcript_chunk(next_offset, reset, &data, &mut self.context_windows, cx));
+            ServerMsg::TranscriptChunk { session, next_offset, reset, data, start } => {
+                for view in self.chat_views(&session) {
+                    view.update(cx, |c, cx| c.apply_transcript_chunk(next_offset, reset, start, &data, &mut self.context_windows, cx));
                 }
-                let sub_views: Vec<Entity<ChatView>> = self
-                    .agents
-                    .iter()
-                    .filter(|((sid, _), _)| sid == &session)
-                    .map(|(_, v)| v.clone())
-                    .collect();
-                for sub in sub_views {
-                    sub.update(cx, |c, cx| c.apply_transcript_chunk(next_offset, reset, &data, &mut self.context_windows, cx));
+            }
+            ServerMsg::TranscriptHistory { session, start, before, data } => {
+                for view in self.chat_views(&session) {
+                    view.update(cx, |c, cx| c.apply_transcript_history(start, before, &data, &mut self.context_windows, cx));
                 }
             }
             ServerMsg::BackgroundOutput { session, task_id, text } => {

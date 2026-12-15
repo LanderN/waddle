@@ -56,6 +56,14 @@ pub struct ChatView {
     client: Client,
     transcript: Transcript,
     transcript_offset: u64,
+    /// Where the loaded transcript starts; the server holds the lines before it (see
+    /// `request_history`).
+    history_start: u64,
+    /// The loaded lines from `history_start`, kept while older history remains so a page can be
+    /// parsed in front of them.
+    raw: Vec<u8>,
+    /// Whether a `LoadTranscriptHistory` is unanswered.
+    history_pending: bool,
     scroller: Entity<MessageScrollerState>,
     input: Entity<TextareaState>,
     /// Tool calls and thinking blocks the owner opened, by item index.
@@ -139,12 +147,13 @@ impl ChatView {
             if alive.is_err() { break }
         });
         input.update(cx, |s, cx| s.focus(window, cx));
-        ChatView { session, agent, app, client, transcript, transcript_offset: 0, scroller, input, open: HashSet::new(), picked: HashMap::new(), pick: 0,
+        ChatView { session, agent, app, client, transcript, transcript_offset: 0, history_start: 0, raw: Vec::new(), history_pending: false, scroller, input, open: HashSet::new(), picked: HashMap::new(), pick: 0,
             other: HashMap::new(), markdown: HashMap::new(), images: HashMap::new(), attachments: vec![], width: Default::default(), background_open: false, todos_open: false, outputs: HashMap::new(),
             applied_title: None, selected_repo: None, _tick: tick, _subscription: subscription }
     }
 
-    pub fn reattach(&self) {
+    pub fn reattach(&mut self) {
+        self.history_pending = false;
         self.client.send(ClientMsg::SubscribeTranscript {
             session: self.session.clone(),
             from_offset: self.transcript_offset,
@@ -155,6 +164,7 @@ impl ChatView {
         &mut self,
         next_offset: u64,
         reset: bool,
+        start: u64,
         data: &str,
         windows: &mut HashMap<String, u64>,
         cx: &mut Context<Self>,
@@ -168,6 +178,12 @@ impl ChatView {
             self.images.clear();
             self.todos_open = false;
         }
+        if reset || self.transcript_offset == 0 {
+            self.history_start = start;
+            self.history_pending = false;
+            self.raw.clear();
+        }
+        if self.history_start > 0 { self.raw.extend_from_slice(data.as_bytes()) }
         self.transcript_offset = next_offset;
         let items = self.transcript.view(self.agent.as_deref());
         let before = items.len();
@@ -195,6 +211,45 @@ impl ChatView {
             }
             cx.notify();
         }
+    }
+
+    /// Asks for the page before `history_start`, once the list shows its top row.
+    fn request_history(&mut self) {
+        if self.history_start == 0 || self.history_pending { return }
+        self.history_pending = true;
+        self.client.send(ClientMsg::LoadTranscriptHistory { session: self.session.clone(), before: self.history_start });
+    }
+
+    /// Parses an older page in front of the loaded lines, keeping the rows on screen in place.
+    pub fn apply_transcript_history(
+        &mut self,
+        start: u64,
+        before: u64,
+        data: &str,
+        windows: &mut HashMap<String, u64>,
+        cx: &mut Context<Self>,
+    ) {
+        if before != self.history_start || start >= before { return }
+        let mut raw = data.as_bytes().to_vec();
+        raw.append(&mut self.raw);
+        let old = self.transcript.view(self.agent.as_deref()).len();
+        self.transcript.reset();
+        self.transcript.feed(&raw);
+        self.transcript.share_window(windows);
+        let added = self.transcript.view(self.agent.as_deref()).len().saturating_sub(old);
+        self.history_start = start;
+        self.history_pending = false;
+        self.raw = if start > 0 { raw } else { Vec::new() };
+        self.open = self.open.drain().map(|ix| ix + added).collect();
+        self.picked = self.picked.drain().map(|((ix, q), v)| ((ix + added, q), v)).collect();
+        self.other = self.other.drain().map(|((ix, q), v)| ((ix + added, q), v)).collect();
+        self.markdown.clear();
+        self.images.clear();
+        self.scroller.update(cx, |s, cx| {
+            s.prepend(added, cx);
+            s.remeasure(cx);
+        });
+        cx.notify();
     }
 
     pub fn apply_background_output(&mut self, task_id: String, text: Option<String>, cx: &mut Context<Self>) {
@@ -551,6 +606,7 @@ impl ChatView {
         let tool_room = self.image_room(1., theme::NEST.0);
         let rem = window.rem_size();
         let entity = cx.entity().downgrade();
+        if ix == 0 { self.request_history() }
         let Some(item) = self.transcript.view(self.agent.as_deref()).get(ix) else {
             return self.partial_row(ix, working, rem, &home, touch, entity);
         };
