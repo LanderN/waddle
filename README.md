@@ -152,10 +152,11 @@ included). Menus and the palette show each action's key on the right.
   resizes it (double-clicking resets to default), kept as `sidebar_width`. It lists bots pinned at the top as tiles (an avatar in a colour from the name, its status dot
   on it unless idle or ended, its name under it; both dimmed while the bot's claude isn't running; a count of the other
   terminals in the bot's folder on its bottom corner, which opens the only one or lists them; its menu opens each too), then each task as a card: a heading with a letter badge,
-  the task's name and its state dot, under it one line per repo for its merge request (number,
-  state, the pipeline as a coloured icon and the branch; "no MR" without one, "no remote" without a forge, "?"
-  when `glab` or `gh` failed; a "main" tag on a link to a main checkout; a click opens it in the
-  browser), then below a divider its chats, latest activity first, and its terminals (an hc terminal belongs to the
+  the task's name and its state dot, under it one line per repo: the repo's name, its merge request
+  as an outlined pill in the state's colour (icon and number, the state as its tooltip), the pipeline
+  as a coloured icon and the branch ("no MR" without one, "no remote" without a forge, "?"
+  when `glab` or `gh` failed; a "main" tag on a link to a main checkout; a sidebar narrower than
+  250 px leaves out the branch and the tag; a click opens the merge request in the browser), then below a divider its chats, latest activity first, and its terminals (an hc terminal belongs to the
   task whose folder holds its working directory, or that links the worktree or main checkout it
   is in), then terminals outside any task and any bot's folder. Names leave out what the task already says: a task's
   name is its slug without a leading `<repo>-` of a repo it links and with its ticket key

@@ -15,5 +15,9 @@
   "info": "#62b6ff",
   "ok": "#3ad06a",
   "error": "#e5737a",
-  "primary": "#f2f2f5"
+  "primary": "#f2f2f5",
+  "mr_open": "#52b87a",
+  "mr_merged": "#63a6e9",
+  "mr_closed": "#f57f6c",
+  "mr_draft": "#a4a3a8"
 }

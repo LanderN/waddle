@@ -8,6 +8,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -90,15 +91,14 @@ impl Paddock {
                 .border_color(theme::divider())
                 .rounded(theme::RADIUS_LG)
                 .child(self.task_heading(task, &repos, status, cx));
-            let lines = self.review_lines(task, &repos, platform::is_touch(cx));
+            let lines = self.review_lines(task, &repos, platform::is_touch(cx), width.0 < theme::SIDEBAR_NARROW.0);
             if !lines.is_empty() {
                 card = card.child(
                     div()
                         .flex()
                         .flex_col()
                         .gap(theme::ROW_GAP)
-                        .pl(theme::INDENT)
-                        .pr(theme::ROW_PAD_X)
+                        .px(theme::ROW_PAD_X)
                         .pb(theme::ICON_GAP)
                         .children(lines),
                 );
@@ -460,52 +460,45 @@ impl Paddock {
             .context_menu(move |menu, _, _| fill_menu(menu, &weak2, &items2))
     }
 
-    fn review_lines(&self, task: &Path, repo_names: &[String], touch: bool) -> Vec<AnyElement> {
+    /// One line per repo: its name, the merge request's pill (or why there is none), the pipeline,
+    /// then the branch and "main" tag, which a narrow sidebar drops instead of cutting them short.
+    fn review_lines(&self, task: &Path, repo_names: &[String], touch: bool, narrow: bool) -> Vec<AnyElement> {
         let Some(repos) = self.reviews.get(task) else { return vec![] };
         let slug = task_slug(task, &self.home).unwrap_or_default();
         repos
             .iter()
             .enumerate()
             .map(|(i, r)| {
-                let repo = div().flex_1().min_w_0().truncate().text_color(theme::secondary()).child(r.repo.clone());
+                let repo = div()
+                    .flex_none()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme::text())
+                    .child(r.repo.clone());
                 let branch = names::branch(r.branch.as_deref(), r.main && r.on_default, &slug, repo_names)
+                    .filter(|_| !narrow)
                     .map(|b| div().min_w_0().truncate().text_color(theme::faint()).child(b));
+                let id = SharedString::from(format!("mr-{}-{i}", task.display()));
                 let mut line = div()
-                    .id(SharedString::from(format!("mr-{}-{i}", task.display())))
+                    .id(id.clone())
                     .flex_none()
                     .flex()
                     .items_center()
                     .gap(theme::META_GAP)
                     .overflow_hidden()
                     .text_xs()
-                    .text_color(theme::faint());
+                    .text_color(theme::faint())
+                    .child(repo);
                 line = match &r.review {
-                    Review::NoRemote => line.h(theme::META_LINE).child(repo).child(div().flex_none().child("no remote")).children(branch),
-                    Review::Unknown => line.h(theme::META_LINE).child(repo).child(div().flex_none().child("?")).children(branch),
-                    Review::None => line.h(theme::META_LINE).child(repo).child(div().flex_none().child("no MR")).children(branch),
+                    Review::NoRemote => line.h(theme::META_LINE).child(div().flex_none().child("no remote")).children(branch),
+                    Review::Unknown => line.h(theme::META_LINE).child(div().flex_none().child("?")).children(branch),
+                    Review::None => line.h(theme::META_LINE).child(div().flex_none().child("no MR")).children(branch),
                     Review::Mr { number, state, pipeline, url } => {
-                        let icon = match state {
-                            State::Draft => IconName::GitPullRequestDraft,
-                            State::Open => IconName::GitPullRequest,
-                            State::Merged => IconName::GitMerge,
-                            State::Closed => IconName::GitPullRequestClosed,
-                        };
                         let url = url.clone();
                         line.h(if touch { theme::TOUCH_SM } else { theme::META_LINE })
                             .cursor_pointer()
                             .hover(|s| s.text_color(theme::secondary()))
                             .on_click(move |_, _, cx| cx.open_url(&url))
-                            .child(repo)
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .flex()
-                                    .items_center()
-                                    .gap(theme::TIGHT_GAP)
-                                    .text_color(theme::secondary())
-                                    .child(Icon::new(icon).size(theme::ICON_SM))
-                                    .child(format!("{number} {}", state.label())),
-                            )
+                            .child(mr_pill(id, *number, *state))
                             .when_some(*pipeline, |d, p| {
                                 let (icon, colour) = match p {
                                     Pipeline::Passed => (IconName::CircleCheck, theme::success()),
@@ -513,12 +506,12 @@ impl Paddock {
                                     Pipeline::Failed => (IconName::CircleX, theme::error()),
                                     Pipeline::Canceled => (IconName::CircleSlash, theme::faint()),
                                 };
-                                d.child(Icon::new(icon).size(theme::ICON_SM).text_color(colour))
+                                d.child(Icon::new(icon).size(theme::ICON_SM).text_color(colour).flex_none())
                             })
                             .children(branch)
                     }
                 };
-                line.when(r.main, |d| d.child(tag("main".into()))).into_any_element()
+                line.when(r.main && !narrow, |d| d.child(tag("main".into()))).into_any_element()
             })
             .collect()
     }
@@ -1016,6 +1009,32 @@ fn in_bot_folder(cwd: &Path, bot: &BotInfo, bots_dir: &Path) -> bool {
 fn badge_colour(name: &str) -> Hsla {
     let colours = [theme::info(), theme::success(), theme::warning(), theme::error(), theme::ok()];
     colours[name.bytes().map(usize::from).sum::<usize>() % colours.len()]
+}
+
+/// An outlined merge request pill in its state's colour: the state's icon and the number, the
+/// state's name as its tooltip.
+fn mr_pill(line: SharedString, number: u64, state: State) -> impl IntoElement {
+    let (icon, colour) = match state {
+        State::Draft => (IconName::GitPullRequestDraft, theme::mr_draft()),
+        State::Open => (IconName::GitPullRequest, theme::mr_open()),
+        State::Merged => (IconName::GitMerge, theme::mr_merged()),
+        State::Closed => (IconName::GitPullRequestClosed, theme::mr_closed()),
+    };
+    div()
+        .id(SharedString::from(format!("{line}-pill")))
+        .flex_none()
+        .h(theme::PILL)
+        .px(theme::TIGHT_GAP)
+        .flex()
+        .items_center()
+        .gap(theme::TIGHT_GAP)
+        .rounded_full()
+        .border_1()
+        .border_color(colour)
+        .text_color(colour)
+        .child(Icon::new(icon).size(theme::ICON_XS))
+        .child(number.to_string())
+        .tooltip(move |window, cx| Tooltip::new(state.label()).build(window, cx))
 }
 
 fn tag(text: String) -> impl IntoElement {

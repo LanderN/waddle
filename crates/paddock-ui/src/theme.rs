@@ -61,7 +61,7 @@ roles! {
     bubble: "The owner's messages.",
     divider: "Borders and dividers.",
     text: "Primary text.",
-    secondary: "Labels, project names, an MR's state.",
+    secondary: "Labels and project names.",
     faint: "Times and hints.",
     success: "Passed, an idle agent.",
     warning: "Running pipelines, a working agent.",
@@ -69,6 +69,10 @@ roles! {
     ok: "A task badge colour.",
     error: "Failures and errors, an agent waiting on the owner.",
     primary: "Primary buttons; their text is `pane`.",
+    mr_open: "An open merge request's pill.",
+    mr_merged: "A merged merge request's pill.",
+    mr_closed: "A closed merge request's pill.",
+    mr_draft: "A draft merge request's pill.",
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -341,6 +345,7 @@ pub const TIGHT_GAP: Rems = SP_1;
 
 pub const LINE: Rems = r(23.);
 pub const META_LINE: Rems = r(20.);
+pub const PILL: Rems = r(16.);
 pub const SMALL_ROW: Rems = r(30.);
 pub const CHIP: Rems = r(27.);
 pub const BAR: Rems = r(32.);
@@ -365,7 +370,7 @@ pub const SIDEBAR: Rems = r(310.);
 pub const SIDEBAR_MIN: Rems = r(200.);
 pub const SIDEBAR_MAX: Rems = r(600.);
 pub const MAIN_MIN: Rems = r(480.);
-pub const INDENT: Rems = r(12. + 18. + 8.);
+pub const SIDEBAR_NARROW: Rems = r(250.);
 pub const DIALOG: Rems = r(500.);
 pub const MODAL: Rems = r(590.);
 pub const MODAL_TOP: Rems = r(110.);
