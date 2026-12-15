@@ -2,17 +2,22 @@
 //! sends key, paste, resize, scroll, selection, mouse, and copy requests over `Client`.
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
+
+use base64::Engine as _;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use paddock_protocol::terminal::{
-    FLAG_BOLD, FLAG_FAINT, FLAG_ITALIC, FLAG_UNDERLINE, Rgb, TermFrame, TermKeyEvent, TermMods,
-    TermMouseAction, TermMouseButton, TermPointer, TermSelect, TermSpan,
+    FLAG_BOLD, FLAG_FAINT, FLAG_ITALIC, FLAG_UNDERLINE, Rgb, TermFrame, TermImageLayer,
+    TermImagePlacement, TermKeyEvent, TermMods, TermMouseAction, TermMouseButton, TermPointer,
+    TermSelect, TermSpan,
 };
 use paddock_protocol::wire::ClientMsg;
 
@@ -49,6 +54,9 @@ pub struct TerminalView {
     pub closed: bool,
     client: Client,
     rows: Vec<Vec<TermSpan>>,
+    /// Kitty graphics images by `TermImage` id, and where the viewport shows them.
+    images: HashMap<u64, Arc<RenderImage>>,
+    placements: Vec<TermImagePlacement>,
     cursor: Option<(u16, u16)>,
     /// The focused cursor is in the visible half of its blink.
     blink_on: bool,
@@ -96,6 +104,8 @@ impl TerminalView {
             closed: false,
             client,
             rows: Vec::new(),
+            images: HashMap::new(),
+            placements: Vec::new(),
             cursor: None,
             blink_on: true,
             focused: false,
@@ -140,6 +150,12 @@ impl TerminalView {
         self.selection = frame.selection;
         self.wrapped = frame.wrapped;
         self.mouse_tracking = frame.mouse_tracking;
+        if let Some(placements) = frame.images {
+            self.placements = placements;
+        }
+        for id in frame.forget_images {
+            self.images.remove(&id);
+        }
         if frame.full {
             self.rows = vec![Vec::new(); frame.rows as usize];
         }
@@ -154,6 +170,13 @@ impl TerminalView {
             self.link = self.hover.and_then(|pos| self.link_under(pos));
         }
         cx.notify();
+    }
+
+    pub fn add_image(&mut self, id: u64, png: &str, cx: &mut Context<Self>) {
+        if let Some(image) = decode_image(png) {
+            self.images.insert(id, image);
+            cx.notify();
+        }
     }
 
     /// Shows the cursor and starts a new blink period, so it stays visible while it moves.
@@ -682,6 +705,9 @@ impl Render for TerminalView {
         self.cell = size(width, (font_size * LINE_HEIGHT).round());
 
         let rows = self.rows.clone();
+        let images: Vec<(TermImagePlacement, Arc<RenderImage>)> = self.placements.iter()
+            .filter_map(|p| Some((p.clone(), self.images.get(&p.image)?.clone())))
+            .collect();
         let focused = self.focus.is_focused(window);
         self.focused = focused;
         let cursor = self.cursor.filter(|_| !focused || self.blink_on).map(|(x, y)| (x, y, focused));
@@ -729,7 +755,7 @@ impl Render for TerminalView {
                         },
                         move |b, _, window, cx| {
                             window.handle_input(&focus, ElementInputHandler::new(b, input_entity.clone()), cx);
-                            paint(b, &rows, cursor, &selection, &link, cell, font, font_size, window, cx);
+                            paint(b, &rows, &images, cursor, &selection, &link, cell, font, font_size, window, cx);
                             // Captured window-wide, so a drag keeps going outside the pane.
                             let view = pointer_view.clone();
                             window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
@@ -775,6 +801,42 @@ fn link_mods(m: &Modifiers) -> bool {
     key && !m.alt && !m.shift
 }
 
+/// A base64 PNG as the BGRA image GPUI paints.
+fn decode_image(png: &str) -> Option<Arc<RenderImage>> {
+    let bytes = base64::engine::general_purpose::STANDARD.decode(png).ok()?;
+    let mut rgba = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).ok()?.into_rgba8();
+    for px in rgba.pixels_mut() {
+        px.0.swap(0, 2);
+    }
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(rgba)])))
+}
+
+/// Paints the `layer` images of `images`: each placement shows its `source` part of the image
+/// scaled to its cells, by placing the whole image accordingly and clipping it to them.
+fn paint_images(
+    b: Bounds<Pixels>,
+    images: &[(TermImagePlacement, Arc<RenderImage>)],
+    layer: TermImageLayer,
+    cell: Size<Pixels>,
+    window: &mut Window,
+) {
+    for (p, image) in images.iter().filter(|(p, _)| p.layer == layer) {
+        let [sx, sy, sw, sh] = p.source.map(|v| v as f32);
+        let full = image.size(0);
+        if sw <= 0. || sh <= 0. { continue }
+        let dest = Bounds::new(
+            point(b.origin.x + cell.width * p.x, b.origin.y + cell.height * p.y),
+            size(cell.width * p.width, cell.height * p.height),
+        );
+        let (kx, ky) = (dest.size.width / sw, dest.size.height / sh);
+        let whole = Bounds::new(
+            point(dest.origin.x - kx * sx, dest.origin.y - ky * sy),
+            size(kx * full.width.0 as f32, ky * full.height.0 as f32),
+        );
+        window.paint_image(dest.intersect(&b), whole, Corners::default(), image.clone(), 0, false).ok();
+    }
+}
+
 fn hsla_of(c: Rgb) -> Hsla {
     rgb(u32::from(c.r) << 16 | u32::from(c.g) << 8 | u32::from(c.b)).into()
 }
@@ -783,6 +845,7 @@ fn hsla_of(c: Rgb) -> Hsla {
 fn paint(
     b: Bounds<Pixels>,
     rows: &[Vec<TermSpan>],
+    images: &[(TermImagePlacement, Arc<RenderImage>)],
     cursor: Option<(u16, u16, bool)>,
     selection: &[(u16, u16, u16)],
     link: &[(u16, u16, u16)],
@@ -794,14 +857,22 @@ fn paint(
 ) {
     let sel_bg = theme::active().terminal.as_ref().map_or_else(theme::selected, |t| theme::c(t.selection));
 
+    paint_images(b, images, TermImageLayer::BelowBackground, cell, window);
+    for (y, spans) in rows.iter().enumerate() {
+        let top = b.origin.y + cell.height * y as f32;
+        for s in spans {
+            if let Some(bg) = s.bg {
+                let left = b.origin.x + cell.width * f32::from(s.col);
+                let cols = s.text.chars().count() as f32;
+                window.paint_quad(fill(Bounds::new(point(left, top), size(cell.width * cols, cell.height)), hsla_of(bg)));
+            }
+        }
+    }
+    paint_images(b, images, TermImageLayer::BelowText, cell, window);
     for (y, spans) in rows.iter().enumerate() {
         let top = b.origin.y + cell.height * y as f32;
         for s in spans {
             let left = b.origin.x + cell.width * f32::from(s.col);
-            let cols = s.text.chars().count() as f32;
-            if let Some(bg) = s.bg {
-                window.paint_quad(fill(Bounds::new(point(left, top), size(cell.width * cols, cell.height)), hsla_of(bg)));
-            }
             if s.text.trim().is_empty() { continue }
             let mut fg = hsla_of(s.fg);
             if s.flags & FLAG_FAINT != 0 { fg = fg.opacity(0.6) }
@@ -821,6 +892,7 @@ fn paint(
             line.paint(point(left, top), cell.height, TextAlign::Left, None, window, cx).ok();
         }
     }
+    paint_images(b, images, TermImageLayer::AboveText, cell, window);
     let cells = |&(y, c0, c1): &(u16, u16, u16)| {
         Bounds::new(
             point(b.origin.x + cell.width * f32::from(c0), b.origin.y + cell.height * f32::from(y)),

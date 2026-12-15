@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use ghostty_vt::key::{self, Key, Mods};
 use ghostty_vt::mouse;
-use ghostty_vt::render::{CellIterator, RowIterator};
+use ghostty_vt::render::{CellIterator, ImageIterator, RowIterator};
 use ghostty_vt::screen::Screen;
 use ghostty_vt::selection::gesture::{
     Autoscroll, AutoscrollTickEvent, DragEvent, Geometry, Gesture, PressEvent, ReleaseEvent,
@@ -26,6 +26,7 @@ use paddock_protocol::wire::ServerMsg;
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
 
+use super::term_images::{self, CELL, ClientImages, Placed};
 use crate::attach::{Attach, Incoming};
 
 const SCROLLBACK: usize = 20 << 20;
@@ -225,6 +226,7 @@ fn spawn_terminal_actor(
     rt: tokio::runtime::Handle,
 ) {
     std::thread::spawn(move || {
+        term_images::install_png_decoder();
         let Ok(mut term) = Terminal::new(TerminalOptions {
             cols: initial_cols,
             rows: initial_rows,
@@ -234,10 +236,10 @@ fn spawn_terminal_actor(
             on_ended();
             return;
         };
+        term.resize(initial_cols, initial_rows, CELL.0, CELL.1).ok();
+        term.set_kitty_image_storage_limit(term_images::STORAGE_LIMIT).ok();
         let base_palette = term.default_color_palette().ok();
-        let Ok(mut render) = RenderState::new() else { return };
-        let Ok(mut rows_it) = RowIterator::new() else { return };
-        let Ok(mut cells_it) = CellIterator::new() else { return };
+        let Ok(mut viewer) = Viewer::new() else { return };
         let Ok(mut encoder) = key::Encoder::new() else { return };
         let Ok(mut mouse_encoder) = mouse::Encoder::new() else { return };
         let Ok(mut selector) = Selector::new() else { return };
@@ -267,9 +269,7 @@ fn spawn_terminal_actor(
 
         let emit_address = address.clone();
         let emit_frame = move |term: &mut Terminal,
-                          render: &mut RenderState,
-                          rows_it: &mut RowIterator,
-                          cells_it: &mut CellIterator,
+                          viewer: &mut Viewer,
                           theme: &TerminalTheme,
                           last_rows: &mut Vec<Vec<TermSpan>>,
                           subscribers: &mut HashMap<ClientId, ClientSink>,
@@ -278,7 +278,7 @@ fn spawn_terminal_actor(
                           closed: bool,
                           full: bool,
                           only: Option<ClientId>| {
-            let Snap { rows, cursor, wrapped, selection } = snapshot(term, render, rows_it, cells_it, theme);
+            let Snap { rows, cursor, wrapped, selection, images } = snapshot(term, viewer, theme);
             let rows_patch: Vec<(u16, Vec<TermSpan>)> = if full || rows.len() != last_rows.len() {
                 rows.iter().enumerate().map(|(i, r)| (i as u16, r.clone())).collect()
             } else {
@@ -292,6 +292,7 @@ fn spawn_terminal_actor(
             if only.is_none() {
                 *last_rows = rows;
             }
+            let (images, forget_images) = viewer.images.frame(term, &emit_address, images, subscribers, only, is_full);
             let frame = TermFrame {
                 address: emit_address.clone(),
                 cols: size.0,
@@ -304,6 +305,8 @@ fn spawn_terminal_actor(
                 wrapped,
                 selection,
                 mouse_tracking: term.is_mouse_tracking().unwrap_or(false),
+                images,
+                forget_images,
             };
             if let Some(cid) = only {
                 if let Some(sink) = subscribers.get(&cid) {
@@ -359,7 +362,7 @@ fn spawn_terminal_actor(
                                     let rows = rows.max(1);
                                     if size != (cols, rows) {
                                         size = (cols, rows);
-                                        term.resize(cols, rows, 8, 16).ok();
+                                        term.resize(cols, rows, CELL.0, CELL.1).ok();
                                         resized = true;
                                     }
                                 }
@@ -374,7 +377,7 @@ fn spawn_terminal_actor(
                         }
                         let closed = closed_flag.load(Ordering::Relaxed);
                         emit_frame(
-                            &mut term, &mut render, &mut rows_it, &mut cells_it, &theme,
+                            &mut term, &mut viewer, &theme,
                             &mut last_rows, &mut subscribers, size, &title, closed, resized, None,
                         );
                     }
@@ -382,23 +385,24 @@ fn spawn_terminal_actor(
                         TermCmd::Shutdown => break,
                         TermCmd::Subscribe { client, sink, cols, rows } => {
                             subscribers.insert(client, sink);
+                            viewer.images.reset(client);
                             leader = Some(client);
                             let mut resized = false;
                             if size != (cols, rows) && attach.is_some() {
                                 size = (cols, rows);
-                                term.resize(cols, rows, 8, 16).ok();
+                                term.resize(cols, rows, CELL.0, CELL.1).ok();
                                 if let Some(a) = &attach { a.resize(cols, rows) }
                                 resized = true;
                             }
                             let closed = closed_flag.load(Ordering::Relaxed);
                             if resized {
                                 emit_frame(
-                                    &mut term, &mut render, &mut rows_it, &mut cells_it, &theme,
+                                    &mut term, &mut viewer, &theme,
                                     &mut last_rows, &mut subscribers, size, &title, closed, true, None,
                                 );
                             } else {
                                 emit_frame(
-                                    &mut term, &mut render, &mut rows_it, &mut cells_it, &theme,
+                                    &mut term, &mut viewer, &theme,
                                     &mut last_rows, &mut subscribers, size, &title, closed, true, Some(client),
                                 );
                             }
@@ -418,7 +422,7 @@ fn spawn_terminal_actor(
                                 if clear_selection(&term) {
                                     let closed = closed_flag.load(Ordering::Relaxed);
                                     emit_frame(
-                                        &mut term, &mut render, &mut rows_it, &mut cells_it, &theme,
+                                        &mut term, &mut viewer, &theme,
                                         &mut last_rows, &mut subscribers, size, &title, closed, false, None,
                                     );
                                 }
@@ -439,7 +443,7 @@ fn spawn_terminal_actor(
                                 if clear_selection(&term) {
                                     let closed = closed_flag.load(Ordering::Relaxed);
                                     emit_frame(
-                                        &mut term, &mut render, &mut rows_it, &mut cells_it, &theme,
+                                        &mut term, &mut viewer, &theme,
                                         &mut last_rows, &mut subscribers, size, &title, closed, false, None,
                                     );
                                 }
@@ -449,11 +453,11 @@ fn spawn_terminal_actor(
                             if leader.is_none() { leader = Some(client) }
                             if leader == Some(client) && size != (cols, rows) && attach.is_some() {
                                 size = (cols, rows);
-                                term.resize(cols, rows, 8, 16).ok();
+                                term.resize(cols, rows, CELL.0, CELL.1).ok();
                                 if let Some(a) = &attach { a.resize(cols, rows) }
                                 let closed = closed_flag.load(Ordering::Relaxed);
                                 emit_frame(
-                                    &mut term, &mut render, &mut rows_it, &mut cells_it, &theme,
+                                    &mut term, &mut viewer, &theme,
                                     &mut last_rows, &mut subscribers, size, &title, closed, true, None,
                                 );
                             }
@@ -471,7 +475,7 @@ fn spawn_terminal_actor(
                                 term.scroll_viewport(ScrollViewport::Delta(delta as isize));
                                 let closed = closed_flag.load(Ordering::Relaxed);
                                 emit_frame(
-                                    &mut term, &mut render, &mut rows_it, &mut cells_it, &theme,
+                                    &mut term, &mut viewer, &theme,
                                     &mut last_rows, &mut subscribers, size, &title, closed, true, None,
                                 );
                             }
@@ -502,7 +506,7 @@ fn spawn_terminal_actor(
                             }
                             let closed = closed_flag.load(Ordering::Relaxed);
                             emit_frame(
-                                &mut term, &mut render, &mut rows_it, &mut cells_it, &theme,
+                                &mut term, &mut viewer, &theme,
                                 &mut last_rows, &mut subscribers, size, &title, closed, false, None,
                             );
                         }
@@ -512,7 +516,7 @@ fn spawn_terminal_actor(
                             }
                             let closed = closed_flag.load(Ordering::Relaxed);
                             emit_frame(
-                                &mut term, &mut render, &mut rows_it, &mut cells_it, &theme,
+                                &mut term, &mut viewer, &theme,
                                 &mut last_rows, &mut subscribers, size, &title, closed, false, None,
                             );
                         }
@@ -530,7 +534,7 @@ fn spawn_terminal_actor(
                             if action == TermMouseAction::Press && !wheel && clear_selection(&term) {
                                 let closed = closed_flag.load(Ordering::Relaxed);
                                 emit_frame(
-                                    &mut term, &mut render, &mut rows_it, &mut cells_it, &theme,
+                                    &mut term, &mut viewer, &theme,
                                     &mut last_rows, &mut subscribers, size, &title, closed, false, None,
                                 );
                             }
@@ -540,7 +544,7 @@ fn spawn_terminal_actor(
                             apply_theme(&mut term, base_palette, &theme);
                             let closed = closed_flag.load(Ordering::Relaxed);
                             emit_frame(
-                                &mut term, &mut render, &mut rows_it, &mut cells_it, &theme,
+                                &mut term, &mut viewer, &theme,
                                 &mut last_rows, &mut subscribers, size, &title, closed, true, None,
                             );
                         }
@@ -580,17 +584,37 @@ struct Snap {
     cursor: Option<(u16, u16)>,
     wrapped: Vec<u16>,
     selection: Vec<(u16, u16, u16)>,
+    images: Vec<Placed>,
 }
 
-fn snapshot(
-    term: &Terminal,
-    render: &mut RenderState,
-    rows_it: &mut RowIterator,
-    cells_it: &mut CellIterator,
-    theme: &TerminalTheme,
-) -> Snap {
+/// What `snapshot` reads the terminal with, and the images clients have been sent.
+struct Viewer {
+    render: RenderState,
+    rows_it: RowIterator,
+    cells_it: CellIterator,
+    images_it: ImageIterator,
+    images: ClientImages,
+}
+
+impl Viewer {
+    fn new() -> ghostty_vt::error::Result<Self> {
+        Ok(Self {
+            render: RenderState::new()?,
+            rows_it: RowIterator::new()?,
+            cells_it: CellIterator::new()?,
+            images_it: ImageIterator::new()?,
+            images: ClientImages::default(),
+        })
+    }
+}
+
+/// A kitty graphics Unicode placeholder: the cell shows part of an image instead of text.
+const IMAGE_PLACEHOLDER: char = '\u{10EEEE}';
+
+fn snapshot(term: &Terminal, viewer: &mut Viewer, theme: &TerminalTheme) -> Snap {
     let mut out = Snap::default();
-    let Snap { rows, cursor, wrapped, selection } = &mut out;
+    let Snap { rows, cursor, wrapped, selection, images } = &mut out;
+    let Viewer { render, rows_it, cells_it, images_it, .. } = viewer;
     let Ok(snap) = render.update(term) else { return out };
     let colors = snap.colors().ok();
     let default_fg = colors.as_ref().map(|c| to_proto_rgb(c.foreground)).unwrap_or_else(|| to_proto_rgb(to_rgb(theme.text)));
@@ -616,7 +640,10 @@ fn snapshot(
                 let mut text = String::new();
                 cell.graphemes_utf8(&mut text).ok();
                 if text.is_empty() { text.push(' ') }
-                let style = if cell.has_styling().unwrap_or(false) { cell.style().ok() } else { None };
+                // The placeholder's colors and diacritics encode the image; the image is drawn instead.
+                let placeholder = text.starts_with(IMAGE_PLACEHOLDER);
+                if placeholder { text = " ".into() }
+                let style = if cell.has_styling().unwrap_or(false) && !placeholder { cell.style().ok() } else { None };
                 let mut fg = cell.fg_color().ok().flatten().map(to_proto_rgb).unwrap_or(default_fg);
                 let mut bg = cell.bg_color().ok().flatten().map(to_proto_rgb);
                 let mut flags = 0u8;
@@ -644,6 +671,7 @@ fn snapshot(
             rows.push(spans);
         }
     }
+    *images = term_images::placements(images_it, &snap);
     snap.clean().ok();
     out
 }
@@ -934,6 +962,51 @@ mod tests {
             s.step(&t, TermSelect::Drag, above, SIZE);
         }
         assert_eq!(selection_text(&t).as_deref(), Some("one\ntwo\nthree\nfour\nfive"));
+    }
+
+    #[test]
+    fn placeholder_cells_become_an_image_sent_once() {
+        use base64::Engine as _;
+        use paddock_protocol::wire::ServerMsg;
+
+        use super::super::term_images::{self, CELL};
+        use super::{HashMap, TerminalTheme, Viewer, snapshot};
+
+        let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+        let mut png = Vec::new();
+        let mut enc = png::Encoder::new(&mut png, 4, 4);
+        enc.set_color(png::ColorType::Rgba);
+        enc.write_header().unwrap().write_image_data(&[200; 64]).unwrap();
+
+        term_images::install_png_decoder();
+        let mut t = Terminal::new(TerminalOptions { cols: SIZE.0, rows: SIZE.1, max_scrollback: 0 }).unwrap();
+        t.resize(SIZE.0, SIZE.1, CELL.0, CELL.1).unwrap();
+        // A 2×2-cell virtual placement of image 7, then its placeholder cells (row, column diacritics).
+        t.vt_write(format!("\x1b_Ga=T,U=1,q=2,f=100,i=7,c=2,r=2;{}\x1b\\", b64(&png)).as_bytes());
+        t.vt_write("\x1b[38;5;7m\u{10EEEE}\u{305}\u{305}\u{10EEEE}\u{305}\u{30D}\r\n\u{10EEEE}\u{30D}\u{305}\u{10EEEE}\u{30D}\u{30D}".as_bytes());
+
+        let theme = TerminalTheme { pane: 0, text: 0xffffff, palette: None };
+        let mut v = Viewer::new().unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let subscribers = HashMap::from([(1, tx)]);
+        let snap = snapshot(&t, &mut v, &theme);
+        assert!(snap.rows.iter().flatten().all(|s| s.text.trim().is_empty()), "placeholders draw no glyphs");
+        let (placements, _) = v.images.frame(&t, "t", snap.images, &subscribers, None, true);
+        let placements = placements.unwrap();
+        assert_eq!(placements.len(), 2, "one run per row");
+        // The square image fits the 16×32 px grid centered: the lower half of row 0, the upper of row 1.
+        assert_eq!((placements[0].y, placements[0].height), (0.5, 0.5));
+        assert_eq!((placements[1].y, placements[1].width, placements[1].height), (1., 2., 0.5));
+        let Ok(ServerMsg::TermImage { id, png, .. }) = rx.try_recv() else { panic!("image not sent") };
+        assert_eq!(id, placements[0].image);
+        let decoded = png::Decoder::new(std::io::Cursor::new(base64::engine::general_purpose::STANDARD.decode(png).unwrap()));
+        let info = decoded.read_info().unwrap();
+        assert_eq!((info.info().width, info.info().height), (4, 4));
+
+        let snap = snapshot(&t, &mut v, &theme);
+        let (placements, _) = v.images.frame(&t, "t", snap.images, &subscribers, None, false);
+        assert_eq!(placements, None, "unchanged placements are not resent");
+        assert!(rx.try_recv().is_err(), "the image is sent once");
     }
 
     #[test]

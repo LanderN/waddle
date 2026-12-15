@@ -2,6 +2,7 @@
 //! host fonts, bot memory viewer, and client discovery/auto-start for the desktop binary.
 
 pub mod state;
+pub mod term_images;
 pub mod terminals;
 pub mod transcripts;
 

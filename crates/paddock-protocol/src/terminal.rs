@@ -31,7 +31,7 @@ pub struct TermSpan {
 }
 
 /// A full or incremental viewport update produced by server-side `ghostty-vt`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TermFrame {
     pub address: String,
     pub cols: u16,
@@ -53,6 +53,35 @@ pub struct TermFrame {
     /// The program asked for mouse reports.
     #[serde(default)]
     pub mouse_tracking: bool,
+    /// Kitty graphics placements in the viewport, in drawing order; `None` when unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub images: Option<Vec<TermImagePlacement>>,
+    /// `TermImage` ids the terminal no longer has, which the client can drop.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forget_images: Vec<u64>,
+}
+
+/// Where a kitty graphics image is drawn. Positions and sizes are in cells of the viewport
+/// (fractional: an image can start inside a cell); `source` is the part of the image shown, in
+/// image pixels `[x, y, width, height]`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TermImagePlacement {
+    /// The `TermImage` id.
+    pub image: u64,
+    pub layer: TermImageLayer,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub source: [u32; 4],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TermImageLayer {
+    BelowBackground,
+    BelowText,
+    AboveText,
 }
 
 /// Modifier bits for `TermKeyEvent`.

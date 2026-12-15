@@ -493,6 +493,11 @@ impl Paddock {
                     term.update(cx, |t, cx| t.apply_frame(frame, cx));
                 }
             }
+            ServerMsg::TermImage { address, id, png } => {
+                if let Some(term) = self.terms.get(&address).cloned() {
+                    term.update(cx, |t, cx| t.add_image(id, &png, cx));
+                }
+            }
             ServerMsg::TermClipboard { address, text } => {
                 if let Some(term) = self.terms.get(&address).cloned() {
                     term.update(cx, |t, cx| t.handle_clipboard(text, cx));

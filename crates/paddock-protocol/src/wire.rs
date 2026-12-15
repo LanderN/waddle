@@ -148,6 +148,14 @@ pub enum ServerMsg {
         task: PathBuf,
         leftovers: Vec<String>,
     },
+    /// A kitty graphics image's pixels, sent to a client once before the first frame that places
+    /// it. `id` changes whenever the pixels do.
+    TermImage {
+        address: String,
+        id: u64,
+        /// PNG, base64.
+        png: String,
+    },
     /// Reply to `CreateBot` when validation fails so the popover shows the error inline.
     BotError {
         message: String,

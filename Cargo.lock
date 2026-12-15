@@ -5668,6 +5668,7 @@ dependencies = [
  "libc",
  "paddock-protocol",
  "paddock-ui",
+ "png",
  "rustls",
  "serde",
  "serde_json",
