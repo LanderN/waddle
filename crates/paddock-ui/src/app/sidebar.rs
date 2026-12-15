@@ -1,5 +1,5 @@
 //! The sidebar: actions on top, pinned bots, task cards with merge requests/chats/terminals,
-//! loose terminals, and the settings/theme menu at the bottom.
+//! loose terminals, and the footer (see `sidebar_footer`) with the automations, clock and settings row.
 
 use std::path::{Path, PathBuf};
 
@@ -188,15 +188,10 @@ impl Paddock {
         let weak = cx.entity().downgrade();
         let push_hooks = self.hooks.push.clone();
         let (agent_cli, auto_resume) = (self.settings.agent_cli, self.settings.auto_resume);
-        let bottom = div()
-            .h(theme::FOOT)
-            .flex_none()
-            .px(theme::LIST_PAD)
+        let icons = div()
             .flex()
             .items_center()
-            .justify_between()
-            .border_t_1()
-            .border_color(theme::divider())
+            .gap(theme::ROW_GAP)
             .child(
                 Button::new("automations")
                     .ghost()
@@ -206,6 +201,8 @@ impl Paddock {
                     .tooltip(actions::action(Act::Automations).label)
                     .on_click(cx.listener(|this, _, window, cx| this.run(Act::Automations, Target::Focused, window, cx))),
             )
+            .child(div().flex_1())
+            .child(div().px(theme::ICON_GAP).text_size(theme::TEXT_NOTE).text_color(theme::faint()).whitespace_nowrap().child(crate::sidebar_footer::clock()))
             .child(
                 Button::new("settings")
                     .ghost()
@@ -230,6 +227,18 @@ impl Paddock {
                         fill_menu(menu, &weak, &rest)
                     }),
             );
+        let bottom = div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(theme::ROW_GAP)
+            .px(theme::LIST_PAD)
+            .pt(theme::ICON_GAP)
+            .pb(theme::LIST_PAD)
+            .border_t_1()
+            .border_color(theme::divider())
+            .child(self.sidebar_footer(cx))
+            .child(icons);
         div()
             .w(width)
             .max_w_full()

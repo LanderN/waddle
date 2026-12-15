@@ -2,7 +2,7 @@
 
 A native (GPUI) app for running coding agents on herdr-core (`hc`): a terminal multiplexer like
 Herdr whose panes are terminals (drawn with libghostty-vt) or Claude Code / Antigravity / Codex chats rendered by Paddock.
-Work is organised in tasks; bots are pinned in the sidebar, with a status bar below.
+Work is organised in tasks; bots are pinned in the sidebar, with plan usage, agent counts and machine load at its foot.
 
 ## Run
 
@@ -190,7 +190,7 @@ included). Menus and the palette show each action's key on the right.
   A slash command always goes at once, and so does a message to a bridge that predates queueing
   (its `started` line has no `queue`). A sent message shows at once as "Pending" at the bottom
   and moves into the chat where claude takes it in. A message that cannot be sent stays in the
-  composer and the status bar says why.
+  composer and Paddock's error says why.
   After a turn the empty composer shows claude's suggested next message as its placeholder; Tab
   or the right arrow puts it in the composer, and it goes when the next turn starts. While a chat's
   claude isn't running, the chat ends in a faint "Session ended" line with a Resume button and
@@ -325,15 +325,18 @@ included). Menus and the palette show each action's key on the right.
   counts, diff stats, and upstream ahead/behind (with a `+N` switcher on narrow/multi-repo tasks,
   falling back to the working directory when a task has no linked repos); clicking opens a popover
   with the changed files, repo switcher tabs, and MR link.
-- **Status bar**: on desktop, shows how many chats need you, are done and are working (as their
-  sidebar dots), most urgent first and in its colour, or "All idle" (a click on a count opens its
-  chat, or lists its chats to pick one); the `ctrl+b` or resize mode, Paddock's last error (click
-  to dismiss), heavy builds (slots, RAM, queued; hover lists each build with its RAM), the
-  MetroGnome timer (click for the issue's title, project and labels, elapsed time and links to
-  Linear and MetroGnome), and the clock. When the window is too narrow for all of it, heavy builds,
-  the timer and the clock hide in turn; the counts stay. On touch/mobile devices the bottom status
-  bar is hidden, with an urgent-status dot on the top-left sidebar toggle button and a dismissible
-  bottom strip only when an error is shown.
+- **Sidebar footer**, top to bottom: Claude plan usage of the 5-hour window and the week (hover
+  for the reset time; hidden while the usage API fails); how many chats need you, are done and are
+  working (as their sidebar dots, zero counts left out, the most urgent in its colour; a click on a
+  count opens its chat, or lists its chats to pick one); heavy builds (slots, RAM, queued; hover
+  lists each build with its RAM); the MetroGnome timer (click for the issue's title, project and
+  labels, elapsed time and links to Linear and MetroGnome); the server machine's CPU, power, RAM
+  and fullest disk as mini-bars, sampled every 3 s (Linux; hover for CPU temperature, the power
+  limit capping it, the dGPU's draw while it is awake, swap and every local disk); then the
+  automations button, the clock and the settings menu. Rows with nothing to show are left out.
+  The `ctrl+b` or resize mode and Paddock's last error (click to dismiss) float over the bottom
+  right of the panes on desktop. On touch/mobile devices the top-left sidebar toggle button carries
+  an urgent-status dot, and a dismissible bottom strip shows only while there is an error.
 
 Other agents reach a session through hc like any terminal: `hc send pd-<id8> "…"` (`<machine>/pd-<id8>`
 on another machine),
@@ -384,7 +387,7 @@ Four crates in one Cargo workspace (ADR-0004):
 | `chat_view.rs` | One chat, or read-only a subagent's: messages (markdown) with Copy and Edit, thinking, tool calls, diffs, images (they shrink with the pane; a click opens one large, closed by Esc, a click outside or the close button), permission and question cards, the running subagents and the background commands' pill and panel above the composer, composer with a menu of claude's slash commands and claude's suggested next message as its placeholder. Loads older history a page at a time when its top row comes into view. |
 | `tool_view.rs` | How tool calls read in the chat, after tcode's: a verb and argument per call, and each edit's hunks (claude's `structuredPatch`, else the call's input). |
 | `diff_view.rs` | An edit's hunks as a diff: line-number gutter, removed and added lines tinted, text highlighted with gpui-component's highlighter by the file's extension (`tree-sitter` on native, `syntect` on `wasm32`). |
-| `status_bar.rs`, `status_line.rs`, `probes.rs` | The desktop status bar, the composer context ring + git status footer popovers, and server polls: Claude OAuth usage API (token passed to curl on stdin), `agy usage --json`, `codex app-server` `account/rateLimits/read`, `tracker.ts status`, the issue's title, project and labels from `metrognome.ts search` (run through deno), heavy-build scopes. |
+| `sidebar_footer.rs`, `status_line.rs`, `probes.rs` | The sidebar footer, the composer context ring + git status footer popovers, and server polls: Claude OAuth usage API (token passed to curl on stdin), `agy usage --json`, `codex app-server` `account/rateLimits/read`, `tracker.ts status`, the issue's title, project and labels from `metrognome.ts search` (run through deno), heavy-build scopes, and resources (`/proc/stat`, `/proc/meminfo`, coretemp, `/run/power-status/status.json`, `nvidia-smi` while the dGPU is awake, `df`). |
 | `bots.rs` | Bot folders and the template in `templates/bot/`. |
 | `notify.rs` | Desktop notifications on a session's status changes, through `notify-send`. |
 | `push.rs` | Web Push (VAPID + `aes128gcm` + Declarative Web Push payloads) persisted in `web-push.json`, pruning expired `404`/`410` endpoints. |
@@ -439,7 +442,7 @@ minute.
 
 Mods and automations other than bots' scheduled prompts are not built yet. Both would sit beside `app.rs` and use the same pieces:
 `hc.rs` to start and message sessions, `store.rs` for sessions, and the probe/render split of
-`status_bar.rs` for panels. gpui-kit's `gpui-shell` is a candidate JS runtime for mods.
+`sidebar_footer.rs` for panels. gpui-kit's `gpui-shell` is a candidate JS runtime for mods.
 
 The UI uses [gpui-kit](https://crates.io/crates/gpui-kit) (gpui-component on Zed's GPUI, published
 as `gpui-pre`) for text input, menus, the message list and markdown. `control.rs` adapts code from

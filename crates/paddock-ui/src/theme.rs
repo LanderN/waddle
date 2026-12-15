@@ -53,7 +53,7 @@ macro_rules! roles {
 }
 
 roles! {
-    sidebar: "The sidebar's and status bar's background.",
+    sidebar: "The sidebar's background.",
     pane: "A pane's background.",
     surface: "Raised things: composer, inputs, cards, menus.",
     code: "Code and inline code.",

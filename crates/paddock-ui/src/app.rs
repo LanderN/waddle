@@ -1,5 +1,5 @@
 //! The Paddock UI shell: renders server-synced tasks, sessions, pane layout, chat views,
-//! terminal views, and status bar, dispatching mutations over `Client`.
+//! terminal views, and sidebar footer, dispatching mutations over `Client`.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -155,7 +155,7 @@ impl Paddock {
             }));
         }
 
-        let mut tasks = vec![crate::status_bar::start_clock(cx)];
+        let mut tasks = vec![crate::sidebar_footer::start_clock(cx)];
         tasks.push(cx.spawn_in(window, async move |this, cx| {
             while let Ok(ev) = rx.recv().await {
                 let alive = this.update_in(cx, |this, window, cx| this.on_transport(ev, window, cx));

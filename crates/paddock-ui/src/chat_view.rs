@@ -333,7 +333,7 @@ impl ChatView {
             serde_json::json!({"type": "paddock_queue", "message": user_message(&text, &self.attachments)}).to_string()
         } else if self.attachments.is_empty() { text } else { image_message(&text, &self.attachments) };
         let id = self.session.clone();
-        // A message that could not go stays in the composer; the status bar says why.
+        // A message that could not go stays in the composer; Paddock's error says why.
         if self.app.update(cx, |app, cx| app.send(&id, line, false, cx)).is_ok_and(|sent| sent.is_ok()) {
             self.attachments.clear();
             self.transcript.suggestion = None;
@@ -669,7 +669,7 @@ impl ChatView {
         let line = serde_json::json!({"type": "control_response",
             "response": {"subtype": "success", "request_id": request_id, "response": response}}).to_string();
         let id = self.session.clone();
-        // A failed answer shows in the status bar.
+        // A failed answer shows as Paddock's error.
         self.app.update(cx, |app, cx| app.send(&id, line, true, cx).ok()).ok();
     }
 

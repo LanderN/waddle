@@ -10,7 +10,7 @@ ADR-0002 anticipated web and iOS clients talking to a server on top of herdr-cor
 
 - Paddock is a Cargo workspace of four crates:
   - `paddock-protocol`: pure Rust data models, layout tree, JSONL transcript parser, terminal frame types, and WebSocket wire protocol (native and `wasm32`).
-  - `paddock-ui`: shared GPUI views (`Paddock`, `ChatView`, `TerminalView`, sidebar, status bar) talking solely through a `Client` WebSocket transport and `HostHooks` (native and `wasm32`).
+  - `paddock-ui`: shared GPUI views (`Paddock`, `ChatView`, `TerminalView`, sidebar and its footer) talking solely through a `Client` WebSocket transport and `HostHooks` (native and `wasm32`).
   - `paddock-web`: `cdylib` (`wasm32-unknown-unknown`) booting `paddock-ui` on GPUI's single-threaded web canvas, fetching host fonts and static assets from `paddock serve`.
   - `paddock`: native binary housing `paddock serve`, the desktop GUI client, `paddock bridge`, `paddock split`, and `paddock remote`.
 - Desktop and web clients both connect to `paddock serve` over `/ws`. Starting `paddock` without `--url` discovers or auto-starts a local `paddock serve` daemon.

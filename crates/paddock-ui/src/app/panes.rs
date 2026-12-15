@@ -55,10 +55,9 @@ impl Render for Paddock {
         let beside = roomy && self.sidebar;
         let sidebar_w = clamp_sidebar(self.sidebar_width, width);
         let height = (viewport.height - top_inset - bottom_inset) / window.rem_size();
-        let bar_h = if touch || keyboard_open { 0. } else { theme::BAR.0 };
         self.layout.area = (
             width - if beside { sidebar_w } else { 0. } - 2. * theme::PANE_GAP.0,
-            height - bar_h - if drop_bottom_gap { theme::PANE_GAP.0 } else { 2. * theme::PANE_GAP.0 },
+            height - if drop_bottom_gap { theme::PANE_GAP.0 } else { 2. * theme::PANE_GAP.0 },
         );
         #[cfg(target_family = "wasm")]
         self.accepts_paste_images.set(self.accepts_pasted_images());
@@ -139,8 +138,8 @@ impl Render for Paddock {
                 .child(div().flex_1().min_w_0().min_h_0().flex().p(theme::PANE_GAP).when(drop_bottom_gap, |d| d.pb_0())
                     .child(self.node(&root, focused, !alone, vec![], cx)))
                 .when(beside, |d| d.child(sidebar_handle))
+                .when(!touch, |d| d.children(self.alerts(cx)))
                 .children(over))
-            .when(!touch && !keyboard_open, |d| d.child({ let alerts = self.alerts(cx); self.status_bar(alerts, width, window, cx) }))
             .when(touch && !keyboard_open && self.error.is_some(), |d| {
                 let err = self.error.clone().unwrap_or_default();
                 d.child(
@@ -215,7 +214,9 @@ impl Paddock {
         cx.notify();
     }
 
-    fn alerts(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// The key mode and the last error, floating over the main area's bottom right corner so
+    /// they never resize panes; None when there is neither.
+    fn alerts(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let mode = if self.resizing {
             Some("RESIZE  h/j/k/l, any other key ends")
         } else if self.prefix {
@@ -223,12 +224,15 @@ impl Paddock {
         } else {
             None
         };
-        div().flex().items_center().gap(theme::ICON_GAP).min_w_0()
+        if mode.is_none() && self.error.is_none() { return None }
+        Some(div().absolute().bottom(theme::PANE_GAP * 2.).right(theme::PANE_GAP * 2.).max_w(relative(0.6)).px(theme::ICON_GAP).py(theme::TIGHT_GAP)
+            .rounded(theme::RADIUS).bg(theme::surface()).border_1().border_color(theme::divider()).shadow(theme::shadow()).text_size(theme::TEXT_NOTE)
+            .flex().items_center().gap(theme::ICON_GAP).min_w_0()
             .when_some(mode, |d, m| d.child(div().flex_none().px(theme::ICON_GAP).rounded(theme::RADIUS_SM).bg(theme::warning()).text_xs()
                 .text_color(theme::pane()).font_weight(FontWeight::SEMIBOLD).child(m)))
             .when_some(self.error.clone(), |d, e| d.child(div().id("error").min_w_0().truncate()
                 .text_color(theme::error()).cursor_pointer().child(e)
-                .on_click(cx.listener(|this, _, _, cx| { this.error = None; cx.notify() }))))
+                .on_click(cx.listener(|this, _, _, cx| { this.error = None; cx.notify() })))))
     }
 
     fn terminal_title(&self, address: &str, cx: &App) -> String {
