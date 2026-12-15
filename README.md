@@ -122,8 +122,8 @@ included). Menus and the palette show each action's key on the right.
   empty pane, which takes the focus. Every new pane (a split, a chat, subagent or agent's split opened
   beside another pane) goes under the pane instead of right of it when the two would be narrower
   than a minimum and stacked they would not; likewise right instead of under for a minimum
-  height. When neither way fits, it goes the way asked. An empty pane offers Claude (`ctrl+shift+a`),
-  Antigravity (`ctrl+shift+g`), Codex (`ctrl+shift+x`), and Terminal (`ctrl+shift+t`), in that pane: in the folder of the pane it was split from,
+  height. When neither way fits, it goes the way asked. An empty pane offers Terminal, then Claude,
+  Antigravity and Codex, numbered in that order; the digit picks one. It opens in that pane: in the folder of the pane it was split from,
   else the tab's task folder, else `~`. A tab with no task offers only Terminal. A new chat belongs to the tab's task and remembers its agent
   as the default for `+ agent` (the task menu and command palette also offer the other agent). Esc closes it. Dragging the
   border between two panes resizes them. To move a pane, drag the grip that shows at the top

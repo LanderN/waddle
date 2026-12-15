@@ -84,11 +84,11 @@ pub const ACTIONS: &[Action] = &[
     a(Act::SplitRight, "Split right", Some(Prefix("v"))),
     a(Act::ShellTab, "New shell tab", None),
     a(Act::SplitDown, "Split down", Some(Prefix("-"))),
-    // An empty pane's chooser (see `Paddock::choose`).
-    a(Act::ChooseChat, "Claude", Some(Chord("ctrl-shift-a"))),
-    a(Act::ChooseAntigravity, "Antigravity", Some(Chord("ctrl-shift-g"))),
-    a(Act::ChooseCodex, "Codex", Some(Chord("ctrl-shift-x"))),
-    a(Act::ChooseTerminal, "Terminal", Some(Chord("ctrl-shift-t"))),
+    // An empty pane's chooser (see `Paddock::chooser_options`), keyed by its digits.
+    a(Act::ChooseChat, "Claude", None),
+    a(Act::ChooseAntigravity, "Antigravity", None),
+    a(Act::ChooseCodex, "Codex", None),
+    a(Act::ChooseTerminal, "Terminal", None),
     a(Act::ClosePane, "Close pane", Some(Prefix("x"))),
     a(Act::ZoomPane, "Zoom pane", Some(Prefix("z"))),
     a(Act::ToggleSidebar, "Toggle sidebar", Some(Prefix("b"))),

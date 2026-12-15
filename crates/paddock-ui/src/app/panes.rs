@@ -463,26 +463,35 @@ impl Paddock {
             .children(preview)
     }
 
+    /// An empty pane's options in the order shown; digit N picks the Nth.
+    pub(super) fn chooser_options(&self) -> Vec<Act> {
+        use paddock_protocol::agent::Agent;
+        let agents = [(Act::ChooseChat, Agent::Claude), (Act::ChooseAntigravity, Agent::Antigravity), (Act::ChooseCodex, Agent::Codex)];
+        let mut acts = vec![Act::ChooseTerminal];
+        acts.extend(agents.into_iter().filter(|&(_, agent)| self.can_choose(agent)).map(|(act, _)| act));
+        acts
+    }
+
     fn chooser(&self, pane: u64, cx: &mut Context<Self>) -> AnyElement {
+        use paddock_protocol::agent::Agent;
         let touch = crate::platform::is_touch(cx);
-        let row = |act: Act, icon: Icon, cx: &mut Context<Self>| {
-            let a = crate::actions::action(act);
+        let row = |n: usize, act: Act, cx: &mut Context<Self>| {
+            let icon = match act {
+                Act::ChooseChat => crate::agent_icon(Agent::Claude),
+                Act::ChooseAntigravity => crate::agent_icon(Agent::Antigravity),
+                Act::ChooseCodex => crate::agent_icon(Agent::Codex),
+                _ => Icon::new(IconName::SquareTerminal),
+            };
             super::commands::list_row(SharedString::from(format!("{act:?}-{pane}")), false).h(theme::FOOT).items_center()
                 .border_1().border_color(theme::divider()).text_color(theme::text())
                 .on_click(cx.listener(move |this, _, window, cx| this.run(act, Target::Pane(pane), window, cx)))
                 .child(icon.size(theme::ICON_LG).text_color(theme::secondary()))
-                .child(div().flex_1().min_w_0().truncate().child(a.label))
-                .when(!touch, |d| d.when_some(a.key.map(crate::actions::hint), |d, h| d.child(super::commands::hint(h))))
+                .child(div().flex_1().min_w_0().truncate().child(crate::actions::action(act).label))
+                .when(!touch, |d| d.child(super::commands::hint(n.to_string())))
         };
-        let show_claude = self.can_choose(paddock_protocol::agent::Agent::Claude);
-        let show_agy = self.can_choose(paddock_protocol::agent::Agent::Antigravity);
-        let show_codex = self.can_choose(paddock_protocol::agent::Agent::Codex);
+        let rows: Vec<_> = self.chooser_options().into_iter().enumerate().map(|(i, act)| row(i + 1, act, cx)).collect();
         div().size_full().p(theme::CONTENT_PAD).flex().flex_col().gap(theme::SECTION_GAP).items_center().justify_center()
-            .child(div().w_full().max_w(theme::CHOOSER).flex().flex_col().gap(theme::ICON_GAP)
-                .when(show_claude, |d| d.child(row(Act::ChooseChat, crate::agent_icon(paddock_protocol::agent::Agent::Claude), cx)))
-                .when(show_agy, |d| d.child(row(Act::ChooseAntigravity, crate::agent_icon(paddock_protocol::agent::Agent::Antigravity), cx)))
-                .when(show_codex, |d| d.child(row(Act::ChooseCodex, crate::agent_icon(paddock_protocol::agent::Agent::Codex), cx)))
-                .child(row(Act::ChooseTerminal, Icon::new(IconName::SquareTerminal), cx)))
+            .child(div().w_full().max_w(theme::CHOOSER).flex().flex_col().gap(theme::ICON_GAP).children(rows))
             .child(div().flex().flex_col().gap(theme::TIGHT_GAP).items_center().text_center().text_sm().text_color(theme::faint())
                 .child("Or pick a task, chat or terminal in the sidebar, or start a New task")
                 .child("The ⋯ menu and right-click hold every action; ctrl+shift+p searches them"))

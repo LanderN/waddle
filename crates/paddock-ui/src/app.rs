@@ -866,26 +866,15 @@ impl Paddock {
             }
         } else if m.control && !m.shift && !m.alt && k.key == "b" {
             self.prefix = true;
-        } else if let (pane, Content::Empty) = self.layout.focused()
-            && (k.key == "escape"
-                || matches!(
-                    actions::chord(&actions::stroke(k)),
-                    Some(Act::ChooseTerminal)
-                )
-                || (actions::chord(&actions::stroke(k)) == Some(Act::ChooseChat)
-                    && self.can_choose(Agent::Claude))
-                || (actions::chord(&actions::stroke(k)) == Some(Act::ChooseAntigravity)
-                    && self.can_choose(Agent::Antigravity))
-                || (actions::chord(&actions::stroke(k)) == Some(Act::ChooseCodex)
-                    && self.can_choose(Agent::Codex)))
-        {
-            match actions::chord(&actions::stroke(k)) {
-                Some(Act::ChooseChat) => self.choose(pane, Some(Agent::Claude), window, cx),
-                Some(Act::ChooseAntigravity) => self.choose(pane, Some(Agent::Antigravity), window, cx),
-                Some(Act::ChooseCodex) => self.choose(pane, Some(Agent::Codex), window, cx),
-                Some(Act::ChooseTerminal) => self.choose(pane, None, window, cx),
-                _ => self.close(Closing::Pane, false, window, cx),
+        } else if let (_, Content::Empty) = self.layout.focused()
+            && let Some(act) = if k.key == "escape" {
+                Some(Act::ClosePane)
+            } else {
+                k.key.parse::<usize>().ok().filter(|_| !m.modified())
+                    .and_then(|n| self.chooser_options().get(n.wrapping_sub(1)).copied())
             }
+        {
+            self.run(act, Target::Focused, window, cx);
         } else {
             return;
         }
