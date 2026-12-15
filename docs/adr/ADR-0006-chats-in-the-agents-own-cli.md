@@ -37,9 +37,9 @@ them. The owner wants to pick between the two.
 
 ## Consequences
 
-- Paddock has no transcript of a CLI session: no chat history, subagent panes, title from the
-  first exchange (the title stays the first message's first line), context ring or suggested
-  next message.
+- Paddock has no transcript of a CLI session: no chat history, subagent panes, context ring or
+  suggested next message. A Claude CLI chat is titled from claude's own transcript; a Codex or
+  Antigravity CLI chat keeps its first message's first line as its title.
 - A bot in a CLI has no restart at 70% context; it relies on the agent compacting its context,
   and on keeping `MEMORY.md` current as it works.
 - Scheduled prompts and `hc send` reach a CLI as pasted text; the CLI queues one that arrives

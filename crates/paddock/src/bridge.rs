@@ -21,7 +21,7 @@
 
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc;
 
@@ -812,10 +812,22 @@ pub(crate) fn fresh_claude_id(session: &str) -> String {
     if claude_has_session(session) { new_uuid() } else { session.to_string() }
 }
 
+/// Claude's config folder on this machine.
+pub(crate) fn claude_config_dir() -> PathBuf {
+    std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|| store::home().join(".claude"))
+}
+
+/// The file where claude, with config folder `config`, keeps conversation `id` that it started
+/// in `cwd`: its projects folder names a cwd with every character but ASCII letters and digits
+/// as `-`.
+pub(crate) fn claude_transcript(config: &Path, cwd: &Path, id: &str) -> PathBuf {
+    let project: String = cwd.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    config.join("projects").join(project).join(format!("{id}.jsonl"))
+}
+
 /// Whether claude keeps a conversation with this id.
 pub(crate) fn claude_has_session(id: &str) -> bool {
-    let config = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|| store::home().join(".claude"));
-    std::fs::read_dir(config.join("projects")).into_iter().flatten().flatten()
+    std::fs::read_dir(claude_config_dir().join("projects")).into_iter().flatten().flatten()
         .any(|project| project.path().join(format!("{id}.jsonl")).exists())
 }
 
@@ -907,6 +919,12 @@ pub(crate) fn fail(msg: &str) -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_transcript_is_under_the_cwd_named_as_claude_names_it() {
+        let path = claude_transcript(Path::new("/h/.claude"), Path::new("/h/.paddock/tasks/my_task"), "s1");
+        assert_eq!(path, Path::new("/h/.claude/projects/-h--paddock-tasks-my-task/s1.jsonl"));
+    }
 
     #[test]
     fn tracks_background_tasks() {

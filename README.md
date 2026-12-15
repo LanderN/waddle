@@ -177,7 +177,7 @@ included). Menus and the palette show each action's key on the right.
   under `sessions/<id>.files/` and passed as files. Once the CLI exits, the pane shows "Session ended"
   and a Resume button, which starts it again: Claude resumes its conversation by id, Codex
   the latest in the folder, and Antigravity starts afresh. Paddock keeps no transcript of a CLI
-  chat, so it has no history view, subagent panes or generated title, and a bot in a CLI is not
+  chat, so it has no history view or subagent panes, and a bot in a CLI is not
   restarted at 70% context: the agent compacts it. A machine running CLI chats needs this
   version of `paddock` (ADR-0006).
 - **Auto-resume**: *Auto-resume after usage limit* in the gear menu or the palette (on unless
@@ -246,7 +246,7 @@ included). Menus and the palette show each action's key on the right.
   `ephemeral_1h_input_tokens` in its usage); 5 minutes until it writes one. In a narrow pane the
   row drops how long claude has run, then the cache, then the context bar (the percentage stays),
   before the folder truncates. A chat's title is its first message's first line until its first
-  turn ends; then Antigravity chats use their ACP `session_info_update` title and Codex chats use `thread/name/updated`, falling back to `claude -p` (`claude-haiku-5-5`), `agy -p`, or `codex exec` once from the first exchange, in a few words, leaving out the task's name. A bot
+  turn ends; then Antigravity chats use their ACP `session_info_update` title and Codex chats use `thread/name/updated`, falling back to `claude -p` (`claude-haiku-5-5`), `agy -p`, or `codex exec` once from the first exchange, in a few words, leaving out the task's name. A chat in claude's own CLI takes its first exchange from claude's transcript (`~/.claude/projects/<cwd>/<claude session id>.jsonl` on the machine it runs on) once a turn ends with one; a chat in Codex's or Antigravity's CLI keeps its first message's first line. A bot
   keeps its name. The pane header shows
   the chat's title as the sidebar does (a bot's name); its menu holds End (kills the terminal), Resume, and Open
   MEMORY.md for a bot. Closing a chat's pane (its × button, `ctrl+b x`, Close pane, or closing the

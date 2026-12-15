@@ -594,6 +594,19 @@ impl ServerState {
         Some(transcript_path(&self.state_of(s).ok()?, id))
     }
 
+    /// Claude's config folder on the machine `s` runs on, as a path Paddock reads (see `machine`):
+    /// a machine's is under the home its listing reports, as `bridge::claude_config_dir` without
+    /// `CLAUDE_CONFIG_DIR`.
+    fn claude_config_of(&self, s: &Session) -> Option<PathBuf> {
+        match s.machine() {
+            None => Some(bridge::claude_config_dir()),
+            Some(m) => {
+                let home = self.listings.get(m)?.as_ref().ok()?.home.as_ref()?;
+                Some(machine::place(m, &home.join(".claude")))
+            }
+        }
+    }
+
     fn has_transcript(&self, s: &Session) -> bool {
         s.machine().is_some() || store::transcript_path(&s.id).exists()
     }
@@ -946,8 +959,8 @@ impl ServerState {
         let ended: Vec<String> = self
             .sessions
             .iter()
-            // A CLI's exchange is not in the transcript to title it from.
-            .filter(|s| !s.titled && !s.cli && s.bot.is_none() && !s.title.is_empty() && !self.naming.contains(&s.id))
+            // Only claude keeps a transcript of a CLI chat to title it from.
+            .filter(|s| !s.titled && (!s.cli || s.agent == Agent::Claude) && s.bot.is_none() && (s.cli || !s.title.is_empty()) && !self.naming.contains(&s.id))
             .filter(|s| {
                 self.last_status.get(&s.id).is_some_and(|old| *old != Status::Done)
                     && Status::of(self.word(&s.id)) == Status::Done
@@ -960,15 +973,28 @@ impl ServerState {
             let before_title = s.title.clone();
             let in_task = s.task.is_some();
             let agent = s.agent;
+            let cwd = machine::split(&s.cwd).1.to_path_buf();
+            let claude = match s.cli {
+                true => match self.claude_config_of(s) {
+                    Some(config) => Some(config),
+                    None => continue,
+                },
+                false => None,
+            };
             self.naming.insert(id.clone());
             let shared = shared.clone();
             self.rt.spawn(async move {
                 let res = tokio::task::spawn_blocking(move || {
-                    let transcript = match machine::split(&path) {
+                    let read = |path: &Path| match machine::split(path) {
                         (Some(m), p) => crate::chat::fetch(m, p, 0),
                         (None, p) => std::fs::read(p).unwrap_or_default(),
                     };
-                    titles::generate(agent, &transcript, in_task)
+                    let transcript = read(&path);
+                    let Some(config) = claude else { return titles::generate(agent, &transcript, in_task) };
+                    // The CLI starts in the session's cwd (see `hc::start`) with the id of its `started` line.
+                    let claude_id = bridge::last_session_id_in(&String::from_utf8_lossy(&transcript))
+                        .ok_or("the transcript has no claude session id")?;
+                    titles::generate_from_claude(&read(&bridge::claude_transcript(&config, &cwd, &claude_id)), in_task)
                 })
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()));
