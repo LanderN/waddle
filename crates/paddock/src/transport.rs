@@ -8,6 +8,7 @@ use paddock_protocol::wire::{ClientMsg, ServerMsg};
 use paddock_ui::client::{Client, TransportEvent};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 pub fn connect(ws_url: String) -> Client {
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<ClientMsg>();
@@ -17,17 +18,20 @@ pub fn connect(ws_url: String) -> Client {
         let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
         rt.block_on(async move {
             loop {
-                match tokio_tungstenite::connect_async(&ws_url).await {
+                // A transcript replay arrives as one message that can outgrow tungstenite's 16 MiB
+                // frame limit; browsers have no limit, so neither does this client.
+                let config = WebSocketConfig::default().max_message_size(None).max_frame_size(None);
+                match tokio_tungstenite::connect_async_with_config(&ws_url, Some(config), false).await {
                     Ok((stream, _)) => {
                         let _ = in_tx.send(TransportEvent::Connected).await;
                         let (mut ws_tx, mut ws_rx) = stream.split();
-                        loop {
+                        let why = loop {
                             tokio::select! {
                                 Some(msg) = out_rx.recv() => {
                                     if let Ok(text) = serde_json::to_string(&msg)
-                                        && ws_tx.send(Message::Text(text.into())).await.is_err()
+                                        && let Err(e) = ws_tx.send(Message::Text(text.into())).await
                                     {
-                                        break;
+                                        break e.to_string();
                                     }
                                 }
                                 frame = ws_rx.next() => match frame {
@@ -41,13 +45,13 @@ pub fn connect(ws_url: String) -> Client {
                                     Some(Ok(Message::Ping(p))) => {
                                         let _ = ws_tx.send(Message::Pong(p)).await;
                                     }
-                                    Some(Ok(Message::Close(_))) | None => break,
-                                    Some(Err(_)) => break,
+                                    Some(Ok(Message::Close(_))) | None => break "connection closed".to_string(),
+                                    Some(Err(e)) => break e.to_string(),
                                     _ => {}
                                 }
                             }
-                        }
-                        if in_tx.send(TransportEvent::Disconnected("connection closed".into())).await.is_err() {
+                        };
+                        if in_tx.send(TransportEvent::Disconnected(why)).await.is_err() {
                             return;
                         }
                     }
