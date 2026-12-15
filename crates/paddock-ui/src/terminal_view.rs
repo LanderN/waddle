@@ -50,6 +50,11 @@ pub struct TerminalView {
     client: Client,
     rows: Vec<Vec<TermSpan>>,
     cursor: Option<(u16, u16)>,
+    /// The focused cursor is in the visible half of its blink.
+    blink_on: bool,
+    /// The pane had focus at the last render.
+    focused: bool,
+    _blink: Task<()>,
     /// Last size sent to the server.
     size: (u16, u16),
     /// Current screen size reported by the server.
@@ -92,6 +97,9 @@ impl TerminalView {
             client,
             rows: Vec::new(),
             cursor: None,
+            blink_on: true,
+            focused: false,
+            _blink: blink(cx),
             size: (80, 24),
             grid: (80, 24),
             cell: size(px(8.), px(16.)),
@@ -125,6 +133,9 @@ impl TerminalView {
         self.grid = (frame.cols, frame.rows);
         self.title = frame.title;
         self.closed = frame.closed;
+        if self.cursor != frame.cursor {
+            self.restart_blink(cx);
+        }
         self.cursor = frame.cursor;
         self.selection = frame.selection;
         self.wrapped = frame.wrapped;
@@ -145,6 +156,12 @@ impl TerminalView {
         cx.notify();
     }
 
+    /// Shows the cursor and starts a new blink period, so it stays visible while it moves.
+    fn restart_blink(&mut self, cx: &mut Context<Self>) {
+        self.blink_on = true;
+        self._blink = blink(cx);
+    }
+
     pub fn handle_clipboard(&self, text: String, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -158,6 +175,7 @@ impl TerminalView {
     }
 
     fn key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.restart_blink(cx);
         let k = &ev.keystroke;
         let m = k.modifiers;
         let key = |name: &str, ctrl: bool, shift: bool| k.key == name && m.control == ctrl && m.shift == shift && !m.alt;
@@ -664,7 +682,9 @@ impl Render for TerminalView {
         self.cell = size(width, (font_size * LINE_HEIGHT).round());
 
         let rows = self.rows.clone();
-        let cursor = self.cursor.map(|(x, y)| (x, y, self.focus.is_focused(window)));
+        let focused = self.focus.is_focused(window);
+        self.focused = focused;
+        let cursor = self.cursor.filter(|_| !focused || self.blink_on).map(|(x, y)| (x, y, focused));
         let selection = self.selection.clone();
         let link = self.link.as_ref().map(|l| l.cells.clone()).unwrap_or_default();
         let on_link = self.link.is_some();
@@ -728,6 +748,19 @@ impl Render for TerminalView {
             )
             .when(touch, |d| d.child(self.accessory_bar(keyboard_open, cx)))
     }
+}
+
+/// Toggles the cursor every half period; repaints only while the pane has focus,
+/// since the unfocused outline does not blink.
+fn blink(cx: &mut Context<TerminalView>) -> Task<()> {
+    cx.spawn(async move |this, cx| loop {
+        cx.background_executor().timer(Duration::from_millis(530)).await;
+        let alive = this.update(cx, |this, cx| {
+            this.blink_on = !this.blink_on;
+            if this.focused { cx.notify() }
+        });
+        if alive.is_err() { break }
+    })
 }
 
 impl Focusable for TerminalView {
