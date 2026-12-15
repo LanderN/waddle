@@ -187,6 +187,7 @@ impl Paddock {
             .flex()
             .items_center()
             .gap(theme::ROW_GAP)
+            .px(crate::sidebar_footer::EDGE)
             .child(
                 Button::new("automations")
                     .ghost()

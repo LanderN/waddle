@@ -339,15 +339,22 @@ included). Menus and the palette show each action's key on the right.
   counts, diff stats, and upstream ahead/behind (with a `+N` switcher on narrow/multi-repo tasks,
   falling back to the working directory when a task has no linked repos); clicking opens a popover
   with the changed files, repo switcher tabs, and MR link.
-- **Sidebar footer**, top to bottom: Claude plan usage of the 5-hour window and the week (hover
-  for the reset time; hidden after 15 minutes without a successful usage API reading); how many chats need you, are done and are
-  working (as their sidebar dots, zero counts left out, the most urgent in its colour; a click on a
-  count opens its chat, or lists its chats to pick one); heavy builds (slots, RAM, queued; hover
-  lists each build with its RAM); the MetroGnome timer (click for the issue's title, project and
-  labels, elapsed time and links to Linear and MetroGnome); the server machine's CPU, power, RAM
-  and fullest disk as mini-bars, sampled every 3 s (Linux; hover for CPU temperature, the power
-  limit capping it, the dGPU's draw while it is awake, swap and every local disk); then the
-  automations button, the clock and the settings menu. Rows with nothing to show are left out.
+- **Sidebar footer**, top to bottom, every row at a fixed height: a status strip with how many
+  chats need you, are done and are working (as their sidebar dots, zero counts left out; "No
+  agents" when none), heavy builds (running of their slots, `+N` queued) and the MetroGnome timer's
+  elapsed time (`–:––` when none runs); a meter grid of Claude plan usage of the 5-hour window and
+  the week (no reading after 15 minutes without a successful usage API reading), the server
+  machine's CPU and power, and its RAM and fullest disk, sampled every 3 s; then the automations
+  button, the clock and the settings menu. A reading the machine lacks shows `—`. Each part opens
+  a popover on click (click again, click outside or Esc closes it): the counts list their chats
+  to open one; builds list each build with its RAM; the timer shows the issue's title, project and
+  labels, elapsed time and links to Linear and MetroGnome; usage shows each limit's percent and
+  local reset time; the resource meters show CPU with its temperature, power with the limit capping
+  it, the dGPU's draw while it is awake, RAM, swap and every local disk. Meters stay grey; amber
+  marks usage or RAM at 90% or more, red a CPU at 90 °C or more, power held at its PL1/PL2 or power
+  cap, or a disk under 10% free. Resources come from `/proc`, coretemp, power-status.service and
+  `nvidia-smi` on Linux, and from `iostat`, `vm_stat`, `sysctl` and `df` on macOS (no temperature,
+  power or GPU there).
   The `ctrl+b` or resize mode and Paddock's last error (click to dismiss) float over the bottom
   right of the panes on desktop. On touch/mobile devices the top-left sidebar toggle button carries
   an urgent-status dot, and a dismissible bottom strip shows only while there is an error.
