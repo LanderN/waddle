@@ -326,9 +326,10 @@ impl Paddock {
 
     fn pane(&self, id: u64, content: &Content, focused: bool, movable: bool, corner: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let body: AnyElement = match content {
-            Content::Chat(sid) => match self.chats.get(sid) {
-                Some(chat) => chat.clone().into_any_element(),
-                None => div().into_any_element(),
+            Content::Chat(sid) => match (self.cli_terminal(sid).and_then(|a| self.terms.get(&a)), self.chats.get(sid)) {
+                (Some(t), _) => div().size_full().p(theme::TIGHT_GAP).child(t.clone()).into_any_element(),
+                (None, Some(chat)) => chat.clone().into_any_element(),
+                (None, None) => div().into_any_element(),
             },
             Content::Subagent { session, tool } => match self.agents.get(&(session.clone(), tool.clone())) {
                 Some(view) => view.clone().into_any_element(),
