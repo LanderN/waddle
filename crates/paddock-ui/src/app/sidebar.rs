@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
-use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::prelude::*;
@@ -165,7 +165,7 @@ impl Paddock {
         let loose: Vec<&TerminalInfo> = self
             .others
             .iter()
-            .filter(|t| owner_task(t).is_none())
+            .filter(|t| owner_task(t).is_none() && !self.bots.iter().any(|b| self.in_bot_folder(t, b)))
             .collect();
         if !loose.is_empty() {
             list = list.child(section("Terminals"));
@@ -241,6 +241,14 @@ impl Paddock {
             .child(top)
             .child(list)
             .child(bottom)
+    }
+
+    fn in_bot_folder(&self, t: &TerminalInfo, bot: &BotInfo) -> bool {
+        let bots_dir = match bot.machine.as_deref() {
+            None => Some(self.bots_dir.as_path()),
+            Some(m) => self.machines.iter().find(|s| s.name == m).and_then(|s| s.bots_dir.as_deref()),
+        };
+        bots_dir.is_some_and(|d| in_bot_folder(&t.cwd, bot, d))
     }
 
     fn task_repos(&self, task: &Path) -> Vec<String> {
@@ -404,7 +412,7 @@ impl Paddock {
             .child(theme::status_dot(status))
             .when(touch, {
                 let (weak, items, key) = (weak.clone(), items.clone(), key.clone());
-                move |d| d.child(more_button(format!("task-menu-{key}"), theme::TOUCH_SM, weak, items))
+                move |d| d.child(more_button(format!("task-menu-{key}"), theme::TOUCH_SM, menu_of(weak, items)))
             })
             .when(!touch, |d| {
                 d.child(
@@ -436,7 +444,7 @@ impl Paddock {
                                 this.add_terminal(terminal.clone(), window, cx);
                             }),
                         ))
-                        .child(more(&group, format!("task-menu-{key}"), weak, items, false)),
+                        .child(more(&group, format!("task-menu-{key}"), menu_of(weak, items), false)),
                 )
             })
             .context_menu(move |menu, _, _| fill_menu(menu, &weak2, &items2))
@@ -639,7 +647,13 @@ impl Paddock {
         if let Some(s) = session {
             items.extend(self.session_acts(&s.id).into_iter().map(|a| Some((a, Target::Bot(name.clone())))));
         }
-        items.extend([None, Some((Act::RemoveBot, Target::Bot(name.clone())))]);
+        let remove: MenuItems = vec![None, Some((Act::RemoveBot, Target::Bot(name.clone())))];
+        let terminals: Vec<(String, String, Status)> = self
+            .others
+            .iter()
+            .filter(|t| self.in_bot_folder(t, bot))
+            .map(|t| (t.address.clone(), terminal_title(t), self.terminal_status(t)))
+            .collect();
         let dot = session
             .map(|s| self.status(s))
             .filter(|s| !matches!(s, Status::Idle | Status::Ended));
@@ -670,7 +684,24 @@ impl Paddock {
         let touch = platform::is_touch(cx);
         let group = SharedString::from(format!("bot-{name}"));
         let weak = cx.entity().downgrade();
-        let (weak2, items2) = (weak.clone(), items.clone());
+        let avatar = div().relative().child(avatar.opacity(dim)).when(!terminals.is_empty(), |d| {
+            d.child(div().absolute().bottom(-theme::TIGHT_GAP).right(-theme::TIGHT_GAP).child(terminals_badge(
+                format!("{group}-terminals"),
+                weak.clone(),
+                &terminals,
+            )))
+        });
+        let menu = {
+            let (weak, terminals) = (weak.clone(), terminals.clone());
+            move |menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
+                let mut menu = fill_menu(menu, &weak, &items);
+                for (address, title, _) in &terminals {
+                    menu = menu.item(open_terminal_item(&weak, address, format!("Open {title}"), None));
+                }
+                fill_menu(menu, &weak, &remove)
+            }
+        };
+        let menu2 = menu.clone();
         let n = name.clone();
         div()
             .id(group.clone())
@@ -688,7 +719,7 @@ impl Paddock {
             .when(on, |d| d.bg(theme::selected()))
             .hover(|s| s.bg(theme::selected()))
             .on_click(cx.listener(move |this, _, window, cx| this.open_bot(&n, window, cx)))
-            .child(avatar.opacity(dim))
+            .child(avatar)
             .child(
                 div()
                     .w_full()
@@ -715,11 +746,11 @@ impl Paddock {
                 )
             })
             .child(div().absolute().top_0().right_0().child(if touch {
-                more_button(format!("bot-{}-menu", group), rems(1.875), weak, items).into_any_element()
+                more_button(format!("bot-{}-menu", group), rems(1.875), menu).into_any_element()
             } else {
-                more(&group, format!("bot-{}-menu", group), weak, items, false).into_any_element()
+                more(&group, format!("bot-{}-menu", group), menu, false).into_any_element()
             }))
-            .context_menu(move |menu, _, _| fill_menu(menu, &weak2, &items2))
+            .context_menu(menu2)
             .into_any_element()
     }
 
@@ -769,7 +800,7 @@ impl Paddock {
     }
 
     fn terminal_row(&self, t: &TerminalInfo, task: Option<(PathBuf, &[String])>, shown: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
-        let name = t.name.clone().unwrap_or_else(|| t.agent.clone());
+        let name = terminal_title(t);
         let badge = task.is_none().then(|| t.machine()).flatten();
         let place = match &task {
             Some((task, repos)) => names::place(t.cwd.strip_prefix(task).ok().map(|p| p.to_string_lossy().to_string()), repos),
@@ -866,7 +897,7 @@ impl Paddock {
                     )
                     .when_some(note, |d, n| d.child(div().truncate().text_xs().text_color(theme::faint()).child(n))),
             )
-            .child(more(&group, format!("{id}-menu"), weak, items, touch))
+            .child(more(&group, format!("{id}-menu"), menu_of(weak, items), touch))
             .context_menu(move |menu, _, _| fill_menu(menu, &weak2, &items2))
             .into_any_element()
     }
@@ -876,9 +907,9 @@ fn card_row(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
     lit_row(id, on, theme::surface()).px(theme::CARD_ROW_PAD_X)
 }
 
-fn more(group: &SharedString, id: String, app: WeakEntity<Paddock>, items: MenuItems, touch: bool) -> impl IntoElement {
+fn more(group: &SharedString, id: String, menu: impl MenuBuilder, touch: bool) -> impl IntoElement {
     if touch {
-        return more_button(id, theme::TOUCH_SM, app, items).into_any_element();
+        return more_button(id, theme::TOUCH_SM, menu).into_any_element();
     }
     div()
         .flex_none()
@@ -889,19 +920,87 @@ fn more(group: &SharedString, id: String, app: WeakEntity<Paddock>, items: MenuI
                 .ghost()
                 .xsmall()
                 .icon(IconName::Ellipsis)
-                .dropdown_menu(move |menu, _, _| fill_menu(menu, &app, &items)),
+                .dropdown_menu(menu),
         )
         .into_any_element()
 }
 
-fn more_button(id: String, size: Rems, app: WeakEntity<Paddock>, items: MenuItems) -> impl IntoElement {
+fn more_button(id: String, size: Rems, menu: impl MenuBuilder) -> impl IntoElement {
     div().flex_none().child(
         Button::new(SharedString::from(id))
             .ghost()
             .size(size)
             .icon(Icon::new(IconName::Ellipsis).size(theme::ICON).text_color(theme::faint()))
-            .dropdown_menu(move |menu, _, _| fill_menu(menu, &app, &items)),
+            .dropdown_menu(menu),
     )
+}
+
+trait MenuBuilder: Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {}
+impl<F: Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static> MenuBuilder for F {}
+
+fn menu_of(app: WeakEntity<Paddock>, items: MenuItems) -> impl MenuBuilder {
+    move |menu, _, _| fill_menu(menu, &app, &items)
+}
+
+/// The count of a bot's extra terminals on its avatar: a click opens the only one, or lists them.
+fn terminals_badge(id: String, app: WeakEntity<Paddock>, terminals: &[(String, String, Status)]) -> impl IntoElement {
+    let pill = div()
+        .h(theme::ICON_SM)
+        .min_w(theme::ICON_SM)
+        .px(theme::TIGHT_GAP)
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(theme::surface())
+        .border_1()
+        .border_color(theme::sidebar())
+        .text_size(theme::TEXT_TINY)
+        .font_weight(FontWeight::NORMAL)
+        .text_color(theme::secondary())
+        .child(terminals.len().to_string());
+    let button = Button::new(SharedString::from(id)).ghost().h_auto().p_0().rounded_full().child(pill);
+    if let [(address, _, _)] = terminals {
+        let target = Target::Terminal(address.clone(), None);
+        return button
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                app.update(cx, |this, cx| this.run(Act::Open, target.clone(), window, cx)).ok();
+            })
+            .into_any_element();
+    }
+    let terminals = terminals.to_vec();
+    button
+        .on_click(|_, _, cx| cx.stop_propagation())
+        .dropdown_menu(move |mut menu, _, _| {
+            for (address, title, status) in &terminals {
+                menu = menu.item(open_terminal_item(&app, address, title.clone(), Some(*status)));
+            }
+            menu
+        })
+        .into_any_element()
+}
+
+/// A menu row that opens a terminal, with its status dot on the right when given.
+fn open_terminal_item(app: &WeakEntity<Paddock>, address: &str, label: String, status: Option<Status>) -> PopupMenuItem {
+    let (app, target) = (app.clone(), Target::Terminal(address.to_string(), None));
+    PopupMenuItem::element(move |_, cx| {
+        item_row(label.clone(), None, platform::is_touch(cx)).when_some(status, |d, s| d.child(theme::status_dot(s)))
+    })
+    .on_click(move |_, window, cx| {
+        app.update(cx, |this, cx| this.run(Act::Open, target.clone(), window, cx)).ok();
+    })
+}
+
+fn terminal_title(t: &TerminalInfo) -> String {
+    t.name.clone().unwrap_or_else(|| t.agent.clone())
+}
+
+/// Whether a terminal's working directory `cwd` is in `bot`'s folder; `bots_dir` is the bots
+/// folder on the bot's machine.
+fn in_bot_folder(cwd: &Path, bot: &BotInfo, bots_dir: &Path) -> bool {
+    let (machine, path) = time::split_machine(cwd);
+    machine == bot.machine.as_deref() && path.starts_with(bots_dir.join(&bot.name))
 }
 
 fn badge_colour(name: &str) -> Hsla {
@@ -998,4 +1097,33 @@ fn toggle_item(weak: &WeakEntity<Paddock>, act: Act, status: &'static str) -> Po
     .on_click(move |_, window, cx| {
         weak.update(cx, |this, cx| this.run(act, Target::Focused, window, cx)).ok();
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use paddock_protocol::agent::Agent;
+    use paddock_protocol::model::BotInfo;
+
+    use super::in_bot_folder;
+
+    fn bot(name: &str, machine: Option<&str>) -> BotInfo {
+        BotInfo { name: name.into(), agent: Agent::Claude, machine: machine.map(Into::into) }
+    }
+
+    #[test]
+    fn terminal_in_bot_folder() {
+        let dir = Path::new("/h/.config/paddock/bots");
+        let support = bot("support", None);
+        assert!(in_bot_folder(Path::new("/h/.config/paddock/bots/support"), &support, dir));
+        assert!(in_bot_folder(Path::new("/h/.config/paddock/bots/support/sub"), &support, dir));
+        assert!(!in_bot_folder(Path::new("/h/.config/paddock/bots/supporter"), &support, dir));
+        assert!(!in_bot_folder(Path::new("/h/.config/paddock/bots"), &support, dir));
+        assert!(!in_bot_folder(Path::new("box:/h/.config/paddock/bots/support"), &support, dir));
+        let remote = bot("support", Some("box"));
+        assert!(in_bot_folder(Path::new("box:/h/.config/paddock/bots/support"), &remote, dir));
+        assert!(!in_bot_folder(Path::new("/h/.config/paddock/bots/support"), &remote, dir));
+        assert!(!in_bot_folder(Path::new("other:/h/.config/paddock/bots/support"), &remote, dir));
+    }
 }
