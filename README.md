@@ -158,8 +158,8 @@ included). Menus and the palette show each action's key on the right.
   as a coloured icon and the branch ("no MR" without one, "no remote" without a forge, "?"
   when `glab` or `gh` failed; a "main" tag on a link to a main checkout; a sidebar narrower than
   250 px leaves out the branch and the tag; a click opens the merge request in the browser), then below a divider its chats, latest activity first, and its terminals (an hc terminal belongs to the
-  task whose folder holds its working directory, or that links the worktree or main checkout it
-  is in), then terminals outside any task and any bot's folder. Names leave out what the task already says: a task's
+  task of the chat whose `paddock split` opened it, else the task whose folder holds its working
+  directory, or that links the worktree or main checkout it is in), then terminals outside any task and any bot's folder. Names leave out what the task already says: a task's
   name is its slug without a leading `<repo>-` of a repo it links and with its ticket key
   (`cor-623-` shows as COR-623) apart, dashes as spaces and the first letter up; a chat title's
   leading `<repo>: ` drops in a task with that one repo and shows faint in a task with several;
@@ -388,7 +388,7 @@ Four crates in one Cargo workspace (ADR-0004):
 | `server/` | Authoritative HTTP/WebSocket daemon (`paddock serve`): owns `sessions.json`, `layout.json`, `paddock.sock`, `hc` polling, server-side `ghostty-vt` terminal actors (`terminals.rs`), JSONL transcript tailing from the last 2 MiB, with older pages on request (`transcripts.rs`), host font/icon serving, and desktop discovery/auto-start. |
 | `terminal_view.rs` | A terminal pane in `paddock-ui`: draws server-streamed `TermFrame` cell rows in GPUI and sends key, paste, scroll, resize, and selection requests over WebSocket. |
 | `layout.rs` | Tabs (one per task, by folder) of panes split right or down, focus by direction, resize, close, move (swap, or beside another pane); saved as `layout.json`. A pane shows a chat, a subagent's conversation (session and Agent call id), an hc terminal (by address, and whether it is an agent's split), the todo list or nothing; a terminal shows in one pane, and its pane closes when the program ends. |
-| `store.rs` | `$XDG_STATE_HOME/paddock/` (default `~/.local/state/paddock/`): `sessions.json` (every session, with its agent, title and whether titled, its task folder, the turn last read and its composer choices), `layout.json` (tabs and panes, and the turn last read of each terminal that is not a chat), `sessions/<id>.jsonl` (transcripts), `sessions/<id>.first` (a first message the bridge reads once). |
+| `store.rs` | `$XDG_STATE_HOME/paddock/` (default `~/.local/state/paddock/`): `sessions.json` (every session, with its agent, title and whether titled, its task folder, the turn last read and its composer choices), `layout.json` (tabs and panes, the turn last read of each terminal that is not a chat, and the task of each terminal a task's chat split open), `sessions/<id>.jsonl` (transcripts), `sessions/<id>.first` (a first message the bridge reads once). |
 | `projects.rs` | The task folders under `~/.paddock/tasks` and the checkouts they link to, making a task's empty folder and removing a task. |
 | `planner.rs` | Names a new task from its description with a one-shot `claude -p`, `agy -p`, or `codex exec` (falling back to the other CLIs), the call `titles.rs` makes too. |
 | `titles.rs` | Titles a chat from an agent-reported title (`session_info_update`, `thread/name/updated`) or from its first exchange once the first turn ends. |

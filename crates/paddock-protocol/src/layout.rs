@@ -81,6 +81,9 @@ pub struct Layout {
     /// The turn the owner last looked at of each terminal that is not a session, by address.
     #[serde(default)]
     pub seen: HashMap<String, u64>,
+    /// The task of each terminal `paddock split` opened from a task's chat, by address.
+    #[serde(default)]
+    pub split_tasks: HashMap<String, PathBuf>,
     /// The main area's width and height in rems, as last drawn; new splits fit in it.
     #[serde(skip)]
     pub area: (f32, f32),
@@ -114,6 +117,7 @@ impl Default for Layout {
             active: 0,
             next_id: 2,
             seen: Default::default(),
+            split_tasks: Default::default(),
             area: (0., 0.),
         }
     }

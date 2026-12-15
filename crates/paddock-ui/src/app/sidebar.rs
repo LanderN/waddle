@@ -1,6 +1,7 @@
 //! The sidebar: actions on top, pinned bots, task cards with merge requests/chats/terminals,
 //! loose terminals, and the footer (see `sidebar_footer`) with the automations, clock and settings row.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::assets::IconName;
@@ -50,13 +51,7 @@ impl Paddock {
         }
 
         let tasks = self.tasks();
-        let owner_task = |t: &TerminalInfo| {
-            tasks
-                .iter()
-                .filter(|f| t.cwd.starts_with(f))
-                .max_by_key(|f| f.components().count())
-                .cloned()
-        };
+        let owner_task = |t: &TerminalInfo| owner_task(t, &tasks, &self.layout.split_tasks);
         if !tasks.is_empty() || !self.pending.is_empty() {
             list = list.child(section("Tasks"));
         }
@@ -1001,6 +996,16 @@ fn terminal_title(t: &TerminalInfo) -> String {
 
 /// Whether a terminal's working directory `cwd` is in `bot`'s folder; `bots_dir` is the bots
 /// folder on the bot's machine.
+/// The task a terminal belongs to: the one whose chat split it open, else the deepest task folder
+/// holding its working directory.
+fn owner_task(t: &TerminalInfo, tasks: &[PathBuf], split_tasks: &HashMap<String, PathBuf>) -> Option<PathBuf> {
+    split_tasks
+        .get(&t.address)
+        .filter(|task| tasks.contains(task))
+        .or_else(|| tasks.iter().filter(|f| t.cwd.starts_with(f)).max_by_key(|f| f.components().count()))
+        .cloned()
+}
+
 fn in_bot_folder(cwd: &Path, bot: &BotInfo, bots_dir: &Path) -> bool {
     let (machine, path) = time::split_machine(cwd);
     machine == bot.machine.as_deref() && path.starts_with(bots_dir.join(&bot.name))
@@ -1130,12 +1135,13 @@ fn toggle_item(weak: &WeakEntity<Paddock>, act: Act, status: &'static str) -> Po
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
 
     use paddock_protocol::agent::Agent;
-    use paddock_protocol::model::BotInfo;
+    use paddock_protocol::model::{BotInfo, TerminalInfo};
 
-    use super::in_bot_folder;
+    use super::{in_bot_folder, owner_task};
 
     fn bot(name: &str, machine: Option<&str>) -> BotInfo {
         BotInfo { name: name.into(), agent: Agent::Claude, machine: machine.map(Into::into) }
@@ -1154,5 +1160,28 @@ mod tests {
         assert!(in_bot_folder(Path::new("box:/h/.config/paddock/bots/support"), &remote, dir));
         assert!(!in_bot_folder(Path::new("/h/.config/paddock/bots/support"), &remote, dir));
         assert!(!in_bot_folder(Path::new("other:/h/.config/paddock/bots/support"), &remote, dir));
+    }
+
+    #[test]
+    fn terminal_belongs_to_its_split_task_else_its_folder() {
+        let (a, b) = (PathBuf::from("/h/.paddock/tasks/a"), PathBuf::from("/h/.paddock/tasks/a/b"));
+        let tasks = vec![a.clone(), b.clone()];
+        let term = |address: &str, cwd: &str| TerminalInfo {
+            address: address.into(),
+            name: None,
+            state: "live".into(),
+            status: None,
+            turn: 0,
+            agent: "bash".into(),
+            cwd: cwd.into(),
+            exit_code: None,
+            reason: None,
+        };
+        let split = HashMap::from([("t1".to_string(), a.clone()), ("t2".to_string(), PathBuf::from("/gone"))]);
+        assert_eq!(owner_task(&term("t1", "/tmp/s/scratchpad"), &tasks, &split), Some(a.clone()));
+        assert_eq!(owner_task(&term("t1", "/h/.paddock/tasks/a/b/x"), &tasks, &split), Some(a));
+        assert_eq!(owner_task(&term("t2", "/h/.paddock/tasks/a/b/x"), &tasks, &split), Some(b));
+        assert_eq!(owner_task(&term("t2", "/tmp/s"), &tasks, &split), None);
+        assert_eq!(owner_task(&term("t3", "/tmp/s"), &tasks, &split), None);
     }
 }

@@ -937,6 +937,9 @@ impl ServerState {
             }
             (None, None) => self.layout.tab().focus,
         };
+        if let Some(task) = session.as_ref().and_then(|s| s.task.clone()) {
+            self.layout.split_tasks.insert(split.address.clone(), task);
+        }
         let dir = if split.down { Dir::Down } else { Dir::Right };
         self.layout.split_beside(
             pane,
@@ -2038,6 +2041,7 @@ impl ServerState {
             self.end_owned(shared, &panes);
             self.layout.close_tab();
         }
+        self.layout.split_tasks.retain(|_, t| t != task);
         self.emit_layout();
         self.reviews.remove(task);
     }
