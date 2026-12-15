@@ -748,11 +748,11 @@ impl Paddock {
                     Some(Act::ChooseTerminal)
                 )
                 || (actions::chord(&actions::stroke(k)) == Some(Act::ChooseChat)
-                    && self.has_agent_on(self.tab_machine(), Agent::Claude))
+                    && self.can_choose(Agent::Claude))
                 || (actions::chord(&actions::stroke(k)) == Some(Act::ChooseAntigravity)
-                    && self.has_agent_on(self.tab_machine(), Agent::Antigravity))
+                    && self.can_choose(Agent::Antigravity))
                 || (actions::chord(&actions::stroke(k)) == Some(Act::ChooseCodex)
-                    && self.has_agent_on(self.tab_machine(), Agent::Codex)))
+                    && self.can_choose(Agent::Codex)))
         {
             match actions::chord(&actions::stroke(k)) {
                 Some(Act::ChooseChat) => self.choose(pane, Some(Agent::Claude), window, cx),
@@ -1053,6 +1053,11 @@ impl Paddock {
 
     pub(super) fn has_agent_on(&self, machine: Option<&str>, agent: Agent) -> bool {
         self.agents_on(machine).contains(&agent)
+    }
+
+    /// Whether the active tab's empty pane may start `agent`: only in a task, so a chat never lands in `~`.
+    pub(super) fn can_choose(&self, agent: Agent) -> bool {
+        self.layout.tab().task.is_some() && self.has_agent_on(self.tab_machine(), agent)
     }
 
     pub(super) fn has_any_agent_on(&self, machine: Option<&str>) -> bool {

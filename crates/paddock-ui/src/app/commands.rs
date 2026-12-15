@@ -189,7 +189,7 @@ impl Paddock {
                         Act::ChooseCodex => Some(Agent::Codex),
                         _ => None,
                     };
-                    if agent.is_none_or(|a| self.has_agent_on(self.tab_machine(), a)) {
+                    if agent.is_none_or(|a| self.can_choose(a)) {
                         self.choose(pane, agent, window, cx);
                     }
                 }

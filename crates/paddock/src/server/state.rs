@@ -1378,6 +1378,9 @@ impl ServerState {
                     self.start_shell(shared, pane, cwd);
                     return;
                 };
+                if task.is_none() {
+                    return;
+                }
                 self.set_preferred_agent(agent);
                 let mode = self.settings.mode.clone();
                 let id = self.new_chat(cwd, task, agent, None, None, mode.as_deref());
