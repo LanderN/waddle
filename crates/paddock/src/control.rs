@@ -1,8 +1,8 @@
 // Parts of this file are adapted from herdr-app's `src/control.rs`
 // (https://github.com/herdrdev/herdr-app), Copyright the herdr-app authors, licensed under the
 // Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0). Changed for Paddock:
-// splits and todo list changes (no reply), read-only session listing, and remote session patches
-// (`ok`). See THIRD-PARTY-NOTICES.
+// splits and todo list changes (no reply), read-only session listing, remote session patches
+// (`ok`), and new tasks. See THIRD-PARTY-NOTICES.
 
 //! `paddock.sock`: `$XDG_RUNTIME_DIR/paddock/paddock.sock`, else `paddock/run/paddock.sock` in
 //! the state folder (both dirs mode 0700); `PADDOCK_SOCKET` overrides both. One JSON line per request:
@@ -11,6 +11,9 @@
 //!   starts, and the sidebar lists it under its task.
 //! - `paddock ls` (`{"op":"list","all":false}`): replies with one JSON line of `Vec<ListedSession>`.
 //! - `paddock todo` (`{"op":"todos"}`, no reply): the todo list changed; Paddock reloads it.
+//! - `paddock task new` (`{"op":"new_task","task":NewTask}`): starts a task as the New task
+//!   dialog does and replies, once its chat is made, with one JSON line: `Created`, or
+//!   `{"error":"…"}`.
 //! - `paddock remote session`: forwards a `SessionPatch` to the running `paddock serve` so it
 //!   updates in memory, saves `sessions.json`, and replies `ok`.
 //!
@@ -28,6 +31,7 @@ use std::time::Duration;
 pub use paddock_protocol::model::Split;
 use serde::{Deserialize, Serialize};
 
+use crate::agent::Agent;
 use crate::machine::SessionPatch;
 
 /// Set for a bridge on another machine (see `hc::start`).
@@ -53,6 +57,34 @@ pub struct ListedSession {
     pub repos: Vec<String>,
 }
 
+/// A local task for `paddock serve` to start: the New task dialog's fields without images or a
+/// machine. `None` takes the dialog's default.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewTask {
+    pub prompt: String,
+    #[serde(default)]
+    pub agent: Option<Agent>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub mode: Option<String>,
+    /// Context project folders, as the dialog sends them.
+    #[serde(default)]
+    pub projects: Vec<String>,
+}
+
+/// The task folder and chat session `paddock task new` made.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Created {
+    pub task: PathBuf,
+    pub session: String,
+}
+
+/// How long `paddock serve` waits for a new task: naming it asks an agent CLI for a slug.
+const NEW_TASK_WAIT: Duration = Duration::from_secs(300);
+
 /// A request arriving on `paddock.sock`.
 pub enum Request {
     Split(Split),
@@ -64,6 +96,10 @@ pub enum Request {
     Session {
         patch: SessionPatch,
         reply: mpsc::SyncSender<()>,
+    },
+    NewTask {
+        task: NewTask,
+        reply: mpsc::SyncSender<Result<Created, String>>,
     },
 }
 
@@ -175,6 +211,21 @@ fn handle_client(mut stream: UnixStream, tx: &async_channel::Sender<Request>) {
         }
     } else if v["op"].as_str() == Some("todos") {
         tx.send_blocking(Request::Todos).ok();
+    } else if v["op"].as_str() == Some("new_task") {
+        let reply = match serde_json::from_value::<NewTask>(v["task"].clone()) {
+            Err(e) => serde_json::json!({ "error": format!("invalid task: {e}") }),
+            Ok(task) => {
+                let (reply, rx) = mpsc::sync_channel(1);
+                if tx.send_blocking(Request::NewTask { task, reply }).is_err() { return }
+                match rx.recv_timeout(NEW_TASK_WAIT) {
+                    Ok(Ok(created)) => serde_json::to_value(created).unwrap(),
+                    Ok(Err(e)) => serde_json::json!({ "error": e }),
+                    Err(_) => serde_json::json!({ "error": "timed out; the task may still appear" }),
+                }
+            }
+        };
+        let _ = writeln!(stream, "{reply}");
+        let _ = stream.flush();
     } else if let Some(raw_patch) = v.get("session_patch") {
         if let Ok(patch) = serde_json::from_value::<SessionPatch>(raw_patch.clone()) {
             let (reply, rx) = mpsc::sync_channel(1);
@@ -192,6 +243,7 @@ fn handle_client(mut stream: UnixStream, tx: &async_channel::Sender<Request>) {
 
 const USAGE: &str = "usage: paddock split [--place right|down] [--folder <dir>] [--name <name>] -- <command> [args…]";
 const LS_USAGE: &str = "usage: paddock ls [--all] [--json]";
+const TASK_USAGE: &str = "usage: paddock task new [--project <dir>]… [--agent claude|antigravity|codex] [--model <m>] [--effort <e>] [--mode <mode>] --prompt <text>|-";
 
 /// The `paddock split` command: prints the terminal's hc address.
 pub fn split(args: &[String]) -> i32 {
@@ -270,6 +322,105 @@ pub fn ls(args: &[String]) -> i32 {
         print!("{}", format_table(&items, current.as_deref()));
     }
     0
+}
+
+/// The `paddock task new` command: starts a local task through the running `paddock serve` and
+/// prints the `Created` JSON.
+pub fn task(args: &[String]) -> i32 {
+    let here = std::env::current_dir().unwrap_or_else(|_| crate::store::home());
+    let mut task = match parse_task(args, &here) {
+        Ok(Some(task)) => task,
+        Ok(None) => {
+            println!("{TASK_USAGE}");
+            return 0;
+        }
+        Err(e) => {
+            eprintln!("paddock task: {e}\n{TASK_USAGE}");
+            return 2;
+        }
+    };
+    if task.prompt == "-" {
+        task.prompt.clear();
+        if let Err(e) = std::io::stdin().read_to_string(&mut task.prompt) {
+            eprintln!("paddock task: stdin: {e}");
+            return 1;
+        }
+    }
+    task.prompt = task.prompt.trim().to_string();
+    if task.prompt.is_empty() {
+        eprintln!("paddock task: the prompt is empty");
+        return 2;
+    }
+    if std::env::var_os(RELAY).is_some() && std::env::var_os("PADDOCK_SOCKET").is_none() {
+        eprintln!("paddock task: not available on a relayed machine");
+        return 1;
+    }
+    match send_new_task(&socket(), &task) {
+        Ok(created) => {
+            println!("{}", serde_json::to_string(&created).unwrap());
+            0
+        }
+        Err(e) => {
+            eprintln!("paddock task: {e}");
+            1
+        }
+    }
+}
+
+/// `None` for `--help`. A relative project folder is taken from `here`.
+fn parse_task(args: &[String], here: &Path) -> Result<Option<NewTask>, String> {
+    match args.first().map(String::as_str) {
+        Some("new") => {}
+        Some("-h" | "--help") => return Ok(None),
+        Some(other) => return Err(format!("unknown subcommand {other}")),
+        None => return Err("missing subcommand".into()),
+    }
+    let mut task = NewTask::default();
+    let mut prompt = None;
+    let mut it = args[1..].iter();
+    while let Some(arg) = it.next() {
+        let mut value = || it.next().cloned().ok_or_else(|| format!("{arg} needs a value"));
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(None),
+            "--prompt" => prompt = Some(value()?),
+            "--agent" => {
+                let name = value()?;
+                task.agent = Some(Agent::parse(&name).ok_or_else(|| format!("unknown agent {name}"))?);
+            }
+            "--model" => task.model = Some(value()?),
+            "--effort" => task.effort = Some(value()?),
+            "--mode" => task.mode = Some(value()?),
+            "--project" => {
+                let dir = value()?;
+                // `~/…` is the dialog's form; `paddock serve` expands it.
+                task.projects.push(if dir.starts_with('~') { dir } else { here.join(dir).to_string_lossy().into_owned() });
+            }
+            other => return Err(format!("unknown option {other}")),
+        }
+    }
+    task.prompt = prompt.ok_or("missing --prompt")?;
+    Ok(Some(task))
+}
+
+fn send_new_task(path: &Path, task: &NewTask) -> Result<Created, String> {
+    let mut stream = UnixStream::connect(path)
+        .map_err(|e| format!("cannot connect to {}: {e} (is paddock serve running?)", path.display()))?;
+    stream.set_write_timeout(Some(Duration::from_secs(2))).ok();
+    stream.set_read_timeout(Some(NEW_TASK_WAIT + Duration::from_secs(5))).ok();
+    writeln!(stream, "{}", serde_json::json!({"op": "new_task", "task": task}))
+        .map_err(|e| format!("write failed: {e}"))?;
+    let mut line = String::new();
+    BufReader::new((&stream).take(64 * 1024))
+        .read_line(&mut line)
+        .map_err(|e| format!("read failed: {e}"))?;
+    if line.is_empty() {
+        return Err("empty response from Paddock (server may need restart)".into());
+    }
+    let v: serde_json::Value = serde_json::from_str(&line).map_err(|e| format!("invalid response: {e}"))?;
+    if let Some(e) = v["error"].as_str() {
+        return Err(e.to_string());
+    }
+    serde_json::from_value(v).map_err(|e| format!("invalid response: {e}"))
 }
 
 fn query_list(path: &Path, all: bool) -> Result<Vec<ListedSession>, String> {
@@ -480,5 +631,67 @@ mod tests {
         assert!(super::send_session_patch_to(std::slice::from_ref(&sock), &patch));
         worker.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn args(items: &[&str]) -> Vec<String> {
+        items.iter().map(|i| (*i).to_string()).collect()
+    }
+
+    #[test]
+    fn task_new_parses_every_option_and_takes_relative_projects_from_here() {
+        let here = Path::new("/work");
+        let got = parse_task(
+            &args(&["new", "--project", "repo", "--project", "/abs/r", "--project", "~/dev/x", "--agent", "agy",
+                "--model", "m", "--effort", "high", "--mode", "plan", "--prompt", "Do it"]),
+            here,
+        );
+        let want = NewTask {
+            prompt: "Do it".into(),
+            agent: Some(Agent::Antigravity),
+            model: Some("m".into()),
+            effort: Some("high".into()),
+            mode: Some("plan".into()),
+            projects: vec!["/work/repo".into(), "/abs/r".into(), "~/dev/x".into()],
+        };
+        assert_eq!(got, Ok(Some(want)));
+    }
+
+    #[test]
+    fn task_new_shows_help_and_rejects_bad_arguments() {
+        let here = Path::new("/work");
+        assert_eq!(parse_task(&args(&["--help"]), here), Ok(None));
+        assert_eq!(parse_task(&args(&["new", "--prompt", "x", "--help"]), here), Ok(None));
+        for bad in [&["new"][..], &["new", "--prompt"], &["new", "--prompt", "x", "--agent", "gpt"],
+            &["new", "--prompt", "x", "--bogus"], &["old", "--prompt", "x"], &[]]
+        {
+            assert!(parse_task(&args(bad), here).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn new_task_round_trips_over_control_socket_with_its_result_or_error() {
+        let dir = std::env::temp_dir().join(format!("paddock-ctrl-newtask-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let sock = dir.join("paddock.sock");
+        let (tx, rx) = async_channel::unbounded();
+        listen_at(sock.clone(), tx).unwrap();
+        let task = NewTask { prompt: "Fix it".into(), projects: vec!["/r".into()], ..NewTask::default() };
+        let created = Created { task: "/t/fix-it".into(), session: "s1".into() };
+        let (sent, made) = (task.clone(), created.clone());
+        let server = std::thread::spawn(move || {
+            for result in [Ok(made), Err("no slug".to_string())] {
+                match rx.recv_blocking().unwrap() {
+                    Request::NewTask { task, reply } => {
+                        assert_eq!(task, sent);
+                        reply.send(result).unwrap();
+                    }
+                    _ => panic!("expected new task request"),
+                }
+            }
+        });
+        assert_eq!(send_new_task(&sock, &task), Ok(created));
+        assert_eq!(send_new_task(&sock, &task), Err("no slug".into()));
+        server.join().unwrap();
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

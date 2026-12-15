@@ -1,5 +1,5 @@
 //! Paddock: desktop GUI, `paddock serve` daemon, `paddock bridge`, `paddock split`, `paddock ls`,
-//! `paddock todo` and `paddock remote`.
+//! `paddock task`, `paddock todo` and `paddock remote`.
 
 mod agent;
 mod attach;
@@ -37,6 +37,8 @@ Commands:
   ls [--all] [--json]               list active tasks and sessions
   split [--place right|down] [--folder <dir>] [--name <name>] -- <cmd> [args…]
                                     run a command in a split pane beside this chat
+  task new [--project <dir>]… [--agent <a>] [--model <m>] [--effort <e>] [--mode <mode>]
+           --prompt <text>|-        start a local task with a chat, as the New task dialog does
   todo list|add|update|close […]    read and change the owner's todo list
   serve [--bind <ip>] [--port <port>] [--web-dir <dir>]
                                     run the Paddock server
@@ -72,6 +74,7 @@ fn main() {
     match rest.first().map(String::as_str) {
         Some("split") => std::process::exit(control::split(&rest[1..])),
         Some("ls") => std::process::exit(control::ls(&rest[1..])),
+        Some("task") => std::process::exit(control::task(&rest[1..])),
         Some("todo") => std::process::exit(todos::cli(&rest[1..])),
         Some("serve") => std::process::exit(server::run(&rest[1..])),
         Some("remote") => std::process::exit(machine::serve(&rest[1..])),

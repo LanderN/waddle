@@ -1134,7 +1134,11 @@ impl ServerState {
                 self.open_content(task.as_deref(), Content::Chat(id));
             }
             ClientMsg::CreateTask { text, images, agent, model, effort, mode, machine: on, projects, area } => {
-                self.create_task(shared, text, images, agent, model, effort, mode, on, projects, area);
+                // The dialog opens with its last choices; `paddock task new` leaves them alone.
+                self.set_preferred_agent(agent);
+                self.set_preferred_mode(agent.normalize_mode(mode.as_deref()));
+                self.set_last_projects(on.as_deref(), clean_projects(projects.clone()));
+                self.create_task(shared, text, images, agent, model, effort, mode, on, projects, Some(area), None);
             }
             ClientMsg::DismissPending { id } => {
                 self.pending.retain(|p| p.id != id);
@@ -1787,16 +1791,14 @@ impl ServerState {
         mode: Option<String>,
         on: Option<String>,
         projects: Vec<String>,
-        area: (f32, f32),
+        area: Option<(f32, f32)>,
+        reply: Option<std::sync::mpsc::SyncSender<Result<control::Created, String>>>,
     ) {
         let clean = |v: Option<String>| v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && s != "default");
         let model = clean(model);
         let effort = clean(effort);
         let mode = agent.normalize_mode(mode.as_deref());
         let projects = clean_projects(projects);
-        self.set_preferred_agent(agent);
-        self.set_preferred_mode(mode.clone());
-        self.set_last_projects(on.as_deref(), projects.clone());
         let taken: Vec<String> = on
             .as_ref()
             .and_then(|m| self.listings.get(m)?.as_ref().ok())
@@ -1853,9 +1855,14 @@ impl ServerState {
                     st.reviews.insert(dir.clone(), vec![]);
                     st.emit_tasks();
                     st.broadcast(ServerMsg::ReviewsChanged { task: dir.clone(), repos: vec![] });
-                    st.layout.area = area;
+                    if let Some(area) = area {
+                        st.layout.area = area;
+                    }
                     let cwd = st.cwd_in(&dir);
                     let chat_id = st.new_chat(cwd, Some(dir.clone()), agent, model, effort, mode.as_deref());
+                    if let Some(reply) = &reply {
+                        let _ = reply.send(Ok(control::Created { task: dir.clone(), session: chat_id.clone() }));
+                    }
                     st.layout.show_task(&dir);
                     st.layout.place(Content::Chat(chat_id.clone()));
                     st.emit_layout();
@@ -1863,6 +1870,9 @@ impl ServerState {
                     let _ = st.send_message(&shared, &chat_id, line, false);
                 }
                 Err(e) => {
+                    if let Some(reply) = &reply {
+                        let _ = reply.send(Err(e.clone()));
+                    }
                     if let Some(p) = st.pending.iter_mut().find(|p| p.id == id) {
                         p.error = Some(e);
                     }
@@ -2057,6 +2067,13 @@ fn spawn_background_loops(
                     let mut st = st_ctrl.lock().await;
                     st.apply_incoming_session_patch(patch);
                     let _ = reply.send(());
+                }
+                control::Request::NewTask { task, reply } => {
+                    let mut st = st_ctrl.lock().await;
+                    let agent = task.agent.unwrap_or(st.settings.agent);
+                    let mode = task.mode.or_else(|| st.settings.mode.clone());
+                    let (text, model, effort, projects) = (task.prompt, task.model, task.effort, task.projects);
+                    st.create_task(&st_ctrl, text, vec![], agent, model, effort, mode, None, projects, None, Some(reply));
                 }
             }
         }
