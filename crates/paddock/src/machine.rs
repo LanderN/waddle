@@ -323,6 +323,15 @@ const USAGE: &str = "usage: paddock remote tasks | new-task <slug> [project...] 
 /// `paddock remote …`, run by another machine's Paddock through `hc exec`: prints JSON (a path for
 /// `new-task` / `new-bot`) and exits 0, or prints why to stderr and exits 1.
 pub fn serve(args: &[String]) -> i32 {
+    // No argument is an option: a slug, name or project path starting with `-` is a typo for one.
+    if let Some(flag) = args.iter().find(|a| a.starts_with('-')) {
+        if flag == "-h" || flag == "--help" {
+            println!("{USAGE}");
+            return 0;
+        }
+        eprintln!("unknown option {flag}\n{USAGE}");
+        return 2;
+    }
     let arg = |i: usize| args.get(i).map(String::as_str);
     let out = match (arg(0), arg(1), arg(2)) {
         (Some("tasks"), None, None) => {
@@ -381,6 +390,15 @@ pub fn serve(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+
+    #[test]
+    fn remote_answers_help_and_refuses_options_before_touching_anything() {
+        let args = |items: &[&str]| items.iter().map(|i| (*i).to_string()).collect::<Vec<_>>();
+        assert_eq!(super::serve(&args(&["new-task", "--help"])), 0);
+        assert_eq!(super::serve(&args(&["-h"])), 0);
+        assert_eq!(super::serve(&args(&["new-task", "--force"])), 2);
+        assert_eq!(super::serve(&args(&["remove-bot", "-x"])), 2);
+    }
 
     #[test]
     fn a_place_on_a_machine_splits_back_and_a_local_path_stays() {
