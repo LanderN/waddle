@@ -68,6 +68,9 @@ included). Menus and the palette show each action's key on the right.
   and pick the model, effort and permission mode (or `Shift+Tab` to step through modes), plus any
   context projects (multi-select from the folders `"project_roots"` in `settings.json` lists,
   or typed `~/…`/`/…` paths; the last picked set is remembered per machine in `last_projects`).
+  The picker lists the last 10 projects picked in the dialog under Recently used, newest first
+  (`recent_projects` per machine), then every other project under All projects; the filter
+  applies to both.
   The modal closes at once and a row in the sidebar shows the progress while
   `claude -p` (`claude-sonnet-5-5`), `agy -p` (`gemini-4-hydrogen`), or `codex exec` (falling back to the other CLIs)
   names it (using the selected project names as context): a kebab-case

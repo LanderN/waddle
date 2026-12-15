@@ -87,6 +87,18 @@ impl Paddock {
             .unwrap_or_default()
     }
 
+    fn recent_projects_for(&self, machine: Option<&str>) -> &[String] {
+        self.settings.recent_projects.get(machine.unwrap_or("")).map(Vec::as_slice).unwrap_or_default()
+    }
+
+    /// The project picker's rows for the form's machine and query.
+    fn picker_rows(&self, form: &NewTask, cx: &App) -> PickerRows {
+        let query = form.project_query.read(cx).value().to_string();
+        let home = form.machine.is_none().then_some(self.home.as_path());
+        let machine = form.machine.as_deref();
+        filter_projects(self.projects_on(machine), &form.projects, self.recent_projects_for(machine), &query, home)
+    }
+
     pub(super) fn reconcile_new_task(&mut self) {
         let Some(form) = &self.new_task else { return };
         let machine = form.machine.clone();
@@ -687,37 +699,33 @@ impl Paddock {
 
     fn activate_focused_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = &self.new_task else { return };
-        let query = form.project_query.read(cx).value().to_string();
-        let home = form.machine.is_none().then_some(self.home.as_path());
-        let (entries, custom) = filter_projects(self.projects_on(form.machine.as_deref()), &form.projects, &query, home);
-        let total = entries.len() + usize::from(custom.is_some());
+        let rows = self.picker_rows(form, cx);
+        let total = rows.len();
         if total == 0 {
             return;
         }
         let idx = form.picker_index.min(total - 1);
-        if let Some(entry) = entries.get(idx) {
+        if let Some(entry) = rows.entries.get(idx) {
             self.toggle_project(entry.path.clone(), window, cx);
-        } else if idx == entries.len()
-            && let Some(path) = custom
+        } else if idx == rows.entries.len()
+            && let Some(path) = rows.custom
         {
             self.add_custom_project(path, window, cx);
         }
     }
 
     fn project_picker_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let count = {
+        let rows = {
             let Some(form) = &self.new_task else { return };
-            let query = form.project_query.read(cx).value().to_string();
-            let home = form.machine.is_none().then_some(self.home.as_path());
-            let (entries, custom) = filter_projects(self.projects_on(form.machine.as_deref()), &form.projects, &query, home);
-            entries.len() + usize::from(custom.is_some())
+            self.picker_rows(form, cx)
         };
+        let count = rows.len();
         match ev.keystroke.key.as_str() {
             "escape" => self.set_project_picker_open(false, window, cx),
             "down" => {
                 if let Some(form) = &mut self.new_task {
                     form.picker_index = (form.picker_index + 1).min(count.saturating_sub(1));
-                    form.picker_scroll.scroll_to_item(form.picker_index);
+                    form.picker_scroll.scroll_to_item(rows.child_index(form.picker_index));
                 }
                 cx.notify();
             }
@@ -725,7 +733,7 @@ impl Paddock {
                 if let Some(form) = &mut self.new_task {
                     let clamped = form.picker_index.min(count.saturating_sub(1));
                     form.picker_index = clamped.saturating_sub(1);
-                    form.picker_scroll.scroll_to_item(form.picker_index);
+                    form.picker_scroll.scroll_to_item(rows.child_index(form.picker_index));
                 }
                 cx.notify();
             }
@@ -745,15 +753,16 @@ impl Paddock {
         let query_focus = query_entity.focus_handle(cx);
         let picker_scroll = form.picker_scroll.clone();
 
-        let (query_text, entries, custom, focused) = if form.picker_open {
+        let (query_text, rows, focused) = if form.picker_open {
             let q = form.project_query.read(cx).value().to_string();
-            let (entries, custom) = filter_projects(scanned, &form.projects, &q, home);
-            let total = entries.len() + usize::from(custom.is_some());
+            let rows = self.picker_rows(form, cx);
+            let total = rows.len();
             let focused = if total == 0 { 0 } else { form.picker_index.min(total - 1) };
-            (q, entries, custom, focused)
+            (q, rows, focused)
         } else {
-            (String::new(), Vec::new(), None, 0)
+            (String::new(), PickerRows { entries: vec![], recent_count: 0, custom: None }, 0)
         };
+        let PickerRows { entries, recent_count, custom } = rows;
 
         let chips = form.projects.iter().enumerate().map(|(i, raw)| {
             let info = resolve_project_display(raw, scanned, home);
@@ -855,7 +864,21 @@ impl Paddock {
                             .child(msg),
                     );
                 } else {
+                    let heading = |text: &'static str| {
+                        div()
+                            .px(theme::ROW_PAD_X)
+                            .pt(theme::ROW_GAP)
+                            .text_size(theme::TEXT_TINY)
+                            .text_color(theme::faint())
+                            .child(text)
+                    };
                     for (idx, entry) in entries.iter().enumerate() {
+                        if recent_count > 0 && idx == 0 {
+                            list = list.child(heading("Recently used"));
+                        }
+                        if recent_count > 0 && idx == recent_count {
+                            list = list.child(heading("All projects"));
+                        }
                         let w_row = weak_content.clone();
                         let path = entry.path.clone();
                         let on = idx == focused;
@@ -1119,12 +1142,39 @@ fn resolve_project_display(raw: &str, scanned: &[ProjectInfo], home: Option<&std
     }
 }
 
+/// The picker's rows for `query`: the `recent` ones first (as many as `recent_count`), in their
+/// order, then the rest by name; plus a typed path not among them to offer as a new entry.
+struct PickerRows {
+    entries: Vec<ProjectEntry>,
+    recent_count: usize,
+    custom: Option<String>,
+}
+
+impl PickerRows {
+    fn len(&self) -> usize {
+        self.entries.len() + usize::from(self.custom.is_some())
+    }
+
+    /// Row `idx`'s child index in the list, which has a heading above the recent rows and one
+    /// above the rest when both are there (scrolling to row 0 shows the first heading).
+    fn child_index(&self, idx: usize) -> usize {
+        let rest_heading = usize::from(self.entries.len() > self.recent_count);
+        match self.recent_count {
+            0 => idx,
+            _ if idx == 0 => 0,
+            n if idx < n => idx + 1,
+            _ => idx + 1 + rest_heading,
+        }
+    }
+}
+
 fn filter_projects(
     scanned: &[ProjectInfo],
     selected: &[String],
+    recent: &[String],
     query: &str,
     home: Option<&std::path::Path>,
-) -> (Vec<ProjectEntry>, Option<String>) {
+) -> PickerRows {
     let selected_keys: Vec<String> = selected.iter().map(|s| project_key(s, home)).collect();
     let mut all: Vec<ProjectEntry> = scanned
         .iter()
@@ -1159,32 +1209,43 @@ fn filter_projects(
             .then_with(|| a.display.to_lowercase().cmp(&b.display.to_lowercase()))
     });
 
+    let mut recent_entries: Vec<ProjectEntry> = Vec::new();
+    for raw in recent {
+        let key = project_key(raw, home);
+        let is_key = |e: &ProjectEntry| project_key(&e.path, home) == key || project_key(&e.display, home) == key;
+        if recent_entries.iter().any(is_key) {
+            continue;
+        }
+        let entry = match all.iter().position(is_key) {
+            Some(i) => all.remove(i),
+            None => ProjectEntry { selected: selected_keys.contains(&key), ..resolve_project_display(raw, scanned, home) },
+        };
+        recent_entries.push(entry);
+    }
+
     let q_trimmed = query.trim();
     let q_lower = q_trimmed.to_lowercase();
-    let matches: Vec<ProjectEntry> = if q_lower.is_empty() {
-        all.clone()
-    } else {
-        all.iter()
-            .filter(|e| {
-                e.name.to_lowercase().contains(&q_lower)
-                    || e.display.to_lowercase().contains(&q_lower)
-                    || e.path.to_lowercase().contains(&q_lower)
-            })
-            .cloned()
-            .collect()
+    let matching = |e: &&ProjectEntry| {
+        q_lower.is_empty()
+            || e.name.to_lowercase().contains(&q_lower)
+            || e.display.to_lowercase().contains(&q_lower)
+            || e.path.to_lowercase().contains(&q_lower)
     };
+    let mut entries: Vec<ProjectEntry> = recent_entries.iter().filter(matching).cloned().collect();
+    let recent_count = entries.len();
+    entries.extend(all.iter().filter(matching).cloned());
 
     let candidate = normalize_custom_path(q_trimmed);
     let candidate_key = project_key(&candidate, home);
     let looks_like_path = candidate.starts_with('/') || candidate.starts_with("~/");
     let custom = (looks_like_path
         && candidate.len() > 1
-        && !all.iter().any(|e| {
+        && !recent_entries.iter().chain(&all).any(|e| {
             project_key(&e.path, home) == candidate_key || project_key(&e.display, home) == candidate_key
         }))
     .then_some(candidate);
 
-    (matches, custom)
+    PickerRows { entries, recent_count, custom }
 }
 
 #[cfg(test)]
@@ -1212,26 +1273,48 @@ mod tests {
         // Trailing slash on saved scanned path matches without duplicating; local ~/notes deduplicates against /home/u/notes.
         let selected = vec!["/home/u/dev/paddock/".into(), "~/notes".into()];
 
-        let (entries, custom) = filter_projects(&scanned, &selected, "", Some(Path::new("/home/u")));
+        let super::PickerRows { entries, custom, .. } = filter_projects(&scanned, &selected, &[], "", Some(Path::new("/home/u")));
         assert_eq!(entries.len(), 3);
         assert_eq!(entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), vec!["miel", "notes", "paddock"]);
         assert!(!entries[0].selected && entries[1].selected && entries[2].selected);
         assert!(custom.is_none());
 
-        let (entries, custom) = filter_projects(&scanned, &selected, "~/custom/dir/", Some(Path::new("/home/u")));
+        let super::PickerRows { entries, custom, .. } = filter_projects(&scanned, &selected, &[], "~/custom/dir/", Some(Path::new("/home/u")));
         assert!(entries.is_empty());
         assert_eq!(custom.as_deref(), Some("~/custom/dir"));
 
         // Local absolute equivalent of ~/notes does not offer a duplicate custom entry.
-        let (_, custom) = filter_projects(&scanned, &selected, "/home/u/notes", Some(Path::new("/home/u")));
+        let custom = filter_projects(&scanned, &selected, &[], "/home/u/notes", Some(Path::new("/home/u"))).custom;
         assert!(custom.is_none());
 
         // Typing an already-known display path does not offer a duplicate custom entry,
         // while a distinct-case path on Linux does.
-        let (entries, custom) = filter_projects(&scanned, &selected, "~/dev/paddock", Some(Path::new("/home/u")));
+        let super::PickerRows { entries, custom, .. } = filter_projects(&scanned, &selected, &[], "~/dev/paddock", Some(Path::new("/home/u")));
         assert_eq!(entries.len(), 1);
         assert!(custom.is_none());
-        let (_, custom) = filter_projects(&scanned, &selected, "~/dev/Paddock", Some(Path::new("/home/u")));
+        let custom = filter_projects(&scanned, &selected, &[], "~/dev/Paddock", Some(Path::new("/home/u"))).custom;
         assert_eq!(custom.as_deref(), Some("~/dev/Paddock"));
+    }
+
+    #[test]
+    fn lists_recent_projects_first_in_their_order_without_repeating_them() {
+        let scanned = vec![
+            ProjectInfo { path: PathBuf::from("/home/u/dev/alpha"), display: "~/dev/alpha".into(), repo: true },
+            ProjectInfo { path: PathBuf::from("/home/u/dev/beta"), display: "~/dev/beta".into(), repo: true },
+            ProjectInfo { path: PathBuf::from("/home/u/dev/gamma"), display: "~/dev/gamma".into(), repo: true },
+        ];
+        let recent = vec!["/home/u/dev/gamma".into(), "~/notes".into(), "/home/u/dev/alpha".into()];
+        let home = Some(Path::new("/home/u"));
+        let names = |rows: &super::PickerRows| rows.entries.iter().map(|e| e.name.clone()).collect::<Vec<_>>();
+
+        let rows = filter_projects(&scanned, &["~/notes".into()], &recent, "", home);
+        assert_eq!(names(&rows), ["gamma", "notes", "alpha", "beta"]);
+        assert_eq!(rows.recent_count, 3);
+        assert!(rows.entries[1].selected && !rows.entries[0].selected);
+        assert_eq!((rows.child_index(0), rows.child_index(2), rows.child_index(3)), (0, 3, 5));
+
+        let rows = filter_projects(&scanned, &[], &recent, "a", home);
+        assert_eq!(names(&rows), ["gamma", "alpha", "beta"]);
+        assert_eq!(rows.recent_count, 2);
     }
 }

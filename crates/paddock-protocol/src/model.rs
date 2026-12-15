@@ -425,6 +425,9 @@ pub struct SharedSettings {
     /// Last picked context projects per machine (`""` for the server's own machine).
     #[serde(default)]
     pub last_projects: BTreeMap<String, Vec<String>>,
+    /// Context projects picked for new tasks per machine, most recent first (see `last_projects`).
+    #[serde(default)]
+    pub recent_projects: BTreeMap<String, Vec<String>>,
     /// New chats, and bots when they start, run the agent's own CLI (`agent_cli` in `settings.json`).
     #[serde(default)]
     pub agent_cli: bool,
@@ -440,7 +443,8 @@ fn default_true() -> bool {
 
 impl Default for SharedSettings {
     fn default() -> Self {
-        Self { agent: Agent::Claude, mode: None, notifications: true, last_projects: BTreeMap::new(), agent_cli: false, auto_resume: true }
+        Self { agent: Agent::Claude, mode: None, notifications: true, last_projects: BTreeMap::new(),
+            recent_projects: BTreeMap::new(), agent_cli: false, auto_resume: true }
     }
 }
 

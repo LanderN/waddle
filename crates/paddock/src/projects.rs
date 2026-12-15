@@ -101,6 +101,15 @@ fn visible_dirs(dir: &Path) -> Vec<PathBuf> {
     dirs
 }
 
+/// How many projects the New task dialog lists as recently used.
+const RECENT_LIMIT: usize = 10;
+
+/// `recent` with the projects `used` for a new task moved to the front, deduplicated, capped.
+pub fn remember_recent(recent: &[String], used: &[String]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    used.iter().chain(recent).filter(|p| seen.insert(p.as_str())).take(RECENT_LIMIT).cloned().collect()
+}
+
 /// Saves a task's selected context project paths in its folder (no file written when empty).
 pub fn write_projects(task: &Path, projects: &[String]) -> Result<(), String> {
     write_projects_in(task, projects, &crate::store::home())
@@ -328,6 +337,14 @@ mod tests {
         super::remove(&task, &root.join("worktrees/t"), Some(&to_bin)).unwrap();
         assert!(!task.exists() && bin.join("scratchpad").is_dir() && bin.join("notes.txt").is_file() && main.exists());
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn recent_projects_put_the_latest_use_first_without_repeats() {
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let recent = names(&["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"]);
+        assert_eq!(super::remember_recent(&recent, &names(&["k", "c"])), names(&["k", "c", "a", "b", "d", "e", "f", "g", "h", "i"]));
+        assert_eq!(super::remember_recent(&recent, &[]), recent);
     }
 
     #[test]

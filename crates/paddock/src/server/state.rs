@@ -98,23 +98,8 @@ impl ServerState {
             .filter(|n| themes.iter().any(|t| t.name == *n))
             .unwrap_or("Paseo Dark")
             .to_string();
-        let last_projects: BTreeMap<String, Vec<String>> = raw_settings["last_projects"]
-            .as_object()
-            .map(|obj| {
-                obj.iter()
-                    .map(|(k, v)| {
-                        let raw: Vec<String> = v
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(Value::as_str)
-                            .map(String::from)
-                            .collect();
-                        (k.clone(), clean_projects(raw))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let last_projects = projects_per_machine(&raw_settings["last_projects"]);
+        let recent_projects = projects_per_machine(&raw_settings["recent_projects"]);
         let settings = SharedSettings {
             agent: crate::agent::preferred(),
             mode: raw_settings["mode"]
@@ -124,6 +109,7 @@ impl ServerState {
                 .map(String::from),
             notifications: raw_settings["notifications"].as_bool() != Some(false),
             last_projects,
+            recent_projects,
             agent_cli: raw_settings["agent_cli"].as_bool() == Some(true),
             auto_resume: raw_settings["auto_resume"].as_bool() != Some(false),
         };
@@ -1138,7 +1124,7 @@ impl ServerState {
                 // The dialog opens with its last choices; `paddock task new` leaves them alone.
                 self.set_preferred_agent(agent);
                 self.set_preferred_mode(agent.normalize_mode(mode.as_deref()));
-                self.set_last_projects(on.as_deref(), clean_projects(projects.clone()));
+                self.set_projects_used(on.as_deref(), clean_projects(projects.clone()));
                 self.create_task(shared, text, images, agent, model, effort, mode, on, projects, Some(area), None);
             }
             ClientMsg::DismissPending { id } => {
@@ -1283,13 +1269,28 @@ impl ServerState {
         }
     }
 
-    fn set_last_projects(&mut self, machine: Option<&str>, projects: Vec<String>) {
+    /// Saves the dialog's picked projects as `last_projects` and moves them to the front of
+    /// `recent_projects` (`paddock task new` changes neither).
+    fn set_projects_used(&mut self, machine: Option<&str>, projects: Vec<String>) {
         let key = machine.unwrap_or("").to_string();
+        let old_recent = self.settings.recent_projects.get(&key).map(Vec::as_slice).unwrap_or_default();
+        let recent = projects::remember_recent(old_recent, &projects);
+        let mut changed = false;
+        if recent != old_recent {
+            self.settings.recent_projects.insert(key.clone(), recent);
+            if let Ok(value) = serde_json::to_value(&self.settings.recent_projects) {
+                let _ = store::save_setting("recent_projects", value);
+            }
+            changed = true;
+        }
         if self.settings.last_projects.get(&key) != Some(&projects) {
             self.settings.last_projects.insert(key, projects);
             if let Ok(value) = serde_json::to_value(&self.settings.last_projects) {
                 let _ = store::save_setting("last_projects", value);
             }
+            changed = true;
+        }
+        if changed {
             let settings = self.settings.clone();
             self.broadcast(ServerMsg::SettingsChanged { settings });
         }
@@ -2518,6 +2519,17 @@ fn merge_git_statuses(existing: Option<&[RepoStatus]>, fresh: Vec<RepoStatus>) -
                 repo.review = old.review.clone();
             }
             repo
+        })
+        .collect()
+}
+
+/// A `{machine: [project, …]}` setting such as `last_projects`.
+fn projects_per_machine(value: &Value) -> BTreeMap<String, Vec<String>> {
+    let Some(obj) = value.as_object() else { return BTreeMap::new() };
+    obj.iter()
+        .map(|(k, v)| {
+            let raw = v.as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
+            (k.clone(), clean_projects(raw))
         })
         .collect()
 }
