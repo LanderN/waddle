@@ -136,6 +136,7 @@ pub fn cli(args: &[String]) -> i32 {
     }
     match run(args, &file(), &now()) {
         Ok(Some(out)) => {
+            if matches!(args.first().map(String::as_str), Some("add" | "update" | "close")) { notify_server() }
             println!("{out}");
             0
         }
@@ -155,10 +156,7 @@ fn run(args: &[String], path: &Path, now: &str) -> Result<Option<String>, String
     let Some((command, rest)) = args.split_first() else { return Err(USAGE.into()) };
     let (positional, opts) = parse_opts(rest)?;
     if opts.help { return Ok(None) }
-    let changed = |todo: Todo| {
-        notify_server();
-        Ok(Some(json(&todo)))
-    };
+    let changed = |todo: Todo| Ok(Some(json(&todo)));
     match (command.as_str(), positional.as_slice()) {
         ("-h" | "--help" | "help", _) => Ok(None),
         ("list", []) => {

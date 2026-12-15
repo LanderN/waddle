@@ -94,7 +94,6 @@ fn gitlab_states(mrs: &[&Mr], data: &Value) -> HashMap<String, LinkState> {
     for project in data["projects"]["nodes"].as_array().into_iter().flatten() {
         let path = project["fullPath"].as_str().unwrap_or_default();
         for node in project["mergeRequests"]["nodes"].as_array().into_iter().flatten() {
-            let Some(mr) = mrs.iter().find(|m| Some(m.iid.as_str()) == node["iid"].as_str() && m.project.eq_ignore_ascii_case(path)) else { continue };
             let state = match node["state"].as_str() {
                 Some("merged") => ReviewState::Merged,
                 Some("closed" | "locked") => ReviewState::Closed,
@@ -102,7 +101,9 @@ fn gitlab_states(mrs: &[&Mr], data: &Value) -> HashMap<String, LinkState> {
                 _ => ReviewState::Open,
             };
             let blocked = node["conflicts"] == true || node["headPipeline"]["status"] == "FAILED";
-            states.insert(mr.url.clone(), LinkState::Mr { state, blocked });
+            for mr in mrs.iter().filter(|m| Some(m.iid.as_str()) == node["iid"].as_str() && m.project.eq_ignore_ascii_case(path)) {
+                states.insert(mr.url.clone(), LinkState::Mr { state, blocked });
+            }
         }
     }
     states
@@ -152,12 +153,12 @@ mod tests {
     fn reads_merge_request_and_issue_states() {
         let urls = vec![
             "https://gitlab.com/basaltians/core/clogics/-/merge_requests/3447".to_string(),
-            "https://gitlab.com/basaltians/core/clogics/-/merge_requests/3447".to_string(),
+            "https://gitlab.com/basaltians/core/clogics/-/merge_requests/3447/diffs".to_string(),
             "https://linear.app/basalte/issue/COR-1191/title".to_string(),
             "https://example.com/doc".to_string(),
         ];
         let (mrs, issues) = parse(&urls);
-        assert_eq!(mrs.len(), 1);
+        assert_eq!(mrs.len(), 2);
         assert_eq!((mrs[0].host.as_str(), mrs[0].project.as_str(), mrs[0].iid.as_str()), ("gitlab.com", "basaltians/core/clogics", "3447"));
         assert_eq!(issues[0].key, "COR-1191");
 
@@ -166,7 +167,9 @@ mod tests {
         let data = serde_json::json!({"projects": {"nodes": [{"fullPath": "Basaltians/core/clogics",
             "mergeRequests": {"nodes": [{"iid": "3447", "state": "opened", "draft": false, "conflicts": false,
                 "headPipeline": {"status": "FAILED"}}]}}]}});
-        assert_eq!(gitlab_states(&mr_refs, &data)[&urls[0]], LinkState::Mr { state: ReviewState::Open, blocked: true });
+        let states = gitlab_states(&mr_refs, &data);
+        assert_eq!(states[&urls[0]], LinkState::Mr { state: ReviewState::Open, blocked: true });
+        assert_eq!(states[&urls[0]], states[&urls[1]]);
 
         assert!(linear_query(&issues).contains(r#"i0: issue(id: "COR-1191")"#));
         let data = serde_json::json!({"i0": {"state": {"name": "In Progress", "type": "started", "color": "#f2c94c"}}});

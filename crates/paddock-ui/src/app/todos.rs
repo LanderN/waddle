@@ -87,7 +87,7 @@ impl Paddock {
 
     fn todo_card(&self, todo: &Todo, cx: &mut Context<Self>) -> AnyElement {
         let id = todo.id.clone();
-        let note = todo.waiting_on.clone()
+        let note = todo.waiting_on.clone().filter(|_| todo.status == TodoStatus::Waiting)
             .or_else(|| todo.description.as_ref().and_then(|d| d.lines().find(|l| !l.trim().is_empty())).map(plain));
         let links = div().flex().flex_wrap().gap_x(theme::SUBLINE_GAP).gap_y(theme::ROW_GAP)
             .children(todo.links.iter().enumerate().map(|(i, url)| self.todo_link(&id, i, url)));

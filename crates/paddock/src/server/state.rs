@@ -168,7 +168,10 @@ impl ServerState {
             themes,
             active_theme,
             settings,
-            todos: shown_todos().unwrap_or_default(),
+            todos: shown_todos().unwrap_or_else(|e| {
+                eprintln!("paddock serve: todos: {e}");
+                vec![]
+            }),
             link_states: HashMap::new(),
             _dirty: dirty.clone(),
             transcripts: TranscriptHub::new(),
@@ -1127,11 +1130,20 @@ impl ServerState {
                 self.remove_bot(shared, name);
             }
             ClientMsg::SetTodoStatus { id, status } => {
-                let patch = todos::Patch { status: Some(status), ..todos::Patch::default() };
-                if let Err(e) = todos::mutate(&todos::file(), |all| todos::update(all, &id, patch, &todos::now())) {
-                    self.send_to(client, ServerMsg::Error { message: format!("todo: {e}") });
-                }
-                self.reload_todos();
+                // Off the state lock: `mutate` waits for a CLI holding the file's lock.
+                let shared = shared.clone();
+                self.rt.spawn(async move {
+                    let patch = todos::Patch { status: Some(status), ..todos::Patch::default() };
+                    let res = tokio::task::spawn_blocking(move || {
+                        todos::mutate(&todos::file(), |all| todos::update(all, &id, patch, &todos::now()))
+                    }).await.unwrap_or_else(|e| Err(e.to_string()));
+                    let mut st = shared.lock().await;
+                    if let Err(e) = res {
+                        st.send_to(client, ServerMsg::Error { message: format!("todo: {e}") });
+                    }
+                    // Also after a failure, so the window drops the card's move.
+                    st.reload_todos();
+                });
             }
             ClientMsg::SetTheme { name } => {
                 self.themes = load_themes();
@@ -2160,10 +2172,15 @@ fn spawn_background_loops(
         }
     });
 
-    // 4a. The state of the todos' links (at start, then every 2 minutes)
+    // 4a. The state of the todos' links (at start, then every 2 minutes), and the todos again so
+    // the closed ones drop out after a week
     let st_links = shared.clone();
     rt.spawn(async move {
         loop {
+            {
+                let mut st = st_links.lock().await;
+                if shown_todos().is_ok_and(|t| t != st.todos) { st.reload_todos() }
+            }
             let urls: Vec<String> = st_links.lock().await.todos.iter().flat_map(|t| t.links.clone()).collect();
             let states = tokio::task::spawn_blocking(move || links::states(&urls)).await.unwrap_or_default();
             let mut st = st_links.lock().await;
@@ -2181,10 +2198,16 @@ fn spawn_background_loops(
     rt.spawn(async move {
         // The last error each bot's schedule gave, so it shows once, not every minute.
         let mut errors: HashMap<String, String> = HashMap::new();
+        // The last minute checked, counted from the epoch; the minute the server starts in is not.
+        let mut last = store::now_ms() / 60_000;
         loop {
             let now = store::now_ms();
             tokio::time::sleep(Duration::from_millis(60_000 - now % 60_000 + 200)).await;
-            let at = schedules::Minute::local((store::now_ms() / 60_000 * 60) as i64);
+            // Minutes a slow round of reads held up are checked late; a longer gap (a suspend) is skipped.
+            let minute = store::now_ms() / 60_000;
+            let minutes: Vec<schedules::Minute> = (last + 1..=minute).rev().take(5)
+                .map(|m| schedules::Minute::local((m * 60) as i64)).collect();
+            last = minute;
             let folders: Vec<(String, PathBuf)> = {
                 let st = st_sched.lock().await;
                 st.bots.iter().filter_map(|b| Some((b.name.clone(), st.bot_folder(&b.name)?))).collect()
@@ -2204,12 +2227,13 @@ fn spawn_background_loops(
             let mut st = st_sched.lock().await;
             for (name, schedule) in read {
                 match schedule {
-                    Ok(schedule) => {
+                    Ok(runs) => {
                         errors.remove(&name);
-                        for run in schedule.into_iter().flat_map(|s| s.run) {
-                            if schedules::Cron::parse(&run.cron).is_ok_and(|c| c.matches(at)) {
-                                st.run_scheduled(&st_sched, &name, &run.prompt);
-                            }
+                        let runs = runs.unwrap_or_default();
+                        let due: Vec<String> = minutes.iter().rev().filter_map(|&m| schedules::due(&runs, m)).collect();
+                        // One message, so a second prompt doesn't reach a bot the first is still starting.
+                        if !due.is_empty() {
+                            st.run_scheduled(&st_sched, &name, &due.join("\n\n"));
                         }
                     }
                     Err(e) if errors.get(&name) != Some(&e) => {

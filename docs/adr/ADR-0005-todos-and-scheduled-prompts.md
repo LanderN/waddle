@@ -25,9 +25,10 @@ a schedule (every weekday morning) without the owner asking. Paddock already cal
 - The Todos pane is a pane content like a chat or terminal, so it splits, moves and closes like
   them and works in the web client.
 - A bot's scheduled prompts live in `schedule.toml` in its folder, so they move with the bot. The
-  server reads them each minute and sends a due prompt through the same path as the owner's
-  messages (`paddock_queue` to a running bot, a first message to start one). Missed minutes are
-  not caught up.
+  server reads them each minute and sends the prompts due for a bot as one message, through the
+  same path as the owner's messages (`paddock_queue` to a running bot, a first message to start
+  one). Minutes a slow read held up are checked late; a gap of more than five minutes (the server
+  down, a suspend) is not caught up.
 - Cron lines are matched by a small parser in `schedules.rs` rather than a cron crate, which would
   bring a date-time library for five fields matched against `localtime_r`.
 

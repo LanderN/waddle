@@ -9,32 +9,46 @@
 //!
 //! The cron line has five fields: minute, hour, day of month, month, day of week (0 or 7 is
 //! Sunday). Each takes `*`, a number, a range `a-b`, a step `*/n` or `a-b/n`, or a comma list of
-//! these. When both day fields are restricted, either one matching is enough, as in cron. A run
-//! that falls while the server is down is skipped.
+//! these; a field starting with `*` leaves its days unrestricted. When both day fields are
+//! restricted, either one matching is enough, as in cron. Times are wall-clock minutes, with no
+//! daylight-saving special case: a run in the hour the clock skips doesn't happen, and one in the
+//! hour it repeats happens twice. A run that falls while the server is down is skipped.
 
 use serde::Deserialize;
 
-#[derive(Debug, Deserialize)]
-pub struct Schedule {
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct File {
     #[serde(default)]
-    pub run: Vec<Run>,
+    run: Vec<RawRun>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRun {
+    cron: String,
+    prompt: String,
+}
+
 pub struct Run {
-    pub cron: String,
+    pub cron: Cron,
     pub prompt: String,
 }
 
 pub const FILE: &str = "schedule.toml";
 
-pub fn parse(text: &str) -> Result<Schedule, String> {
-    let schedule: Schedule = toml::from_str(text).map_err(|e| e.to_string())?;
-    for run in &schedule.run {
-        Cron::parse(&run.cron)?;
-        if run.prompt.trim().is_empty() { return Err(format!("{}: the prompt is empty", run.cron)) }
-    }
-    Ok(schedule)
+pub fn parse(text: &str) -> Result<Vec<Run>, String> {
+    let file: File = toml::from_str(text).map_err(|e| e.to_string())?;
+    file.run.into_iter().map(|r| {
+        if r.prompt.trim().is_empty() { return Err(format!("{}: the prompt is empty", r.cron)) }
+        Ok(Run { cron: Cron::parse(&r.cron)?, prompt: r.prompt.trim().to_string() })
+    }).collect()
+}
+
+/// The prompts due at `at`, joined by blank lines into one message.
+pub fn due(runs: &[Run], at: Minute) -> Option<String> {
+    let prompts: Vec<&str> = runs.iter().filter(|r| r.cron.matches(at)).map(|r| r.prompt.as_str()).collect();
+    (!prompts.is_empty()).then(|| prompts.join("\n\n"))
 }
 
 /// A local time to match: minute, hour, day of month (1-31), month (1-12), day of week (0-6, Sunday 0).
@@ -82,8 +96,8 @@ impl Cron {
         if weekdays[7] { weekdays[0] = true }
         Ok(Cron {
             fields: [field(minute, 0, 59)?, field(hour, 0, 23)?, field(day, 1, 31)?, field(month, 1, 12)?, weekdays],
-            any_day: day == "*",
-            any_weekday: weekday == "*",
+            any_day: day.starts_with('*'),
+            any_weekday: weekday.starts_with('*'),
         })
     }
 
@@ -141,6 +155,10 @@ mod tests {
         assert!(steps.matches(at(0, 20, 1, 1, 0)));
         assert!(!steps.matches(at(0, 10, 1, 1, 0)));
 
+        // A stepped star leaves the days unrestricted, so the weekday alone decides.
+        let stepped = Cron::parse("0 0 */2 * 1").unwrap();
+        assert!(stepped.matches(at(0, 0, 3, 1, 1)) && !stepped.matches(at(0, 0, 4, 1, 2)));
+
         // Both day fields restricted: either matches.
         let either = Cron::parse("0 0 1 * 1").unwrap();
         assert!(either.matches(at(0, 0, 1, 3, 4)) && either.matches(at(0, 0, 9, 3, 1)));
@@ -154,8 +172,13 @@ mod tests {
     #[test]
     fn reads_a_schedule_file() {
         let s = parse("[[run]]\ncron = \"30 8 * * 1-5\"\nprompt = \"\"\"\nMorning review\n\"\"\"\n").unwrap();
-        assert_eq!((s.run.len(), s.run[0].prompt.trim()), (1, "Morning review"));
+        assert_eq!((s.len(), s[0].prompt.as_str()), (1, "Morning review"));
+        assert_eq!(due(&s, at(30, 8, 15, 12, 2)).as_deref(), Some("Morning review"));
+        assert_eq!(due(&s, at(31, 8, 15, 12, 2)), None);
+        let two = parse("[[run]]\ncron = \"0 9 * * *\"\nprompt = \"a\"\n[[run]]\ncron = \"0 9 * * 1\"\nprompt = \"b\"\n").unwrap();
+        assert_eq!(due(&two, at(0, 9, 15, 12, 1)).as_deref(), Some("a\n\nb"));
+        assert!(parse("[[runs]]\ncron = \"0 9 * * *\"\nprompt = \"a\"\n").is_err());
         assert!(parse("[[run]]\ncron = \"30 8 * *\"\nprompt = \"x\"\n").is_err());
-        assert!(parse("").unwrap().run.is_empty());
+        assert!(parse("").unwrap().is_empty());
     }
 }

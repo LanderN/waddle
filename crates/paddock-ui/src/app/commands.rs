@@ -180,7 +180,8 @@ impl Paddock {
             }
             Act::SplitRight => self.split(Dir::Right, window, cx),
             Act::ShellTab => self.shell_tab(None, window, cx),
-            Act::Todos => self.open(task.as_deref(), Content::Todos, window, cx),
+            // The tab's own folder, a bot's included, so the pane opens beside its chat.
+            Act::Todos => self.open(self.layout.tab().task.clone().as_deref(), Content::Todos, window, cx),
             Act::SplitDown => self.split(Dir::Down, window, cx),
             Act::ChooseChat | Act::ChooseAntigravity | Act::ChooseCodex | Act::ChooseTerminal => {
                 if let (pane, Content::Empty) = self.layout.focused() {
