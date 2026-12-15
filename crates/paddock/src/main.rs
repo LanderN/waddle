@@ -39,6 +39,8 @@ Commands:
                                     run a command in a split pane beside this chat
   task new [--project <dir>]… [--agent <a>] [--model <m>] [--effort <e>] [--mode <mode>]
            --prompt <text>|-        start a local task with a chat, as the New task dialog does
+  task remove [--trash-leftovers] [<folder>]
+                                    remove a task (default: this chat's) and end its sessions
   todo list|add|update|close […]    read and change the owner's todo list
   serve [--bind <ip>] [--port <port>] [--web-dir <dir>]
                                     run the Paddock server

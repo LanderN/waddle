@@ -54,11 +54,11 @@ included). Menus and the palette show each action's key on the right.
   command palette lists each machine too); it is listed under Terminals, and closing the tab ends
   the shell. `ctrl+b` `n` / `p` and `1`–`9` skip
   such tabs. A tab with nothing in it closes once another opens. Chats started before tasks existed are
-  listed under their own folder. *Remove task…* in a task's menu asks first, then archives its
-  chats, closes its tab, and removes the worktrees its links point to under
-  `~/.worktrees/<task-slug>/` (`git worktree remove`, which stops at one with uncommitted changes)
-  and that folder once empty, then its links and its folder. Branches and main checkouts stay as
-  they are. When the folder holds anything besides its links (a `scratchpad/`, say), it asks
+  listed under their own folder. *Remove task…* in a task's menu asks first, then removes the
+  worktrees its links point to under `~/.worktrees/<task-slug>/` (`git worktree remove`, which
+  stops at one with uncommitted changes) and that folder once empty, then its links and its
+  folder, and then archives its chats and closes its tab; when removal stops, they stay. Branches
+  and main checkouts stay as they are. When the folder holds anything besides its links (a `scratchpad/`, say), it asks
   before anything is removed: *Move to trash* moves those to the freedesktop trash and removes the
   task, *Keep* leaves the task as it is. A task on another machine is not checked first; its
   removal stops with what its folder still holds.
@@ -89,6 +89,11 @@ included). Menus and the palette show each action's key on the right.
   defaults, the model and effort to the agent's; the dialog's remembered choices stay as they are.
   It waits until the chat is made and prints `{"task":"<folder>","session":"<id>"}`, or the
   error and exit code 1.
+  `paddock task remove [--trash-leftovers] [<folder>]` removes a task as Remove task does,
+  by default the caller's (the task of `PADDOCK_SESSION`): it removes the folder and its
+  worktrees (other files in the folder block it unless `--trash-leftovers`), then ends the
+  task's chats and closes its tab. It prints `{"task":"<folder>"}`, or the error and exit code 1,
+  before the sessions end, so an agent can remove its own task.
 - **Other machines**: while hc is connected to another machine (`hc machine add`), New task and New
   bot also offer it (with the agents installed on that machine's `PATH`), and the task's or bot's
   folder, worktrees, chats and terminals are all on that machine; its sidebar heading or bot tile
@@ -356,6 +361,7 @@ Four crates in one Cargo workspace (ADR-0004):
   - `paddock split …` starts an agent split terminal and relays it to `paddock serve`.
   - `paddock ls [--all] [--json]` lists active (or all) tasks and sessions over `paddock.sock`.
   - `paddock task new […] --prompt <text>|-` starts a local task with a chat over `paddock.sock`.
+  - `paddock task remove [--trash-leftovers] [<folder>]` removes a task (default: the caller's) and ends its sessions over `paddock.sock`.
   - `paddock todo list|add|update|close` reads and changes the owner's todo list.
   - `paddock remote tasks | new-task <slug> [project...] | remove-task <folder> | reviews <folder> | new-bot <name> [agent] | remove-bot <name> | session <json>` reads and mutates another machine's tasks, bots, and sessions through `hc exec`.
 
@@ -368,7 +374,7 @@ Four crates in one Cargo workspace (ADR-0004):
 | `bridge_codex.rs` | Runs `codex app-server --stdio` over JSON-RPC and translates thread/turn/item notifications (`item/agentMessage/delta`, `reasoning`, `commandExecution`, `fileChange` unified diff hunks, `mcpToolCall`, `webSearch`, `collabAgentToolCall`, `turn/plan/updated`, `thread/tokenUsage/updated`, `thread/name/updated`, `thread/compacted`) and approval/input requests (`item/commandExecution/requestApproval`, `item/fileChange/requestApproval`, `item/permissions/requestApproval`, `item/tool/requestUserInput`) into the same JSONL transcript format `chat.rs` reads. Supports image prompts, live `model/list` and `skills/list`, `turn/steer` mid-turn sends, `turn/interrupt`, `/clear`, `/compact`, `thread/resume`, `developerInstructions`, and bot context restarts at 70%. |
 | `hc.rs` | hc through its CLI: `hc run` starts a bridge (labels `app=paddock`, `session=<id>`, name `pd-<id8>` or `bot-<name>`), a pane's shell (`app=paddock`, removed when it exits) or a split's command, on the folder's machine, `hc send`, `hc interrupt`, `hc kill`, `hc ls`, `hc exec`, `hc file read`, `hc file write`, and `hc events` to know when to refresh; `hc connect` for `doc.get` and `doc.set`, which the CLI lacks. Sessions are matched to terminals by name and machine. |
 | `machine.rs` | Tasks, bots, and sessions on other machines: the `<machine>:<path>` form of their folders, and `paddock remote …`, run there through `hc exec` to list tasks, links, bots, local sessions and installed agents, make and remove tasks and bots, route session metadata patches, and look up merge requests. |
-| `control.rs` | `paddock split`, `paddock ls`, `paddock task new`, and `paddock.sock` (`$XDG_RUNTIME_DIR/paddock/paddock.sock`, else `run/paddock.sock`, both directories mode 0700; `PADDOCK_SOCKET` overrides both): bridges here send splits over it, `paddock ls` queries active/all sessions over it, `paddock task new` asks the server to start a task and waits for its folder and session id, and `paddock remote session` sends session patches over it so a running server updates in memory and saves `sessions.json`, and `paddock todo` tells the server to reload the todo list. A bridge on another machine gets `PADDOCK_RELAY`, and its splits go through the hc document `paddock-splits` on that machine instead. |
+| `control.rs` | `paddock split`, `paddock ls`, `paddock task new`, `paddock task remove`, and `paddock.sock` (`$XDG_RUNTIME_DIR/paddock/paddock.sock`, else `run/paddock.sock`, both directories mode 0700; `PADDOCK_SOCKET` overrides both): bridges here send splits over it, `paddock ls` queries active/all sessions over it, `paddock task new` asks the server to start a task and waits for its folder and session id, `paddock task remove` asks it to remove one and gets the answer before the task's sessions end, and `paddock remote session` sends session patches over it so a running server updates in memory and saves `sessions.json`, and `paddock todo` tells the server to reload the todo list. A bridge on another machine gets `PADDOCK_RELAY`, and its splits go through the hc document `paddock-splits` on that machine instead. |
 | `attach.rs` | A terminal pane's stream: `hc connect` in framed mode, `terminal.attach` with 10 000 lines of history; output, size changes from hc, keys, replies and resizes. |
 | `server/` | Authoritative HTTP/WebSocket daemon (`paddock serve`): owns `sessions.json`, `layout.json`, `paddock.sock`, `hc` polling, server-side `ghostty-vt` terminal actors (`terminals.rs`), JSONL transcript tailing from the last 2 MiB, with older pages on request (`transcripts.rs`), host font/icon serving, and desktop discovery/auto-start. |
 | `terminal_view.rs` | A terminal pane in `paddock-ui`: draws server-streamed `TermFrame` cell rows in GPUI and sends key, paste, scroll, resize, and selection requests over WebSocket. |

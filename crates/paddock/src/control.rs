@@ -2,7 +2,7 @@
 // (https://github.com/herdrdev/herdr-app), Copyright the herdr-app authors, licensed under the
 // Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0). Changed for Paddock:
 // splits and todo list changes (no reply), read-only session listing, remote session patches
-// (`ok`), and new tasks. See THIRD-PARTY-NOTICES.
+// (`ok`), and new and removed tasks. See THIRD-PARTY-NOTICES.
 
 //! `paddock.sock`: `$XDG_RUNTIME_DIR/paddock/paddock.sock`, else `paddock/run/paddock.sock` in
 //! the state folder (both dirs mode 0700); `PADDOCK_SOCKET` overrides both. One JSON line per request:
@@ -14,6 +14,10 @@
 //! - `paddock task new` (`{"op":"new_task","task":NewTask}`): starts a task as the New task
 //!   dialog does and replies, once its chat is made, with one JSON line: `Created`, or
 //!   `{"error":"…"}`.
+//! - `paddock task remove` (`{"op":"remove_task","task":…,"session":…,"trash_leftovers":bool}`):
+//!   removes the task (its folder, else the session's task) as Remove task does and replies with
+//!   one JSON line, `{"task":"…"}` or `{"error":"…"}`; the task's sessions end once the caller
+//!   has hung up.
 //! - `paddock remote session`: forwards a `SessionPatch` to the running `paddock serve` so it
 //!   updates in memory, saves `sessions.json`, and replies `ok`.
 //!
@@ -82,6 +86,16 @@ pub struct Created {
     pub session: String,
 }
 
+/// The answer to `paddock task remove`: the removed folder or the error. The server ends the task's
+/// sessions once `closed` closes, after the caller has read the answer and hung up.
+pub struct Removal {
+    pub result: mpsc::SyncSender<Result<PathBuf, String>>,
+    pub closed: async_channel::Receiver<()>,
+}
+
+/// How long `paddock task remove` waits: removing a task on another machine may take 600 s.
+const REMOVE_TASK_WAIT: Duration = Duration::from_secs(610);
+
 /// How long `paddock serve` waits for a new task: naming it asks an agent CLI for a slug.
 const NEW_TASK_WAIT: Duration = Duration::from_secs(300);
 
@@ -100,6 +114,13 @@ pub enum Request {
     NewTask {
         task: NewTask,
         reply: mpsc::SyncSender<Result<Created, String>>,
+    },
+    /// No `task` means the task of `session`.
+    RemoveTask {
+        task: Option<PathBuf>,
+        session: Option<String>,
+        trash_leftovers: bool,
+        reply: Removal,
     },
 }
 
@@ -226,6 +247,27 @@ fn handle_client(mut stream: UnixStream, tx: &async_channel::Sender<Request>) {
         };
         let _ = writeln!(stream, "{reply}");
         let _ = stream.flush();
+    } else if v["op"].as_str() == Some("remove_task") {
+        let (result, rx) = mpsc::sync_channel(1);
+        let (hung_up, closed) = async_channel::bounded(1);
+        let req = Request::RemoveTask {
+            task: v["task"].as_str().map(PathBuf::from),
+            session: v["session"].as_str().map(String::from),
+            trash_leftovers: v["trash_leftovers"].as_bool().unwrap_or(false),
+            reply: Removal { result, closed },
+        };
+        if tx.send_blocking(req).is_err() { return }
+        let reply = match rx.recv_timeout(REMOVE_TASK_WAIT) {
+            Ok(Ok(task)) => serde_json::json!({ "task": task }),
+            Ok(Err(e)) => serde_json::json!({ "error": e }),
+            Err(_) => serde_json::json!({ "error": "timed out; the task may still be removed" }),
+        };
+        let _ = writeln!(stream, "{reply}");
+        let _ = stream.flush();
+        // Wait (up to the read timeout) for the caller to hang up: it may run in a session that
+        // ends when `hung_up` drops.
+        let _ = stream.read(&mut [0u8; 1]);
+        drop(hung_up);
     } else if let Some(raw_patch) = v.get("session_patch") {
         if let Ok(patch) = serde_json::from_value::<SessionPatch>(raw_patch.clone()) {
             let (reply, rx) = mpsc::sync_channel(1);
@@ -243,7 +285,8 @@ fn handle_client(mut stream: UnixStream, tx: &async_channel::Sender<Request>) {
 
 const USAGE: &str = "usage: paddock split [--place right|down] [--folder <dir>] [--name <name>] -- <command> [args…]";
 const LS_USAGE: &str = "usage: paddock ls [--all] [--json]";
-const TASK_USAGE: &str = "usage: paddock task new [--project <dir>]… [--agent claude|antigravity|codex] [--model <m>] [--effort <e>] [--mode <mode>] --prompt <text>|-";
+const TASK_USAGE: &str = "usage: paddock task new [--project <dir>]… [--agent claude|antigravity|codex] [--model <m>] [--effort <e>] [--mode <mode>] --prompt <text>|-
+       paddock task remove [--trash-leftovers] [<folder>]";
 
 /// The `paddock split` command: prints the terminal's hc address.
 pub fn split(args: &[String]) -> i32 {
@@ -328,6 +371,9 @@ pub fn ls(args: &[String]) -> i32 {
 /// prints the `Created` JSON.
 pub fn task(args: &[String]) -> i32 {
     let here = std::env::current_dir().unwrap_or_else(|_| crate::store::home());
+    if args.first().map(String::as_str) == Some("remove") {
+        return task_remove(&args[1..], &here);
+    }
     let mut task = match parse_task(args, &here) {
         Ok(Some(task)) => task,
         Ok(None) => {
@@ -365,6 +411,78 @@ pub fn task(args: &[String]) -> i32 {
             1
         }
     }
+}
+
+/// The `paddock task remove` command: removes a task through the running `paddock serve`, by
+/// default the caller's (`PADDOCK_SESSION`), and prints `{"task":"<folder>"}`.
+fn task_remove(args: &[String], here: &Path) -> i32 {
+    let (folder, trash_leftovers) = match parse_remove(args, here) {
+        Ok(Some(parsed)) => parsed,
+        Ok(None) => {
+            println!("{TASK_USAGE}");
+            return 0;
+        }
+        Err(e) => {
+            eprintln!("paddock task: {e}\n{TASK_USAGE}");
+            return 2;
+        }
+    };
+    let session = std::env::var("PADDOCK_SESSION").ok();
+    if folder.is_none() && session.is_none() {
+        eprintln!("paddock task: give a task folder; PADDOCK_SESSION is not set");
+        return 2;
+    }
+    if std::env::var_os(RELAY).is_some() && std::env::var_os("PADDOCK_SOCKET").is_none() {
+        eprintln!("paddock task: not available on a relayed machine");
+        return 1;
+    }
+    match send_remove_task(&socket(), folder.as_deref(), session.as_deref(), trash_leftovers) {
+        Ok(task) => {
+            println!("{}", serde_json::json!({ "task": task }));
+            0
+        }
+        Err(e) => {
+            eprintln!("paddock task: {e}");
+            1
+        }
+    }
+}
+
+/// `None` for `--help`; else the folder (relative to `here`), if given, and `--trash-leftovers`.
+fn parse_remove(args: &[String], here: &Path) -> Result<Option<(Option<PathBuf>, bool)>, String> {
+    let (mut folder, mut trash) = (None, false);
+    for arg in args {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(None),
+            "--trash-leftovers" => trash = true,
+            other if other.starts_with('-') => return Err(format!("unknown option {other}")),
+            _ if folder.is_some() => return Err("more than one folder".into()),
+            dir => folder = Some(here.join(dir)),
+        }
+    }
+    Ok(Some((folder, trash)))
+}
+
+/// The removed folder, read before this returns; the stream closes when it does.
+fn send_remove_task(path: &Path, task: Option<&Path>, session: Option<&str>, trash_leftovers: bool) -> Result<PathBuf, String> {
+    let mut stream = UnixStream::connect(path)
+        .map_err(|e| format!("cannot connect to {}: {e} (is paddock serve running?)", path.display()))?;
+    stream.set_write_timeout(Some(Duration::from_secs(2))).ok();
+    stream.set_read_timeout(Some(REMOVE_TASK_WAIT + Duration::from_secs(5))).ok();
+    let request = serde_json::json!({"op": "remove_task", "task": task, "session": session, "trash_leftovers": trash_leftovers});
+    writeln!(stream, "{request}").map_err(|e| format!("write failed: {e}"))?;
+    let mut line = String::new();
+    BufReader::new((&stream).take(64 * 1024))
+        .read_line(&mut line)
+        .map_err(|e| format!("read failed: {e}"))?;
+    if line.is_empty() {
+        return Err("empty response from Paddock (server may need restart)".into());
+    }
+    let v: serde_json::Value = serde_json::from_str(&line).map_err(|e| format!("invalid response: {e}"))?;
+    if let Some(e) = v["error"].as_str() {
+        return Err(e.to_string());
+    }
+    v["task"].as_str().map(PathBuf::from).ok_or_else(|| "invalid response: no task".into())
 }
 
 /// `None` for `--help`. A relative project folder is taken from `here`.
@@ -691,6 +809,46 @@ mod tests {
         });
         assert_eq!(send_new_task(&sock, &task), Ok(created));
         assert_eq!(send_new_task(&sock, &task), Err("no slug".into()));
+        server.join().unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn task_remove_parses_and_answers_before_the_caller_hangs_up() {
+        let here = Path::new("/work");
+        assert_eq!(parse_remove(&args(&["--trash-leftovers", "t"]), here), Ok(Some((Some("/work/t".into()), true))));
+        assert_eq!(parse_remove(&args(&[]), here), Ok(Some((None, false))));
+        assert_eq!(parse_remove(&args(&["--help"]), here), Ok(None));
+        assert!(parse_remove(&args(&["a", "b"]), here).is_err());
+        assert!(parse_remove(&args(&["--bogus"]), here).is_err());
+
+        let dir = std::env::temp_dir().join(format!("paddock-ctrl-removetask-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let sock = dir.join("paddock.sock");
+        let (tx, rx) = async_channel::unbounded();
+        listen_at(sock.clone(), tx).unwrap();
+        let (answered_tx, answered_rx) = mpsc::channel();
+        let server = std::thread::spawn(move || {
+            for answer in [Err("dirty worktree".to_string()), Ok(PathBuf::from("/t/fix-it"))] {
+                let Request::RemoveTask { task, session, trash_leftovers: false, reply } = rx.recv_blocking().unwrap() else {
+                    panic!("expected remove task request");
+                };
+                assert_eq!((task, session.as_deref()), (None, Some("s1")));
+                let ok = answer.is_ok();
+                reply.result.send(answer).unwrap();
+                // Sessions end only after this closes, which is after the caller has its answer.
+                assert!(reply.closed.recv_blocking().is_err());
+                if ok { assert!(answered_rx.try_recv().is_ok()) }
+            }
+        });
+        assert_eq!(send_remove_task(&sock, None, Some("s1"), false), Err("dirty worktree".into()));
+        let mut stream = UnixStream::connect(&sock).unwrap();
+        writeln!(stream, r#"{{"op":"remove_task","task":null,"session":"s1"}}"#).unwrap();
+        let mut line = String::new();
+        BufReader::new(&stream).read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), r#"{"task":"/t/fix-it"}"#);
+        answered_tx.send(()).unwrap();
+        drop(stream);
         server.join().unwrap();
         std::fs::remove_dir_all(&dir).ok();
     }

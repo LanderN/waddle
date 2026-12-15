@@ -32,6 +32,23 @@ const SHIPPED_THEMES: [(&str, &str); 2] = [
 
 pub type SharedState = Arc<Mutex<ServerState>>;
 
+/// Who asked to remove a task: a window, or `paddock task remove`.
+enum Remover {
+    Client(ClientId),
+    Control(control::Removal),
+}
+
+impl Remover {
+    fn fail(self, st: &mut ServerState, message: String) {
+        match self {
+            Remover::Client(_) => st.broadcast(ServerMsg::Error { message }),
+            Remover::Control(r) => {
+                let _ = r.result.send(Err(message));
+            }
+        }
+    }
+}
+
 pub struct ServerState {
     next_client: ClientId,
     clients: HashMap<ClientId, ClientSink>,
@@ -1132,7 +1149,7 @@ impl ServerState {
                 self.emit_pending();
             }
             ClientMsg::RemoveTask { task, trash_leftovers } => {
-                self.remove_task(shared, client, task, trash_leftovers);
+                self.remove_task(shared, Remover::Client(client), task, trash_leftovers);
             }
             ClientMsg::CreateBot { name, agent, machine, area } => {
                 self.create_bot(shared, client, name, agent, machine, area);
@@ -1892,18 +1909,63 @@ impl ServerState {
         });
     }
 
-    fn remove_task(&mut self, shared: &SharedState, client: ClientId, task: PathBuf, trash_leftovers: bool) {
+    /// Removes the task's folder and worktrees (`machine::remove_task`), then ends its sessions and
+    /// closes its tab. `paddock task remove` gets its answer before that and the sessions end once
+    /// it has hung up, so a caller in one of them still prints the result.
+    fn remove_task(&mut self, shared: &SharedState, remover: Remover, task: PathBuf, trash_leftovers: bool) {
         if !projects::is_task_folder(&task) {
-            self.broadcast(ServerMsg::Error { message: format!("Not a task folder: {}", task.display()) });
+            remover.fail(self, format!("Not a task folder: {}", task.display()));
             return;
         }
         if !trash_leftovers {
             let leftovers = machine::leftovers(&task);
             if !leftovers.is_empty() {
-                self.send_to(client, ServerMsg::TaskLeftovers { task, leftovers });
+                match remover {
+                    Remover::Client(client) => self.send_to(client, ServerMsg::TaskLeftovers { task, leftovers }),
+                    Remover::Control(r) => {
+                        let _ = r.result.send(Err(format!(
+                            "{} holds {}; pass --trash-leftovers to move them to the trash",
+                            task.display(),
+                            leftovers.join(", ")
+                        )));
+                    }
+                }
                 return;
             }
         }
+        let gone = task.clone();
+        let shared = shared.clone();
+        self.rt.spawn(async move {
+            let res = tokio::task::spawn_blocking(move || machine::remove_task(&gone, trash_leftovers))
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+            let closed = {
+                let mut st = shared.lock().await;
+                if res.is_ok() {
+                    for listing in st.listings.values_mut().flatten() {
+                        listing.tasks.retain(|t| t.0 != task);
+                    }
+                }
+                st.load_folders();
+                st.emit_tasks();
+                match (res, remover) {
+                    (Err(e), remover) => return remover.fail(&mut st, format!("Remove task: {e}")),
+                    (Ok(()), Remover::Client(_)) => None,
+                    (Ok(()), Remover::Control(r)) => {
+                        let _ = r.result.send(Ok(task.clone()));
+                        Some(r.closed)
+                    }
+                }
+            };
+            if let Some(closed) = closed {
+                let _ = closed.recv().await;
+            }
+            shared.lock().await.end_task(&shared, &task);
+        });
+    }
+
+    /// Ends a removed task's sessions and closes its tab.
+    fn end_task(&mut self, shared: &SharedState, task: &Path) {
         let ids: Vec<String> = self
             .sessions
             .iter()
@@ -1921,33 +1983,15 @@ impl ServerState {
         if !ids.is_empty() {
             self.emit_sessions();
         }
-        if self.layout.tab().task.as_deref() == Some(&task) || self.layout.task_focus(&task).is_some() {
-            self.layout.show_task(&task);
+        if self.layout.tab().task.as_deref() == Some(task) || self.layout.task_focus(task).is_some() {
+            self.layout.show_task(task);
             let mut panes = Vec::new();
             self.layout.tab().root.panes(&mut panes);
             self.end_owned(shared, &panes);
             self.layout.close_tab();
         }
         self.emit_layout();
-        self.reviews.remove(&task);
-        let gone = task.clone();
-        let shared = shared.clone();
-        self.rt.spawn(async move {
-            let res = tokio::task::spawn_blocking(move || machine::remove_task(&gone, trash_leftovers))
-                .await
-                .unwrap_or_else(|e| Err(e.to_string()));
-            let mut st = shared.lock().await;
-            match res {
-                Err(e) => st.broadcast(ServerMsg::Error { message: format!("Remove task: {e}") }),
-                Ok(()) => {
-                    for listing in st.listings.values_mut().flatten() {
-                        listing.tasks.retain(|t| t.0 != task);
-                    }
-                }
-            }
-            st.load_folders();
-            st.emit_tasks();
-        });
+        self.reviews.remove(task);
     }
 
     fn remove_bot(&mut self, shared: &SharedState, name: String) {
@@ -2084,6 +2128,18 @@ fn spawn_background_loops(
                     let mode = task.mode.or_else(|| st.settings.mode.clone());
                     let (text, model, effort, projects) = (task.prompt, task.model, task.effort, task.projects);
                     st.create_task(&st_ctrl, text, vec![], agent, model, effort, mode, None, projects, None, Some(reply));
+                }
+                control::Request::RemoveTask { task, session, trash_leftovers, reply } => {
+                    let mut st = st_ctrl.lock().await;
+                    let task = task.or_else(|| {
+                        session.as_deref().and_then(|id| st.session(id)).map(|s| s.folder().to_path_buf())
+                    });
+                    match task {
+                        Some(task) => st.remove_task(&st_ctrl, Remover::Control(reply), task, trash_leftovers),
+                        None => {
+                            let _ = reply.result.send(Err("this session is not one of Paddock's".into()));
+                        }
+                    }
                 }
             }
         }
