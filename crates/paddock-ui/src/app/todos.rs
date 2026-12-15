@@ -1,7 +1,7 @@
 //! The Todos pane: the owner's todo list as a board with a column per open status, and the last
 //! week's closed todos behind a toggle. A card's check mark closes it as done; dragging it to
-//! another column moves it there. Clicking a card puts a reference to it in the composer of a chat
-//! in the same tab, a bot's first.
+//! another column moves it there. Clicking a card hands a reference to it to a chat in the same
+//! tab, a bot's first (see `Paddock::talk_about`).
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
@@ -163,19 +163,40 @@ impl Paddock {
         cx.notify();
     }
 
-    /// Puts `About todo <id> (<title>): ` in the composer of a chat in this tab, a bot's first.
+    /// Puts `About todo <id> (<title>): ` in front of the owner in a chat in this tab, a bot's
+    /// first: in its composer, or for a CLI chat (see `Session::cli`) pasted into its terminal
+    /// without Enter. A chat that can't take it (a CLI chat whose terminal ended) is skipped.
     fn talk_about(&mut self, id: &str, title: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let mut chats: Vec<(u64, String)> = self.layout.all().into_iter()
+        let chats: Vec<(u64, String, bool, bool)> = self.layout.all().into_iter()
             .filter(|(tab, _, _)| *tab == self.layout.active)
             .filter_map(|(_, pane, content)| match content { Content::Chat(s) => Some((pane, s)), _ => None })
+            .map(|(pane, s)| {
+                let bot = self.session(&s).is_some_and(|s| s.bot.is_some());
+                let writable = match self.session(&s).is_some_and(|s| s.cli) {
+                    true => self.cli_terminal(&s).is_some(),
+                    false => self.chats.contains_key(&s),
+                };
+                (pane, s, bot, writable)
+            })
             .collect();
-        chats.sort_by_key(|(_, s)| self.session(s).is_none_or(|s| s.bot.is_none()));
-        let Some((pane, session)) = chats.into_iter().next() else { return };
-        let Some(chat) = self.chats.get(&session).cloned() else { return };
+        let Some(i) = pick_chat(chats.iter().map(|(_, _, bot, writable)| (*bot, *writable))) else { return };
+        let (pane, session) = (chats[i].0, chats[i].1.clone());
+        let text = format!("About todo {id} ({title}): ");
         self.layout.focus(pane);
         self.send_layout(paddock_protocol::wire::LayoutOp::Focus { pane });
-        chat.update(cx, |c, cx| c.insert_text(&format!("About todo {id} ({title}): "), window, cx));
+        if let Some(address) = self.cli_terminal(&session) {
+            self.client.send(ClientMsg::TermPaste { address, text });
+            self.focus_pane(window, cx);
+        } else if let Some(chat) = self.chats.get(&session).cloned() {
+            chat.update(cx, |c, cx| c.insert_text(&text, window, cx));
+        }
     }
+}
+
+/// The index of the chat a todo goes to, from each chat's (is a bot, can take text): the first
+/// one that can take it, bots before the rest.
+fn pick_chat(chats: impl Iterator<Item = (bool, bool)>) -> Option<usize> {
+    chats.enumerate().filter(|(_, (_, writable))| *writable).min_by_key(|(_, (bot, _))| !bot).map(|(i, _)| i)
 }
 
 /// A description's non-empty lines as plain text, list markers dropped, joined with " · ".
@@ -213,6 +234,14 @@ fn plain(line: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn todo_goes_to_the_first_writable_chat_bots_first() {
+        // (bot, writable)
+        assert_eq!(super::pick_chat([(false, true), (true, false), (true, true)].into_iter()), Some(2));
+        assert_eq!(super::pick_chat([(false, false), (false, true), (false, true)].into_iter()), Some(1));
+        assert_eq!(super::pick_chat([(true, false)].into_iter()), None);
+    }
+
     #[test]
     fn markdown_lines_read_as_plain_text() {
         assert_eq!(super::plain("[COR-1545](https://linear.app/x). Picked up on `~/dev` [a] b"), "COR-1545. Picked up on ~/dev [a] b");

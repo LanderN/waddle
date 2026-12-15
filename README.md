@@ -316,7 +316,8 @@ included). Menus and the palette show each action's key on the right.
   header, opens the Todos pane beside the focused pane: a column per open status (stacked when the
   pane is narrower than 720 px) and the last week's closed todos behind a toggle. A card's check
   mark closes it as done; dragging it to another column moves it there; clicking it puts
-  `About todo <id> (<title>): ` in the composer of a chat in the tab, a bot's first. Links show as
+  `About todo <id> (<title>): ` in the composer of a chat in the tab, a bot's first; a CLI chat gets
+  it pasted into its terminal without Enter, and one whose terminal ended is skipped. Links show as
   their reference (`clogics!3447`, `COR-1191`) with the merge request's state from `glab` or the
   Linear issue's state, using the API key in `~/.config/paddock/linear-api-key` (without it,
   Linear links show no state), refreshed every 2 minutes.
