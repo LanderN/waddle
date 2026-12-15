@@ -66,6 +66,8 @@ pub struct Paddock {
     pub(crate) settings: SharedSettings,
     pub(crate) available_agents: Vec<Agent>,
     pub(crate) probes: ProbesSnapshot,
+    /// Context window per model, learned from any session's transcript. See `Transcript::share_window`.
+    context_windows: HashMap<String, u64>,
     removing: Option<PathBuf>,
     removing_bot: Option<String>,
     /// Active border drag `(split_path, latest_ratio)` sent to server on mouse-up.
@@ -241,6 +243,7 @@ impl Paddock {
             settings: SharedSettings::default(),
             available_agents: vec![],
             probes: ProbesSnapshot::default(),
+            context_windows: HashMap::new(),
             removing: None,
             removing_bot: None,
             dragged: None,
@@ -432,7 +435,7 @@ impl Paddock {
             }
             ServerMsg::TranscriptChunk { session, next_offset, reset, data } => {
                 if let Some(chat) = self.chats.get(&session).cloned() {
-                    chat.update(cx, |c, cx| c.apply_transcript_chunk(next_offset, reset, &data, cx));
+                    chat.update(cx, |c, cx| c.apply_transcript_chunk(next_offset, reset, &data, &mut self.context_windows, cx));
                 }
                 let sub_views: Vec<Entity<ChatView>> = self
                     .agents
@@ -441,7 +444,7 @@ impl Paddock {
                     .map(|(_, v)| v.clone())
                     .collect();
                 for sub in sub_views {
-                    sub.update(cx, |c, cx| c.apply_transcript_chunk(next_offset, reset, &data, cx));
+                    sub.update(cx, |c, cx| c.apply_transcript_chunk(next_offset, reset, &data, &mut self.context_windows, cx));
                 }
             }
             ServerMsg::BackgroundOutput { session, task_id, text } => {

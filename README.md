@@ -248,7 +248,8 @@ included). Menus and the palette show each action's key on the right.
   `settings.json`), moved back onto the display if that changed. Wayland does not let a program
   place its window, so there only the size comes back.
 - **Chat composer & git footer**: a circular context ring beside the send button opens a popover
-  with context tokens/%, session uptime, Claude prompt cache countdown, working directory, and the
+  with context tokens/% (updated on every reply once the model's context window is known, from a
+  finished turn in this or any other session on that model), session uptime, Claude prompt cache countdown, working directory, and the
   session's agent quota (Claude OAuth usage, `agy usage --json`, or Codex `account/rateLimits/read`).
   Below the composer, a single-line git status bar shows the active repo's branch, staged/modified/untracked/conflict
   counts, diff stats, and upstream ahead/behind (with a `+N` switcher on narrow/multi-repo tasks,

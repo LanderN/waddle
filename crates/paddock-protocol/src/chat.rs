@@ -182,6 +182,8 @@ pub struct Transcript {
     permissions: HashMap<String, usize>,
     pub context: Option<(u64, u64)>,
     last_used: u64,
+    /// The model's context window: from a finished turn, or from another session on the same model.
+    window: Option<u64>,
     cache_at: Option<i64>,
     cache_ttl: Option<i64>,
     pub started: Option<i64>,
@@ -222,6 +224,16 @@ impl Transcript {
 
     pub fn reset(&mut self) {
         *self = Transcript::new();
+    }
+
+    /// Records this model's context window in `windows`, or takes it from there when no turn has
+    /// finished yet, so the context shows from the first reply rather than after the first turn.
+    pub fn share_window(&mut self, windows: &mut HashMap<String, u64>) {
+        let Some(model) = self.model.clone() else { return };
+        match self.window {
+            Some(w) => { windows.insert(model, w); }
+            None => self.window = windows.get(&model).copied(),
+        }
     }
 
     /// Feeds raw JSONL bytes (possibly partial at the end); true when at least one complete line
@@ -393,6 +405,7 @@ impl Transcript {
                             && window > 0
                         {
                             self.last_used = used;
+                            self.window = Some(window);
                             self.context = Some((used, window));
                         }
                         return;
@@ -474,7 +487,10 @@ impl Transcript {
                 }
                 let window = v["modelUsage"].as_object()
                     .and_then(|m| m.values().filter_map(|u| u["contextWindow"].as_u64()).max());
-                if let Some(window) = window { self.context = Some((self.last_used, window)) }
+                if let Some(window) = window {
+                    self.window = Some(window);
+                    self.context = Some((self.last_used, window));
+                }
                 let noticed = matches!(self.items.last(), Some(Item::Notice(_)));
                 if (v["is_error"] == true || v["subtype"] != "success") && !noticed {
                     let why = v["result"].as_str().or(v["subtype"].as_str()).unwrap_or("error");
@@ -584,6 +600,7 @@ impl Transcript {
             if let Some(u) = v["message"].get("usage") {
                 self.last_used = ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"]
                     .iter().map(|k| u[k].as_u64().unwrap_or(0)).sum();
+                if let Some(window) = self.window { self.context = Some((self.last_used, window)) }
                 let written = |k: &str| u["cache_creation"][k].as_u64().is_some_and(|n| n > 0);
                 if written("ephemeral_1h_input_tokens") { self.cache_ttl = Some(3600) }
                 else if written("ephemeral_5m_input_tokens") { self.cache_ttl = Some(300) }
@@ -1162,6 +1179,24 @@ mod tests {
         t.add(&json!({"type": "paddock", "event": "exited"}));
         t.add(&json!({"type": "conversation_reset"}));
         assert_eq!((t.started, t.cache_expires()), (None, None));
+    }
+
+    #[test]
+    fn context_follows_each_reply_once_the_window_is_known() {
+        let reply = |n: u64| json!({"type": "assistant", "message": {"model": "m", "content": [], "usage": {"input_tokens": n}}});
+        let mut windows = HashMap::new();
+        let mut first = Transcript::default();
+        first.add(&reply(10));
+        assert_eq!(first.context, None);
+        first.add(&json!({"type": "result", "subtype": "success", "modelUsage": {"m": {"contextWindow": 1000}}}));
+        first.add(&reply(20));
+        assert_eq!(first.context, Some((20, 1000)));
+        first.share_window(&mut windows);
+        let mut second = Transcript::default();
+        second.add(&reply(5));
+        second.share_window(&mut windows);
+        second.add(&reply(7));
+        assert_eq!(second.context, Some((7, 1000)));
     }
 
     #[test]

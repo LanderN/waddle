@@ -151,7 +151,14 @@ impl ChatView {
         });
     }
 
-    pub fn apply_transcript_chunk(&mut self, next_offset: u64, reset: bool, data: &str, cx: &mut Context<Self>) {
+    pub fn apply_transcript_chunk(
+        &mut self,
+        next_offset: u64,
+        reset: bool,
+        data: &str,
+        windows: &mut HashMap<String, u64>,
+        cx: &mut Context<Self>,
+    ) {
         if reset {
             self.transcript.reset();
             self.open.clear();
@@ -165,7 +172,9 @@ impl ChatView {
         let items = self.transcript.view(self.agent.as_deref());
         let before = items.len();
         let running = items.iter().position(|i| matches!(i, Item::Tool(t) if t.result.is_none()));
-        if self.transcript.feed(data.as_bytes()) || reset {
+        let fed = self.transcript.feed(data.as_bytes());
+        self.transcript.share_window(windows);
+        if fed || reset {
             let after = self.transcript.view(self.agent.as_deref()).len();
             let touched = if self.agent.is_some() { running } else { self.transcript.touched };
             let from = if reset { 0 } else { touched.unwrap_or(before).min(before.saturating_sub(1)) };
