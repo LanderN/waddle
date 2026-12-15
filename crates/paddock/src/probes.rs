@@ -222,96 +222,171 @@ fn parse_show(out: &str) -> Vec<(String, u64)> {
     }).collect()
 }
 
-/// One sample of this machine's resources: the cpu line of /proc/stat, the memory lines of
-/// /proc/meminfo, the coretemp package temperature, power-status.service's JSON, the dGPU's draw
-/// from nvidia-smi only while it is awake (nvidia-smi would wake it), and df's local filesystems
-/// except the boot and EFI partitions. Linux only. `cpu` carries the previous (idle, total)
-/// jiffies between calls.
+/// One sample of this machine's resources: Linux and macOS each read their own sources (see
+/// `linux` and `macos`). `cpu` carries the previous CPU counters between calls on Linux.
 pub fn resources(cpu: &mut Option<(u64, u64)>) -> Resources {
-    let read = |p: &str| std::fs::read_to_string(p).unwrap_or_default();
-    let run = |cmd: &str, args: &[&str]| Command::new(cmd).args(args).stdin(Stdio::null()).stderr(Stdio::null())
-        .output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
-    let stat = read("/proc/stat");
-    let busy = parse_cpu(stat.lines().next().unwrap_or("")).and_then(|now| {
-        let share = cpu.map(|(idle, total)| 1. - now.0.saturating_sub(idle) as f64 / (now.1.saturating_sub(total)).max(1) as f64);
-        *cpu = Some(now);
-        share
-    });
-    let mem = parse_meminfo(&read("/proc/meminfo"));
-    let kb = |k: &str| mem.iter().find(|(n, _)| n == k).map(|(_, v)| v * 1024);
-    let pair = |total: &str, free: &str| Some((kb(total)?.saturating_sub(kb(free)?), kb(total)?)).filter(|(_, t)| *t > 0);
-    let temp = std::fs::read_dir("/sys/class/hwmon").into_iter().flatten().flatten()
-        .find(|h| read(&h.path().join("name").to_string_lossy()).trim() == "coretemp")
-        .and_then(|h| read(&h.path().join("temp1_input").to_string_lossy()).trim().parse::<f64>().ok())
-        .map(|m| m / 1000.);
-    let gpu_awake = std::fs::read_dir("/sys/bus/pci/drivers/nvidia").into_iter().flatten().flatten()
-        .any(|d| read(&d.path().join("power/runtime_status").to_string_lossy()).trim() == "active");
-    let gpu = gpu_awake.then(|| run("nvidia-smi", &["--format=csv,noheader,nounits",
-        "--query-gpu=power.draw.average,enforced.power.limit,clocks_event_reasons.sw_power_cap,clocks_event_reasons.hw_power_brake_slowdown,clocks_event_reasons.sw_thermal_slowdown,clocks_event_reasons.hw_thermal_slowdown"]))
-        .and_then(|csv| parse_gpu(&csv));
-    let df = run("df", &["-lP", "-B1", "-x", "tmpfs", "-x", "devtmpfs", "-x", "efivarfs", "-x", "overlay", "-x", "squashfs"]);
-    Resources {
-        cpu: busy,
-        temp,
-        power: parse_power(&read("/run/power-status/status.json"), now() as f64),
-        gpu,
-        ram: pair("MemTotal", "MemAvailable"),
-        swap: pair("SwapTotal", "SwapFree"),
-        disks: parse_df(&df),
+    #[cfg(target_os = "macos")]
+    { let _ = cpu; macos::resources() }
+    #[cfg(not(target_os = "macos"))]
+    { linux::resources(cpu) }
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+mod linux {
+    use super::*;
+
+    /// One sample of this machine's resources: the cpu line of /proc/stat, the memory lines of
+    /// /proc/meminfo, the coretemp package temperature, power-status.service's JSON, the dGPU's draw
+    /// from nvidia-smi only while it is awake (nvidia-smi would wake it), and df's local filesystems
+    /// except the boot and EFI partitions. `cpu` carries the previous (idle, total)
+    /// jiffies between calls.
+    #[cfg(not(target_os = "macos"))]
+        pub(super) fn resources(cpu: &mut Option<(u64, u64)>) -> Resources {
+        let read = |p: &str| std::fs::read_to_string(p).unwrap_or_default();
+        let run = |cmd: &str, args: &[&str]| Command::new(cmd).args(args).stdin(Stdio::null()).stderr(Stdio::null())
+            .output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        let stat = read("/proc/stat");
+        let busy = parse_cpu(stat.lines().next().unwrap_or("")).and_then(|now| {
+            let share = cpu.map(|(idle, total)| 1. - now.0.saturating_sub(idle) as f64 / (now.1.saturating_sub(total)).max(1) as f64);
+            *cpu = Some(now);
+            share
+        });
+        let mem = parse_meminfo(&read("/proc/meminfo"));
+        let kb = |k: &str| mem.iter().find(|(n, _)| n == k).map(|(_, v)| v * 1024);
+        let pair = |total: &str, free: &str| Some((kb(total)?.saturating_sub(kb(free)?), kb(total)?)).filter(|(_, t)| *t > 0);
+        let temp = std::fs::read_dir("/sys/class/hwmon").into_iter().flatten().flatten()
+            .find(|h| read(&h.path().join("name").to_string_lossy()).trim() == "coretemp")
+            .and_then(|h| read(&h.path().join("temp1_input").to_string_lossy()).trim().parse::<f64>().ok())
+            .map(|m| m / 1000.);
+        let gpu_awake = std::fs::read_dir("/sys/bus/pci/drivers/nvidia").into_iter().flatten().flatten()
+            .any(|d| read(&d.path().join("power/runtime_status").to_string_lossy()).trim() == "active");
+        let gpu = gpu_awake.then(|| run("nvidia-smi", &["--format=csv,noheader,nounits",
+            "--query-gpu=power.draw.average,enforced.power.limit,clocks_event_reasons.sw_power_cap,clocks_event_reasons.hw_power_brake_slowdown,clocks_event_reasons.sw_thermal_slowdown,clocks_event_reasons.hw_thermal_slowdown"]))
+            .and_then(|csv| parse_gpu(&csv));
+        let df = run("df", &["-lP", "-B1", "-x", "tmpfs", "-x", "devtmpfs", "-x", "efivarfs", "-x", "overlay", "-x", "squashfs"]);
+        Resources {
+            cpu: busy,
+            temp,
+            power: parse_power(&read("/run/power-status/status.json"), super::now() as f64),
+            gpu,
+            ram: pair("MemTotal", "MemAvailable"),
+            swap: pair("SwapTotal", "SwapFree"),
+            disks: parse_df(&df),
+        }
+    }
+
+    /// `cpu  user nice system idle iowait …` as (idle + iowait, total) jiffies.
+    pub(super) fn parse_cpu(line: &str) -> Option<(u64, u64)> {
+        let mut f = line.split_whitespace();
+        if f.next()? != "cpu" { return None }
+        let n: Vec<u64> = f.filter_map(|x| x.parse().ok()).collect();
+        Some((n.get(3)? + n.get(4)?, n.iter().sum()))
+    }
+
+    pub(super) fn parse_meminfo(s: &str) -> Vec<(String, u64)> {
+        s.lines().filter_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            Some((k.to_string(), v.split_whitespace().next()?.parse().ok()?))
+        }).collect()
+    }
+
+    /// power-status.service's JSON: the system draw, its share the CPU package against PL1, and the
+    /// PL1/PL2 limits capping it. Without MSR access the service reports no reasons; then the CPU
+    /// counts as capped at PL1 while it sits within 5% of it. None when the file is over 10 s old.
+    pub(super) fn parse_power(json: &str, now: f64) -> Option<Power> {
+        let v: Value = serde_json::from_str(json).ok()?;
+        if now - v["time"].as_f64()? > 10. { return None }
+        let package = v["package_w"].as_f64()?;
+        let pl1 = v["pl1"].as_f64();
+        let capped = match v["reasons"].as_array() {
+            Some(r) => r.iter().filter_map(Value::as_str).filter(|r| *r == "PL1" || *r == "PL2").map(String::from).collect(),
+            None => pl1.filter(|pl1| package >= 0.95 * pl1).map(|_| vec!["PL1".to_string()]).unwrap_or_default(),
+        };
+        let limit = pl1.filter(|l| *l > 0.).unwrap_or(package.max(1.));
+        Some(Power { watts: v["psys_w"].as_f64().unwrap_or(package), frac: package / limit, capped })
+    }
+
+    /// nvidia-smi's CSV line: draw, limit, then whether the power cap, power brake, thermal and HW
+    /// thermal throttles are active.
+    pub(super) fn parse_gpu(csv: &str) -> Option<Power> {
+        let f: Vec<&str> = csv.trim().split(',').map(str::trim).collect();
+        if f.len() < 6 { return None }
+        let (watts, limit) = (f[0].parse::<f64>().ok()?, f[1].parse::<f64>().unwrap_or(0.));
+        let capped = ["power cap", "power brake", "thermal", "HW thermal"].iter().zip(&f[2..6])
+            .filter(|(_, on)| **on == "Active").map(|(r, _)| r.to_string()).collect();
+        Some(Power { watts, frac: watts / if limit > 0. { limit } else { 1. }, capped })
+    }
+
+    /// `df -lP -B1`: one disk per local filesystem, except /boot and /efi.
+    pub(super) fn parse_df(out: &str) -> Vec<Disk> {
+        out.lines().skip(1).filter_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            let mount = f.get(5..)?.join(" ");
+            if ["/boot", "/efi"].iter().any(|b| mount == *b || mount.starts_with(&format!("{b}/"))) { return None }
+            let (used, avail): (u64, u64) = (f.get(2)?.parse().ok()?, f.get(3)?.parse().ok()?);
+            Some(Disk { mount, used, total: used + avail })
+        }).collect()
     }
 }
 
-/// `cpu  user nice system idle iowait …` as (idle + iowait, total) jiffies.
-fn parse_cpu(line: &str) -> Option<(u64, u64)> {
-    let mut f = line.split_whitespace();
-    if f.next()? != "cpu" { return None }
-    let n: Vec<u64> = f.filter_map(|x| x.parse().ok()).collect();
-    Some((n.get(3)? + n.get(4)?, n.iter().sum()))
-}
+/// macOS has no /proc, coretemp or power-status.service: CPU from iostat, memory from vm_stat and
+/// sysctl, the data volume from df, and no temperature, power or GPU readings.
+#[cfg(any(target_os = "macos", test))]
+mod macos {
+    use super::*;
 
-fn parse_meminfo(s: &str) -> Vec<(String, u64)> {
-    s.lines().filter_map(|l| {
-        let (k, v) = l.split_once(':')?;
-        Some((k.to_string(), v.split_whitespace().next()?.parse().ok()?))
-    }).collect()
-}
+    #[cfg(target_os = "macos")]
+    pub(super) fn resources() -> Resources {
+        let run = |cmd: &str, args: &[&str]| Command::new(cmd).args(args).stdin(Stdio::null()).stderr(Stdio::null())
+            .output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        Resources {
+            cpu: parse_iostat(&run("iostat", &["-n", "0", "-c", "2", "-w", "1"])),
+            ram: parse_vm_stat(&run("vm_stat", &[]), run("sysctl", &["-n", "hw.memsize"]).trim().parse().ok()),
+            swap: parse_swapusage(&run("sysctl", &["-n", "vm.swapusage"])),
+            disks: parse_df(&run("df", &["-kP", "/System/Volumes/Data"])),
+            ..Resources::default()
+        }
+    }
 
-/// power-status.service's JSON: the system draw, its share the CPU package against PL1, and the
-/// PL1/PL2 limits capping it. Without MSR access the service reports no reasons; then the CPU
-/// counts as capped at PL1 while it sits within 5% of it. None when the file is over 10 s old.
-fn parse_power(json: &str, now: f64) -> Option<Power> {
-    let v: Value = serde_json::from_str(json).ok()?;
-    if now - v["time"].as_f64()? > 10. { return None }
-    let package = v["package_w"].as_f64()?;
-    let pl1 = v["pl1"].as_f64();
-    let capped = match v["reasons"].as_array() {
-        Some(r) => r.iter().filter_map(Value::as_str).filter(|r| *r == "PL1" || *r == "PL2").map(String::from).collect(),
-        None => pl1.filter(|pl1| package >= 0.95 * pl1).map(|_| vec!["PL1".to_string()]).unwrap_or_default(),
-    };
-    let limit = pl1.filter(|l| *l > 0.).unwrap_or(package.max(1.));
-    Some(Power { watts: v["psys_w"].as_f64().unwrap_or(package), frac: package / limit, capped })
-}
+    /// `iostat -n 0 -c 2 -w 1`: the busy share from the last sample's `id` column (the first
+    /// sample averages since boot).
+    pub(super) fn parse_iostat(out: &str) -> Option<f64> {
+        let idle: f64 = out.lines().rev().find(|l| !l.trim().is_empty())?.split_whitespace().nth(2)?.parse().ok()?;
+        Some((1. - idle / 100.).clamp(0., 1.))
+    }
 
-/// nvidia-smi's CSV line: draw, limit, then whether the power cap, power brake, thermal and HW
-/// thermal throttles are active.
-fn parse_gpu(csv: &str) -> Option<Power> {
-    let f: Vec<&str> = csv.trim().split(',').map(str::trim).collect();
-    if f.len() < 6 { return None }
-    let (watts, limit) = (f[0].parse::<f64>().ok()?, f[1].parse::<f64>().unwrap_or(0.));
-    let capped = ["power cap", "power brake", "thermal", "HW thermal"].iter().zip(&f[2..6])
-        .filter(|(_, on)| **on == "Active").map(|(r, _)| r.to_string()).collect();
-    Some(Power { watts, frac: watts / if limit > 0. { limit } else { 1. }, capped })
-}
+    /// `vm_stat` and `hw.memsize` as used and total bytes: free, inactive and speculative pages
+    /// count as available.
+    pub(super) fn parse_vm_stat(out: &str, total: Option<u64>) -> Option<(u64, u64)> {
+        let total = total.filter(|t| *t > 0)?;
+        let page: u64 = out.split("page size of ").nth(1)?.split_whitespace().next()?.parse().ok()?;
+        let pages: u64 = out.lines().filter_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            ["Pages free", "Pages inactive", "Pages speculative"].contains(&k.trim()).then(|| v.trim().trim_end_matches('.').parse::<u64>().ok())?
+        }).sum();
+        Some((total.saturating_sub(pages * page), total))
+    }
 
-/// `df -lP -B1`: one disk per local filesystem, except /boot and /efi.
-fn parse_df(out: &str) -> Vec<Disk> {
-    out.lines().skip(1).filter_map(|l| {
-        let f: Vec<&str> = l.split_whitespace().collect();
-        let mount = f.get(5..)?.join(" ");
-        if ["/boot", "/efi"].iter().any(|b| mount == *b || mount.starts_with(&format!("{b}/"))) { return None }
-        let (used, avail): (u64, u64) = (f.get(2)?.parse().ok()?, f.get(3)?.parse().ok()?);
-        Some(Disk { mount, used, total: used + avail })
-    }).collect()
+    /// `vm.swapusage` (`total = 2048.00M  used = 1024.50M  free = …`) as used and total bytes;
+    /// none without swap.
+    pub(super) fn parse_swapusage(out: &str) -> Option<(u64, u64)> {
+        let value = |key: &str| {
+            let v = out.split(&format!("{key} = ")).nth(1)?.split_whitespace().next()?;
+            let (n, unit) = v.split_at(v.find(|c: char| c.is_ascii_alphabetic())?);
+            let scale = match unit { "K" => 1u64 << 10, "M" => 1 << 20, "G" => 1 << 30, "T" => 1 << 40, _ => return None };
+            Some((n.parse::<f64>().ok()? * scale as f64) as u64)
+        };
+        Some((value("used")?, value("total")?)).filter(|(_, t)| *t > 0)
+    }
+
+    /// `df -kP /System/Volumes/Data`: the data volume, which holds the user's files, shown as `/`.
+    pub(super) fn parse_df(out: &str) -> Vec<Disk> {
+        out.lines().skip(1).filter_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            let (used, avail): (u64, u64) = (f.get(2)?.parse().ok()?, f.get(3)?.parse().ok()?);
+            Some(Disk { mount: "/".into(), used: used * 1024, total: (used + avail) * 1024 })
+        }).collect()
+    }
 }
 
 /// A time as `2026-12-09T15:59:59Z`, as claude writes `written_at`.
@@ -369,7 +444,8 @@ mod tests {
     }
 
     #[test]
-    fn parses_resource_samples() {
+    fn parses_linux_resource_samples() {
+        use linux::*;
         assert_eq!(parse_cpu("cpu  10 0 5 80 5 0 0 0 0 0"), Some((85, 100)));
         assert_eq!(parse_cpu("intr 1"), None);
         let json = r#"{"time": 100.0, "psys_w": 60.0, "package_w": 48.0, "pl1": 50.0, "pl2": 77.0, "reasons": ["PL1", "THERM"]}"#;
@@ -381,6 +457,21 @@ mod tests {
         assert_eq!((gpu.watts, gpu.capped), (6.2, vec!["thermal".to_string()]));
         let df = "Filesystem 1-blocks Used Available Capacity Mounted on\n/dev/a 100 60 40 60% /\n/dev/b 10 1 9 10% /boot\n/dev/c 10 2 8 20% /mnt/my disk\n";
         assert_eq!(parse_df(df), vec![Disk { mount: "/".into(), used: 60, total: 100 }, Disk { mount: "/mnt/my disk".into(), used: 2, total: 10 }]);
+    }
+
+    #[test]
+    fn parses_macos_resource_samples() {
+        use macos::*;
+        let iostat = "              cpu    load average\n    us sy id   1m   5m   15m\n     5  3 92  2.10 2.05 1.99\n    20 10 70  2.10 2.05 1.99\n";
+        assert!((parse_iostat(iostat).unwrap() - 0.3).abs() < 1e-9);
+        assert_eq!(parse_iostat(""), None);
+        let vm_stat = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:                               1000.\nPages active:                            5000.\nPages inactive:                           500.\nPages speculative:                        500.\nPages wired down:                        2000.\n";
+        assert_eq!(parse_vm_stat(vm_stat, Some(17_179_869_184)), Some((17_179_869_184 - 2000 * 16384, 17_179_869_184)));
+        assert_eq!(parse_vm_stat(vm_stat, None), None);
+        assert_eq!(parse_swapusage("total = 2048.00M  used = 1024.50M  free = 1023.50M  (encrypted)"), Some((1_074_266_112, 2_147_483_648)));
+        assert_eq!(parse_swapusage("total = 0.00M  used = 0.00M  free = 0.00M  (encrypted)"), None);
+        let df = "Filesystem     1024-blocks      Used Available Capacity  Mounted on\n/dev/disk3s5    482797652 300000000 150000000    67%    /System/Volumes/Data\n";
+        assert_eq!(parse_df(df), vec![Disk { mount: "/".into(), used: 300_000_000 * 1024, total: 450_000_000 * 1024 }]);
     }
 
     #[test]

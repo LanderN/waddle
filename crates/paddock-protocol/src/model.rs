@@ -408,7 +408,7 @@ pub struct ProbesSnapshot {
     pub resources: Resources,
 }
 
-/// The server machine's load, sampled every 3 s (Linux only; empty elsewhere).
+/// The server machine's load, sampled every 3 s (Linux and macOS).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Resources {
     /// Share of CPU time busy since the previous sample.
