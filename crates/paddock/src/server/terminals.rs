@@ -3,7 +3,7 @@
 //! the mouse selection, and streams dirty-row `TermFrame`s to subscribed clients.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -90,6 +90,8 @@ struct TermHandle {
     cmd: async_channel::Sender<TermCmd>,
     attached: Arc<AtomicBool>,
     closed: Arc<AtomicBool>,
+    /// The title the program last set (OSC 0/2), empty until it sets one.
+    title: Arc<Mutex<String>>,
     subscribers: HashMap<ClientId, ()>,
 }
 
@@ -120,6 +122,7 @@ impl TerminalHub {
             let (tx, rx) = async_channel::unbounded();
             let attached = Arc::new(AtomicBool::new(false));
             let closed = Arc::new(AtomicBool::new(false));
+            let title = Arc::new(Mutex::new(String::new()));
             spawn_terminal_actor(
                 address,
                 cols,
@@ -128,10 +131,11 @@ impl TerminalHub {
                 rx,
                 attached.clone(),
                 closed.clone(),
+                title.clone(),
                 self.on_ended.clone(),
                 self.rt.clone(),
             );
-            TermHandle { cmd: tx, attached, closed, subscribers: HashMap::new() }
+            TermHandle { cmd: tx, attached, closed, title, subscribers: HashMap::new() }
         });
         handle.subscribers.insert(client, ());
         handle.cmd.try_send(TermCmd::Subscribe { client, sink, cols, rows }).ok();
@@ -203,6 +207,12 @@ impl TerminalHub {
         self.terms.get(address).map(|h| (h.closed.load(Ordering::Relaxed), h.attached.load(Ordering::Relaxed)))
     }
 
+    /// The title the program in `address` last set, for terminals a pane shows or a client has open.
+    pub fn title(&self, address: &str) -> Option<String> {
+        let title = self.terms.get(address)?.title.lock().ok()?.clone();
+        (!title.is_empty()).then_some(title)
+    }
+
     /// Shuts down terminal actors that are neither shown in `keep_addresses` nor subscribed to.
     pub fn retain(&mut self, keep_addresses: &[String]) {
         self.terms.retain(|addr, h| {
@@ -222,6 +232,7 @@ fn spawn_terminal_actor(
     cmd_rx: async_channel::Receiver<TermCmd>,
     attached_flag: Arc<AtomicBool>,
     closed_flag: Arc<AtomicBool>,
+    shared_title: Arc<Mutex<String>>,
     on_ended: Arc<dyn Fn() + Send + Sync>,
     rt: tokio::runtime::Handle,
 ) {
@@ -352,7 +363,12 @@ fn spawn_terminal_actor(
                                             Event::PtyWrite(reply) => {
                                                 if let Some(a) = &attach { a.reply(&reply) }
                                             }
-                                            Event::TitleChanged(t) => title = t,
+                                            Event::TitleChanged(t) => {
+                                                if let Ok(mut shared) = shared_title.lock() {
+                                                    shared.clone_from(&t);
+                                                }
+                                                title = t;
+                                            }
                                             _ => {}
                                         }
                                     }

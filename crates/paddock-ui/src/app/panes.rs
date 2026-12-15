@@ -255,11 +255,11 @@ impl Paddock {
                 .on_click(cx.listener(|this, _, _, cx| { this.error = None; cx.notify() })))))
     }
 
-    fn terminal_title(&self, address: &str, cx: &App) -> String {
+    pub(super) fn terminal_title(&self, address: &str, cx: &App) -> String {
         let title = self.terms.get(address).map(|t| t.read(cx).title.clone()).unwrap_or_default();
         if !title.is_empty() { return title }
         self.others.iter().chain(&self.finished).find(|t| t.address == address)
-            .map(|t| t.name.clone().unwrap_or_else(|| t.agent.clone())).unwrap_or_else(|| address.to_string())
+            .map(|t| t.label().to_string()).unwrap_or_else(|| address.to_string())
     }
 
     fn node(&self, node: &Node, focused: u64, movable: bool, path: Vec<bool>, cx: &mut Context<Self>) -> AnyElement {

@@ -693,9 +693,23 @@ impl ServerState {
         items.into_iter().map(|(_, item)| item).collect()
     }
 
+    /// Fills in titles programs set since the last list; whether any changed.
+    fn refill_titles(&mut self) -> bool {
+        let mut changed = false;
+        for t in &mut self.all_terminals {
+            let title = self.term_hub.title(&t.address);
+            if t.title != title {
+                t.title = title;
+                changed = true;
+            }
+        }
+        changed
+    }
+
     fn apply_terminals(&mut self, mut list: Vec<TerminalInfo>) {
         for t in &mut list {
             t.cwd = projects::through_links(&t.cwd, &self.links);
+            t.title = self.term_hub.title(&t.address);
         }
         self.all_terminals = list.clone();
         self.session_terms.clear();
@@ -2249,6 +2263,14 @@ fn spawn_background_loops(
                     }
                     Err(e) => st.broadcast(ServerMsg::Error { message: format!("hc: {e}") }),
                 }
+            } else if ticks.is_multiple_of(8) {
+                // Titles are picked up every 2 s rather than on each change: a shell sets one per
+                // command and an agent CLI can animate its title.
+                let mut st = st_hc.lock().await;
+                if st.refill_titles() {
+                    let (terminals, listed) = (st.all_terminals.clone(), st.listed);
+                    st.broadcast(ServerMsg::TerminalsChanged { terminals, listed });
+                }
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
@@ -2931,6 +2953,7 @@ mod tests {
             cwd: PathBuf::new(),
             exit_code: None,
             reason: None,
+            title: None,
         };
         let mut starting: HashMap<String, Instant> = [("a".to_string(), Instant::now())].into();
         let mut terms = HashMap::from([("a".to_string(), term("finished"))]);

@@ -116,6 +116,10 @@ pub struct TerminalInfo {
     /// Why it finished: "exited" on its own, "killed" by `hc kill`.
     #[serde(default)]
     pub reason: Option<String>,
+    /// The title its program set (OSC 0/2), known while `paddock serve` emulates the terminal:
+    /// while a pane shows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 impl TerminalInfo {
@@ -125,6 +129,11 @@ impl TerminalInfo {
 
     pub fn machine(&self) -> Option<&str> {
         self.address.split_once('/').map(|(m, _)| m)
+    }
+
+    /// What to call it: its title, else its hc name, else its command.
+    pub fn label(&self) -> &str {
+        self.title.as_deref().or(self.name.as_deref()).unwrap_or(&self.agent)
     }
 
     pub fn word(&self) -> &str {
@@ -543,5 +552,20 @@ pub fn notify_event(old: Status, new: Status, looking: bool) -> Option<&'static 
         (_, Status::Blocked) => Some("needs attention"),
         (Status::Working | Status::Blocked, Status::Done) => Some("finished"),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TerminalInfo;
+
+    #[test]
+    fn a_terminal_is_called_by_its_title_else_its_name_else_its_command() {
+        let mut t: TerminalInfo = serde_json::from_str(r#"{"address":"t1","state":"live","agent":"bash"}"#).unwrap();
+        assert_eq!(t.label(), "bash");
+        t.name = Some("dev".into());
+        assert_eq!(t.label(), "dev");
+        t.title = Some("htop".into());
+        assert_eq!(t.label(), "htop");
     }
 }

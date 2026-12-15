@@ -651,7 +651,7 @@ impl Paddock {
             .others
             .iter()
             .filter(|t| self.in_bot_folder(t, bot))
-            .map(|t| (t.address.clone(), terminal_title(t), self.terminal_status(t)))
+            .map(|t| (t.address.clone(), self.terminal_title(&t.address, cx), self.terminal_status(t)))
             .collect();
         let dot = session
             .map(|s| self.status(s))
@@ -799,7 +799,7 @@ impl Paddock {
     }
 
     fn terminal_row(&self, t: &TerminalInfo, task: Option<(PathBuf, &[String])>, shown: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
-        let name = terminal_title(t);
+        let name = self.terminal_title(&t.address, cx);
         let badge = task.is_none().then(|| t.machine()).flatten();
         let place = match &task {
             Some((task, repos)) => names::place(t.cwd.strip_prefix(task).ok().map(|p| p.to_string_lossy().to_string()), repos),
@@ -991,10 +991,6 @@ fn open_terminal_item(app: &WeakEntity<Paddock>, address: &str, label: String, s
     })
 }
 
-fn terminal_title(t: &TerminalInfo) -> String {
-    t.name.clone().unwrap_or_else(|| t.agent.clone())
-}
-
 /// Whether a terminal's working directory `cwd` is in `bot`'s folder; `bots_dir` is the bots
 /// folder on the bot's machine.
 /// The task a terminal belongs to: the one whose chat split it open, else the deepest task folder
@@ -1177,6 +1173,7 @@ mod tests {
             cwd: cwd.into(),
             exit_code: None,
             reason: None,
+            title: None,
         };
         let split = HashMap::from([("t1".to_string(), a.clone()), ("t2".to_string(), PathBuf::from("/gone"))]);
         assert_eq!(owner_task(&term("t1", "/tmp/s/scratchpad"), &tasks, &split), Some(a.clone()));

@@ -159,7 +159,9 @@ included). Menus and the palette show each action's key on the right.
   when `glab` or `gh` failed; a "main" tag on a link to a main checkout; a sidebar narrower than
   250 px leaves out the branch and the tag; a click opens the merge request in the browser), then below a divider its chats, latest activity first, and its terminals (an hc terminal belongs to the
   task of the chat whose `paddock split` opened it, else the task whose folder holds its working
-  directory, or that links the worktree or main checkout it is in), then terminals outside any task and any bot's folder. Names leave out what the task already says: a task's
+  directory, or that links the worktree or main checkout it is in), then terminals outside any task and any bot's folder. A terminal row, like its pane header, shows the title its
+  program last set (fish sets the running command, e.g. `htop`), known while a pane shows the
+  terminal, else its hc name or command. Names leave out what the task already says: a task's
   name is its slug without a leading `<repo>-` of a repo it links and with its ticket key
   (`cor-623-` shows as COR-623) apart, dashes as spaces and the first letter up; a chat title's
   leading `<repo>: ` drops in a task with that one repo and shows faint in a task with several;
