@@ -208,9 +208,12 @@ included). Menus and the palette show each action's key on the right.
   the system prompt and passed to Claude via `--add-dir`), and the dedicated socket directories of
   `PADDOCK_SOCKET` and `HC_TERMINAL_SOCKET`. `"project_roots"` in `settings.json` lists parent
   directories whose depth-1 subfolders populate the Create task project picker (none when unset).
-- **Questions** (AskUserQuestion): option buttons per question (several for a multi-select one)
-  and a free-text answer; Send answers or Skip. A message typed while a question is open is the
-  free-text answer to the first unanswered question; the answers go once each question has one.
+- **Questions** (AskUserQuestion): one question at a time, with a tab per question that shows a
+  tick and the answer once it has one. Options are a numbered list (several picks for a
+  multi-select question), the recommended one marked, with a free-text answer last; picking an
+  option of a single-choice question moves to the next. Send answers needs an answer to every
+  question; Skip declines them all. A message typed while a question is open is the free-text
+  answer to the first unanswered question; the answers go once each question has one.
 - **Agent splits**: an agent runs something the person should see (a dev server, a watcher, a test
   run, logs) with `paddock split [--place right|down] [--folder <dir>] [--name <name>] -- <command>
   [args…]`. It starts the command in an hc terminal (in `--folder`, relative to the current

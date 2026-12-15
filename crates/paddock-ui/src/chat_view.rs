@@ -72,6 +72,8 @@ pub struct ChatView {
     picked: HashMap<(usize, usize), Vec<String>>,
     /// An open question's free-text answer, by item and question index.
     other: HashMap<(usize, usize), Entity<InputState>>,
+    /// The question an open AskUserQuestion card shows, by item index.
+    question_at: HashMap<usize, usize>,
     /// Parsed markdown states cached across virtual-list scrolling, by item index.
     markdown: HashMap<usize, (String, Entity<TextViewState>, Subscription)>,
     /// Decoded GPUI image handles and pixel sizes cached across scroll frames, by source slice ptr.
@@ -148,7 +150,7 @@ impl ChatView {
         });
         input.update(cx, |s, cx| s.focus(window, cx));
         ChatView { session, agent, app, client, transcript, transcript_offset: 0, history_start: 0, raw: Vec::new(), history_pending: false, scroller, input, open: HashSet::new(), picked: HashMap::new(), pick: 0,
-            other: HashMap::new(), markdown: HashMap::new(), images: HashMap::new(), attachments: vec![], width: Default::default(), background_open: false, todos_open: false, outputs: HashMap::new(),
+            other: HashMap::new(), question_at: HashMap::new(), markdown: HashMap::new(), images: HashMap::new(), attachments: vec![], width: Default::default(), background_open: false, todos_open: false, outputs: HashMap::new(),
             applied_title: None, selected_repo: None, _tick: tick, _subscription: subscription }
     }
 
@@ -174,6 +176,7 @@ impl ChatView {
             self.open.clear();
             self.picked.clear();
             self.other.clear();
+            self.question_at.clear();
             self.markdown.clear();
             self.images.clear();
             self.todos_open = false;
@@ -243,6 +246,7 @@ impl ChatView {
         self.open = self.open.drain().map(|ix| ix + added).collect();
         self.picked = self.picked.drain().map(|((ix, q), v)| ((ix + added, q), v)).collect();
         self.other = self.other.drain().map(|((ix, q), v)| ((ix + added, q), v)).collect();
+        self.question_at = self.question_at.drain().map(|(ix, q)| (ix + added, q)).collect();
         self.markdown.clear();
         self.images.clear();
         self.scroller.update(cx, |s, cx| {
@@ -479,23 +483,143 @@ impl ChatView {
             Item::Question { request_id, input, .. } => {
                 let (rid, input) = (request_id.clone(), input.clone());
                 let count = input["questions"].as_array().map_or(0, |q| q.len());
-                let answered = |this: &Self, qi: usize, cx: &App| {
-                    this.picked.get(&(ix, qi)).is_some_and(|p| !p.is_empty())
-                        || this.other.get(&(ix, qi)).is_some_and(|i| !i.read(cx).value().trim().is_empty())
-                };
-                if let Some(qi) = (0..count).find(|&qi| !answered(self, qi, cx)) {
-                    let other = self.other.entry((ix, qi))
-                        .or_insert_with(|| cx.new(|cx| InputState::new(window, cx).placeholder("Other answer")
-                            .autocorrect(true).autocapitalize(Autocapitalize::Sentences))).clone();
+                if let Some(qi) = (0..count).find(|&qi| !self.answered(ix, qi, cx)) {
+                    let other = self.other_input(ix, qi, window, cx);
                     other.update(cx, |s, cx| s.set_value(text, window, cx));
                 }
-                if (0..count).all(|qi| answered(self, qi, cx)) {
-                    self.answer_questions(ix, &rid, &input, cx);
+                match (0..count).find(|&qi| !self.answered(ix, qi, cx)) {
+                    Some(qi) => { self.question_at.insert(ix, qi); }
+                    None => self.answer_questions(ix, &rid, &input, cx),
                 }
                 cx.notify();
             }
             _ => {}
         }
+    }
+
+    fn answered(&self, ix: usize, qi: usize, cx: &App) -> bool {
+        !self.answer_text(ix, qi, cx).is_empty()
+    }
+
+    /// A question's answer as the card shows it: the typed answer, or the picked labels.
+    fn answer_text(&self, ix: usize, qi: usize, cx: &App) -> String {
+        let typed = self.other.get(&(ix, qi)).map(|i| i.read(cx).value().trim().to_string()).unwrap_or_default();
+        if !typed.is_empty() { return typed }
+        self.picked.get(&(ix, qi)).map(|p| p.iter().map(|l| option_name(l)).collect::<Vec<_>>().join(", ")).unwrap_or_default()
+    }
+
+    fn other_input(&mut self, ix: usize, qi: usize, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        self.other.entry((ix, qi)).or_insert_with(|| cx.new(|cx| InputState::new(window, cx).placeholder("Something else")
+            .autocorrect(true).autocapitalize(Autocapitalize::Sentences))).clone()
+    }
+
+    /// An open AskUserQuestion card: a tab per question, the shown question's options as a
+    /// numbered list with a free-text answer last. Picking an option of a single-choice question
+    /// moves to the next question; Send answers needs an answer to every question.
+    fn question_card(&mut self, ix: usize, request_id: &str, input: &Value, touch: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let entity = cx.entity().downgrade();
+        let questions = input["questions"].as_array().cloned().unwrap_or_default();
+        let count = questions.len();
+        let cur = self.question_at.get(&ix).copied().unwrap_or(0).min(count.saturating_sub(1));
+        let done = (0..count).filter(|&qi| self.answered(ix, qi, cx)).count();
+        let goto = |e: &WeakEntity<Self>, qi: usize| {
+            let e = e.clone();
+            move |_: &ClickEvent, _: &mut Window, cx: &mut App| { e.update(cx, |this, cx| { this.question_at.insert(ix, qi); cx.notify() }).ok(); }
+        };
+
+        let tabs = div().flex().flex_wrap().gap_x(theme::TIGHT_GAP).border_b_1().border_color(theme::divider())
+            .children(questions.iter().enumerate().map(|(qi, q)| {
+                let answer = self.answer_text(ix, qi, cx);
+                let on = qi == cur;
+                div().id(("question-tab", ix * 100 + qi)).min_w_0().flex().gap(theme::TIGHT_GAP).items_center()
+                    .px(theme::ICON_GAP).py(theme::TIGHT_GAP).when(touch, |d| d.min_h(theme::TOUCH_SM))
+                    .border_b_2().border_color(if on { theme::warning() } else { transparent_black() })
+                    .text_xs().text_color(if on { theme::text() } else { theme::faint() }).cursor_pointer()
+                    .hover(|s| s.text_color(theme::text()))
+                    .on_click(goto(&entity, qi))
+                    .when(!answer.is_empty(), |d| d.child(Icon::new(IconName::Check).size(theme::ICON_XS).text_color(theme::success())))
+                    .child(div().flex_none().child(str_of(&q["header"])))
+                    .when(!on && !answer.is_empty(), |d| d.child(div().min_w_0().max_w(rems(10.)).truncate().text_color(theme::secondary()).child(answer)))
+            }));
+
+        let Some(q) = questions.get(cur) else { return div().into_any_element() };
+        let multi = q["multiSelect"] == true;
+        let picked = self.picked.get(&(ix, cur)).cloned().unwrap_or_default();
+        let opts = q["options"].as_array().cloned().unwrap_or_default();
+        let key = |text: String| div().flex_none().w(theme::ICON).text_xs().font_family(theme::font_mono()).text_color(theme::faint()).child(text);
+        let rows = opts.iter().enumerate().map(|(oi, o)| {
+            let label = str_of(&o["label"]);
+            let on = picked.contains(&label);
+            let description = str_of(&o["description"]);
+            let e = entity.clone();
+            let l = label.clone();
+            div().id(("option", ix * 1000 + cur * 100 + oi)).min_w_0().flex().gap(theme::ICON_GAP).items_start()
+                .px(theme::ICON_GAP).py(if touch { theme::ROW_PAD_Y } else { theme::TIGHT_GAP }).when(touch, |d| d.min_h(theme::TOUCH))
+                .rounded(theme::RADIUS_SM).cursor_pointer()
+                .when(on, |d| d.bg(theme::surface())).hover(|s| s.bg(theme::selected()))
+                .on_click(move |_, _, cx| { e.update(cx, |this, cx| {
+                    let p = this.picked.entry((ix, cur)).or_default();
+                    if let Some(at) = p.iter().position(|x| *x == l) { p.remove(at); }
+                    else if multi { p.push(l.clone()); }
+                    else {
+                        *p = vec![l.clone()];
+                        if cur + 1 < count { this.question_at.insert(ix, cur + 1); }
+                    }
+                    cx.notify();
+                }).ok(); })
+                .child(key(if on { "●".into() } else { (oi + 1).to_string() }).when(on, |d| d.text_color(theme::text())))
+                .child(div().min_w_0().flex_1().flex().flex_col()
+                    .child(div().flex().gap(theme::ICON_GAP).items_center()
+                        .child(div().min_w_0().flex_1().text_sm().text_color(theme::text()).child(option_name(&label).to_string()))
+                        .when(is_recommended(&label), |d| d.child(div().flex_none().px(theme::ICON_GAP).rounded_full().border_1()
+                            .border_color(theme::success().opacity(0.45)).text_xs().text_color(theme::success()).child("recommended"))))
+                    .when(!description.is_empty() && description != label, |d| d.child(
+                        div().min_w_0().text_xs().text_color(theme::faint()).child(description))))
+        }).collect::<Vec<_>>();
+        let other = self.other_input(ix, cur, window, cx);
+        let other_row = div().min_w_0().flex().gap(theme::ICON_GAP).items_center().px(theme::ICON_GAP)
+            .child(key((opts.len() + 1).to_string()))
+            .child(div().min_w_0().flex_1()
+                .capture_any_mouse_down({
+                    let other = other.clone();
+                    move |ev, _, cx| {
+                        if ev.button == MouseButton::Left {
+                            crate::platform::apply_web_text_input_config(&other.read(cx).text_input_configuration());
+                        }
+                    }
+                })
+                .child(Input::new(&other)));
+
+        let (rid, inp) = (request_id.to_string(), input.clone());
+        let (e_send, e_skip) = (entity.clone(), entity.clone());
+        let (rid2, inp2) = (rid.clone(), inp.clone());
+        let send = done == count || cur + 1 == count;
+        let foot = div().flex().gap(theme::ICON_GAP).items_center()
+            .child(div().flex_1().text_xs().text_color(theme::faint()).child(format!("{done} of {count} answered")))
+            .child(pill(("skip", ix), "Skip", theme::surface(), touch, move |w, cx| {
+                e_skip.update(cx, |this, cx| this.answer(&rid2, &inp2, false, None, w, cx)).ok();
+            }))
+            .child(if !send {
+                pill(("next-question", ix), "Next", theme::primary(), touch, { let e = entity.clone(); move |_, cx| {
+                    e.update(cx, |this, cx| { this.question_at.insert(ix, cur + 1); cx.notify() }).ok();
+                }})
+            } else if done < count {
+                pill(("send-answers", ix), "Send answers", theme::primary(), touch, |_, _| {}).opacity(0.4).cursor_default()
+            } else {
+                pill(("send-answers", ix), "Send answers", theme::primary(), touch, move |_, cx| {
+                    e_send.update(cx, |this, cx| this.answer_questions(ix, &rid, &inp, cx)).ok();
+                })
+            });
+
+        div().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).child(
+            div().min_w_0().p(theme::PANEL_PAD).pt(theme::TIGHT_GAP).rounded(theme::RADIUS).border_1().border_color(theme::warning())
+                .flex().flex_col().gap(theme::ICON_GAP)
+                .child(tabs)
+                .child(div().min_w_0().pt(theme::TIGHT_GAP).text_sm().text_color(theme::text()).child(str_of(&q["question"]))
+                    .when(multi, |d| d.child(div().text_xs().text_color(theme::faint()).child("Pick any"))))
+                .child(div().min_w_0().flex().flex_col().gap(theme::ROW_GAP).children(rows).child(other_row))
+                .child(foot))
+            .into_any_element()
     }
 
     /// Sends AskUserQuestion's answers: each question's text maps to the picked label, the picked
@@ -722,70 +846,7 @@ impl ChatView {
                         .into_any_element();
                 }
                 let (rid, inp) = (request_id.clone(), input.clone());
-                let mut card = div().min_w_0().p(theme::PANEL_PAD).rounded(theme::RADIUS).border_1().border_color(theme::warning()).flex().flex_col().gap(theme::PANEL_PAD);
-                for (qi, q) in input["questions"].as_array().into_iter().flatten().enumerate() {
-                    let multi = q["multiSelect"] == true;
-                    let picked = self.picked.get(&(ix, qi)).cloned().unwrap_or_default();
-                    let other = self.other.entry((ix, qi)).or_insert_with(|| {
-                        cx.new(|cx| InputState::new(window, cx).placeholder("Other answer")
-                            .autocorrect(true).autocapitalize(Autocapitalize::Sentences))
-                    }).clone();
-                    let mut options = div().min_w_0().w_full().flex().flex_wrap().gap(theme::ICON_GAP);
-                    for (oi, o) in q["options"].as_array().into_iter().flatten().enumerate() {
-                        let label = str_of(&o["label"]);
-                        let on = picked.contains(&label);
-                        let e = entity.clone();
-                        let l = label.clone();
-                        options = options.child(div().id(("option", ix * 1000 + qi * 100 + oi)).min_w_0().max_w_full()
-                            .when(touch, |d| d.min_h(theme::TOUCH).px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y))
-                            .when(!touch, |d| d.px(theme::ROW_PAD_X).py(theme::TIGHT_GAP))
-                            .rounded(theme::RADIUS_SM)
-                            .flex().flex_col().justify_center().cursor_pointer().border_1()
-                            .border_color(if on { theme::secondary() } else { theme::divider() })
-                            .bg(if on { theme::selected() } else { theme::sidebar() })
-                            .hover(|s| s.bg(theme::selected()))
-                            .on_click(move |_, _, cx| { e.update(cx, |this, cx| {
-                                let p = this.picked.entry((ix, qi)).or_default();
-                                if let Some(at) = p.iter().position(|x| *x == l) { p.remove(at); }
-                                else if multi { p.push(l.clone()); }
-                                else { *p = vec![l.clone()]; }
-                                cx.notify();
-                            }).ok(); })
-                            .child(div().min_w_0().text_sm().text_color(theme::text()).child(label.clone()))
-                            .when(o["description"].as_str().is_some_and(|d| d != label), |d| d.child(
-                                div().min_w_0().text_xs().text_color(theme::faint()).child(str_of(&o["description"])))));
-                    }
-                    card = card.child(div().min_w_0().flex().flex_col().gap(theme::ICON_GAP)
-                        .child(div().flex().gap(theme::ICON_GAP).items_center()
-                            .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme::warning())
-                                .child(str_of(&q["header"]).to_uppercase()))
-                            .when(multi, |d| d.child(div().text_xs().text_color(theme::faint()).child("pick any"))))
-                        .child(div().min_w_0().text_sm().text_color(theme::text()).child(str_of(&q["question"])))
-                        .child(options)
-                        .child(
-                            div()
-                                .max_w(theme::FIELD_MAX)
-                                .capture_any_mouse_down({
-                                    let other = other.clone();
-                                    move |ev, _, cx| {
-                                        if ev.button == MouseButton::Left {
-                                            crate::platform::apply_web_text_input_config(&other.read(cx).text_input_configuration());
-                                        }
-                                    }
-                                })
-                                .child(Input::new(&other)),
-                        ));
-                }
-                let (e1, e2) = (entity.clone(), entity);
-                let (rid2, inp2) = (rid.clone(), inp.clone());
-                card = card.child(div().flex().gap(theme::ICON_GAP)
-                    .child(pill(("send-answers", ix), "Send answers", theme::primary(), touch, move |_, cx| {
-                        e1.update(cx, |this, cx| this.answer_questions(ix, &rid, &inp, cx)).ok();
-                    }))
-                    .child(pill(("skip", ix), "Skip", theme::surface(), touch, move |w, cx| {
-                        e2.update(cx, |this, cx| this.answer(&rid2, &inp2, false, None, w, cx)).ok();
-                    })));
-                div().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).child(card).into_any_element()
+                self.question_card(ix, &rid, &inp, touch, window, cx)
             }
             Item::Restarted => div().px(theme::CONTENT_PAD).py(theme::PANEL_PAD).text_sm().text_color(theme::faint()).flex().justify_center()
                 .child("── context restarted with MEMORY.md ──").into_any_element(),
@@ -1539,10 +1600,29 @@ pub fn pill(id: impl Into<ElementId>, label: &'static str, bg: Hsla, touch: bool
         .child(label)
 }
 
+/// The " (Recommended)" suffix AskUserQuestion puts on the option it recommends. The answer
+/// sends the label as given; the card shows the suffix as a badge.
+const RECOMMENDED: &str = " (Recommended)";
+
+fn is_recommended(label: &str) -> bool {
+    label.ends_with(RECOMMENDED)
+}
+
+fn option_name(label: &str) -> &str {
+    label.strip_suffix(RECOMMENDED).unwrap_or(label)
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
     use super::always_label;
+
+    #[test]
+    fn recommended_suffix_becomes_a_badge() {
+        assert!(super::is_recommended("Todos (Recommended)"));
+        assert_eq!(super::option_name("Todos (Recommended)"), "Todos");
+        assert_eq!(super::option_name("Work items"), "Work items");
+    }
 
     #[test]
     fn always_label_uses_claude_code_wording() {
