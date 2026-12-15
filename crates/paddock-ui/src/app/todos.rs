@@ -88,7 +88,7 @@ impl Paddock {
     fn todo_card(&self, todo: &Todo, cx: &mut Context<Self>) -> AnyElement {
         let id = todo.id.clone();
         let note = todo.waiting_on.clone().filter(|_| todo.status == TodoStatus::Waiting)
-            .or_else(|| todo.description.as_ref().and_then(|d| d.lines().find(|l| !l.trim().is_empty())).map(plain));
+            .or_else(|| todo.description.as_deref().map(preview).filter(|p| !p.is_empty()));
         let links = div().flex().flex_wrap().gap_x(theme::SUBLINE_GAP).gap_y(theme::ROW_GAP)
             .children(todo.links.iter().enumerate().map(|(i, url)| self.todo_link(&id, i, url)));
         let check = todo.status.is_open().then(|| {
@@ -111,7 +111,7 @@ impl Paddock {
             .child(div().flex().items_start().gap(theme::ICON_GAP)
                 .child(div().flex_1().min_w_0().text_sm().text_color(theme::text()).child(todo.title.clone()))
                 .children(check))
-            .children(note.map(|n| div().text_xs().text_color(theme::faint()).line_clamp(2).child(n)))
+            .children(note.map(|n| div().text_xs().text_color(theme::faint()).line_clamp(3).child(n)))
             .when(!todo.links.is_empty(), |d| d.child(links))
             .when(todo.status.is_open(), |d| {
                 let drag = TodoDrag { id: id.clone(), title: todo.title.clone().into() };
@@ -178,6 +178,17 @@ impl Paddock {
     }
 }
 
+/// A description's non-empty lines as plain text, list markers dropped, joined with " · ".
+fn preview(description: &str) -> String {
+    let lines: Vec<String> = description.lines().map(str::trim).filter(|l| !l.is_empty()).map(|l| {
+        let l = l.strip_prefix("- ").or_else(|| l.strip_prefix("* ")).unwrap_or(l);
+        let l = l.strip_prefix("[ ] ").or_else(|| l.strip_prefix("[x] ")).unwrap_or(l);
+        let l = l.trim_start_matches(|c: char| c.is_ascii_digit()).strip_prefix(". ").filter(|_| l.starts_with(|c: char| c.is_ascii_digit())).unwrap_or(l);
+        plain(l)
+    }).collect();
+    lines.join(" · ")
+}
+
 /// A markdown line as plain text: `[text](url)` as its text, without backticks.
 fn plain(line: &str) -> String {
     let mut out = String::new();
@@ -205,5 +216,11 @@ mod tests {
     #[test]
     fn markdown_lines_read_as_plain_text() {
         assert_eq!(super::plain("[COR-1545](https://linear.app/x). Picked up on `~/dev` [a] b"), "COR-1545. Picked up on ~/dev [a] b");
+    }
+
+    #[test]
+    fn description_lines_join_without_list_markers() {
+        let d = "Two datasheets, from Klaas (2026-12-15).\n\n- [M585H19D_1550.docx](https://x)\n* [CGI 2026.docx](https://y)\n1. one\n- [x] done\n- [ ] open";
+        assert_eq!(super::preview(d), "Two datasheets, from Klaas (2026-12-15). · M585H19D_1550.docx · CGI 2026.docx · one · done · open");
     }
 }
