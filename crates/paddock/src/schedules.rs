@@ -102,14 +102,76 @@ impl Cron {
     }
 
     pub fn matches(&self, at: Minute) -> bool {
-        let [minute, hour, day, month, weekday] = &self.fields;
+        let [minute, hour, ..] = &self.fields;
+        minute[at.minute as usize] && hour[at.hour as usize] && self.day_matches(at)
+    }
+
+    fn day_matches(&self, at: Minute) -> bool {
+        let [_, _, day, month, weekday] = &self.fields;
         let (d, w) = (day[at.day as usize], weekday[at.weekday as usize]);
         let days = match (self.any_day, self.any_weekday) {
             (false, false) => d || w,
             _ => d && w,
         };
-        minute[at.minute as usize] && hour[at.hour as usize] && month[at.month as usize] && days
+        month[at.month as usize] && days
     }
+
+    /// The first local minute after `secs` the line matches, in seconds since the epoch; none
+    /// within four years (e.g. `0 0 30 2 *`).
+    pub fn next_after(&self, secs: i64) -> Option<i64> {
+        let [minute, hour, ..] = &self.fields;
+        let t = secs as libc::time_t;
+        // SAFETY: `localtime_r` writes only into `tm`; `mktime` normalises the `tm` it is given.
+        let mut day: libc::tm = unsafe { std::mem::zeroed() };
+        unsafe { libc::localtime_r(&t, &mut day) };
+        let (mut from_hour, mut from_minute) = (day.tm_hour, day.tm_min + 1);
+        for _ in 0..4 * 366 {
+            (day.tm_hour, day.tm_min, day.tm_sec, day.tm_isdst) = (12, 0, 0, -1);
+            unsafe { libc::mktime(&mut day) };
+            let at = Minute { minute: 0, hour: 0, day: day.tm_mday as u32, month: day.tm_mon as u32 + 1, weekday: day.tm_wday as u32 };
+            if self.day_matches(at) {
+                for h in (from_hour..24).filter(|h| hour[*h as usize]) {
+                    let first = if h == from_hour { from_minute } else { 0 };
+                    for m in (first..60).filter(|m| minute[*m as usize]) {
+                        let mut tm = day;
+                        (tm.tm_hour, tm.tm_min, tm.tm_isdst) = (h, m, -1);
+                        let when = unsafe { libc::mktime(&mut tm) } as i64;
+                        if when > secs { return Some(when) }
+                    }
+                }
+            }
+            day.tm_mday += 1;
+            (from_hour, from_minute) = (0, 0);
+        }
+        None
+    }
+}
+
+/// A valid cron line in plain words where it is simple (`Weekdays 08:30`, `Every 15 minutes`),
+/// otherwise the line itself.
+pub fn describe(line: &str) -> String {
+    let num = |s: &str| s.parse::<u32>().ok();
+    let days = |w: &str| -> Option<String> {
+        const NAMES: [&str; 8] = ["Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays", "Sundays"];
+        Some(match w {
+            "*" => "Daily".into(),
+            "1-5" => "Weekdays".into(),
+            "0,6" | "6,0" | "6,7" | "6-7" => "Weekends".into(),
+            w => NAMES.get(num(w)? as usize)?.to_string(),
+        })
+    };
+    let parts: Vec<&str> = line.split_whitespace().collect();
+    let words = match parts[..] {
+        ["*", "*", "*", "*", "*"] => Some("Every minute".into()),
+        [m, "*", "*", "*", "*"] => num(m).map(|m| format!("Hourly at :{m:02}"))
+            .or_else(|| m.strip_prefix("*/").and_then(num).map(|n| format!("Every {n} minutes"))),
+        [m, h, "*", "*", w] => match (num(m), num(h), days(w)) {
+            (Some(m), Some(h), Some(d)) => Some(format!("{d} {h:02}:{m:02}")),
+            _ => None,
+        },
+        _ => None,
+    };
+    words.unwrap_or_else(|| line.to_string())
 }
 
 /// The values `lo..=hi` a field allows, indexed by value.
@@ -166,6 +228,42 @@ mod tests {
 
         for bad in ["30 8 * *", "60 * * * *", "* * 0 * *", "5-1 * * * *", "*/0 * * * *"] {
             assert!(Cron::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    /// Local 2026-`month`-`day` `hour`:`minute` in seconds since the epoch.
+    fn local(month: i32, day: i32, hour: i32, minute: i32) -> i64 {
+        // SAFETY: `mktime` only normalises the `tm` it is given.
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        (tm.tm_year, tm.tm_mon, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_isdst) = (126, month - 1, day, hour, minute, -1);
+        unsafe { libc::mktime(&mut tm) as i64 }
+    }
+
+    #[test]
+    fn next_run_is_the_first_matching_minute_after_now() {
+        // Tuesday 2026-12-15.
+        let weekdays = Cron::parse("30 8 * * 1-5").unwrap();
+        assert_eq!(weekdays.next_after(local(12, 15, 8, 0)), Some(local(12, 15, 8, 30)));
+        assert_eq!(weekdays.next_after(local(12, 15, 8, 30)), Some(local(12, 16, 8, 30)));
+        assert_eq!(weekdays.next_after(local(12, 18, 9, 0)), Some(local(12, 21, 8, 30)));
+        let steps = Cron::parse("*/15 * * * *").unwrap();
+        assert_eq!(steps.next_after(local(12, 31, 23, 50)), Some(local(13, 1, 0, 0)));
+        assert_eq!(Cron::parse("0 0 30 2 *").unwrap().next_after(local(12, 15, 0, 0)), None);
+    }
+
+    #[test]
+    fn simple_lines_read_in_plain_words() {
+        for (line, words) in [
+            ("30 8 * * 1-5", "Weekdays 08:30"),
+            ("0 18 * * *", "Daily 18:00"),
+            ("5 9 * * 6,0", "Weekends 09:05"),
+            ("0 7 * * 1", "Mondays 07:00"),
+            ("15 * * * *", "Hourly at :15"),
+            ("*/10 * * * *", "Every 10 minutes"),
+            ("0 9 1 * *", "0 9 1 * *"),
+            ("0 8-17 * * 1-5", "0 8-17 * * 1-5"),
+        ] {
+            assert_eq!(describe(line), words);
         }
     }
 
