@@ -235,9 +235,14 @@ type Trash<'a> = &'a dyn Fn(&Path) -> Result<(), String>;
 /// Removes the task folder `task`: the worktrees its links point to under `worktrees`
 /// (`git worktree remove`, which refuses one with changes; it stops at the first that cannot go),
 /// then `worktrees` if that leaves it empty, then the links, then the leftovers through `trash`
-/// when given, then the folder. Branches and main checkouts stay as they are.
+/// when given, then the folder. Branches and main checkouts stay as they are. A missing folder is
+/// already removed.
 fn remove(task: &Path, worktrees: &Path, trash: Option<Trash>) -> Result<(), String> {
-    let entries: Vec<PathBuf> = std::fs::read_dir(task).map_err(|e| e.to_string())?.flatten().map(|e| e.path()).collect();
+    let entries: Vec<PathBuf> = match std::fs::read_dir(task) {
+        Ok(dir) => dir.flatten().map(|e| e.path()).collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.to_string()),
+    };
     let root = std::fs::canonicalize(worktrees).unwrap_or_else(|_| worktrees.to_path_buf());
     for link in entries.iter().filter(|p| p.is_symlink() && p.join(".git").is_file()) {
         let Ok(wt) = std::fs::canonicalize(link) else { continue };
@@ -315,6 +320,7 @@ mod tests {
         assert_eq!(super::links(std::slice::from_ref(&task)).len(), 2);
         super::remove(&task, &wts, None).unwrap();
         assert!(!task.exists() && !wts.exists());
+        super::remove(&task, &wts, None).unwrap();
         assert_eq!(std::fs::read_to_string(main.join("work.txt")).unwrap(), "kept");
         git(&main, &["rev-parse", "--verify", "-q", "refs/heads/fix/t"]);
         std::fs::remove_dir_all(&root).ok();

@@ -91,9 +91,10 @@ included). Menus and the palette show each action's key on the right.
   error and exit code 1.
   `paddock task remove [--trash-leftovers] [<folder>]` removes a task as Remove task does,
   by default the caller's (the task of `PADDOCK_SESSION`): it removes the folder and its
-  worktrees (other files in the folder block it unless `--trash-leftovers`), then ends the
-  task's chats and closes its tab. It prints `{"task":"<folder>"}`, or the error and exit code 1,
-  before the sessions end, so an agent can remove its own task.
+  worktrees (other files in the folder block it unless `--trash-leftovers`; a folder that is
+  already gone counts as removed), then ends the task's chats and closes its tab. It prints
+  `{"task":"<folder>"}`, or the error and exit code 1, before the sessions end, so an agent can
+  remove its own task.
 - **Images from agents**: `paddock show <file>…` opens PNG, JPEG, GIF or WebP files (up to 20 MB
   each) in the image viewer of the windows looking at the calling chat (`PADDOCK_SESSION`), or of
   every window when none is; closing one shows the next. It exits 1 with the reason when there is
