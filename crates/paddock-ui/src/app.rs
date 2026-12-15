@@ -14,6 +14,7 @@ use paddock_protocol::model::{
     Automation, BotInfo, Closing, MachineStatus, PendingTask, ProbesSnapshot, ProjectInfo, RepoStatus, Session,
     SessionOption, SessionView, SharedSettings, Status, TaskInfo, TerminalInfo, ThemeDef,
 };
+use paddock_protocol::terminal::{TermKeyEvent, TermMods};
 use paddock_protocol::todo::{LinkState, Todo};
 use paddock_protocol::wire::{ClientMsg, LayoutOp, ServerMsg, Snapshot};
 
@@ -662,6 +663,15 @@ impl Paddock {
         self.cli_terminal(id).and_then(|a| self.terms.get(&a).cloned())
     }
 
+    /// The terminal the focused pane shows: a terminal pane's, or a live CLI chat's.
+    fn focused_terminal(&self) -> Option<String> {
+        match self.layout.focused().1 {
+            Content::Terminal { address, .. } => Some(address),
+            Content::Chat(id) => self.cli_terminal(&id),
+            _ => None,
+        }
+    }
+
     /// `sync_cli_terms`, then focuses the focused pane again when it swapped between a CLI's
     /// terminal and the chat.
     fn sync_cli_terms_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -827,7 +837,17 @@ impl Paddock {
             }
         } else if self.prefix {
             self.prefix = false;
-            if let Some(act) = actions::after_prefix(&k.key, m.shift, m.control) {
+            let act = actions::after_prefix(&k.key, m.shift, m.control);
+            if act == Some(Act::Background) && let Some(address) = self.focused_terminal() {
+                // As in tmux: the prefix twice sends one ctrl+b to the terminal.
+                let event = TermKeyEvent {
+                    key: "b".into(),
+                    key_char: None,
+                    mods: TermMods { ctrl: true, ..Default::default() },
+                    is_held: false,
+                };
+                self.client.send(ClientMsg::TermKey { address, event });
+            } else if let Some(act) = act {
                 self.run(act, Target::Focused, window, cx);
             } else if !m.shift && k.key.len() == 1 && ("1"..="9").contains(&k.key.as_str()) {
                 self.step_task(0, Some(k.key.parse::<usize>().unwrap() - 1), window, cx);

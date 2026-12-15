@@ -103,7 +103,8 @@ included). Menus and the palette show each action's key on the right.
 - **Panes**: Herdr's keys, behind the `ctrl+b` prefix: `v` / `-` split right / down, `h/j/k/l` (or arrows) move focus, `x` close the pane, `X` close the task's tab, `a` a new
   chat in the task, `t` the theme picker, `z` zoom (the focused pane fills the task's view until
   `z` again or focus moves; the others keep running; not kept across restarts), `r` resize mode
-  (`h/j/k/l` move the pane's borders, any other key ends it). A pane's header has buttons for
+  (`h/j/k/l` move the pane's borders, any other key ends it). In a terminal pane, or a chat
+  showing its CLI, `ctrl+b` `ctrl+b` sends one `ctrl+b` to the terminal, as in tmux. A pane's header has buttons for
   split right, split down, zoom and close beside its "⋯" menu; in a narrow pane the header's
   text truncates first, and below a minimum width the buttons fold into the menu. A split opens an
   empty pane, which takes the focus. Every new pane (a split, a chat, subagent or agent's split opened

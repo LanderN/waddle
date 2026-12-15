@@ -110,7 +110,8 @@ pub const ACTIONS: &[Action] = &[
     a(Act::Open, "Open", None),
     a(Act::OpenMemory, "Open MEMORY.md", None),
     a(Act::Interrupt, "Interrupt", Some(Chord("escape"))),
-    // Claude Code's ctrl+b, pressed twice as in tmux, since ctrl+b is the prefix here.
+    // Claude Code's ctrl+b, pressed twice as in tmux, since ctrl+b is the prefix here. In a
+    // terminal the app sends ctrl+b itself instead (`Paddock::command_key`).
     a(Act::Background, "Run in background", Some(Prefix("ctrl-b"))),
     a(Act::End, "End session", None),
     a(Act::Resume, "Resume session", None),
