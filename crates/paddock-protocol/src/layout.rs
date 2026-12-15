@@ -22,6 +22,8 @@ pub enum Content {
     /// An hc terminal by address. `owned`: this pane started it, and closing the pane ends it.
     /// `split`: an agent's `paddock split`, which stays after its command exits.
     Terminal { address: String, owned: bool, #[serde(default)] split: bool },
+    /// The owner's todo list.
+    Todos,
 }
 
 impl Content {

@@ -345,6 +345,14 @@ impl ChatView {
         starts.chain(contains).take(8).cloned().collect()
     }
 
+    /// Adds `text` to the composer at the cursor and focuses it.
+    pub fn insert_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |s, cx| {
+            s.insert(text.to_string(), window, cx);
+            s.focus(window, cx);
+        });
+    }
+
     /// Puts `/command ` in the composer.
     fn complete(&mut self, command: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.input.update(cx, |s, cx| s.set_value(format!("/{command} "), window, cx));

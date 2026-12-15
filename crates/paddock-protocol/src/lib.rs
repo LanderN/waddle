@@ -7,4 +7,5 @@ pub mod layout;
 pub mod model;
 pub mod terminal;
 pub mod time;
+pub mod todo;
 pub mod wire;

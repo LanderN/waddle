@@ -180,6 +180,7 @@ impl Paddock {
             }
             Act::SplitRight => self.split(Dir::Right, window, cx),
             Act::ShellTab => self.shell_tab(None, window, cx),
+            Act::Todos => self.open(task.as_deref(), Content::Todos, window, cx),
             Act::SplitDown => self.split(Dir::Down, window, cx),
             Act::ChooseChat | Act::ChooseAntigravity | Act::ChooseCodex | Act::ChooseTerminal => {
                 if let (pane, Content::Empty) = self.layout.focused() {
@@ -303,7 +304,7 @@ impl Paddock {
             acts.push(Act::TogglePush);
         }
         acts.extend([
-            Act::Themes, Act::ZoomIn, Act::ZoomOut, Act::ZoomReset,
+            Act::Todos, Act::Themes, Act::ZoomIn, Act::ZoomOut, Act::ZoomReset,
             Act::ShellTab, Act::SplitRight, Act::SplitDown, Act::ClosePane, Act::ZoomPane,
             Act::FocusLeft, Act::FocusRight, Act::FocusUp, Act::FocusDown, Act::ResizeMode,
             Act::NextTab, Act::PrevTab, Act::CloseTab,

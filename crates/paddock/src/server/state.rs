@@ -22,7 +22,8 @@ use tokio::sync::{Mutex, mpsc};
 use crate::push::PushHub;
 use crate::server::terminals::{ClientId, ClientSink, TerminalHub, TerminalTheme};
 use crate::server::transcripts::{TranscriptHub, read_background_tail, transcript_path};
-use crate::{bots, bridge, control, forge, hc, layout, machine, planner, probes, projects, store, titles};
+use crate::{bots, bridge, control, forge, hc, layout, links, machine, planner, probes, projects, store, titles, todos};
+use paddock_protocol::todo::{LinkState, Todo};
 
 const SHIPPED_THEMES: [(&str, &str); 2] = [
     ("Paseo Dark", include_str!("../../../../themes/paseo-dark.json")),
@@ -77,6 +78,9 @@ pub struct ServerState {
     themes: Vec<ThemeDef>,
     active_theme: String,
     settings: SharedSettings,
+    /// What the Todos pane shows (see `shown_todos`).
+    todos: Vec<Todo>,
+    link_states: HashMap<String, LinkState>,
     _dirty: Arc<AtomicBool>,
     transcripts: TranscriptHub,
     term_hub: TerminalHub,
@@ -164,6 +168,8 @@ impl ServerState {
             themes,
             active_theme,
             settings,
+            todos: shown_todos().unwrap_or_default(),
+            link_states: HashMap::new(),
             _dirty: dirty.clone(),
             transcripts: TranscriptHub::new(),
             term_hub,
@@ -227,6 +233,8 @@ impl ServerState {
             settings: self.settings.clone(),
             available_agents: crate::agent::installed(),
             listed: self.listed,
+            todos: self.todos.clone(),
+            link_states: self.link_states.clone(),
         }
     }
 
@@ -508,6 +516,16 @@ impl ServerState {
         self.sessions.iter().any(|s| s.bot.is_some() && s.folder() == path)
     }
 
+    fn reload_todos(&mut self) {
+        match shown_todos() {
+            Ok(todos) => {
+                self.todos = todos.clone();
+                self.broadcast(ServerMsg::TodosChanged { todos });
+            }
+            Err(e) => self.broadcast(ServerMsg::Error { message: format!("todos: {e}") }),
+        }
+    }
+
     fn emit_pending(&mut self) {
         let pending = self.pending.clone();
         self.broadcast(ServerMsg::PendingTasksChanged { pending });
@@ -682,7 +700,7 @@ impl ServerState {
                 .chain(self.session_terms.values())
                 .find(|t| t.address == address)
                 .map(|t| t.cwd.clone()),
-            Content::Empty => None,
+            Content::Empty | Content::Todos => None,
         }
     }
 
@@ -1107,6 +1125,13 @@ impl ServerState {
             }
             ClientMsg::RemoveBot { name } => {
                 self.remove_bot(shared, name);
+            }
+            ClientMsg::SetTodoStatus { id, status } => {
+                let patch = todos::Patch { status: Some(status), ..todos::Patch::default() };
+                if let Err(e) = todos::mutate(&todos::file(), |all| todos::update(all, &id, patch, &todos::now())) {
+                    self.send_to(client, ServerMsg::Error { message: format!("todo: {e}") });
+                }
+                self.reload_todos();
             }
             ClientMsg::SetTheme { name } => {
                 self.themes = load_themes();
@@ -1951,6 +1976,7 @@ fn spawn_background_loops(
                     let mut st = st_ctrl.lock().await;
                     st.place_split(split);
                 }
+                control::Request::Todos => st_ctrl.lock().await.reload_todos(),
                 control::Request::List { all, reply } => {
                     let st = st_ctrl.lock().await;
                     let _ = reply.send(st.listed_sessions(all));
@@ -2114,6 +2140,22 @@ fn spawn_background_loops(
                 let st = st_rev.lock().await;
                 st.spawn_reviews(&st_rev, tasks);
             }
+            tokio::time::sleep(Duration::from_secs(120)).await;
+        }
+    });
+
+    // 4a. The state of the todos' links (at start, then every 2 minutes)
+    let st_links = shared.clone();
+    rt.spawn(async move {
+        loop {
+            let urls: Vec<String> = st_links.lock().await.todos.iter().flat_map(|t| t.links.clone()).collect();
+            let states = tokio::task::spawn_blocking(move || links::states(&urls)).await.unwrap_or_default();
+            let mut st = st_links.lock().await;
+            if st.link_states != states {
+                st.link_states = states.clone();
+                st.broadcast(ServerMsg::LinkStatesChanged { states });
+            }
+            drop(st);
             tokio::time::sleep(Duration::from_secs(120)).await;
         }
     });
@@ -2447,6 +2489,14 @@ fn title_of(line: &str) -> String {
     if first.is_empty() { "Image".into() } else { first }
 }
 
+/// Open todos and those closed in the last week.
+fn shown_todos() -> Result<Vec<Todo>, String> {
+    let since = (store::now_ms() / 1000) as i64 - 7 * 24 * 3600;
+    Ok(todos::load(&todos::file())?.into_iter()
+        .filter(|t| t.status.is_open() || t.closed_at.as_deref().and_then(paddock_protocol::time::parse_utc).is_some_and(|c| c >= since))
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2516,3 +2566,4 @@ mod tests {
         assert!(!sessions.iter().any(|s| s.id == "bot_dup"));
     }
 }
+

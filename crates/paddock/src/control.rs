@@ -1,7 +1,8 @@
 // Parts of this file are adapted from herdr-app's `src/control.rs`
 // (https://github.com/herdrdev/herdr-app), Copyright the herdr-app authors, licensed under the
 // Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0). Changed for Paddock:
-// splits (no reply), read-only session listing, and remote session patches (`ok`). See THIRD-PARTY-NOTICES.
+// splits and todo list changes (no reply), read-only session listing, and remote session patches
+// (`ok`). See THIRD-PARTY-NOTICES.
 
 //! `paddock.sock`: `$XDG_RUNTIME_DIR/paddock/paddock.sock`, else `paddock/run/paddock.sock` in
 //! the state folder (both dirs mode 0700); `PADDOCK_SOCKET` overrides both. One JSON line per request:
@@ -9,6 +10,7 @@
 //!   beside the caller's chat (`PADDOCK_SESSION`). Without a running Paddock the terminal still
 //!   starts, and the sidebar lists it under its task.
 //! - `paddock ls` (`{"op":"list","all":false}`): replies with one JSON line of `Vec<ListedSession>`.
+//! - `paddock todo` (`{"op":"todos"}`, no reply): the todo list changed; Paddock reloads it.
 //! - `paddock remote session`: forwards a `SessionPatch` to the running `paddock serve` so it
 //!   updates in memory, saves `sessions.json`, and replies `ok`.
 //!
@@ -54,6 +56,7 @@ pub struct ListedSession {
 /// A request arriving on `paddock.sock`.
 pub enum Request {
     Split(Split),
+    Todos,
     List {
         all: bool,
         reply: mpsc::SyncSender<Vec<ListedSession>>,
@@ -170,6 +173,8 @@ fn handle_client(mut stream: UnixStream, tx: &async_channel::Sender<Request>) {
             let _ = writeln!(stream, "{encoded}");
             let _ = stream.flush();
         }
+    } else if v["op"].as_str() == Some("todos") {
+        tx.send_blocking(Request::Todos).ok();
     } else if let Some(raw_patch) = v.get("session_patch") {
         if let Ok(patch) = serde_json::from_value::<SessionPatch>(raw_patch.clone()) {
             let (reply, rx) = mpsc::sync_channel(1);

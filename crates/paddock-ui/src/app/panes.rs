@@ -319,6 +319,7 @@ impl Paddock {
                 )
             }
             Content::Empty => "Empty".into(),
+            Content::Todos => "Todos".into(),
         }
     }
 
@@ -337,6 +338,7 @@ impl Paddock {
                 None => div().into_any_element(),
             },
             Content::Empty => self.chooser(id, cx),
+            Content::Todos => self.todos_pane(id, cx),
         };
         let items = self.pane_menu(id, content);
         let weak = cx.entity().downgrade();
@@ -377,6 +379,9 @@ impl Paddock {
                 )
             })
             .child(div().flex_1().min_w_0().truncate().child(self.header_text(content, cx)))
+            .when(matches!(content, Content::Chat(s) if self.session(s).is_some_and(|s| s.bot.is_some())), |d| {
+                d.child(self.header_button(id, Act::Todos, IconName::ListTodo, None, cx))
+            })
             .when(roomy, |d| d.children([
                 self.header_button(id, Act::SplitRight, IconName::Columns2, None, cx),
                 self.header_button(id, Act::SplitDown, IconName::Rows2, None, cx),

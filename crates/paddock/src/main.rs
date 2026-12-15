@@ -1,5 +1,5 @@
 //! Paddock: desktop GUI, `paddock serve` daemon, `paddock bridge`, `paddock split`, `paddock ls`,
-//! and `paddock remote`.
+//! `paddock todo` and `paddock remote`.
 
 mod agent;
 mod attach;
@@ -13,6 +13,7 @@ mod desktop;
 mod forge;
 mod hc;
 mod layout;
+mod links;
 mod machine;
 mod notify;
 mod placement;
@@ -23,6 +24,7 @@ mod push;
 mod server;
 mod store;
 mod titles;
+mod todos;
 mod transport;
 
 const HELP: &str = "\
@@ -33,6 +35,7 @@ Commands:
   ls [--all] [--json]               list active tasks and sessions
   split [--place right|down] [--folder <dir>] [--name <name>] -- <cmd> [args…]
                                     run a command in a split pane beside this chat
+  todo list|add|update|close […]    read and change the owner's todo list
   serve [--bind <ip>] [--port <port>] [--web-dir <dir>]
                                     run the Paddock server
   bridge --session <id> […]         run a session bridge inside an hc terminal
@@ -67,6 +70,7 @@ fn main() {
     match rest.first().map(String::as_str) {
         Some("split") => std::process::exit(control::split(&rest[1..])),
         Some("ls") => std::process::exit(control::ls(&rest[1..])),
+        Some("todo") => std::process::exit(todos::cli(&rest[1..])),
         Some("serve") => std::process::exit(server::run(&rest[1..])),
         Some("remote") => std::process::exit(machine::serve(&rest[1..])),
         Some("bridge") => {

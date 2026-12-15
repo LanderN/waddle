@@ -12,6 +12,7 @@ use crate::model::{
     SessionOption, SessionView, SharedSettings, TaskInfo, TerminalInfo, ThemeDef,
 };
 use crate::terminal::{TermFrame, TermKeyEvent};
+use crate::todo::{LinkState, Todo, TodoStatus};
 
 /// Full initial state pushed immediately upon WebSocket connect.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -38,6 +39,12 @@ pub struct Snapshot {
     #[serde(default)]
     pub available_agents: Vec<Agent>,
     pub listed: bool,
+    /// Open todos and those closed in the last week.
+    #[serde(default)]
+    pub todos: Vec<Todo>,
+    /// The state of the merge requests and issues the todos link, by URL.
+    #[serde(default)]
+    pub link_states: HashMap<String, LinkState>,
 }
 
 /// Server-to-client WebSocket messages.
@@ -82,6 +89,12 @@ pub enum ServerMsg {
     },
     SettingsChanged {
         settings: SharedSettings,
+    },
+    TodosChanged {
+        todos: Vec<Todo>,
+    },
+    LinkStatesChanged {
+        states: HashMap<String, LinkState>,
     },
     /// Status transition worth notifying if the client isn't actively viewing `session`.
     Notify {
@@ -222,6 +235,11 @@ pub enum ClientMsg {
     },
     SetTheme {
         name: String,
+    },
+    /// Moves a todo to another column, or closes it as done.
+    SetTodoStatus {
+        id: String,
+        status: TodoStatus,
     },
     SubscribeTranscript {
         session: String,
