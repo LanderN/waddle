@@ -28,8 +28,8 @@ use crate::store;
 
 /// The share of the context window after which a bot saves its memory and starts over.
 pub(crate) const BOT_CONTEXT_LIMIT: f64 = 0.7;
-/// Tells the agent about `paddock split` and `paddock ls` (see `control`).
-const SPLIT_NOTE: &str = "To run something long-running or interactive that the person should see (a dev server, a watcher, a test run, logs), run `paddock split [--place right|down] -- <command> [args…]`: it opens the command in a terminal pane beside this chat and prints its hc address, for `hc read` (while it runs: hc keeps no screen once it exits), `hc wait`, `hc send` and `hc kill`. Run `paddock ls [--all] [--json]` to list Paddock's active tasks and sessions.";
+/// Tells the agent about `paddock split` and `paddock ls` (see `control`), and `paddock todo` (see `todos`).
+const SPLIT_NOTE: &str = "To run something long-running or interactive that the person should see (a dev server, a watcher, a test run, logs), run `paddock split [--place right|down] -- <command> [args…]`: it opens the command in a terminal pane beside this chat and prints its hc address, for `hc read` (while it runs: hc keeps no screen once it exits), `hc wait`, `hc send` and `hc kill`. Run `paddock ls [--all] [--json]` to list Paddock's active tasks and sessions. `paddock todo list|add|update|close` reads and keeps the owner's todo list (`paddock todo --help`).";
 
 /// Tells the agent where a task's repos go, so the sidebar shows them (see `forge::repos`),
 /// and lists any context folders selected when creating the task.

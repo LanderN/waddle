@@ -239,6 +239,17 @@ included). Menus and the palette show each action's key on the right.
   connected client is actively viewing that chat; VAPID keys and subscriptions live in
   `~/.local/state/paddock/web-push.json`. `"notifications": false` in
   `~/.config/paddock/settings.json` turns them off.
+- **Todos**: the owner's todo list, kept by agents with `paddock todo list|add|update|close`
+  (`paddock todo --help`) in `~/.local/state/paddock/todos.json`. A todo has a title, a status
+  (`needs_you`, `waiting` with what it waits on, `planned`, `done`, `canceled`), an optional
+  markdown description and links. *Todos* in the palette, or the list button on a bot chat's
+  header, opens the Todos pane beside the focused pane: a column per open status (stacked when the
+  pane is narrower than 720 px) and the last week's closed todos behind a toggle. A card's check
+  mark closes it as done; dragging it to another column moves it there; clicking it puts
+  `About todo <id> (<title>): ` in the composer of a chat in the tab, a bot's first. Links show as
+  their reference (`clogics!3447`, `COR-1191`) with the merge request's state from `glab` or the
+  Linear issue's state, using the API key in `~/.config/paddock/linear-api-key` (without it,
+  Linear links show no state), refreshed every 2 minutes.
 - **Themes**: *Theme…* in the gear menu at the bottom of the sidebar (or `ctrl+b t`) picks one; it
   applies at once and is kept as `theme` in `~/.config/paddock/settings.json`. Paseo Dark (the default) and
   Catppuccin Mocha are built in; a JSON file in `~/.config/paddock/themes/<name>.json` adds one
@@ -279,32 +290,35 @@ Four crates in one Cargo workspace (ADR-0004):
 - `crates/paddock-protocol`: shared data models, layout tree, JSONL transcript parser, terminal cell frames, and WebSocket wire protocol (native and `wasm32`).
 - `crates/paddock-ui`: shared GPUI views talking through a WebSocket `Client` and `HostHooks` (native and `wasm32`).
 - `crates/paddock-web`: `wasm32-unknown-unknown` browser entry point hosting `paddock-ui` on GPUI's web canvas.
-- `crates/paddock`: native binary with six roles:
+- `crates/paddock`: native binary with seven roles:
   - `paddock [--url <url>]` opens the native desktop window (auto-starting `paddock serve` locally when no URL is given).
   - `paddock serve [--bind <ip>] [--port <port>] [--web-dir <dir>]` runs the authoritative server on top of `hc`, server-side `ghostty-vt`, transcript tailing, `paddock.sock`, and static web UI hosting.
   - `paddock bridge --session <id> [--agent claude|antigravity|codex] [--task <folder>] [--resume] [--bot] [--model <m>] [--effort <e>] [--permission-mode <p>]` runs inside each session's hc terminal.
   - `paddock split …` starts an agent split terminal and relays it to `paddock serve`.
   - `paddock ls [--all] [--json]` lists active (or all) tasks and sessions over `paddock.sock`.
+  - `paddock todo list|add|update|close` reads and changes the owner's todo list.
   - `paddock remote tasks | new-task <slug> [project...] | remove-task <folder> | reviews <folder> | new-bot <name> [agent] | remove-bot <name> | session <json>` reads and mutates another machine's tasks, bots, and sessions through `hc exec`.
 
 | Module | What it does |
 |---|---|
 | `agent.rs` | Supported agent backends (`Claude`, `Antigravity`, `Codex`), default composer option lists, and the remembered default agent in `settings.json`. |
-| `bridge.rs` | Runs claude in stream-json mode on pipes (and dispatches Antigravity sessions to `bridge_agy.rs` and Codex sessions to `bridge_codex.rs`). Text hc pastes into the terminal becomes a user message; a pasted stream-json object (permission or question answer, message with images) goes to claude as is; a `paddock_queue` object holds its message until the running turn's `result`, then sends the held ones joined (images first, texts separated by blank lines); Esc/ctrl+c interrupts. Gives each user message a uuid, which claude replays it with, and logs it as a `sent` line (a held one as `queued`; a `sent` that joins held ones names them in `queued`). Appends every line claude prints to the session transcript (partial messages only as small `delta` lines: text, the tool being called and, once claude has written it, what it works on: its file, command or pattern), each slash command it sends and where claude starts (with `queue: true`, which tells the window it holds `paddock_queue` messages) and exits, prints a readable summary for `hc read`, and reports status to hc with OSC 7501 (`working`, `blocked:kind=permission`, `blocked:kind=question`, `done`, `idle`; a finished turn reports `working` while subagents still run, and `done` when the last one ends; background commands don't keep it `working`). Runs claude with `showThinkingSummaries` (otherwise thinking arrives empty), `--allow-dangerously-skip-permissions` (outside root, or when `bypassPermissions` is selected), `--forward-subagent-text`, `--prompt-suggestions true`, a note on `paddock split` and `paddock ls` in its system prompt (for a chat in a task folder, also one saying that each repo it works on gets a link there, to the worktree it made in `~/.worktrees/<task-slug>/` or to the main checkout), `PADDOCK_SESSION` set and this binary's folder at the end of `PATH`. For a bot, restarts claude when the context passes 70%. |
+| `bridge.rs` | Runs claude in stream-json mode on pipes (and dispatches Antigravity sessions to `bridge_agy.rs` and Codex sessions to `bridge_codex.rs`). Text hc pastes into the terminal becomes a user message; a pasted stream-json object (permission or question answer, message with images) goes to claude as is; a `paddock_queue` object holds its message until the running turn's `result`, then sends the held ones joined (images first, texts separated by blank lines); Esc/ctrl+c interrupts. Gives each user message a uuid, which claude replays it with, and logs it as a `sent` line (a held one as `queued`; a `sent` that joins held ones names them in `queued`). Appends every line claude prints to the session transcript (partial messages only as small `delta` lines: text, the tool being called and, once claude has written it, what it works on: its file, command or pattern), each slash command it sends and where claude starts (with `queue: true`, which tells the window it holds `paddock_queue` messages) and exits, prints a readable summary for `hc read`, and reports status to hc with OSC 7501 (`working`, `blocked:kind=permission`, `blocked:kind=question`, `done`, `idle`; a finished turn reports `working` while subagents still run, and `done` when the last one ends; background commands don't keep it `working`). Runs claude with `showThinkingSummaries` (otherwise thinking arrives empty), `--allow-dangerously-skip-permissions` (outside root, or when `bypassPermissions` is selected), `--forward-subagent-text`, `--prompt-suggestions true`, a note on `paddock split`, `paddock ls` and `paddock todo` in its system prompt (for a chat in a task folder, also one saying that each repo it works on gets a link there, to the worktree it made in `~/.worktrees/<task-slug>/` or to the main checkout), `PADDOCK_SESSION` set and this binary's folder at the end of `PATH`. For a bot, restarts claude when the context passes 70%. |
 | `bridge_agy.rs` | Runs `agy acp` over stdio JSON-RPC and translates ACP updates (`agent_message_chunk`, `agent_thought_chunk`, `tool_call`/`tool_call_update` with unified diff hunks, `session/request_permission`, `ask_question`, `available_commands_update`, `config_option_update`, `session_info_update`, `usage_update`) into the same JSONL transcript format `chat.rs` reads. Supports image prompts, runtime model/effort/mode switching (`session/set_config_option`, plus bridge auto-approval in `bypass-permissions` mode), `session/cancel`, `/clear`, `session/resume`, `systemPrompt.append`, and bot context restarts at 70%. |
 | `bridge_codex.rs` | Runs `codex app-server --stdio` over JSON-RPC and translates thread/turn/item notifications (`item/agentMessage/delta`, `reasoning`, `commandExecution`, `fileChange` unified diff hunks, `mcpToolCall`, `webSearch`, `collabAgentToolCall`, `turn/plan/updated`, `thread/tokenUsage/updated`, `thread/name/updated`, `thread/compacted`) and approval/input requests (`item/commandExecution/requestApproval`, `item/fileChange/requestApproval`, `item/permissions/requestApproval`, `item/tool/requestUserInput`) into the same JSONL transcript format `chat.rs` reads. Supports image prompts, live `model/list` and `skills/list`, `turn/steer` mid-turn sends, `turn/interrupt`, `/clear`, `/compact`, `thread/resume`, `developerInstructions`, and bot context restarts at 70%. |
 | `hc.rs` | hc through its CLI: `hc run` starts a bridge (labels `app=paddock`, `session=<id>`, name `pd-<id8>` or `bot-<name>`), a pane's shell (`app=paddock`, removed when it exits) or a split's command, on the folder's machine, `hc send`, `hc interrupt`, `hc kill`, `hc ls`, `hc exec`, `hc file read`, `hc file write`, and `hc events` to know when to refresh; `hc connect` for `doc.get` and `doc.set`, which the CLI lacks. Sessions are matched to terminals by name and machine. |
 | `machine.rs` | Tasks, bots, and sessions on other machines: the `<machine>:<path>` form of their folders, and `paddock remote …`, run there through `hc exec` to list tasks, links, bots, local sessions and installed agents, make and remove tasks and bots, route session metadata patches, and look up merge requests. |
-| `control.rs` | `paddock split`, `paddock ls`, and `paddock.sock` (`$XDG_RUNTIME_DIR/paddock/paddock.sock`, else `run/paddock.sock`, both directories mode 0700; `PADDOCK_SOCKET` overrides both): bridges here send splits over it, `paddock ls` queries active/all sessions over it, and `paddock remote session` sends session patches over it so a running server updates in memory and saves `sessions.json`. A bridge on another machine gets `PADDOCK_RELAY`, and its splits go through the hc document `paddock-splits` on that machine instead. |
+| `control.rs` | `paddock split`, `paddock ls`, and `paddock.sock` (`$XDG_RUNTIME_DIR/paddock/paddock.sock`, else `run/paddock.sock`, both directories mode 0700; `PADDOCK_SOCKET` overrides both): bridges here send splits over it, `paddock ls` queries active/all sessions over it, and `paddock remote session` sends session patches over it so a running server updates in memory and saves `sessions.json`, and `paddock todo` tells the server to reload the todo list. A bridge on another machine gets `PADDOCK_RELAY`, and its splits go through the hc document `paddock-splits` on that machine instead. |
 | `attach.rs` | A terminal pane's stream: `hc connect` in framed mode, `terminal.attach` with 10 000 lines of history; output, size changes from hc, keys, replies and resizes. |
 | `server/` | Authoritative HTTP/WebSocket daemon (`paddock serve`): owns `sessions.json`, `layout.json`, `paddock.sock`, `hc` polling, server-side `ghostty-vt` terminal actors (`terminals.rs`), JSONL transcript tailing from the last 2 MiB, with older pages on request (`transcripts.rs`), host font/icon serving, and desktop discovery/auto-start. |
 | `terminal_view.rs` | A terminal pane in `paddock-ui`: draws server-streamed `TermFrame` cell rows in GPUI and sends key, paste, scroll, resize, and selection requests over WebSocket. |
-| `layout.rs` | Tabs (one per task, by folder) of panes split right or down, focus by direction, resize, close, move (swap, or beside another pane); saved as `layout.json`. A pane shows a chat, a subagent's conversation (session and Agent call id), an hc terminal (by address, and whether it is an agent's split) or nothing; a terminal shows in one pane, and its pane closes when the program ends. |
+| `layout.rs` | Tabs (one per task, by folder) of panes split right or down, focus by direction, resize, close, move (swap, or beside another pane); saved as `layout.json`. A pane shows a chat, a subagent's conversation (session and Agent call id), an hc terminal (by address, and whether it is an agent's split), the todo list or nothing; a terminal shows in one pane, and its pane closes when the program ends. |
 | `store.rs` | `$XDG_STATE_HOME/paddock/` (default `~/.local/state/paddock/`): `sessions.json` (every session, with its agent, title and whether titled, its task folder, the turn last read and its composer choices), `layout.json` (tabs and panes, and the turn last read of each terminal that is not a chat), `sessions/<id>.jsonl` (transcripts), `sessions/<id>.first` (a first message the bridge reads once). |
 | `projects.rs` | The task folders under `~/.paddock/tasks` and the checkouts they link to, making a task's empty folder and removing a task. |
 | `planner.rs` | Names a new task from its description with a one-shot `claude -p`, `agy -p`, or `codex exec` (falling back to the other CLIs), the call `titles.rs` makes too. |
 | `titles.rs` | Titles a chat from an agent-reported title (`session_info_update`, `thread/name/updated`) or from its first exchange once the first turn ends. |
 | `forge.rs` | A task's repos' merge requests and pipelines, from `glab` or `gh`. |
+| `todos.rs`, `links.rs` | `paddock todo` and `todos.json`: every change is a read-modify-write under a `flock` on `todos.json.lock`, written through a temp file and a rename, so the CLI and the server don't drop each other's change. `links.rs` fetches the state of the todos' GitLab merge requests (`glab api graphql`) and Linear issues (the key goes to `curl` on stdin). |
+| `schedules.rs` | Bots' `schedule.toml`: cron lines and the matching of a local minute. |
 | `chat.rs` | Reads a transcript into chat items: messages, thinking, tool calls with results, images and a subagent's prompt and messages (by `parent_tool_use_id`, under its Agent call; `view` gives a subagent's view its items), permission requests and questions with their answers or withdrawal, messages sent or queued and not yet taken in (until claude replays them), slash commands as typed, the running subagents and background shell commands (from `task_*` events; a command's output file from its Bash call's `backgroundOutputPath`), `/clear`, restarts, errors, compaction, system events, and anything else as a collapsed item; keeps claude's latest prompt suggestion until the next turn starts or claude starts, exits or restarts. |
 | `actions.rs` | Every action with its label and key: the keymap, menus, palette and hints read it. |
 | `app.rs`, `app/` | The GPUI view root in `paddock-ui`: renders tasks, sessions, and terminals from server snapshots and streams, forwarding user actions over WebSocket. `sidebar.rs`, `panes.rs` (panes, headers, border drags), `commands.rs` (running actions, menus, the palette and theme picker), `new_task.rs` (the New task modal and pending rows). |
@@ -337,9 +351,22 @@ and agent, asks for a name and creates one from the template.
 *Remove bot…* in a bot's menu asks first, then ends its agent, moves the folder on its machine to the trash
 (`gio trash`, else `trash`) and archives its chats. If the trash fails the folder stays.
 
+A bot's folder can hold `schedule.toml`, prompts `paddock serve` sends it on a schedule:
+
+```toml
+[[run]]
+cron = "30 8 * * 1-5"   # minute hour day-of-month month day-of-week, in the server's local time
+prompt = "Morning review"
+```
+
+The server reads every bot's file at the start of each minute and sends each due prompt: after the
+running turn, or as the first message when the bot isn't running. A run that falls while the
+server is down is skipped. A file that doesn't parse shows as an error in the window, once until
+it changes.
+
 ### Extending
 
-Mods and automations are not built yet. Both would sit beside `app.rs` and use the same pieces:
+Mods and automations other than bots' scheduled prompts are not built yet. Both would sit beside `app.rs` and use the same pieces:
 `hc.rs` to start and message sessions, `store.rs` for sessions, and the probe/render split of
 `status_bar.rs` for panels. gpui-kit's `gpui-shell` is a candidate JS runtime for mods.
 

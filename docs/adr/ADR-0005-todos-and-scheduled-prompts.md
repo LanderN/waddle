@@ -1,0 +1,39 @@
+# ADR-0005: The owner's todo list and bots' scheduled prompts
+
+Status: accepted.
+
+## Context
+
+A bot keeps the owner's open work: it reads the sessions and the state of their merge requests
+and issues, adds what a session left open, and closes what is done. It needs a list it and other
+agents can write, a pane where the owner sees and sorts that list, and a way to start a review on
+a schedule (every weekday morning) without the owner asking. Paddock already calls work folders
+"tasks", so the list's items are todos.
+
+## Decision
+
+- The list is `todos.json` in Paddock's state folder, on the machine running `paddock serve`. Its
+  items have the field names of the list Paseo's Tasks plugin kept, so that file copies over as it
+  is.
+- Agents use `paddock todo list|add|update|close`, which prints JSON. A CLI works the same for
+  Claude, Antigravity and Codex without per-agent tool or MCP configuration, as `paddock split` and
+  `paddock ls` do. The CLI writes the file itself, under a `flock`, and then tells a running server
+  over `paddock.sock` to reload it; so agents can keep the list while no server runs, and the
+  server's own writes (the pane's check mark and drag) go through the same lock.
+- A bridge on another machine refuses `paddock todo`: its writes would land in a file no server
+  shows.
+- The Todos pane is a pane content like a chat or terminal, so it splits, moves and closes like
+  them and works in the web client.
+- A bot's scheduled prompts live in `schedule.toml` in its folder, so they move with the bot. The
+  server reads them each minute and sends a due prompt through the same path as the owner's
+  messages (`paddock_queue` to a running bot, a first message to start one). Missed minutes are
+  not caught up.
+- Cron lines are matched by a small parser in `schedules.rs` rather than a cron crate, which would
+  bring a date-time library for five fields matched against `localtime_r`.
+
+## Consequences
+
+- An agent in a sandbox that cannot write the state folder cannot change the list.
+- A server that was down at a scheduled minute skips that run; the owner asks the bot instead.
+- Link states cost one `glab api graphql` call per GitLab host and one Linear query every
+  2 minutes, whatever the number of todos.
