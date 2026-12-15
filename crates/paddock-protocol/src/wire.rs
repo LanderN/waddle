@@ -156,6 +156,10 @@ pub enum ServerMsg {
         /// PNG, base64.
         png: String,
     },
+    /// Images to open in the image viewer (`paddock show`): PNG, JPEG, GIF or WebP bytes, base64.
+    ShowImages {
+        images: Vec<String>,
+    },
     /// Reply to `CreateBot` when validation fails so the popover shows the error inline.
     BotError {
         message: String,

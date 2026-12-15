@@ -1,5 +1,5 @@
 //! Paddock: desktop GUI, `paddock serve` daemon, `paddock bridge`, `paddock split`, `paddock ls`,
-//! `paddock task`, `paddock todo` and `paddock remote`.
+//! `paddock show`, `paddock task`, `paddock todo` and `paddock remote`.
 
 mod agent;
 mod attach;
@@ -41,6 +41,7 @@ Commands:
            --prompt <text>|-        start a local task with a chat, as the New task dialog does
   task remove [--trash-leftovers] [<folder>]
                                     remove a task (default: this chat's) and end its sessions
+  show <file>…                      open images in Paddock's image viewer
   todo list|add|update|close […]    read and change the owner's todo list
   serve [--bind <ip>] [--port <port>] [--web-dir <dir>]
                                     run the Paddock server
@@ -77,6 +78,7 @@ fn main() {
         Some("split") => std::process::exit(control::split(&rest[1..])),
         Some("ls") => std::process::exit(control::ls(&rest[1..])),
         Some("task") => std::process::exit(control::task(&rest[1..])),
+        Some("show") => std::process::exit(control::show(&rest[1..])),
         Some("todo") => std::process::exit(todos::cli(&rest[1..])),
         Some("serve") => std::process::exit(server::run(&rest[1..])),
         Some("remote") => std::process::exit(machine::serve(&rest[1..])),

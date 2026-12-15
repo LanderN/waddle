@@ -215,6 +215,19 @@ impl ServerState {
         self.clients.retain(|_, tx| tx.send(msg.clone()).is_ok());
     }
 
+    /// Opens `images` in the windows viewing `session`, else in every window; returns how many
+    /// windows got them.
+    fn show_images(&mut self, session: Option<&str>, images: &[Vec<u8>]) -> usize {
+        use base64::Engine as _;
+        let images = images.iter().map(|b| base64::engine::general_purpose::STANDARD.encode(b)).collect();
+        let msg = ServerMsg::ShowImages { images };
+        let clients: Vec<ClientId> = self.clients.keys().copied().collect();
+        image_windows(&clients, &self.viewing, session)
+            .into_iter()
+            .filter(|c| self.clients.get(c).is_some_and(|tx| tx.send(msg.clone()).is_ok()))
+            .count()
+    }
+
     fn send_to(&self, client: ClientId, msg: ServerMsg) {
         if let Some(tx) = self.clients.get(&client) {
             let _ = tx.send(msg);
@@ -2176,6 +2189,9 @@ fn spawn_background_loops(
                         }
                     }
                 }
+                control::Request::Show { session, images, reply } => {
+                    let _ = reply.send(st_ctrl.lock().await.show_images(session.as_deref(), &images));
+                }
             }
         }
     });
@@ -2807,9 +2823,27 @@ fn settle_starting(starting: &mut HashMap<String, Instant>, terms: &HashMap<Stri
     starting.len() != before
 }
 
+/// The windows viewing `session`, or all of them when none is.
+fn image_windows(clients: &[ClientId], viewing: &HashMap<ClientId, Option<String>>, session: Option<&str>) -> Vec<ClientId> {
+    let viewers: Vec<ClientId> = clients
+        .iter()
+        .copied()
+        .filter(|c| session.is_some() && viewing.get(c).is_some_and(|v| v.as_deref() == session))
+        .collect();
+    if viewers.is_empty() { clients.to_vec() } else { viewers }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn images_go_to_the_windows_viewing_the_session_else_to_all() {
+        let viewing = HashMap::from([(1, Some("s1".to_string())), (2, Some("s2".into())), (3, None)]);
+        assert_eq!(image_windows(&[1, 2, 3], &viewing, Some("s1")), vec![1]);
+        assert_eq!(image_windows(&[1, 2, 3], &viewing, Some("s9")), vec![1, 2, 3]);
+        assert_eq!(image_windows(&[1, 2, 3], &viewing, None), vec![1, 2, 3]);
+    }
 
     #[test]
     fn merge_bots_keeps_local_over_remote_and_reports_duplicates() {

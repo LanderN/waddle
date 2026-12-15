@@ -2,7 +2,7 @@
 // (https://github.com/herdrdev/herdr-app), Copyright the herdr-app authors, licensed under the
 // Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0). Changed for Paddock:
 // splits and todo list changes (no reply), read-only session listing, remote session patches
-// (`ok`), and new and removed tasks. See THIRD-PARTY-NOTICES.
+// (`ok`), new and removed tasks, and images to show. See THIRD-PARTY-NOTICES.
 
 //! `paddock.sock`: `$XDG_RUNTIME_DIR/paddock/paddock.sock`, else `paddock/run/paddock.sock` in
 //! the state folder (both dirs mode 0700); `PADDOCK_SOCKET` overrides both. One JSON line per request:
@@ -18,6 +18,9 @@
 //!   removes the task (its folder, else the session's task) as Remove task does and replies with
 //!   one JSON line, `{"task":"…"}` or `{"error":"…"}`; the task's sessions end once the caller
 //!   has hung up.
+//! - `paddock show` (`{"op":"show","paths":[…],"session":…}`): reads the images and opens them in
+//!   the windows viewing that session (all windows when none is); replies `{"shown":N}` or
+//!   `{"error":"…"}`.
 //! - `paddock remote session`: forwards a `SessionPatch` to the running `paddock serve` so it
 //!   updates in memory, saves `sessions.json`, and replies `ok`.
 //!
@@ -32,6 +35,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
 
+use paddock_protocol::chat::ImageKind;
 pub use paddock_protocol::model::Split;
 use serde::{Deserialize, Serialize};
 
@@ -99,6 +103,9 @@ const REMOVE_TASK_WAIT: Duration = Duration::from_secs(610);
 /// How long `paddock serve` waits for a new task: naming it asks an agent CLI for a slug.
 const NEW_TASK_WAIT: Duration = Duration::from_secs(300);
 
+/// The largest file `paddock show` sends to the windows.
+const MAX_IMAGE: u64 = 20 << 20;
+
 /// A request arriving on `paddock.sock`.
 pub enum Request {
     Split(Split),
@@ -121,6 +128,13 @@ pub enum Request {
         session: Option<String>,
         trash_leftovers: bool,
         reply: Removal,
+    },
+    /// Images (PNG, JPEG, GIF or WebP bytes) to open in the image viewer; replies how many
+    /// windows got them.
+    Show {
+        session: Option<String>,
+        images: Vec<Vec<u8>>,
+        reply: mpsc::SyncSender<usize>,
     },
 }
 
@@ -268,6 +282,23 @@ fn handle_client(mut stream: UnixStream, tx: &async_channel::Sender<Request>) {
         // ends when `hung_up` drops.
         let _ = stream.read(&mut [0u8; 1]);
         drop(hung_up);
+    } else if v["op"].as_str() == Some("show") {
+        let paths: Vec<PathBuf> = serde_json::from_value(v["paths"].clone()).unwrap_or_default();
+        let session = v["session"].as_str().map(String::from);
+        let reply = match load_images(&paths) {
+            Err(e) => serde_json::json!({ "error": e }),
+            Ok(images) => {
+                let (reply, rx) = mpsc::sync_channel(1);
+                if tx.send_blocking(Request::Show { session, images, reply }).is_err() { return }
+                match rx.recv_timeout(Duration::from_secs(5)) {
+                    Ok(0) => serde_json::json!({ "error": "no Paddock window is open" }),
+                    Ok(shown) => serde_json::json!({ "shown": shown }),
+                    Err(_) => serde_json::json!({ "error": "timed out" }),
+                }
+            }
+        };
+        let _ = writeln!(stream, "{reply}");
+        let _ = stream.flush();
     } else if let Some(raw_patch) = v.get("session_patch") {
         if let Ok(patch) = serde_json::from_value::<SessionPatch>(raw_patch.clone()) {
             let (reply, rx) = mpsc::sync_channel(1);
@@ -285,6 +316,7 @@ fn handle_client(mut stream: UnixStream, tx: &async_channel::Sender<Request>) {
 
 const USAGE: &str = "usage: paddock split [--place right|down] [--folder <dir>] [--name <name>] -- <command> [args…]";
 const LS_USAGE: &str = "usage: paddock ls [--all] [--json]";
+const SHOW_USAGE: &str = "usage: paddock show <file>…";
 const TASK_USAGE: &str = "usage: paddock task new [--project <dir>]… [--agent claude|antigravity|codex] [--model <m>] [--effort <e>] [--mode <mode>] --prompt <text>|-
        paddock task remove [--trash-leftovers] [<folder>]";
 
@@ -541,6 +573,71 @@ fn send_new_task(path: &Path, task: &NewTask) -> Result<Created, String> {
     serde_json::from_value(v).map_err(|e| format!("invalid response: {e}"))
 }
 
+/// The `paddock show` command: opens images in Paddock's image viewer, beside this chat when
+/// `PADDOCK_SESSION` names one.
+pub fn show(args: &[String]) -> i32 {
+    if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
+        println!("{SHOW_USAGE}");
+        return if args.is_empty() { 2 } else { 0 };
+    }
+    if std::env::var_os(RELAY).is_some() && std::env::var_os("PADDOCK_SOCKET").is_none() {
+        eprintln!("paddock show: not available on a relayed machine");
+        return 1;
+    }
+    let here = std::env::current_dir().unwrap_or_else(|_| crate::store::home());
+    let paths: Vec<PathBuf> = args.iter().map(|a| here.join(a)).collect();
+    match send_show(&socket(), &paths, std::env::var("PADDOCK_SESSION").ok().as_deref()) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("paddock show: {e}");
+            1
+        }
+    }
+}
+
+fn send_show(path: &Path, paths: &[PathBuf], session: Option<&str>) -> Result<(), String> {
+    let mut stream = UnixStream::connect(path)
+        .map_err(|e| format!("cannot connect to {}: {e} (is paddock serve running?)", path.display()))?;
+    stream.set_write_timeout(Some(Duration::from_secs(2))).ok();
+    // Longer than the server's wait for the windows (5 s) plus reading the files.
+    stream.set_read_timeout(Some(Duration::from_secs(15))).ok();
+    writeln!(stream, "{}", serde_json::json!({"op": "show", "paths": paths, "session": session}))
+        .map_err(|e| format!("write failed: {e}"))?;
+    let mut line = String::new();
+    BufReader::new((&stream).take(64 * 1024))
+        .read_line(&mut line)
+        .map_err(|e| format!("read failed: {e}"))?;
+    if line.is_empty() {
+        return Err("empty response from Paddock (server may need restart)".into());
+    }
+    let v: serde_json::Value = serde_json::from_str(&line).map_err(|e| format!("invalid response: {e}"))?;
+    match v["error"].as_str() {
+        Some(e) => Err(e.to_string()),
+        None => Ok(()),
+    }
+}
+
+/// Reads each file for the image viewer, refusing what it cannot show.
+fn load_images(paths: &[PathBuf]) -> Result<Vec<Vec<u8>>, String> {
+    if paths.is_empty() { return Err("no files given".into()) }
+    paths
+        .iter()
+        .map(|p| {
+            let mut file = std::fs::File::open(p).map_err(|e| format!("{}: {e}", p.display()))?;
+            let len = file.metadata().map_err(|e| format!("{}: {e}", p.display()))?.len();
+            if len > MAX_IMAGE {
+                return Err(format!("{}: larger than {} MB", p.display(), MAX_IMAGE >> 20));
+            }
+            let mut bytes = Vec::with_capacity(len as usize);
+            file.read_to_end(&mut bytes).map_err(|e| format!("{}: {e}", p.display()))?;
+            if ImageKind::sniff(&bytes).is_none() {
+                return Err(format!("{}: not a PNG, JPEG, GIF or WebP image", p.display()));
+            }
+            Ok(bytes)
+        })
+        .collect()
+}
+
 fn query_list(path: &Path, all: bool) -> Result<Vec<ListedSession>, String> {
     let mut stream = UnixStream::connect(path)
         .map_err(|e| format!("cannot connect to {}: {e} (is paddock serve running?)", path.display()))?;
@@ -749,6 +846,50 @@ mod tests {
         assert!(super::send_session_patch_to(std::slice::from_ref(&sock), &patch));
         worker.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn show_refuses_missing_large_and_non_image_files() {
+        let dir = std::env::temp_dir().join(format!("paddock-ctrl-show-load-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (png, text, large) = (dir.join("a.png"), dir.join("a.txt"), dir.join("big.png"));
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\nrest").unwrap();
+        std::fs::write(&text, b"hello").unwrap();
+        std::fs::File::create(&large).unwrap().set_len(MAX_IMAGE + 1).unwrap();
+        assert_eq!(load_images(std::slice::from_ref(&png)).unwrap()[0], std::fs::read(&png).unwrap());
+        for bad in [&[][..], &[text], &[large], &[png, dir.join("missing.png")]] {
+            assert!(load_images(bad).is_err(), "{bad:?}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn show_round_trips_over_control_socket_and_fails_without_a_window() {
+        let dir = std::env::temp_dir().join(format!("paddock-ctrl-show-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("paddock.sock");
+        let png = dir.join("a.png");
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\n").unwrap();
+        let (tx, rx) = async_channel::unbounded();
+        listen_at(sock.clone(), tx).unwrap();
+        let server = std::thread::spawn(move || {
+            for windows in [1, 0] {
+                match rx.recv_blocking().unwrap() {
+                    Request::Show { session, images, reply } => {
+                        assert_eq!(session.as_deref(), Some("s1"));
+                        assert_eq!(images, vec![b"\x89PNG\r\n\x1a\n".to_vec()]);
+                        reply.send(windows).unwrap();
+                    }
+                    _ => panic!("expected show request"),
+                }
+            }
+        });
+        let paths = std::slice::from_ref(&png);
+        assert_eq!(send_show(&sock, paths, Some("s1")), Ok(()));
+        assert!(send_show(&sock, paths, Some("s1")).is_err());
+        server.join().unwrap();
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     fn args(items: &[&str]) -> Vec<String> {

@@ -496,14 +496,19 @@ impl Paddock {
     }
 
     pub fn show_image(&mut self, image: Arc<Image>, window: &mut Window, cx: &mut Context<Self>) {
-        self.image = Some(image);
+        self.images = vec![image];
+        self.sync_views(window, cx);
+    }
+
+    pub(super) fn close_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.images.remove(0);
         self.sync_views(window, cx);
     }
 
     pub(super) fn image_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let image = self.image.clone()?;
+        let image = self.images.first()?.clone();
         let touch = crate::platform::is_touch(cx);
-        let close = cx.listener(|this, _, window, cx| { this.image = None; this.sync_views(window, cx) });
+        let close = cx.listener(|this, _, window, cx| this.close_image(window, cx));
         Some(
             div()
                 .id("image-scrim")
@@ -515,7 +520,7 @@ impl Paddock {
                 .items_center()
                 .justify_center()
                 .bg(theme::scrim())
-                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| { this.image = None; this.sync_views(window, cx) }))
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_image(window, cx)))
                 .child(
                     img(image)
                         .size_full()
@@ -534,6 +539,8 @@ impl Paddock {
                         .cursor_pointer()
                         .bg(theme::selected())
                         .hover(|s| s.opacity(0.9))
+                        // Else the scrim's mouse down closes this image and the click the next.
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(close)
                         .child(Icon::new(IconName::Close).size(if touch { theme::ICON_LG } else { theme::ICON }).text_color(theme::text())),
                 )

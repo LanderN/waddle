@@ -1616,7 +1616,7 @@ const BUBBLE: f32 = 0.85;
 /// An image at its own size, scaled down to fit `room` and the caps, keeping its aspect ratio
 /// (an `img` keeps its own height when only its width is capped); a click opens it large (see
 /// `Paddock::show_image`).
-fn to_gpui_image(img_bytes: &ImageBytes) -> Arc<Image> {
+pub(crate) fn to_gpui_image(img_bytes: &ImageBytes) -> Arc<Image> {
     let format = match img_bytes.kind {
         ImageKind::Png => ImageFormat::Png,
         ImageKind::Jpeg => ImageFormat::Jpeg,

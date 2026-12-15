@@ -9,6 +9,7 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use paddock_protocol::agent::Agent;
+use paddock_protocol::chat::{ImageBytes, ImageKind};
 use paddock_protocol::layout::{Content, Dir, Layout};
 use paddock_protocol::model::{
     Automation, BotInfo, Closing, MachineStatus, PendingTask, ProbesSnapshot, ProjectInfo, RepoStatus, Session,
@@ -94,7 +95,8 @@ pub struct Paddock {
     sidebar_drag: Option<f32>,
     show_archived: HashSet<PathBuf>,
     closing: Option<Closing>,
-    image: Option<Arc<Image>>,
+    /// What the image viewer shows, one at a time: closing it shows the next.
+    images: Vec<Arc<Image>>,
     drop_at: Option<(u64, paddock_protocol::layout::Drop)>,
     widths: std::cell::RefCell<HashMap<u64, std::rc::Rc<std::cell::Cell<f32>>>>,
     focus: FocusHandle,
@@ -271,7 +273,7 @@ impl Paddock {
             automations: vec![],
             show_closed: false,
             closing: None,
-            image: None,
+            images: vec![],
             drop_at: None,
             widths: Default::default(),
             focus: cx.focus_handle(),
@@ -311,7 +313,7 @@ impl Paddock {
             && self.removing_bot.is_none()
             && self.closing.is_none()
             && !self.bot_open
-            && self.image.is_none()
+            && self.images.is_empty()
             && matches!(self.layout.focused().1, Content::Chat(_))
     }
 
@@ -468,6 +470,16 @@ impl Paddock {
                 self.removing = Some((task, leftovers));
                 window.focus(&self.focus, cx);
                 cx.notify();
+            }
+            ServerMsg::ShowImages { images } => {
+                use base64::Engine as _;
+                self.images = images
+                    .iter()
+                    .filter_map(|b| base64::engine::general_purpose::STANDARD.decode(b).ok())
+                    .filter_map(|bytes| Some(ImageBytes { kind: ImageKind::sniff(&bytes)?, bytes: bytes.into() }))
+                    .map(|b| crate::chat_view::to_gpui_image(&b))
+                    .collect();
+                self.sync_views(window, cx);
             }
             ServerMsg::BotError { message } => {
                 self.bot_open = true;
@@ -801,8 +813,8 @@ impl Paddock {
             self.sidebar_over = false;
         } else if self.bot_open && k.key == "escape" {
             self.adding_bot(false, window, cx);
-        } else if self.image.is_some() {
-            if k.key == "escape" { self.image = None; self.sync_views(window, cx) }
+        } else if !self.images.is_empty() {
+            if k.key == "escape" { self.close_image(window, cx) }
         } else if let Some(what) = self.closing {
             match k.key.as_str() {
                 "escape" => { self.closing = None; self.sync_views(window, cx) }
