@@ -15,6 +15,9 @@
 //!
 //! A bot's bridge also restarts claude once its context passes `BOT_CONTEXT_LIMIT`, after asking it
 //! to save what matters to MEMORY.md.
+//!
+//! When a turn ends on the plan's usage limit, the bridge sends "continue" once the limit resets
+//! (see `AutoResume`).
 
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -226,6 +229,8 @@ enum Event {
     /// Text submitted in the terminal.
     Submit(String),
     Interrupt,
+    /// An auto-resume's time came; the number tells it from one cancelled since.
+    Resume(u64),
 }
 
 pub fn run(args: Args) -> ! {
@@ -271,11 +276,19 @@ fn run_claude(mut args: Args) -> ! {
     // Messages queued while a turn runs: they go to claude, joined, once it ends.
     let mut queue: Vec<Value> = vec![];
     let mut tool_input = None;
+    let mut auto = AutoResume::default();
     for event in rx {
         match event {
             Event::Submit(text) => {
                 let line = to_input_line(&text);
                 let mut v = serde_json::from_str::<Value>(&line).unwrap_or(Value::Null);
+                // The owner's own message takes over from a pending resume.
+                if matches!(v["type"].as_str(), Some("paddock_resume_cancel" | "user" | "paddock_queue" | "paddock_queue_now"))
+                    && auto.cancel()
+                {
+                    writeln!(log, "{}", json!({"type": "paddock", "event": "auto_resume", "at": null})).ok();
+                }
+                if v["type"] == "paddock_resume_cancel" { continue }
                 if v["type"] == "paddock_queue_drop" {
                     if let Some(uuid) = v["uuid"].as_str() && drop_queued(&mut queue, uuid) {
                         writeln!(log, "{}", json!({"type": "paddock", "event": "dropped", "uuid": uuid})).ok();
@@ -325,6 +338,13 @@ fn run_claude(mut args: Args) -> ! {
                 claude.send(&json!({"type": "control_request", "request_id": new_uuid(),
                     "request": {"subtype": "interrupt"}}).to_string());
             }
+            Event::Resume(token) => {
+                if auto.fire(token) {
+                    writeln!(log, "{}", json!({"type": "paddock", "event": "auto_resume", "at": null})).ok();
+                    let message = paddock_protocol::chat::user_message("continue", &[]);
+                    tx.send(Event::Submit(json!({"type": "paddock_queue", "message": message}).to_string())).ok();
+                }
+            }
             Event::Out(g, _) | Event::Exited(g) if g != generation => {}
             Event::Out(_, line) => {
                 let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
@@ -340,6 +360,9 @@ fn run_claude(mut args: Args) -> ! {
                     // claude withdrew the request it was waiting on, e.g. after an interrupt.
                     Some("control_cancel_request") => status("working"),
                     Some("assistant") => {
+                        if auto.seen(&v) {
+                            writeln!(log, "{}", json!({"type": "paddock", "event": "auto_resume", "at": null})).ok();
+                        }
                         if let Some(u) = v["message"].get("usage") {
                             context_used = ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"]
                                 .iter().map(|k| u[k].as_u64().unwrap_or(0)).sum();
@@ -358,6 +381,16 @@ fn run_claude(mut args: Args) -> ! {
                     }
                     Some("result") => {
                         turn_running = false;
+                        let on = store::settings()["auto_resume"].as_bool() != Some(false);
+                        if let Some((at, token)) = auto.turn_ended(on) {
+                            writeln!(log, "{}", json!({"type": "paddock", "event": "auto_resume", "at": at})).ok();
+                            let tx = tx.clone();
+                            std::thread::spawn(move || {
+                                // Short sleeps against the wall clock, so a suspend doesn't push the resume back.
+                                while crate::probes::now() < at { std::thread::sleep(std::time::Duration::from_secs(10)) }
+                                tx.send(Event::Resume(token)).ok();
+                            });
+                        }
                         if saving_memory {
                             saving_memory = false;
                             claude.stop();
@@ -401,6 +434,53 @@ fn run_claude(mut args: Args) -> ! {
         }
     }
     std::process::exit(0)
+}
+
+/// Seconds after the limit's reset time that the resume waits, so the first request lands after it.
+const RESUME_SLACK: i64 = 30;
+
+/// A "continue" pending for when the plan's usage limit resets: set when a turn ends on claude's
+/// limit message, dropped when the owner sends something, cancels it, or claude replies again.
+#[derive(Default)]
+struct AutoResume {
+    /// The reset time of the limit the running turn hit.
+    hit: Option<i64>,
+    /// When the pending resume fires.
+    at: Option<i64>,
+    /// Tells the pending resume's timer from those cancelled before it.
+    token: u64,
+}
+
+impl AutoResume {
+    /// Notes a main-chat message from claude; true when it was a real reply that drops a pending resume.
+    fn seen(&mut self, v: &Value) -> bool {
+        if !v["parent_tool_use_id"].is_null() { return false }
+        if let Some(resets) = paddock_protocol::chat::usage_limit(v) {
+            self.hit = resets;
+            return false;
+        }
+        v["message"]["model"] != "<synthetic>" && self.cancel()
+    }
+
+    /// At a turn's result: the time and token of a newly scheduled resume, when the turn hit the limit.
+    fn turn_ended(&mut self, on: bool) -> Option<(i64, u64)> {
+        let at = self.hit.take().filter(|_| on)? + RESUME_SLACK;
+        if self.at == Some(at) { return None }
+        self.at = Some(at);
+        self.token += 1;
+        Some((at, self.token))
+    }
+
+    /// Drops the pending resume; true when there was one.
+    fn cancel(&mut self) -> bool {
+        self.token += 1;
+        self.at.take().is_some()
+    }
+
+    /// True when the timer with `token` is still the pending resume, which it then uses up.
+    fn fire(&mut self, token: u64) -> bool {
+        token == self.token && self.at.take().is_some()
+    }
 }
 
 struct Claude {
@@ -840,6 +920,37 @@ mod tests {
         assert!(track_task(&ev(r#"{"type":"system","subtype":"task_notification","task_id":"b","status":"completed"}"#), &mut tasks));
         assert!(tasks.is_empty());
         assert!(!track_task(&ev(r#"{"type":"system","subtype":"task_notification","task_id":"c","status":"completed"}"#), &mut tasks));
+    }
+
+    /// A turn that ends on the limit schedules one resume; the owner's message or a reply drops it.
+    #[test]
+    fn resumes_once_after_a_turn_ends_on_the_usage_limit() {
+        let limit = json!({"type": "assistant", "parent_tool_use_id": null, "error": "rate_limit",
+            "message": {"model": "<synthetic>", "content": [{"type": "text", "text": "You've hit your 5-hour limit · resets 1:40pm (Europe/Brussels)"}]},
+            "api_error": "usage_limit_reached", "api_error_params": {"rate_limit_info": {"status": "rejected", "resetsAt": 1797338400}}});
+        let subagent = json!({"type": "assistant", "parent_tool_use_id": "toolu_a", "error": "rate_limit",
+            "message": {"model": "<synthetic>", "content": []},
+            "api_error": "usage_limit_reached", "api_error_params": {"rate_limit_info": {"resetsAt": 1797338400}}});
+        let reply = json!({"type": "assistant", "parent_tool_use_id": null, "message": {"model": "claude-opus-5-5", "content": []}});
+        let mut auto = AutoResume::default();
+        auto.seen(&subagent);
+        assert_eq!(auto.turn_ended(true), None);
+        auto.seen(&limit);
+        assert_eq!(auto.turn_ended(false), None);
+        auto.seen(&limit);
+        let (at, first) = auto.turn_ended(true).expect("scheduled");
+        assert_eq!(at, 1797338430);
+        auto.seen(&limit);
+        assert_eq!(auto.turn_ended(true), None);
+        assert!(auto.cancel());
+        assert!(!auto.fire(first));
+        auto.seen(&limit);
+        let (_, second) = auto.turn_ended(true).expect("scheduled again");
+        assert!(auto.fire(second));
+        assert!(!auto.fire(second));
+        auto.seen(&limit);
+        auto.turn_ended(true);
+        assert!(auto.seen(&reply));
     }
 
     /// Queued messages go as one, images kept; a single one goes as it is.

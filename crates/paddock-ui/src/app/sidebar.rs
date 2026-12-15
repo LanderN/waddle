@@ -187,7 +187,7 @@ impl Paddock {
         let touch = platform::is_touch(cx);
         let weak = cx.entity().downgrade();
         let push_hooks = self.hooks.push.clone();
-        let agent_cli = self.settings.agent_cli;
+        let (agent_cli, auto_resume) = (self.settings.agent_cli, self.settings.auto_resume);
         let bottom = div()
             .h(theme::FOOT)
             .flex_none()
@@ -220,6 +220,7 @@ impl Paddock {
                             menu = menu.item(toggle_item(&weak, Act::TogglePush, status));
                         }
                         menu = menu.item(toggle_item(&weak, Act::ToggleAgentCli, if agent_cli { "On" } else { "Off" }));
+                        menu = menu.item(toggle_item(&weak, Act::ToggleAutoResume, if auto_resume { "On" } else { "Off" }));
                         let rest: MenuItems = vec![
                             None,
                             Some((Act::ZoomIn, Target::Focused)),

@@ -403,6 +403,12 @@ impl ChatView {
         self.app.update(cx, |app, cx| app.send(&id, line, true, cx).ok()).ok();
     }
 
+    fn cancel_resume(&mut self, cx: &mut Context<Self>) {
+        let line = serde_json::json!({"type": "paddock_resume_cancel"}).to_string();
+        let id = self.session.clone();
+        self.app.update(cx, |app, cx| app.send(&id, line, true, cx).ok()).ok();
+    }
+
     fn send_queued_now(&mut self, uuid: &str, cx: &mut Context<Self>) {
         let line = serde_json::json!({"type": "paddock_queue_now", "uuid": uuid}).to_string();
         let id = self.session.clone();
@@ -879,11 +885,22 @@ impl ChatView {
             Item::Info(text) => div().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).text_sm().text_color(theme::faint()).child(text.clone()).into_any_element(),
             Item::Notice(text) => div().px(theme::CONTENT_PAD).py(theme::TIGHT_GAP).text_sm().text_color(theme::error()).child(text.clone()).into_any_element(),
             Item::Limit { resets } => {
-                let text = match resets {
-                    Some(t) => format!("Usage limit · resets {}", clock_at(*t, platform::now_secs())),
-                    None => "Usage limit".to_string(),
+                let now = platform::now_secs();
+                let resume = self.transcript.resume.filter(|_| self.agent.is_none() && self.transcript.limit == Some(ix));
+                let text = match (resume, resets) {
+                    (Some(at), _) => format!("Usage limit · resumes at {}", clock_at(at, now)),
+                    (None, Some(t)) => format!("Usage limit · resets {}", clock_at(*t, now)),
+                    (None, None) => "Usage limit".to_string(),
                 };
-                div().px(theme::CONTENT_PAD).py(theme::ROW_GAP).text_sm().text_color(theme::warning()).child(text).into_any_element()
+                div().px(theme::CONTENT_PAD).py(theme::ROW_GAP).flex().items_center().gap(theme::ICON_GAP).text_sm().text_color(theme::warning())
+                    .child(text)
+                    .when(resume.is_some(), |d| d.child(Button::new(("limit-cancel", ix)).ghost()
+                        .when(!touch, |b| b.xsmall())
+                        .when(touch, |b| b.h(theme::TOUCH_SM).px(theme::ICON_GAP))
+                        .label("Cancel")
+                        .text_color(theme::secondary())
+                        .on_click(move |_, _, cx| { entity.update(cx, |this, cx| this.cancel_resume(cx)).ok(); })))
+                    .into_any_element()
             }
             Item::Compacted { trigger, pre_tokens } => {
                 let mut text = "Context compacted".to_string();

@@ -125,6 +125,7 @@ impl ServerState {
             notifications: raw_settings["notifications"].as_bool() != Some(false),
             last_projects,
             agent_cli: raw_settings["agent_cli"].as_bool() == Some(true),
+            auto_resume: raw_settings["auto_resume"].as_bool() != Some(false),
         };
         let term_theme = resolve_terminal_theme(&themes, &active_theme);
         let ended_flag = dirty.clone();
@@ -1173,6 +1174,14 @@ impl ServerState {
                 if self.settings.agent_cli != on {
                     self.settings.agent_cli = on;
                     let _ = store::save_setting("agent_cli", on.into());
+                    let settings = self.settings.clone();
+                    self.broadcast(ServerMsg::SettingsChanged { settings });
+                }
+            }
+            ClientMsg::SetAutoResume { on } => {
+                if self.settings.auto_resume != on {
+                    self.settings.auto_resume = on;
+                    let _ = store::save_setting("auto_resume", on.into());
                     let settings = self.settings.clone();
                     self.broadcast(ServerMsg::SettingsChanged { settings });
                 }

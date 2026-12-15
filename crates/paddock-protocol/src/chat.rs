@@ -212,7 +212,9 @@ pub struct Transcript {
     pub todos: Vec<Todo>,
     shells: Vec<Shell>,
     /// The `Limit` row that further limit messages fold into.
-    limit: Option<usize>,
+    pub limit: Option<usize>,
+    /// When the bridge sends "continue" after the usage limit, from its `auto_resume` line.
+    pub resume: Option<i64>,
 }
 
 /// A shell command claude runs as a task (`local_bash`).
@@ -266,8 +268,12 @@ impl Transcript {
                 self.agent = a;
             }
             match v["event"].as_str() {
-                Some("started" | "restarted") => { self.started = None; self.awaiting_start = true }
-                Some("exited") => { self.started = None; self.awaiting_start = false }
+                Some("started" | "restarted") => { self.started = None; self.awaiting_start = true; self.resume = None }
+                Some("exited") => { self.started = None; self.awaiting_start = false; self.resume = None }
+                Some("auto_resume") => {
+                    self.resume = v["at"].as_i64();
+                    if let Some(i) = self.limit { self.touch(i) }
+                }
                 _ => {}
             }
             if v["event"] == "started" {
@@ -510,6 +516,7 @@ impl Transcript {
                     self.outbox.retain(|o| o.uuid != uuid);
                 }
             }
+            Some("paddock") if v["event"] == "auto_resume" => {}
             Some("paddock") if v["event"] == "title" => {
                 if let Some(title) = v["title"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
                     self.title = Some(title.to_string());
@@ -899,7 +906,7 @@ impl Transcript {
 
 /// claude's own message that the plan's usage limit is reached (model `<synthetic>`, `error`
 /// `rate_limit`): `Some` with the reset time when `v` is one.
-fn usage_limit(v: &Value) -> Option<Option<i64>> {
+pub fn usage_limit(v: &Value) -> Option<Option<i64>> {
     (v["api_error"] == "usage_limit_reached" || v["error"] == "rate_limit")
         .then(|| v["api_error_params"]["rate_limit_info"]["resetsAt"].as_i64())
 }
@@ -1280,6 +1287,11 @@ mod tests {
         t.add(&limit(Value::Null));
         t.add(&result);
         assert!(matches!(&t.items[4], Item::Limit { .. }));
+        assert_eq!(t.items.len(), 5);
+        t.add(&json!({"type": "paddock", "event": "auto_resume", "at": 1797338430}));
+        assert_eq!((t.limit, t.resume), (Some(4), Some(1797338430)));
+        t.add(&json!({"type": "paddock", "event": "exited"}));
+        assert_eq!(t.resume, None);
         assert_eq!(t.items.len(), 5);
     }
 

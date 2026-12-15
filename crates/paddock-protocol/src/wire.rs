@@ -265,6 +265,10 @@ pub enum ClientMsg {
     SetAgentCli {
         on: bool,
     },
+    /// Turns auto-resume after the usage limit on or off.
+    SetAutoResume {
+        on: bool,
+    },
     /// Moves a todo to another column, or closes it as done.
     SetTodoStatus {
         id: String,

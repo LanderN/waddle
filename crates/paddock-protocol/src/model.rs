@@ -428,6 +428,10 @@ pub struct SharedSettings {
     /// New chats, and bots when they start, run the agent's own CLI (`agent_cli` in `settings.json`).
     #[serde(default)]
     pub agent_cli: bool,
+    /// A chat that stopped on the plan's usage limit gets "continue" when it resets
+    /// (`auto_resume` in `settings.json`, see `bridge`).
+    #[serde(default = "default_true")]
+    pub auto_resume: bool,
 }
 
 fn default_true() -> bool {
@@ -436,7 +440,7 @@ fn default_true() -> bool {
 
 impl Default for SharedSettings {
     fn default() -> Self {
-        Self { agent: Agent::Claude, mode: None, notifications: true, last_projects: BTreeMap::new(), agent_cli: false }
+        Self { agent: Agent::Claude, mode: None, notifications: true, last_projects: BTreeMap::new(), agent_cli: false, auto_resume: true }
     }
 }
 

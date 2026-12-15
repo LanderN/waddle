@@ -170,6 +170,10 @@ impl Paddock {
                 self.sidebar_over = false;
                 self.client.send(ClientMsg::SetAgentCli { on: !self.settings.agent_cli });
             }
+            Act::ToggleAutoResume => {
+                self.sidebar_over = false;
+                self.client.send(ClientMsg::SetAutoResume { on: !self.settings.auto_resume });
+            }
             Act::ZoomIn | Act::ZoomOut | Act::ZoomReset => {
                 self.sidebar_over = false;
                 let next = match act {
@@ -311,7 +315,7 @@ impl Paddock {
         if self.hooks.push.is_some() {
             acts.push(Act::TogglePush);
         }
-        acts.push(Act::ToggleAgentCli);
+        acts.extend([Act::ToggleAgentCli, Act::ToggleAutoResume]);
         acts.extend([
             Act::Todos, Act::Automations, Act::Themes, Act::ZoomIn, Act::ZoomOut, Act::ZoomReset,
             Act::ShellTab, Act::SplitRight, Act::SplitDown, Act::ClosePane, Act::ZoomPane,
@@ -345,6 +349,8 @@ impl Paddock {
                     self.hooks.push.as_ref().map(|p| if (p.is_subscribed)() { "On" } else { "Off" }.to_string())
                 } else if act == Act::ToggleAgentCli {
                     Some(if self.settings.agent_cli { "On" } else { "Off" }.to_string())
+                } else if act == Act::ToggleAutoResume {
+                    Some(if self.settings.auto_resume { "On" } else { "Off" }.to_string())
                 } else {
                     a.key.map(actions::hint)
                 };
