@@ -1,9 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Paddock
-Comment=Run coding agents side by side
-Exec=@EXEC@
-Icon=@ICON@
-Categories=Development;
-StartupWMClass=paddock
-Terminal=false

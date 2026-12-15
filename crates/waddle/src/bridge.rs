@@ -1,0 +1,1159 @@
+//! `waddle bridge`: the program inside each session's hc terminal.
+//!
+//! It runs claude in stream-json mode on pipes and connects it to the terminal:
+//! - input: what hc pastes into the terminal (`hc send`, from Waddle or another agent) becomes a
+//!   user message; a pasted line that is already a stream-json object (a control_response, an
+//!   image message, a permission or question answer) goes to claude as it is. Esc or ctrl+c (`hc interrupt`) interrupts the turn.
+//!   A `waddle_queue` object holds a user message until the running turn ends (see `release`).
+//!   Each user message gets a uuid and a `sent` line in the transcript, so the chat shows it at
+//!   once and knows it was taken in when claude replays it with that uuid.
+//! - output: every line claude prints is appended to the session's transcript (see
+//!   `store::transcript_path`), which Waddle renders; the terminal shows a readable summary so
+//!   `hc read` works for people and other agents.
+//! - status: OSC 7501 reports (working, blocked, done, idle) so hc, `hc wait` and Waddle's inbox
+//!   know where the session is.
+//!
+//! A bot's bridge also restarts claude once its context passes `BOT_CONTEXT_LIMIT`, after asking it
+//! to save what matters to MEMORY.md.
+//!
+//! When a turn ends on the plan's usage limit, the bridge sends "continue" once the limit resets
+//! (see `AutoResume`).
+
+use std::collections::HashSet;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc;
+
+use serde_json::{Value, json};
+
+use crate::store;
+
+/// The share of the context window after which a bot saves its memory and starts over.
+pub(crate) const BOT_CONTEXT_LIMIT: f64 = 0.7;
+/// Tells the agent about `waddle split`, `waddle ls`, `waddle task new` and `waddle show` (see `control`), and `waddle todo` (see `todos`).
+const SPLIT_NOTE: &str = "To run something long-running or interactive that the person should see (a dev server, a watcher, a test run, logs), run `waddle split [--place right|down] -- <command> [args…]`: it opens the command in a terminal pane beside this chat and prints its hc address, for `hc read` (while it runs: hc keeps no screen once it exits), `hc wait`, `hc send` and `hc kill`. Run `waddle ls [--all] [--json]` to list Waddle's active tasks and sessions. `waddle task new [--project <dir>]… --prompt <text>|-` starts a new task with its own agent chat (`waddle task --help`). `waddle show <file>…` opens images in Waddle's image viewer for the person. `waddle todo list|add|update|close` reads and keeps the owner's todo list (`waddle todo --help`).";
+
+/// Tells the agent to link each repo it works on into the task folder, so the sidebar shows them (see `forge::repos`),
+/// and lists any context folders selected when creating the task.
+fn task_note(task: &std::path::Path) -> String {
+    task_note_for(task, &crate::projects::task_projects(task))
+}
+
+fn task_note_for(task: &std::path::Path, projects: &[PathBuf]) -> String {
+    let (dir, slug) = (task.display(), crate::projects::name(task));
+    let mut note = format!("{dir} is this task's folder. Before you change a repo, link it here, named after the repo: \
+        `ln -s <path> {dir}/<repo>`, where <path> is the worktree you made for it (~/.worktrees/{slug}/<repo>, per your rules) \
+        or its main checkout. Waddle's sidebar shows each link with its branch and MR.");
+    if !projects.is_empty() {
+        let list: Vec<String> = projects.iter().map(|p| p.display().to_string()).collect();
+        note.push_str(&format!("\n\nContext folders for this task: {}.", list.join(", ")));
+    }
+    note
+}
+
+/// The system prompt note for a session: `waddle split` and, in a task folder, where links go.
+pub(crate) fn system_note(task: Option<&std::path::Path>) -> String {
+    let task = task.filter(|t| t.parent() == Some(&crate::projects::tasks_dir()));
+    match task {
+        Some(task) => format!("{SPLIT_NOTE}\n\n{}", task_note(task)),
+        None => SPLIT_NOTE.to_string(),
+    }
+}
+
+/// Configured `add_dirs` from `settings.json`, tilde-expanded, existing directories only, deduplicated.
+fn configured_add_dirs(settings: &Value, home: &std::path::Path) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for raw in settings["add_dirs"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        let Some(path) = store::expand_dir(raw, home) else { continue };
+        if !path.is_dir() {
+            continue;
+        }
+        let real = std::fs::canonicalize(&path).unwrap_or(path);
+        if !dirs.iter().any(|d| real.starts_with(d)) {
+            dirs.retain(|d| !d.starts_with(&real));
+            dirs.push(real);
+        }
+    }
+    dirs
+}
+
+/// Dedicated parent directories of `WADDLE_SOCKET` and `HC_TERMINAL_SOCKET` so sandboxed agents
+/// can run `waddle split`, `waddle ls`, and `hc`. Skips shared runtime roots (`/`, `/tmp`,
+/// `/run`, `/run/user/<uid>`, `$XDG_RUNTIME_DIR`).
+fn socket_dirs() -> Vec<PathBuf> {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .map(|p| std::fs::canonicalize(&p).unwrap_or(p));
+    let candidates = [
+        std::env::var_os("WADDLE_SOCKET").map(PathBuf::from),
+        std::env::var_os("HC_TERMINAL_SOCKET").map(PathBuf::from),
+    ];
+    socket_dirs_from(&candidates, runtime.as_deref())
+}
+
+fn is_shared_runtime_root(dir: &std::path::Path, runtime: Option<&std::path::Path>) -> bool {
+    if runtime.is_some_and(|r| dir == r) {
+        return true;
+    }
+    if matches!(dir.to_str(), Some("/" | "/tmp" | "/run" | "/var/run")) {
+        return true;
+    }
+    // Never expose all of `/run/user/<uid>` (holds D-Bus, systemd, Wayland/X11, ssh-agent).
+    dir.parent() == Some(std::path::Path::new("/run/user"))
+}
+
+fn socket_dirs_from(sockets: &[Option<PathBuf>], runtime: Option<&std::path::Path>) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for sock in sockets.iter().flatten() {
+        let Some(parent) = sock.parent() else { continue };
+        if !parent.is_absolute() || !parent.is_dir() {
+            continue;
+        }
+        let real = std::fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+        if is_shared_runtime_root(&real, runtime) {
+            continue;
+        }
+        if !dirs.iter().any(|d| real.starts_with(d)) {
+            dirs.retain(|d| !d.starts_with(&real));
+            dirs.push(real);
+        }
+    }
+    dirs
+}
+
+/// Extra workspace directories for a session: `add_dirs` from `settings.json`, dedicated socket
+/// directories (`WADDLE_SOCKET`, `HC_TERMINAL_SOCKET`), plus, in a task folder, its worktree
+/// root (`~/.worktrees/<slug>`), linked repos, and selected context folders.
+pub(crate) fn extra_dirs(task: Option<&std::path::Path>) -> Vec<PathBuf> {
+    let mut configured = configured_add_dirs(&crate::store::settings(), &crate::store::home());
+    for dir in socket_dirs() {
+        if !configured.iter().any(|d| dir.starts_with(d)) {
+            configured.push(dir);
+        }
+    }
+    let task = task.filter(|t| t.parent() == Some(&crate::projects::tasks_dir()));
+    let worktrees = task.map(crate::projects::worktrees_of);
+    let selected = task.map(crate::projects::task_projects).unwrap_or_default();
+    extra_dirs_for(task, worktrees, selected, configured)
+}
+
+fn extra_dirs_for(
+    task: Option<&std::path::Path>,
+    worktrees: Option<PathBuf>,
+    selected: Vec<PathBuf>,
+    mut dirs: Vec<PathBuf>,
+) -> Vec<PathBuf> {
+    if let (Some(task), Some(worktrees)) = (task, worktrees) {
+        let wt_canon = std::fs::canonicalize(&worktrees).unwrap_or_else(|_| worktrees.clone());
+        if !dirs.iter().any(|d| wt_canon.starts_with(d)) {
+            dirs.push(worktrees);
+        }
+        let mut links: Vec<PathBuf> = crate::projects::links(std::slice::from_ref(&task.to_path_buf()))
+            .into_iter()
+            .map(|(real, _)| real)
+            .collect();
+        links.sort();
+        for real in links {
+            if !real.starts_with(&wt_canon) && !dirs.iter().any(|d| real.starts_with(d)) {
+                dirs.push(real);
+            }
+        }
+        for path in selected {
+            let real = std::fs::canonicalize(&path).unwrap_or(path);
+            if !real.starts_with(&wt_canon) && !dirs.iter().any(|d| real.starts_with(d)) {
+                dirs.push(real);
+            }
+        }
+    }
+    dirs
+}
+
+/// System prompt note including bot `SOUL.md` / `MEMORY.md` inline (for agents that don't expand `@file` imports).
+pub(crate) fn system_note_with_bot(args: &Args) -> String {
+    let mut note = system_note(args.task.as_deref());
+    if args.bot {
+        let cwd = std::env::current_dir().unwrap_or_default();
+        if let Ok(soul) = std::fs::read_to_string(cwd.join("SOUL.md"))
+            && !soul.trim().is_empty()
+        {
+            note.push_str("\n\n");
+            note.push_str(soul.trim());
+        }
+        if let Ok(memory) = std::fs::read_to_string(cwd.join("MEMORY.md"))
+            && !memory.trim().is_empty()
+        {
+            note.push_str("\n\n");
+            note.push_str(memory.trim());
+        }
+        note.push_str(
+            "\n\nYour context is restarted or compacted when it fills up; only `SOUL.md` and `MEMORY.md` (in this folder) carry over in full. \
+             Keep `MEMORY.md` current: open work, decisions, and what the owner told you. Edit it as things change, not only \
+             when asked, and keep it short. Never edit `SOUL.md` unless the owner asks.",
+        );
+    }
+    note
+}
+
+/// `PATH` with this binary's directory appended so agents can invoke `waddle split`.
+pub(crate) fn path_with_own_exe() -> Option<std::ffi::OsString> {
+    let dir = crate::hc::own_exe().ok()?.parent()?.to_path_buf();
+    let mut paths: Vec<PathBuf> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
+    if !paths.iter().any(|p| p == &dir) { paths.push(dir) }
+    std::env::join_paths(paths).ok()
+}
+
+/// Starts with "[waddle] " so the chat shows it as Waddle's note, not the owner's message.
+pub(crate) const SAVE_MEMORY: &str = "[waddle] Your context is nearly full and you will be restarted with a fresh one after this turn. Update MEMORY.md now with everything you need to keep: open work, decisions, what the owner told you. Reply only \"saved\".";
+
+pub struct Args {
+    pub session: String,
+    pub agent: crate::agent::Agent,
+    /// The task folder it works in, for the note on where the task's repos go.
+    pub task: Option<PathBuf>,
+    pub resume: bool,
+    pub bot: bool,
+    /// Runs the agent's own interactive CLI instead of Waddle's chat (see `bridge_cli`).
+    pub cli: bool,
+    /// Model, effort and permission mode picked in the composer.
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub mode: Option<String>,
+}
+
+enum Event {
+    /// A line claude printed; the number tells a restarted claude from the one before it.
+    Out(u32, String),
+    /// claude's stdout closed.
+    Exited(u32),
+    /// Text submitted in the terminal.
+    Submit(String),
+    Interrupt,
+    /// An auto-resume's time came; the number tells it from one cancelled since.
+    Resume(u64),
+}
+
+pub fn run(args: Args) -> ! {
+    if args.cli { crate::bridge_cli::run(args) }
+    match args.agent {
+        crate::agent::Agent::Claude => run_claude(args),
+        crate::agent::Agent::Antigravity => crate::bridge_agy::run(args),
+        crate::agent::Agent::Codex => crate::bridge_codex::run(args),
+    }
+}
+
+fn run_claude(mut args: Args) -> ! {
+    let transcript = store::transcript_path(&args.session);
+    let mut log = std::fs::OpenOptions::new().create(true).append(true).open(&transcript)
+        .unwrap_or_else(|e| fail(&format!("cannot open {}: {e}", transcript.display())));
+    let first = store::first_message_path(&args.session);
+
+    let (tx, rx) = mpsc::channel();
+    let _raw = RawMode::enable();
+    // Bracketed paste, so a multi-line paste arrives as one message.
+    print!("\x1b[?2004h");
+    spawn_input(tx.clone(), Event::Submit, || Event::Interrupt);
+
+    let resume_id = if args.resume { last_session_id(&transcript) } else { None };
+    let fresh_id = (!args.resume || resume_id.is_none()).then(|| fresh_claude_id(&args.session));
+    let mut generation = 0;
+    let mut claude = Claude::start(&args, resume_id.as_deref(), fresh_id.as_deref(), generation, tx.clone());
+    // Marks where claude started and ended, for the chat's running subagents and its clock; `queue` / `queue_ops` advertise queue capabilities.
+    writeln!(log, "{}", json!({"type": "waddle", "event": "started", "queue": true, "queue_ops": true, "written_at": crate::probes::format_utc(crate::probes::now())})).ok();
+    status("idle");
+
+    if let Ok(text) = std::fs::read_to_string(&first) {
+        let _ = std::fs::remove_file(&first);
+        tx.send(Event::Submit(text)).ok();
+    }
+
+    // A bot that asked claude to save its memory restarts once that turn ends.
+    let mut saving_memory = false;
+    let mut context_used = 0u64;
+    // Subagents still running, and whether a turn is.
+    let mut tasks = HashSet::new();
+    let mut turn_running = false;
+    // Messages queued while a turn runs: they go to claude, joined, once it ends.
+    let mut queue: Vec<Value> = vec![];
+    let mut tool_input = None;
+    let mut auto = AutoResume::default();
+    for event in rx {
+        match event {
+            Event::Submit(text) => {
+                let line = to_input_line(&text);
+                let mut v = serde_json::from_str::<Value>(&line).unwrap_or(Value::Null);
+                // The owner's own message takes over from a pending resume.
+                if matches!(v["type"].as_str(), Some("waddle_resume_cancel" | "user" | "waddle_queue" | "waddle_queue_now"))
+                    && auto.cancel()
+                {
+                    writeln!(log, "{}", json!({"type": "waddle", "event": "auto_resume", "at": null})).ok();
+                }
+                if v["type"] == "waddle_resume_cancel" { continue }
+                if v["type"] == "waddle_queue_drop" {
+                    if let Some(uuid) = v["uuid"].as_str() && drop_queued(&mut queue, uuid) {
+                        writeln!(log, "{}", json!({"type": "waddle", "event": "dropped", "uuid": uuid})).ok();
+                    }
+                    continue;
+                }
+                if v["type"] == "waddle_queue_now" {
+                    if let Some(uuid) = v["uuid"].as_str() && let Some(message) = take_queued(&mut queue, uuid) {
+                        writeln!(log, "{}", sent_line(&message, &[uuid.to_string()])).ok();
+                        status("working");
+                        turn_running = true;
+                        claude.send(&message.to_string());
+                    }
+                    continue;
+                }
+                if v["type"] == "waddle_queue" {
+                    let mut message = v["message"].take();
+                    if turn_running {
+                        let uuid = stamp(&mut message);
+                        writeln!(log, "{}", json!({"type": "waddle", "event": "queued", "uuid": uuid, "message": message["message"]})).ok();
+                        print!("{}", summary(&message).replacen("> ", "(queued) > ", 1));
+                        std::io::stdout().flush().ok();
+                        queue.push(message);
+                        continue;
+                    }
+                    v = message;
+                }
+                // claude doesn't replay its built-in commands (`/clear`, `/cost`): log what was sent.
+                let command = text.trim();
+                if command.starts_with('/') {
+                    writeln!(log, "{}", json!({"type": "waddle", "event": "command", "text": command})).ok();
+                    print!("\r\n> {command}\r\n");
+                } else if v["type"] == "user" {
+                    stamp(&mut v);
+                    writeln!(log, "{}", sent_line(&v, &[])).ok();
+                }
+                if v["type"] == "control_request" && v["request"]["subtype"] == "set_permission_mode" {
+                    args.mode = crate::agent::Agent::Claude.normalize_mode(v["request"]["mode"].as_str());
+                }
+                if v["type"] == "control_response" || v["type"] == "user" {
+                    status("working");
+                    turn_running = true;
+                }
+                claude.send(&v.to_string());
+            }
+            Event::Interrupt => {
+                claude.send(&json!({"type": "control_request", "request_id": new_uuid(),
+                    "request": {"subtype": "interrupt"}}).to_string());
+            }
+            Event::Resume(token) => {
+                if auto.fire(token) {
+                    writeln!(log, "{}", json!({"type": "waddle", "event": "auto_resume", "at": null})).ok();
+                    let message = waddle_protocol::chat::user_message("continue", &[]);
+                    tx.send(Event::Submit(json!({"type": "waddle_queue", "message": message}).to_string())).ok();
+                }
+            }
+            Event::Out(g, _) | Event::Exited(g) if g != generation => {}
+            Event::Out(_, line) => {
+                let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+                if let Some(kept) = keep_line(&v, &line, &mut tool_input) {
+                    writeln!(log, "{kept}").ok();
+                }
+                show(&v);
+                match v["type"].as_str() {
+                    Some("control_request") if v["request"]["subtype"] == "can_use_tool" => {
+                        status(if v["request"]["tool_name"] == "AskUserQuestion" { "blocked:kind=question" }
+                            else { "blocked:kind=permission" });
+                    }
+                    // claude withdrew the request it was waiting on, e.g. after an interrupt.
+                    Some("control_cancel_request") => status("working"),
+                    Some("assistant") => {
+                        if auto.seen(&v) {
+                            writeln!(log, "{}", json!({"type": "waddle", "event": "auto_resume", "at": null})).ok();
+                        }
+                        if let Some(u) = v["message"].get("usage") {
+                            context_used = ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"]
+                                .iter().map(|k| u[k].as_u64().unwrap_or(0)).sum();
+                        }
+                    }
+                    // claude starts every turn with `init`, also one it starts itself for a
+                    // subagent's report, a task notification or another session's message.
+                    Some("system") if v["subtype"] == "init" => {
+                        status("working");
+                        turn_running = true;
+                    }
+                    Some("system") => {
+                        if track_task(&v, &mut tasks) && tasks.is_empty() && !turn_running {
+                            status("done");
+                        }
+                    }
+                    Some("result") => {
+                        turn_running = false;
+                        let on = store::settings()["auto_resume"].as_bool() != Some(false);
+                        if let Some((at, token)) = auto.turn_ended(on) {
+                            writeln!(log, "{}", json!({"type": "waddle", "event": "auto_resume", "at": at})).ok();
+                            let tx = tx.clone();
+                            std::thread::spawn(move || {
+                                // Short sleeps against the wall clock, so a suspend doesn't push the resume back.
+                                while crate::probes::now() < at { std::thread::sleep(std::time::Duration::from_secs(10)) }
+                                tx.send(Event::Resume(token)).ok();
+                            });
+                        }
+                        if saving_memory {
+                            saving_memory = false;
+                            claude.stop();
+                            let id = new_uuid();
+                            writeln!(log, "{}", json!({"type": "waddle", "event": "restarted", "session_id": id,
+                                "written_at": crate::probes::format_utc(crate::probes::now())})).ok();
+                            println!("\r\n── context restarted with MEMORY.md ──\r");
+                            generation += 1;
+                            claude = Claude::start(&args, None, Some(&id), generation, tx.clone());
+                            tasks.clear();
+                            status("done");
+                        } else {
+                            status(if tasks.is_empty() { "done" } else { "working" });
+                            let window = v["modelUsage"].as_object()
+                                .and_then(|m| m.values().filter_map(|u| u["contextWindow"].as_u64()).max())
+                                .unwrap_or(200_000);
+                            if args.bot && context_used as f64 > window as f64 * BOT_CONTEXT_LIMIT {
+                                saving_memory = true;
+                                tx.send(Event::Submit(SAVE_MEMORY.into())).ok();
+                                continue;
+                            }
+                        }
+                        if let Some((message, ids)) = release(&mut queue) {
+                            writeln!(log, "{}", sent_line(&message, &ids)).ok();
+                            status("working");
+                            turn_running = true;
+                            claude.send(&message.to_string());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Event::Exited(_) => {
+                writeln!(log, "{}", json!({"type": "waddle", "event": "exited"})).ok();
+                status("idle");
+                print!("\x1b[?2004l");
+                drop(_raw);
+                println!("\r\nclaude exited\r");
+                std::process::exit(claude.wait());
+            }
+        }
+    }
+    std::process::exit(0)
+}
+
+/// Seconds after the limit's reset time that the resume waits, so the first request lands after it.
+const RESUME_SLACK: i64 = 30;
+
+/// A "continue" pending for when the plan's usage limit resets: set when a turn ends on claude's
+/// limit message, dropped when the owner sends something, cancels it, or claude replies again.
+#[derive(Default)]
+struct AutoResume {
+    /// The reset time of the limit the running turn hit.
+    hit: Option<i64>,
+    /// When the pending resume fires.
+    at: Option<i64>,
+    /// Tells the pending resume's timer from those cancelled before it.
+    token: u64,
+}
+
+impl AutoResume {
+    /// Notes a main-chat message from claude; true when it was a real reply that drops a pending resume.
+    fn seen(&mut self, v: &Value) -> bool {
+        if !v["parent_tool_use_id"].is_null() { return false }
+        if let Some(resets) = waddle_protocol::chat::usage_limit(v) {
+            self.hit = resets;
+            return false;
+        }
+        v["message"]["model"] != "<synthetic>" && self.cancel()
+    }
+
+    /// At a turn's result: the time and token of a newly scheduled resume, when the turn hit the limit.
+    fn turn_ended(&mut self, on: bool) -> Option<(i64, u64)> {
+        let at = self.hit.take().filter(|_| on)? + RESUME_SLACK;
+        if self.at == Some(at) { return None }
+        self.at = Some(at);
+        self.token += 1;
+        Some((at, self.token))
+    }
+
+    /// Drops the pending resume; true when there was one.
+    fn cancel(&mut self) -> bool {
+        self.token += 1;
+        self.at.take().is_some()
+    }
+
+    /// True when the timer with `token` is still the pending resume, which it then uses up.
+    fn fire(&mut self, token: u64) -> bool {
+        token == self.token && self.at.take().is_some()
+    }
+}
+
+struct Claude {
+    child: Child,
+    stdin: ChildStdin,
+}
+
+impl Claude {
+    fn start(args: &Args, resume: Option<&str>, session_id: Option<&str>, generation: u32, tx: mpsc::Sender<Event>) -> Claude {
+        let mut cmd = Command::new("claude");
+        for (flag, val) in [("--model", &args.model), ("--effort", &args.effort)] {
+            if let Some(v) = val { cmd.args([flag, v.as_str()]); }
+        }
+        cmd.args(claude_permission_args(args.mode.as_deref(), unsafe { libc::geteuid() } == 0));
+        let session = args.session.as_str();
+        // `waddle split` from claude's commands: this binary at the end of PATH, and who is calling.
+        cmd.env("WADDLE_SESSION", session);
+        if let Some(joined) = path_with_own_exe() { cmd.env("PATH", joined); }
+        let note = system_note(args.task.as_deref());
+        cmd.args(["--append-system-prompt", &note]);
+        if let Some(task) = args.task.as_deref().filter(|t| t.parent() == Some(&crate::projects::tasks_dir())) {
+            for dir in crate::projects::task_projects(task) {
+                cmd.arg("--add-dir").arg(dir);
+            }
+        }
+        cmd.args(["--output-format", "stream-json", "--verbose", "--input-format", "stream-json",
+            "--permission-prompt-tool=stdio", "--setting-sources=user,project,local",
+            // Replays user messages and control responses, so the transcript has the owner's side.
+            "--include-partial-messages", "--replay-user-messages",
+            // A subagent's text and thinking, tagged with its Agent call's id.
+            "--forward-subagent-text",
+            // A `prompt_suggestion` line after each turn: the composer's placeholder.
+            "--prompt-suggestions", "true",
+            // Without this thinking blocks arrive empty.
+            "--settings", r#"{"showThinkingSummaries":true}"#]);
+        if let Some(id) = resume {
+            cmd.args(["--resume", id]);
+        }
+        if let Some(id) = session_id {
+            cmd.args(["--session-id", id]);
+        }
+        let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit())
+            .spawn().unwrap_or_else(|e| fail(&format!("cannot start claude: {e}")));
+        let stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if tx.send(Event::Out(generation, line)).is_err() { return }
+            }
+            tx.send(Event::Exited(generation)).ok();
+        });
+        Claude { child, stdin }
+    }
+
+    fn send(&mut self, line: &str) {
+        writeln!(self.stdin, "{line}").ok();
+        self.stdin.flush().ok();
+    }
+
+    /// Ends claude without letting its reader report the exit as the end of the session.
+    fn stop(&mut self) {
+        unsafe { libc::kill(self.child.id() as i32, libc::SIGTERM) };
+        self.child.wait().ok();
+    }
+
+    fn wait(&mut self) -> i32 {
+        self.child.wait().ok().and_then(|s| s.code()).unwrap_or(1)
+    }
+}
+
+/// CLI permission flags for `claude`: enables runtime switching into `bypassPermissions`
+/// (except under root unless explicitly requested, since Claude refuses the flag for root).
+pub(crate) fn claude_permission_args(mode: Option<&str>, is_root: bool) -> Vec<String> {
+    let mode = crate::agent::Agent::Claude.normalize_mode(mode);
+    let mut out = Vec::new();
+    if !is_root || mode.as_deref() == Some("bypassPermissions") {
+        out.push("--allow-dangerously-skip-permissions".into());
+    }
+    if let Some(m) = mode {
+        out.push("--permission-mode".into());
+        out.push(m);
+    }
+    out
+}
+
+/// What a submitted text becomes on claude's stdin: a stream-json object stays as it is, a
+/// `waddle_file` object is replaced by its file's contents (see `store::spool_path`), and
+/// anything else is a user message.
+pub(crate) fn to_input_line(text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.starts_with('{')
+        && let Ok(v) = serde_json::from_str::<Value>(trimmed)
+        && v.get("type").is_some()
+    {
+        if v["type"] == "waddle_file"
+            && let Some(path) = v["path"].as_str()
+            && let Ok(contents) = std::fs::read_to_string(path)
+        {
+            std::fs::remove_file(path).ok();
+            return to_input_line(&contents);
+        }
+        return v.to_string();
+    }
+    json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": trimmed}]}})
+        .to_string()
+}
+
+/// Gives a user message the uuid claude replays it with, so the chat can tell when claude took
+/// it in; one it already has stays.
+pub(crate) fn stamp(message: &mut Value) -> String {
+    if message["uuid"].as_str().is_none() {
+        message["uuid"] = new_uuid().into();
+    }
+    message["uuid"].as_str().unwrap_or_default().to_string()
+}
+
+/// The transcript line for a user message written to claude's stdin: the chat shows it as sent
+/// until claude replays it. `queued` names the queued messages it joins.
+pub(crate) fn sent_line(message: &Value, queued: &[String]) -> Value {
+    let mut line = json!({"type": "waddle", "event": "sent", "uuid": message["uuid"], "message": message["message"]});
+    if !queued.is_empty() { line["queued"] = queued.into() }
+    line
+}
+
+/// Removes a queued message by `uuid`, returning it if still queued.
+pub(crate) fn take_queued(queue: &mut Vec<Value>, uuid: &str) -> Option<Value> {
+    let pos = queue.iter().position(|m| m["uuid"].as_str() == Some(uuid))?;
+    Some(queue.remove(pos))
+}
+
+/// Drops a queued message by `uuid`, returning true if it was still queued.
+pub(crate) fn drop_queued(queue: &mut Vec<Value>, uuid: &str) -> bool {
+    take_queued(queue, uuid).is_some()
+}
+
+/// Empties the queue into one user message, as Claude Code joins its queued messages: every
+/// image, then the texts separated by blank lines. A single message goes as it is. Returns the
+/// message and the uuids of the queued ones.
+pub(crate) fn release(queue: &mut Vec<Value>) -> Option<(Value, Vec<String>)> {
+    let ids = queue.iter().filter_map(|m| m["uuid"].as_str().map(String::from)).collect();
+    if queue.len() <= 1 { return queue.pop().map(|m| (m, ids)) }
+    let (mut images, mut texts) = (vec![], vec![]);
+    for m in queue.drain(..) {
+        match &m["message"]["content"] {
+            Value::String(s) => texts.push(s.clone()),
+            Value::Array(blocks) => for b in blocks {
+                match b["text"].as_str() {
+                    Some(t) if b["type"] == "text" => texts.push(t.to_string()),
+                    _ => images.push(b.clone()),
+                }
+            },
+            _ => {}
+        }
+    }
+    if !texts.is_empty() { images.push(json!({"type": "text", "text": texts.join("\n\n")})) }
+    let mut message = json!({"type": "user", "message": {"role": "user", "content": images}});
+    stamp(&mut message);
+    Some((message, ids))
+}
+
+/// The transcript line for one of claude's lines: every line as it is, except partial messages,
+/// which become small `delta` lines (Waddle shows them until the whole block arrives) or, for the
+/// partial-message events Waddle doesn't stream, nothing, and `ui_invalidate`, which is dropped.
+/// `tool` follows the input of the tool call claude is writing.
+fn keep_line(v: &Value, line: &str, tool: &mut Option<ToolInput>) -> Option<String> {
+    match v["type"].as_str()? {
+        // Partial messages keep what Waddle streams: text, which tool claude starts calling, and
+        // what that call works on once claude has written it. A subagent's partials are not
+        // forwarded by claude.
+        "stream_event" => {
+            let e = &v["event"];
+            let delta = &e["delta"];
+            let kept = match (e["type"].as_str()?, delta["type"].as_str()) {
+                ("content_block_delta", Some("text_delta")) => json!({"type": "delta", "text": delta["text"]}),
+                ("content_block_start", _) if e["content_block"]["type"] == "tool_use" => {
+                    let name = e["content_block"]["name"].as_str().unwrap_or_default();
+                    *tool = Some(ToolInput::new(name));
+                    json!({"type": "delta", "tool": name})
+                }
+                ("content_block_delta", Some("input_json_delta")) =>
+                    json!({"type": "delta", "target": tool.as_mut()?.push(delta["partial_json"].as_str()?)?}),
+                _ => return None,
+            };
+            Some(kept.to_string())
+        }
+        // A redraw hint with no content, sent every second while claude runs.
+        "system" if v["subtype"] == "ui_invalidate" => None,
+        _ => Some(line.to_string()),
+    }
+}
+
+/// The input of a tool call claude is writing, as the JSON so far, scanned for the points where
+/// a top-level field's value is complete.
+struct ToolInput {
+    name: String,
+    json: String,
+    depth: u32,
+    in_string: bool,
+    escaped: bool,
+    /// After a top-level `:`, before the next `,`.
+    in_value: bool,
+    target: String,
+}
+
+impl ToolInput {
+    fn new(name: &str) -> ToolInput {
+        ToolInput { name: name.into(), json: String::new(), depth: 0, in_string: false, escaped: false,
+            in_value: false, target: String::new() }
+    }
+
+    /// Adds a piece of the input's JSON; the call's target (see `chat::tool_target`) when this
+    /// piece completes a field that changes it.
+    fn push(&mut self, piece: &str) -> Option<String> {
+        let mut complete = None;
+        for (i, c) in piece.char_indices() {
+            let end = self.json.len() + i + 1;
+            if self.in_string {
+                match c {
+                    _ if self.escaped => self.escaped = false,
+                    '\\' => self.escaped = true,
+                    '"' => {
+                        self.in_string = false;
+                        if self.depth == 1 && self.in_value { complete = Some(end) }
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            match c {
+                '"' => self.in_string = true,
+                '{' | '[' => self.depth += 1,
+                '}' | ']' => {
+                    self.depth = self.depth.saturating_sub(1);
+                    if self.depth == 1 { complete = Some(end) }
+                }
+                ':' if self.depth == 1 => self.in_value = true,
+                ',' if self.depth == 1 => self.in_value = false,
+                _ => {}
+            }
+        }
+        self.json.push_str(piece);
+        // Everything up to a complete value, closed, is the input so far.
+        let input: Value = serde_json::from_str(&format!("{}}}", &self.json[..complete?])).ok()?;
+        let target = crate::chat::tool_target(&self.name, &input);
+        if target.is_empty() || target == self.target { return None }
+        self.target = target.clone();
+        Some(target)
+    }
+}
+
+/// Keeps `tasks` to the subagents claude reports running; true when `v` ended one. Background
+/// commands don't count: a chat they run in is done once its turn ends.
+fn track_task(v: &Value, tasks: &mut HashSet<String>) -> bool {
+    let Some(id) = v["task_id"].as_str() else { return false };
+    match v["subtype"].as_str() {
+        Some("task_started") => { if v["task_type"] == "local_agent" { tasks.insert(id.to_string()); } false }
+        Some("task_notification") => tasks.remove(id),
+        Some("task_updated") => match v["patch"]["status"].as_str() {
+            Some("pending" | "running") | None => false,
+            Some(_) => tasks.remove(id),
+        },
+        _ => false,
+    }
+}
+
+/// A readable line in the terminal for `hc read`.
+fn show(v: &Value) {
+    let mut out = String::new();
+    match v["type"].as_str() {
+        Some("user") => out = summary(v),
+        Some("assistant") => {
+            for block in v["message"]["content"].as_array().into_iter().flatten() {
+                match block["type"].as_str() {
+                    Some("text") => out += &format!("\r\n{}\r\n", block["text"].as_str().unwrap_or("").replace('\n', "\r\n")),
+                    Some("tool_use") => out += &format!("· {} {}\r\n", block["name"].as_str().unwrap_or(""),
+                        crate::chat::tool_summary(block["name"].as_str().unwrap_or(""), &block["input"])),
+                    _ => {}
+                }
+            }
+        }
+        Some("control_request") if v["request"]["subtype"] == "can_use_tool" => {
+            out += &format!("? permission: {}\r\n", v["request"]["tool_name"].as_str().unwrap_or(""));
+        }
+        _ => {}
+    }
+    if !out.is_empty() {
+        print!("{out}");
+        std::io::stdout().flush().ok();
+    }
+}
+
+/// A user message's text as the terminal shows it.
+pub(crate) fn summary(v: &Value) -> String {
+    let mut out = String::new();
+    for block in v["message"]["content"].as_array().into_iter().flatten() {
+        if block["type"] == "text" {
+            out += &format!("\r\n> {}\r\n", block["text"].as_str().unwrap_or("").replace('\n', "\r\n  "));
+        }
+    }
+    if let Some(text) = v["message"]["content"].as_str() {
+        out += &format!("\r\n> {}\r\n", text.replace('\n', "\r\n  "));
+    }
+    out
+}
+
+/// Reports the session's state to hc (`hc get`, `hc wait`, Waddle's inbox).
+pub(crate) fn status(state: &str) {
+    print!("\x1b]7501;state={state}\x07");
+    std::io::stdout().flush().ok();
+}
+
+/// Last agent session/thread id from the transcript's last init, restart or CLI start line, for
+/// resume.
+pub(crate) fn last_session_id(transcript: &PathBuf) -> Option<String> {
+    last_session_id_in(&std::fs::read_to_string(transcript).ok()?)
+}
+
+/// `last_session_id` of a transcript's text.
+pub(crate) fn last_session_id_in(text: &str) -> Option<String> {
+    text.lines().rev()
+        .filter(|l| l.contains("\"subtype\":\"init\"") || l.contains("\"event\":\"restarted\"") || l.contains("\"event\":\"started\""))
+        .find_map(|l| serde_json::from_str::<Value>(l).ok()?["session_id"].as_str().map(String::from))
+}
+
+/// The id a fresh claude starts with: the session's own, unless claude already has a conversation
+/// by that id (a bot that switched between Waddle's chat and its CLI), which it refuses to reuse.
+pub(crate) fn fresh_claude_id(session: &str) -> String {
+    if claude_has_session(session) { new_uuid() } else { session.to_string() }
+}
+
+/// Claude's config folder on this machine.
+pub(crate) fn claude_config_dir() -> PathBuf {
+    std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|| store::home().join(".claude"))
+}
+
+/// The file where claude, with config folder `config`, keeps conversation `id` that it started
+/// in `cwd`: its projects folder names a cwd with every character but ASCII letters and digits
+/// as `-`.
+pub(crate) fn claude_transcript(config: &Path, cwd: &Path, id: &str) -> PathBuf {
+    let project: String = cwd.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    config.join("projects").join(project).join(format!("{id}.jsonl"))
+}
+
+/// The folder the Bash tool of the claude that Waddle's `transcript` records runs in now (a `cd`
+/// moves it): the `cwd` on the last line of claude's own transcript that has one, given claude's
+/// config folder and the `cwd` it started in. None when `transcript` names no claude session id,
+/// or the folder is gone.
+pub(crate) fn claude_cwd(config: &Path, cwd: &Path, transcript: &Path) -> Option<PathBuf> {
+    let id = last_session_id_in(&std::fs::read_to_string(transcript).ok()?)?;
+    let log = std::fs::read_to_string(claude_transcript(config, cwd, &id)).ok()?;
+    last_cwd_in(&log).filter(|dir| dir.is_dir())
+}
+
+/// The `cwd` of the last line of a claude transcript that has one.
+fn last_cwd_in(text: &str) -> Option<PathBuf> {
+    text.lines().rev()
+        .find_map(|l| serde_json::from_str::<Value>(l).ok()?["cwd"].as_str().map(PathBuf::from))
+}
+
+/// Whether claude keeps a conversation with this id.
+pub(crate) fn claude_has_session(id: &str) -> bool {
+    std::fs::read_dir(claude_config_dir().join("projects")).into_iter().flatten().flatten()
+        .any(|project| project.path().join(format!("{id}.jsonl")).exists())
+}
+
+/// Reads the terminal: plain keys collect into a line submitted on Enter, a bracketed paste is
+/// one block of text, and a lone Esc or ctrl+c interrupts.
+pub(crate) fn spawn_input<E: Send + 'static>(tx: mpsc::Sender<E>, on_submit: fn(String) -> E, on_interrupt: fn() -> E) {
+    std::thread::spawn(move || {
+        let mut stdin = std::io::stdin();
+        let mut buf = [0u8; 65536];
+        let mut pending: Vec<u8> = Vec::new();
+        let mut line: Vec<u8> = Vec::new();
+        let mut in_paste = false;
+        loop {
+            let n = match stdin.read(&mut buf) { Ok(0) | Err(_) => return, Ok(n) => n };
+            let chunk = &buf[..n];
+            if !in_paste && pending.is_empty() && (chunk == b"\x1b" || chunk == b"\x03") {
+                tx.send(on_interrupt()).ok();
+                continue;
+            }
+            pending.extend_from_slice(chunk);
+            let mut i = 0;
+            while i < pending.len() {
+                let rest = &pending[i..];
+                if rest.starts_with(b"\x1b[200~") { in_paste = true; i += 6; continue }
+                if rest.starts_with(b"\x1b[201~") { in_paste = false; i += 6; continue }
+                // A paste marker split across reads: wait for the rest.
+                if rest[0] == 0x1b && rest.len() < 6 && (b"\x1b[200~".starts_with(rest) || b"\x1b[201~".starts_with(rest)) { break }
+                let c = rest[0];
+                i += 1;
+                if !in_paste && (c == b'\r' || c == b'\n') {
+                    if !line.is_empty() {
+                        tx.send(on_submit(String::from_utf8_lossy(&line).into_owned())).ok();
+                        line.clear();
+                    }
+                } else if !in_paste && c == 0x7f {
+                    line.pop();
+                } else if in_paste || c >= 0x20 || c == b'\t' || c >= 0x80 {
+                    line.push(if c == b'\r' { b'\n' } else { c });
+                }
+            }
+            pending.drain(..i);
+        }
+    });
+}
+
+/// Puts the terminal in raw mode for the bridge's life: no echo, no line editing or line-length
+/// limit, no signals from ctrl+c.
+pub(crate) struct RawMode(Option<libc::termios>);
+
+impl RawMode {
+    pub(crate) fn enable() -> RawMode {
+        unsafe {
+            let mut t: libc::termios = std::mem::zeroed();
+            if libc::tcgetattr(0, &mut t) != 0 { return RawMode(None) }
+            let saved = t;
+            libc::cfmakeraw(&mut t);
+            // Keep output newline handling off too; the bridge writes \r\n itself.
+            libc::tcsetattr(0, libc::TCSANOW, &t);
+            RawMode(Some(saved))
+        }
+    }
+}
+
+impl Drop for RawMode {
+    fn drop(&mut self) {
+        if let Some(t) = self.0 {
+            unsafe { libc::tcsetattr(0, libc::TCSANOW, &t) };
+        }
+    }
+}
+
+/// A random (version 4) UUID.
+pub fn new_uuid() -> String {
+    use std::io::Read;
+    let mut b = [0u8; 16];
+    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b))
+        .unwrap_or_else(|_| fail("cannot read /dev/urandom"));
+    b[6] = b[6] & 0x0f | 0x40;
+    b[8] = b[8] & 0x3f | 0x80;
+    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
+}
+
+pub(crate) fn fail(msg: &str) -> ! {
+    eprintln!("waddle bridge: {msg}");
+    std::process::exit(2)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn claude_transcript_is_under_the_cwd_named_as_claude_names_it() {
+        let path = claude_transcript(Path::new("/h/.claude"), Path::new("/h/.waddle/tasks/my_task"), "s1");
+        assert_eq!(path, Path::new("/h/.claude/projects/-h--waddle-tasks-my-task/s1.jsonl"));
+    }
+
+    #[test]
+    fn last_cwd_is_the_last_line_with_one() {
+        let log = concat!(
+            r#"{"type":"user","cwd":"/home/u/.waddle/tasks/t","sessionId":"s1"}"#, "\n",
+            r#"{"type":"assistant","cwd":"/home/u/dev/api","sessionId":"s1"}"#, "\n",
+            r#"{"type":"last-prompt","sessionId":"s1"}"#, "\n",
+        );
+        assert_eq!(last_cwd_in(log), Some(PathBuf::from("/home/u/dev/api")));
+        assert_eq!(last_cwd_in(r#"0","cwd":"/cut"}"#), None);
+    }
+
+    #[test]
+    fn tracks_background_tasks() {
+        let mut tasks = HashSet::new();
+        let ev = |s: &str| serde_json::from_str::<Value>(s).unwrap();
+        assert!(!track_task(&ev(r#"{"type":"system","subtype":"task_started","task_id":"a","task_type":"local_agent"}"#), &mut tasks));
+        track_task(&ev(r#"{"type":"system","subtype":"task_started","task_id":"b","task_type":"local_agent"}"#), &mut tasks);
+        track_task(&ev(r#"{"type":"system","subtype":"task_started","task_id":"c","task_type":"local_bash"}"#), &mut tasks);
+        assert!(!track_task(&ev(r#"{"type":"system","subtype":"task_updated","task_id":"a","patch":{"is_backgrounded":true}}"#), &mut tasks));
+        assert!(track_task(&ev(r#"{"type":"system","subtype":"task_updated","task_id":"a","patch":{"status":"killed"}}"#), &mut tasks));
+        assert!(track_task(&ev(r#"{"type":"system","subtype":"task_notification","task_id":"b","status":"completed"}"#), &mut tasks));
+        assert!(tasks.is_empty());
+        assert!(!track_task(&ev(r#"{"type":"system","subtype":"task_notification","task_id":"c","status":"completed"}"#), &mut tasks));
+    }
+
+    /// A turn that ends on the limit schedules one resume; the owner's message or a reply drops it.
+    #[test]
+    fn resumes_once_after_a_turn_ends_on_the_usage_limit() {
+        let limit = json!({"type": "assistant", "parent_tool_use_id": null, "error": "rate_limit",
+            "message": {"model": "<synthetic>", "content": [{"type": "text", "text": "You've hit your 5-hour limit · resets 1:40pm (Europe/Brussels)"}]},
+            "api_error": "usage_limit_reached", "api_error_params": {"rate_limit_info": {"status": "rejected", "resetsAt": 1797338400}}});
+        let subagent = json!({"type": "assistant", "parent_tool_use_id": "toolu_a", "error": "rate_limit",
+            "message": {"model": "<synthetic>", "content": []},
+            "api_error": "usage_limit_reached", "api_error_params": {"rate_limit_info": {"resetsAt": 1797338400}}});
+        let reply = json!({"type": "assistant", "parent_tool_use_id": null, "message": {"model": "claude-opus-5-5", "content": []}});
+        let mut auto = AutoResume::default();
+        auto.seen(&subagent);
+        assert_eq!(auto.turn_ended(true), None);
+        auto.seen(&limit);
+        assert_eq!(auto.turn_ended(false), None);
+        auto.seen(&limit);
+        let (at, first) = auto.turn_ended(true).expect("scheduled");
+        assert_eq!(at, 1797338430);
+        auto.seen(&limit);
+        assert_eq!(auto.turn_ended(true), None);
+        assert!(auto.cancel());
+        assert!(!auto.fire(first));
+        auto.seen(&limit);
+        let (_, second) = auto.turn_ended(true).expect("scheduled again");
+        assert!(auto.fire(second));
+        assert!(!auto.fire(second));
+        auto.seen(&limit);
+        auto.turn_ended(true);
+        assert!(auto.seen(&reply));
+    }
+
+    /// Queued messages go as one, images kept; a single one goes as it is.
+    #[test]
+    fn releases_the_queue_joined() {
+        let mut queue = vec![];
+        assert!(release(&mut queue).is_none());
+        let mut first = serde_json::from_str::<Value>(&to_input_line("one")).unwrap();
+        let uuid = stamp(&mut first);
+        assert_eq!(stamp(&mut first), uuid);
+        queue.push(first.clone());
+        assert_eq!(release(&mut queue), Some((first.clone(), vec![uuid.clone()])));
+        let image = json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AA=="}});
+        let mut second = json!({"type": "user", "message": {"role": "user", "content": [image, {"type": "text", "text": "two"}]}});
+        let second_id = stamp(&mut second);
+        queue = vec![first, second];
+        let (joined, ids) = release(&mut queue).unwrap();
+        assert!(queue.is_empty());
+        assert_eq!(ids, [uuid.clone(), second_id]);
+        assert_eq!(joined["message"]["content"], json!([image, {"type": "text", "text": "one\n\ntwo"}]));
+        assert!(joined["uuid"].as_str().is_some_and(|u| u != uuid));
+        let sent = sent_line(&joined, &ids);
+        assert_eq!((&sent["event"], &sent["uuid"], &sent["queued"][1]), (&json!("sent"), &joined["uuid"], &json!(ids[1])));
+
+        let mut a = serde_json::from_str::<Value>(&to_input_line("a")).unwrap();
+        let mut b = serde_json::from_str::<Value>(&to_input_line("b")).unwrap();
+        let (ua, ub) = (stamp(&mut a), stamp(&mut b));
+        queue = vec![a, b];
+        assert!(drop_queued(&mut queue, &ua));
+        assert!(!drop_queued(&mut queue, &ua));
+        let taken = take_queued(&mut queue, &ub).unwrap();
+        assert_eq!(taken["uuid"].as_str(), Some(ub.as_str()));
+        assert!(queue.is_empty());
+    }
+
+    /// A tool call's target reaches the transcript once claude has written all of it, and once.
+    #[test]
+    fn keeps_a_tool_calls_target() {
+        let mut tool = None;
+        let mut keep = |event: Value| keep_line(&json!({"type": "stream_event", "event": event}), "", &mut tool);
+        let start = |name: &str| json!({"type": "content_block_start", "content_block": {"type": "tool_use", "name": name}});
+        let input = |json: &str| json!({"type": "content_block_delta", "delta": {"type": "input_json_delta", "partial_json": json}});
+        assert_eq!(keep(start("Edit")).as_deref(), Some(r#"{"type":"delta","tool":"Edit"}"#));
+        assert_eq!(keep(input(r#"{"file_path": "/w/src/ch"#)), None);
+        assert_eq!(keep(input(r#"at.rs", "old_string": "a \"q\" }"#)).as_deref(), Some(r#"{"type":"delta","target":"/w/src/chat.rs"}"#));
+        assert_eq!(keep(input(r#"", "new_string": "b"}"#)), None);
+        keep(start("Agent"));
+        assert_eq!(keep(input(r#"{"subagent_type": "Explore", "description": "Fix bridge"#)), None);
+        assert_eq!(keep(input(r#" start", "prompt": "Go."}"#)).as_deref(), Some(r#"{"type":"delta","target":"Fix bridge start"}"#));
+    }
+
+    #[test]
+    fn extra_dirs_merges_configured_add_dirs_worktrees_and_external_links() {
+        let root = std::env::temp_dir().join(format!("waddle-extra-dirs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (home, task, wts, own_repo, ext_repo, other_repo) = (
+            root.join("home"),
+            root.join("tasks/my-task"),
+            root.join("home/.worktrees/my-task"),
+            root.join("home/.worktrees/my-task/alpha"),
+            root.join("home/dev/beta"),
+            root.join("other/gamma"),
+        );
+        std::fs::create_dir_all(&task).unwrap();
+        std::fs::create_dir_all(own_repo.join(".git")).unwrap();
+        std::fs::create_dir_all(ext_repo.join(".git")).unwrap();
+        std::fs::create_dir_all(other_repo.join(".git")).unwrap();
+        std::os::unix::fs::symlink(&own_repo, task.join("alpha")).unwrap();
+        std::os::unix::fs::symlink(&ext_repo, task.join("beta")).unwrap();
+        std::os::unix::fs::symlink(&other_repo, task.join("gamma")).unwrap();
+
+        // Without configured add_dirs: worktree root + external links + selected context folders.
+        let ctx_dir = root.join("context/docs");
+        std::fs::create_dir_all(&ctx_dir).unwrap();
+        assert_eq!(
+            extra_dirs_for(Some(&task), Some(wts.clone()), vec![ctx_dir.clone()], vec![]),
+            vec![
+                wts.clone(),
+                std::fs::canonicalize(&ext_repo).unwrap(),
+                std::fs::canonicalize(&other_repo).unwrap(),
+                std::fs::canonicalize(&ctx_dir).unwrap(),
+            ]
+        );
+        assert!(task_note_for(&task, std::slice::from_ref(&ctx_dir)).contains("Context folders for this task:"));
+        assert!(!task_note_for(&task, &[]).contains("Context folders for this task:"));
+
+        // Configured add_dirs expands `~`, drops missing/relative entries, deduplicates parent/child,
+        // and covers matching worktree roots and repo links.
+        let settings = json!({
+            "add_dirs": [
+                "~/dev/beta",
+                "~/dev",
+                "~/.worktrees",
+                "~/missing",
+                "relative/path",
+                42
+            ]
+        });
+        let configured = configured_add_dirs(&settings, &home);
+        let dev_canon = std::fs::canonicalize(home.join("dev")).unwrap();
+        let wts_root_canon = std::fs::canonicalize(home.join(".worktrees")).unwrap();
+        assert_eq!(configured, vec![dev_canon.clone(), wts_root_canon.clone()]);
+        assert_eq!(
+            extra_dirs_for(Some(&task), Some(wts), vec![ext_repo.clone()], configured.clone()),
+            vec![dev_canon.clone(), wts_root_canon.clone(), std::fs::canonicalize(&other_repo).unwrap()]
+        );
+        assert_eq!(extra_dirs_for(None, None, vec![], configured), vec![dev_canon, wts_root_canon]);
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn socket_dirs_includes_dedicated_subdirs_and_skips_shared_roots() {
+        let root = std::env::temp_dir().join(format!("waddle-sock-dirs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let runtime = root.join("runtime");
+        let waddle_dir = runtime.join("waddle");
+        let hc_dir = runtime.join("herdr-core");
+        std::fs::create_dir_all(&waddle_dir).unwrap();
+        std::fs::create_dir_all(&hc_dir).unwrap();
+
+        let rt_canon = std::fs::canonicalize(&runtime).unwrap();
+        let waddle_canon = std::fs::canonicalize(&waddle_dir).unwrap();
+        let hc_canon = std::fs::canonicalize(&hc_dir).unwrap();
+
+        let found = socket_dirs_from(
+            &[
+                Some(waddle_dir.join("waddle.sock")),
+                Some(hc_dir.join("default.sock")),
+                Some(runtime.join("waddle.sock")),
+                Some(PathBuf::from("/tmp/loose.sock")),
+                Some(root.join("missing/a.sock")),
+                None,
+            ],
+            Some(&rt_canon),
+        );
+        assert_eq!(found, vec![waddle_canon, hc_canon]);
+        assert!(is_shared_runtime_root(std::path::Path::new("/run/user/568"), None));
+        assert!(!is_shared_runtime_root(std::path::Path::new("/run/user/568/waddle"), None));
+
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn builds_claude_permission_args() {
+        assert_eq!(claude_permission_args(None, false), vec!["--allow-dangerously-skip-permissions"]);
+        assert_eq!(claude_permission_args(None, true), Vec::<String>::new());
+        assert_eq!(
+            claude_permission_args(Some("yolo"), false),
+            vec!["--allow-dangerously-skip-permissions", "--permission-mode", "bypassPermissions"]
+        );
+        assert_eq!(
+            claude_permission_args(Some("full-access"), true),
+            vec!["--allow-dangerously-skip-permissions", "--permission-mode", "bypassPermissions"]
+        );
+        assert_eq!(
+            claude_permission_args(Some("plan"), false),
+            vec!["--allow-dangerously-skip-permissions", "--permission-mode", "plan"]
+        );
+    }
+}

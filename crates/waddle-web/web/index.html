@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#1a1a1c" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Waddle" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
+  <title>Waddle</title>
+  <style>
+    :root {
+      --waddle-chrome: #1a1a1c;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--waddle-chrome);
+      color: #d8dee9;
+      font-family: system-ui, -apple-system, sans-serif;
+    }
+    /* Solid fixed top strip so iOS 26 WebKit's edge color sampler treats the top edge as a hard
+       solid pocket rather than painting a soft blur gradient over the pane header. */
+    #top-chrome {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: env(safe-area-inset-top, 0px);
+      background: var(--waddle-chrome);
+      z-index: 1;
+    }
+    #safe-bottom-probe {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 0;
+      height: env(safe-area-inset-bottom, 0px);
+      visibility: hidden;
+      pointer-events: none;
+    }
+    @media (display-mode: standalone) {
+      /* On iOS standalone PWAs with viewport-fit=cover + black-translucent, WebKit sizes `100%`
+         and `documentElement.clientHeight` shorter than the screen by `safe-area-inset-top`;
+         `100vh` stretches the canvas to the full physical screen height. */
+      html, body {
+        height: 100vh;
+      }
+      #top-chrome {
+        /* WebKit samples a 2px band 4px from the top edge; >=7px stays inside the 8px pane gap
+           when safe-area-inset-top is 0 (e.g. an existing Home Screen icon caching status-bar=black). */
+        height: max(env(safe-area-inset-top, 0px), 7px);
+      }
+    }
+    #loading {
+      position: fixed;
+      inset: 0;
+      z-index: 2;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      text-align: center;
+      font-size: 14px;
+      opacity: 0.75;
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+  <div id="top-chrome" aria-hidden="true"></div>
+  <div id="safe-bottom-probe" aria-hidden="true"></div>
+  <div id="loading">Loading Waddle…</div>
+  <script type="module">
+    const showError = (msg) => {
+      const el = document.getElementById("loading");
+      if (el) el.textContent = "Failed to load Waddle: " + msg;
+    };
+    window.addEventListener("error", (ev) => showError(ev.message || ev.error));
+    window.addEventListener("unhandledrejection", (ev) => showError(ev.reason));
+
+    import init from "./waddle_web.js";
+    init().catch((err) => {
+      console.error("Failed to start Waddle:", err);
+      showError(err);
+    });
+  </script>
+</body>
+</html>

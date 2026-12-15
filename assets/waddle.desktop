@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Waddle
+Comment=Run coding agents side by side
+Exec=@EXEC@
+Icon=@ICON@
+Categories=Development;
+StartupWMClass=waddle
+Terminal=false

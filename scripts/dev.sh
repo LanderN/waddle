@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Live reload: rebuilds Paddock when its source changes and, when the build succeeds, replaces the
-# running window with the new build. Bridges (`paddock bridge …`) and other subcommands keep running.
+# Live reload: rebuilds Waddle when its source changes and, when the build succeeds, replaces the
+# running window with the new build. Bridges (`waddle bridge …`) and other subcommands keep running.
 # Usage: scripts/dev.sh
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
-bin=$root/target/debug/paddock
+bin=$root/target/debug/waddle
 
 # Windows of this checkout's build: the binary, or its replaced file, run with no arguments.
 windows() {
@@ -27,7 +27,7 @@ reload() {
   after=$(stat -c %Y "$bin")
   pids=$(windows)
   [[ -n $pids && $before == "$after" ]] && return 0
-  # SIGTERM: Paddock saves layout and window place as they change, so nothing is lost on exit.
+  # SIGTERM: Waddle saves layout and window place as they change, so nothing is lost on exit.
   for pid in $pids; do kill -TERM "$pid" 2>/dev/null || true; done
   for pid in $pids; do
     for _ in {1..50}; do kill -0 "$pid" 2>/dev/null || continue 2; sleep 0.1; done

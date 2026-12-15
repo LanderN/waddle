@@ -5652,79 +5652,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "paddock"
-version = "0.1.0"
-dependencies = [
- "async-channel",
- "axum",
- "base64 0.22.1",
- "futures-util",
- "ghostty-vt",
- "gpui-kit",
- "http",
- "http-body-util",
- "hyper-rustls",
- "hyper-util",
- "libc",
- "paddock-protocol",
- "paddock-ui",
- "png",
- "rustls",
- "serde",
- "serde_json",
- "tokio",
- "tokio-tungstenite 0.30.0",
- "toml 1.2.3+spec-1.1.0",
- "tower-http",
- "web-push-native",
-]
-
-[[package]]
-name = "paddock-protocol"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "paddock-ui"
-version = "0.1.0"
-dependencies = [
- "async-channel",
- "base64 0.22.1",
- "fancy-regex",
- "gpui-kit",
- "image",
- "js-sys",
- "libc",
- "paddock-protocol",
- "serde",
- "serde_json",
- "uuid",
- "wasm-bindgen",
- "web-sys",
- "web-time",
-]
-
-[[package]]
-name = "paddock-web"
-version = "0.1.0"
-dependencies = [
- "async-channel",
- "gpui-kit",
- "js-sys",
- "paddock-protocol",
- "paddock-ui",
- "serde",
- "serde_json",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
-]
-
-[[package]]
 name = "parking"
 version = "2.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8614,6 +8541,79 @@ checksum = "fb067e4cbd1ff067d1df46c9194b5de0e98efd2810bbc95c5d5e5f25a3231150"
 dependencies = [
  "cc",
  "libc",
+]
+
+[[package]]
+name = "waddle"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "axum",
+ "base64 0.22.1",
+ "futures-util",
+ "ghostty-vt",
+ "gpui-kit",
+ "http",
+ "http-body-util",
+ "hyper-rustls",
+ "hyper-util",
+ "libc",
+ "png",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "toml 1.2.3+spec-1.1.0",
+ "tower-http",
+ "waddle-protocol",
+ "waddle-ui",
+ "web-push-native",
+]
+
+[[package]]
+name = "waddle-protocol"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "waddle-ui"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "base64 0.22.1",
+ "fancy-regex",
+ "gpui-kit",
+ "image",
+ "js-sys",
+ "libc",
+ "serde",
+ "serde_json",
+ "uuid",
+ "waddle-protocol",
+ "wasm-bindgen",
+ "web-sys",
+ "web-time",
+]
+
+[[package]]
+name = "waddle-web"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "gpui-kit",
+ "js-sys",
+ "serde",
+ "serde_json",
+ "waddle-protocol",
+ "waddle-ui",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]

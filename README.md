@@ -1,29 +1,29 @@
-# Paddock
+# Waddle
 
 A native (GPUI) app for running coding agents on herdr-core (`hc`): a terminal multiplexer like
-Herdr whose panes are terminals (drawn with libghostty-vt) or Claude Code / Antigravity / Codex chats rendered by Paddock.
+Herdr whose panes are terminals (drawn with libghostty-vt) or Claude Code / Antigravity / Codex chats rendered by Waddle.
 Work is organised in tasks; bots are pinned in the sidebar, with plan usage, agent counts and machine load at its foot.
 
 ## Run
 
     cargo build -j 8
-    target/debug/paddock
+    target/debug/waddle
 
-`paddock` connects to a running `paddock serve` daemon (starting one locally if needed, or connecting to `--url <http://host:port>` / `PADDOCK_URL`).
+`waddle` connects to a running `waddle serve` daemon (starting one locally if needed, or connecting to `--url <http://host:port>` / `WADDLE_URL`).
 
 To build and serve the browser UI (`wasm32-unknown-unknown`):
 
     scripts/build-web.sh
-    target/debug/paddock serve --bind 127.0.0.1 --port 7420
+    target/debug/waddle serve --bind 127.0.0.1 --port 7420
 
 Open `http://127.0.0.1:7420` (or expose it on your tailnet with `tailscale serve --bg http://127.0.0.1:7420`).
 
 `hc`, and `claude`, `agy`, and/or `codex` must be on `PATH`; `glab` and `gh` for merge request status. The first build
 fetches Ghostty and builds libghostty-vt with Zig 0.17 (`zig` on `PATH`). Sessions and terminals
-keep running in hc when Paddock closes; reopen Paddock to get them back in the same panes.
+keep running in hc when Waddle closes; reopen Waddle to get them back in the same panes.
 
 `scripts/install-desktop.sh [binary]` installs the icon and a launcher entry for the current user, pointing at
-`target/debug/paddock` unless given another binary. The entry starts Paddock with the `PATH` of the shell that ran
+`target/debug/waddle` unless given another binary. The entry starts Waddle with the `PATH` of the shell that ran
 the script, so rerun it after changing `PATH`.
 
 While developing, `scripts/dev.sh` rebuilds (through `heavy-build`) on every change to the source,
@@ -40,9 +40,9 @@ and the command palette (Search, or `ctrl+shift+p` from anywhere, a text field o
 included). Menus and the palette show each action's key on the right.
 
 - **Tasks**: a task is one piece of work, often across several repos: the folder
-  `~/.paddock/tasks/<task-slug>/` holding one link per repo it works on, named after the repo, to
+  `~/.waddle/tasks/<task-slug>/` holding one link per repo it works on, named after the repo, to
   the worktree made for it (`~/.worktrees/<task-slug>/<repo>`) or to the repo's main checkout
-  (`~/dev/<repo>`) (ADR-0002). Every folder directly under `~/.paddock/tasks` is a task for as
+  (`~/dev/<repo>`) (ADR-0002). Every folder directly under `~/.waddle/tasks` is a task for as
   long as it exists. Each task has one view, a tab, split into
   panes. Clicking a task in the sidebar (or *Open* in its menu) brings up its tab as it was; a task
   without one gets a tab showing its most recently active chat, or a new chat when it has none.
@@ -76,28 +76,28 @@ included). Menus and the palette show each action's key on the right.
   `claude -p` (`claude-sonnet-5-5`), `agy -p` (`gemini-4-hydrogen`), or `codex exec` (falling back to the other CLIs)
   names it (using the selected project names as context): a kebab-case
   slug, starting with the ticket key when the text names one; a slug whose folder exists gets
-  `-2`, `-3`, …. Paddock then makes `~/.paddock/tasks/<task-slug>/` (saving any selected projects in
+  `-2`, `-3`, …. Waddle then makes `~/.waddle/tasks/<task-slug>/` (saving any selected projects in
   `.projects` without pre-linking repos) and opens the
   task's tab with a chat there whose first message is the text and images, so the agent starts at once. The agent
   decides per repo whether to make a worktree or work in the main checkout, and links the repo
   into the task folder either way (see the bridge's note below); the sidebar picks it up within
   seconds. If naming fails, the row shows why; clicking it reopens the modal with the text.
-- **Tasks from agents**: `paddock task new [--project <dir>]… [--agent claude|antigravity|codex]
-  [--model <m>] [--effort <e>] [--mode <mode>] --prompt <text>|-` asks the running `paddock serve`
+- **Tasks from agents**: `waddle task new [--project <dir>]… [--agent claude|antigravity|codex]
+  [--model <m>] [--effort <e>] [--mode <mode>] --prompt <text>|-` asks the running `waddle serve`
   to start a task on this machine as New task does: the same pending row, naming, task folder,
   `.projects`, tab and first message. `--prompt -` reads the prompt from stdin; a relative
   `--project` is taken from the current folder. The agent and mode default to New task's
   defaults, the model and effort to the agent's; the dialog's remembered choices stay as they are.
   It waits until the chat is made and prints `{"task":"<folder>","session":"<id>"}`, or the
   error and exit code 1.
-  `paddock task remove [--trash-leftovers] [<folder>]` removes a task as Remove task does,
-  by default the caller's (the task of `PADDOCK_SESSION`): it removes the folder and its
+  `waddle task remove [--trash-leftovers] [<folder>]` removes a task as Remove task does,
+  by default the caller's (the task of `WADDLE_SESSION`): it removes the folder and its
   worktrees (other files in the folder block it unless `--trash-leftovers`; a folder that is
   already gone counts as removed), then ends the task's chats and closes its tab. It prints
   `{"task":"<folder>"}`, or the error and exit code 1, before the sessions end, so an agent can
   remove its own task.
-- **Images from agents**: `paddock show <file>…` opens PNG, JPEG, GIF or WebP files (up to 20 MB
-  each) in the image viewer of the windows looking at the calling chat (`PADDOCK_SESSION`), or of
+- **Images from agents**: `waddle show <file>…` opens PNG, JPEG, GIF or WebP files (up to 20 MB
+  each) in the image viewer of the windows looking at the calling chat (`WADDLE_SESSION`), or of
   every window when none is; closing one shows the next. It exits 1 with the reason when there is
   no server or window, or a file is missing or not such an image.
 - **Image viewer**: an image opens at 100% (one image pixel per logical pixel), or scaled down to
@@ -112,11 +112,11 @@ included). Menus and the palette show each action's key on the right.
   folder, worktrees, chats and terminals are all on that machine; its sidebar heading or bot tile
   carries the machine's name (ADR-0003). Its terminals outside its tasks are listed under Terminals
   with its machine tag, and *Shell* can open a shell in its home directory. The machine needs
-  `paddock` built for it on hc's `PATH` there, as new as this one; Paddock lists its tasks, bots,
+  `waddle` built for it on hc's `PATH` there, as new as this one; Waddle lists its tasks, bots,
   sessions and installed agents every 10 seconds through it (routing metadata edits back to that
-  machine's `sessions.json` or live `paddock serve`), and shows the error when that fails. Empty panes,
+  machine's `sessions.json` or live `waddle serve`), and shows the error when that fails. Empty panes,
   task menus, and the command palette offer only the agents available on that task's machine. Bot
-  names are unique across all connected machines. A `paddock split` there is placed
+  names are unique across all connected machines. A `waddle split` there is placed
   when a chat runs it, not from a plain shell.
 - **Panes**: Herdr's keys, behind the `ctrl+b` prefix: `v` / `-` split right / down, `h/j/k/l` (or arrows) move focus, `x` close the pane, `X` close the task's tab, `a` a new
   chat in the task, `t` the theme picker, `z` zoom (the focused pane fills the task's view until
@@ -133,7 +133,7 @@ included). Menus and the palette show each action's key on the right.
   height. When neither way fits, it goes the way asked. An empty pane offers Terminal, then Claude,
   Antigravity and Codex, numbered in that order; the digit picks one. It opens in that pane: in the folder of the pane it was split from,
   else the tab's task folder, else `~`. A Terminal split from a Claude chat on this machine (in
-  Paddock's chat or its CLI) starts where that chat's Bash commands run now, after any `cd`: the
+  Waddle's chat or its CLI) starts where that chat's Bash commands run now, after any `cd`: the
   `cwd` on the last line of Claude Code's own transcript of the conversation that has one, if that
   folder still exists. A tab with no task offers only Terminal. A new chat belongs to the tab's task and remembers its agent
   as the default for `+ agent` (the task menu and command palette also offer the other agent). Esc closes it. Dragging the
@@ -146,7 +146,7 @@ included). Menus and the palette show each action's key on the right.
   outside any task opens in `~`.
 - **Terminal panes**: any live hc terminal, or a shell a pane started. Closing the pane ends a
   shell it started; other terminals keep running. When a terminal's program exits, its pane
-  closes, and so does a pane whose terminal has already finished when Paddock starts. Drag selects
+  closes, and so does a pane whose terminal has already finished when Waddle starts. Drag selects
   and copies, also into the scrollback when dragged past the top or bottom; a double click selects
   a word, a triple click a line, and shift+click moves the selection's end. The selection stays on
   its text while output scrolls, and typing clears it. ctrl+shift+c or ctrl+insert copies,
@@ -172,7 +172,7 @@ included). Menus and the palette show each action's key on the right.
   as a coloured icon and the branch ("no MR" without one, "no remote" without a forge, "?"
   when `glab` or `gh` failed; a "main" tag on a link to a main checkout; a sidebar narrower than
   250 px leaves out the branch and the tag; a click opens the merge request in the browser), then below a divider its chats, latest activity first, and its terminals (an hc terminal belongs to the
-  task of the chat whose `paddock split` opened it, else the task whose folder holds its working
+  task of the chat whose `waddle split` opened it, else the task whose folder holds its working
   directory, or that links the worktree or main checkout it is in), then terminals outside any task and any bot's folder. A terminal row, like its pane header, shows the title its
   program last set (fish sets the running command, e.g. `htop`), known while a pane shows the
   terminal, else its hc name or command. Names leave out what the task already says: a task's
@@ -186,30 +186,30 @@ included). Menus and the palette show each action's key on the right.
   owner (a permission request or question, or an error), in the info colour once a turn has
   finished that the owner has not opened since, a ring in the success colour when idle, and a ring
   in the faint colour while its claude isn't running (ended, or new and not started). A task's heading has, on its right, the dot of its most urgent chat or terminal, as Herdr's workspaces
-  do: needs the owner, then done, then working, else the idle ring. A chat that needs the owner or is done has its title in bold; opening it makes it idle, but only while the Paddock window is active, and the open chat turns idle when the window becomes active again.
-  A done terminal turns idle the same way when its pane is focused; Paddock remembers that
+  do: needs the owner, then done, then working, else the idle ring. A chat that needs the owner or is done has its title in bold; opening it makes it idle, but only while the Waddle window is active, and the open chat turns idle when the window becomes active again.
+  A done terminal turns idle the same way when its pane is focused; Waddle remembers that
   across restarts until its next turn. Merge requests are looked up at
   start, when a task's folder gains or loses a repo, and every 2 minutes, through `glab` for GitLab remotes and `gh` for
   GitHub ones (picked by the remote's host); a detached HEAD has none.
 - **Agent CLI**: *Agent CLI instead of chat* in the gear menu or the palette (`"agent_cli": true` in
   `settings.json`) runs each new chat in the agent's own interactive CLI (`claude`, `codex`,
-  `agy`) in place of Paddock's chat, and so do bots from their next start (with a fresh context
+  `agy`) in place of Waddle's chat, and so do bots from their next start (with a fresh context
   when that changes how they run). Existing chats keep the way they started in. The chat's pane
   shows the CLI's terminal above the chat's folder footer; it is listed, named, closed and
   archived like any chat, with the status hc reads from the agent. Claude and Codex start with the chat's model, effort,
-  permission mode, extra directories and Paddock's system note; Antigravity with its model and
+  permission mode, extra directories and Waddle's system note; Antigravity with its model and
   effort only. New task's text is the first prompt; a chat added to a task starts without one; its images, and a text over 64 KiB, are saved
   under `sessions/<id>.files/` and passed as files. Once the CLI exits, the pane shows "Session ended"
   and a Resume button, which starts it again: Claude resumes its conversation by id, Codex
-  the latest in the folder, and Antigravity starts afresh. Paddock keeps no transcript of a CLI
+  the latest in the folder, and Antigravity starts afresh. Waddle keeps no transcript of a CLI
   chat, so it has no history view or subagent panes, and a bot in a CLI is not
   restarted at 70% context: the agent compacts it. A machine running CLI chats needs this
-  version of `paddock` (ADR-0006).
+  version of `waddle` (ADR-0006).
 - **Auto-resume**: *Auto-resume after usage limit* in the gear menu or the palette (on unless
   `"auto_resume": false` in `settings.json`, read by the bridge on the machine the chat runs on).
   When a Claude chat's turn ends on the plan's usage limit, its bridge sends "continue" the way a
   queued message goes, 30 s after the reset time on claude's limit message, once. The limit row
-  says "Usage limit · resumes at 13:40" with a Cancel button (a `paddock_resume_cancel` line to
+  says "Usage limit · resumes at 13:40" with a Cancel button (a `waddle_resume_cancel` line to
   the bridge). A message from the owner or a real reply from claude drops it, and it ends with the
   bridge. The bridge logs `auto_resume` lines with the time, or `null` once sent or dropped, for
   the chat.
@@ -220,7 +220,7 @@ included). Menus and the palette show each action's key on the right.
   A slash command always goes at once, and so does a message to a bridge that predates queueing
   (its `started` line has no `queue`). A sent message shows at once as "Pending" at the bottom
   and moves into the chat where claude takes it in. A message that cannot be sent stays in the
-  composer and Paddock's error says why.
+  composer and Waddle's error says why.
   After a turn the empty composer shows claude's suggested next message as its placeholder; Tab
   or the right arrow puts it in the composer, and it goes when the next turn starts. While a chat's
   claude isn't running, the chat ends in a faint "Session ended" line with a Resume button and
@@ -261,7 +261,7 @@ included). Menus and the palette show each action's key on the right.
   the next reply or user message), a subagent's notification when the limit stopped it
   ("↻ <description> stopped: usage limit"), a hook that failed, a line for any other
   system event, and collapsed items, opening to their content, for hidden (meta or synthetic)
-  messages, content blocks and line types Paddock doesn't render, and system lines too long for one. A faint row under
+  messages, content blocks and line types Waddle doesn't render, and system lines too long for one. A faint row under
   the composer, after the owner's Claude Code status line, shows the folder claude runs in, the
   context used (a bar and percentage, warning-coloured from 50 %, error from 80 %), the prompt
   cache's time left ("cache 4:12", warning-coloured under a minute, "cache cold" once expired)
@@ -286,11 +286,11 @@ included). Menus and the palette show each action's key on the right.
   message typed in the composer, Yes becomes "Yes, and tell Claude what to do next" and sends the
   message right after the approval; Enter instead denies with the message as what Claude should
   do instead ("No, and tell Claude what to do differently"). `"add_dirs"` in
-  `~/.config/paddock/settings.json` (a list of absolute or `~/` directory paths) adds extra
+  `~/.config/waddle/settings.json` (a list of absolute or `~/` directory paths) adds extra
   workspace directories to Antigravity (`--add-dir`) and Codex (`writableRoots`) sessions, alongside
   each task's worktree root, linked repos, selected context projects (which are also listed in
   the system prompt and passed to Claude via `--add-dir`), and the dedicated socket directories of
-  `PADDOCK_SOCKET` and `HC_TERMINAL_SOCKET`. `"project_roots"` in `settings.json` lists parent
+  `WADDLE_SOCKET` and `HC_TERMINAL_SOCKET`. `"project_roots"` in `settings.json` lists parent
   directories whose depth-1 subfolders populate the Create task project picker (none when unset),
   along with the git repos directly inside a subfolder that is not a repo itself
   (`~/dev/group/repo`); the scan never looks inside a repo.
@@ -301,7 +301,7 @@ included). Menus and the palette show each action's key on the right.
   question; Skip declines them all. A message typed while a question is open is the free-text
   answer to the first unanswered question; the answers go once each question has one.
 - **Agent splits**: an agent runs something the person should see (a dev server, a watcher, a test
-  run, logs) with `paddock split [--place right|down] [--folder <dir>] [--name <name>] -- <command>
+  run, logs) with `waddle split [--place right|down] [--folder <dir>] [--name <name>] -- <command>
   [args…]`. It starts the command in an hc terminal (in `--folder`, relative to the current
   folder, which is also the default), shows it right of (default) or under the calling chat's
   pane (the other way when only that fits; see Panes), and prints the terminal's address for `hc read`, `hc wait`, `hc send` and `hc kill`. The
@@ -311,11 +311,11 @@ included). Menus and the palette show each action's key on the right.
   `exited <code>` in its header, until the person closes it; `hc kill` while it runs, or `hc rm`
   after, closes it too. `layout.json` marks these panes, and after a restart, when the screen is
   gone, an exited one closes. From a shell that is not a chat's, the split goes beside the focused
-  pane. Without a running Paddock the terminal still starts, and the sidebar lists it under its
-  task once Paddock opens.
-- **Notifications**: as Herdr's, a desktop notification (`notify-send`, app "Paddock") when a
+  pane. Without a running Waddle the terminal still starts, and the sidebar lists it under its
+  task once Waddle opens.
+- **Notifications**: as Herdr's, a desktop notification (`notify-send`, app "Waddle") when a
   chat or bot starts needing the owner ("needs attention") or finishes a turn from working or
-  needing the owner ("finished"), unless its pane is the focused one in the active Paddock
+  needing the owner ("finished"), unless its pane is the focused one in the active Waddle
   window. Its title is the chat's title or the bot's name. One per change; none at start.
   Clicking it shows the chat and asks for the window (on Wayland KDE marks the window as
   wanting attention rather than raising it). In the browser/PWA (over HTTPS, e.g.
@@ -323,10 +323,10 @@ included). Menus and the palette show each action's key on the right.
   subscribes to Web Push (Declarative Web Push on Safari/iOS 18.4+, Service Worker fallback
   elsewhere) with app badge updates and tap-to-open chat deep links, suppressed when any
   connected client is actively viewing that chat; VAPID keys and subscriptions live in
-  `~/.local/state/paddock/web-push.json`. `"notifications": false` in
-  `~/.config/paddock/settings.json` turns them off.
-- **Todos**: the owner's todo list, kept by agents with `paddock todo list|add|update|close`
-  (`paddock todo --help`) in `~/.local/state/paddock/todos.json`. A todo has a title, a status
+  `~/.local/state/waddle/web-push.json`. `"notifications": false` in
+  `~/.config/waddle/settings.json` turns them off.
+- **Todos**: the owner's todo list, kept by agents with `waddle todo list|add|update|close`
+  (`waddle todo --help`) in `~/.local/state/waddle/todos.json`. A todo has a title, a status
   (`needs_you`, `waiting` with what it waits on, `planned`, `done`, `canceled`), an optional
   markdown description and links. *Todos* in the palette, or the list button on a bot chat's
   header, opens the Todos pane beside the focused pane: a column per open status (stacked when the
@@ -335,11 +335,11 @@ included). Menus and the palette show each action's key on the right.
   `About todo <id> (<title>): ` in the composer of a chat in the tab, a bot's first; a CLI chat gets
   it pasted into its terminal without Enter, and one whose terminal ended is skipped. Links show as
   their reference (`clogics!3447`, `COR-1191`) with the merge request's state from `glab` or the
-  Linear issue's state, using the API key in `~/.config/paddock/linear-api-key` (without it,
+  Linear issue's state, using the API key in `~/.config/waddle/linear-api-key` (without it,
   Linear links show no state), refreshed every 2 minutes.
 - **Themes**: *Theme…* in the gear menu at the bottom of the sidebar (or `ctrl+b t`) picks one; it
-  applies at once and is kept as `theme` in `~/.config/paddock/settings.json`. Paseo Dark (the default) and
-  Catppuccin Mocha are built in; a JSON file in `~/.config/paddock/themes/<name>.json` adds one
+  applies at once and is kept as `theme` in `~/.config/waddle/settings.json`. Paseo Dark (the default) and
+  Catppuccin Mocha are built in; a JSON file in `~/.config/waddle/themes/<name>.json` adds one
   (see `theme.rs` for the roles; a role it leaves out comes from Paseo Dark), or replaces a built-in
   one of the same name.
 - **Size**: Zoom in (`ctrl+=`), Zoom out (`ctrl+-`) and Reset zoom (`ctrl+0`), in the gear menu and
@@ -372,7 +372,7 @@ included). Menus and the palette show each action's key on the right.
   cap, or a disk under 10% free. Resources come from `/proc`, coretemp, power-status.service and
   `nvidia-smi` on Linux, and from `iostat`, `vm_stat`, `sysctl` and `df` on macOS (no temperature,
   power or GPU there).
-  The `ctrl+b` or resize mode and Paddock's last error (click to dismiss) float over the bottom
+  The `ctrl+b` or resize mode and Waddle's last error (click to dismiss) float over the bottom
   right of the panes on desktop. On touch/mobile devices the top-left sidebar toggle button carries
   an urgent-status dot, and a dismissible bottom strip shows only while there is an error.
 
@@ -384,44 +384,44 @@ on another machine),
 
 Four crates in one Cargo workspace (ADR-0004):
 
-- `crates/paddock-protocol`: shared data models, layout tree, JSONL transcript parser, terminal cell frames, and WebSocket wire protocol (native and `wasm32`).
-- `crates/paddock-ui`: shared GPUI views talking through a WebSocket `Client` and `HostHooks` (native and `wasm32`).
-- `crates/paddock-web`: `wasm32-unknown-unknown` browser entry point hosting `paddock-ui` on GPUI's web canvas.
-- `crates/paddock`: native binary with eight roles:
-  - `paddock [--url <url>]` opens the native desktop window (auto-starting `paddock serve` locally when no URL is given).
-  - `paddock serve [--bind <ip>] [--port <port>] [--web-dir <dir>]` runs the authoritative server on top of `hc`, server-side `ghostty-vt`, transcript tailing, `paddock.sock`, and static web UI hosting.
-  - `paddock bridge --session <id> [--agent claude|antigravity|codex] [--task <folder>] [--resume] [--bot] [--cli] [--model <m>] [--effort <e>] [--permission-mode <p>]` runs inside each session's hc terminal.
-  - `paddock split …` starts an agent split terminal and relays it to `paddock serve`.
-  - `paddock ls [--all] [--json]` lists active (or all) tasks and sessions over `paddock.sock`.
-  - `paddock task new […] --prompt <text>|-` starts a local task with a chat over `paddock.sock`.
-  - `paddock task remove [--trash-leftovers] [<folder>]` removes a task (default: the caller's) and ends its sessions over `paddock.sock`.
-  - `paddock show <file>…` opens images in the windows' image viewer over `paddock.sock`.
-  - `paddock todo list|add|update|close` reads and changes the owner's todo list.
-  - `paddock remote tasks | new-task <slug> [project...] | remove-task <folder> | reviews <folder> | new-bot <name> [agent] | remove-bot <name> | session <json>` reads and mutates another machine's tasks, bots, and sessions through `hc exec`.
+- `crates/waddle-protocol`: shared data models, layout tree, JSONL transcript parser, terminal cell frames, and WebSocket wire protocol (native and `wasm32`).
+- `crates/waddle-ui`: shared GPUI views talking through a WebSocket `Client` and `HostHooks` (native and `wasm32`).
+- `crates/waddle-web`: `wasm32-unknown-unknown` browser entry point hosting `waddle-ui` on GPUI's web canvas.
+- `crates/waddle`: native binary with eight roles:
+  - `waddle [--url <url>]` opens the native desktop window (auto-starting `waddle serve` locally when no URL is given).
+  - `waddle serve [--bind <ip>] [--port <port>] [--web-dir <dir>]` runs the authoritative server on top of `hc`, server-side `ghostty-vt`, transcript tailing, `waddle.sock`, and static web UI hosting.
+  - `waddle bridge --session <id> [--agent claude|antigravity|codex] [--task <folder>] [--resume] [--bot] [--cli] [--model <m>] [--effort <e>] [--permission-mode <p>]` runs inside each session's hc terminal.
+  - `waddle split …` starts an agent split terminal and relays it to `waddle serve`.
+  - `waddle ls [--all] [--json]` lists active (or all) tasks and sessions over `waddle.sock`.
+  - `waddle task new […] --prompt <text>|-` starts a local task with a chat over `waddle.sock`.
+  - `waddle task remove [--trash-leftovers] [<folder>]` removes a task (default: the caller's) and ends its sessions over `waddle.sock`.
+  - `waddle show <file>…` opens images in the windows' image viewer over `waddle.sock`.
+  - `waddle todo list|add|update|close` reads and changes the owner's todo list.
+  - `waddle remote tasks | new-task <slug> [project...] | remove-task <folder> | reviews <folder> | new-bot <name> [agent] | remove-bot <name> | session <json>` reads and mutates another machine's tasks, bots, and sessions through `hc exec`.
 
 | Module | What it does |
 |---|---|
 | `agent.rs` | Supported agent backends (`Claude`, `Antigravity`, `Codex`), default composer option lists, and the remembered default agent in `settings.json`. |
-| `bridge.rs` | Runs claude in stream-json mode on pipes (and dispatches Antigravity sessions to `bridge_agy.rs`, Codex sessions to `bridge_codex.rs`, and `--cli` sessions to `bridge_cli.rs`). Text hc pastes into the terminal becomes a user message; a pasted stream-json object (permission or question answer, message with images) goes to claude as is; a `paddock_queue` object holds its message until the running turn's `result`, then sends the held ones joined (images first, texts separated by blank lines); Esc/ctrl+c interrupts. Gives each user message a uuid, which claude replays it with, and logs it as a `sent` line (a held one as `queued`; a `sent` that joins held ones names them in `queued`). Appends every line claude prints to the session transcript (partial messages only as small `delta` lines: text, the tool being called and, once claude has written it, what it works on: its file, command or pattern), each slash command it sends and where claude starts (with `queue: true`, which tells the window it holds `paddock_queue` messages) and exits, prints a readable summary for `hc read`, and reports status to hc with OSC 7501 (`working`, `blocked:kind=permission`, `blocked:kind=question`, `done`, `idle`; a turn reports `working` from claude's `init`, also one claude starts itself for a subagent's report, a task notification or another session's message; a finished turn reports `working` while subagents still run, and `done` when the last one ends; background commands don't keep it `working`). Runs claude with `showThinkingSummaries` (otherwise thinking arrives empty), `--allow-dangerously-skip-permissions` (outside root, or when `bypassPermissions` is selected), `--forward-subagent-text`, `--prompt-suggestions true`, a note on `paddock split`, `paddock ls`, `paddock task new`, `paddock show` and `paddock todo` in its system prompt (for a chat in a task folder, also one telling it to link each repo it works on there before changing it, to the worktree it made in `~/.worktrees/<task-slug>/` or to the main checkout), `PADDOCK_SESSION` set and this binary's folder at the end of `PATH`. For a bot, restarts claude when the context passes 70%. Sends "continue" once the usage limit a turn ended on resets (see Auto-resume). || `bridge_agy.rs` | Runs `agy acp` over stdio JSON-RPC and translates ACP updates (`agent_message_chunk`, `agent_thought_chunk`, `tool_call`/`tool_call_update` with unified diff hunks, `session/request_permission`, `ask_question`, `available_commands_update`, `config_option_update`, `session_info_update`, `usage_update`) into the same JSONL transcript format `chat.rs` reads. Supports image prompts, runtime model/effort/mode switching (`session/set_config_option`, plus bridge auto-approval in `bypass-permissions` mode), `session/cancel`, `/clear`, `session/resume`, `systemPrompt.append`, and bot context restarts at 70%. |
-| `bridge_cli.rs` | `paddock bridge --cli`: builds the agent's interactive command (model, effort, permission mode, extra directories, system note, the first message as its prompt with its images saved as files, `--session-id`/`--resume` for Claude, `resume --last` for Codex) and execs it in the session's terminal; it resumes only after an earlier CLI start, recorded in the transcript with claude's session id. |
+| `bridge.rs` | Runs claude in stream-json mode on pipes (and dispatches Antigravity sessions to `bridge_agy.rs`, Codex sessions to `bridge_codex.rs`, and `--cli` sessions to `bridge_cli.rs`). Text hc pastes into the terminal becomes a user message; a pasted stream-json object (permission or question answer, message with images) goes to claude as is; a `waddle_queue` object holds its message until the running turn's `result`, then sends the held ones joined (images first, texts separated by blank lines); Esc/ctrl+c interrupts. Gives each user message a uuid, which claude replays it with, and logs it as a `sent` line (a held one as `queued`; a `sent` that joins held ones names them in `queued`). Appends every line claude prints to the session transcript (partial messages only as small `delta` lines: text, the tool being called and, once claude has written it, what it works on: its file, command or pattern), each slash command it sends and where claude starts (with `queue: true`, which tells the window it holds `waddle_queue` messages) and exits, prints a readable summary for `hc read`, and reports status to hc with OSC 7501 (`working`, `blocked:kind=permission`, `blocked:kind=question`, `done`, `idle`; a turn reports `working` from claude's `init`, also one claude starts itself for a subagent's report, a task notification or another session's message; a finished turn reports `working` while subagents still run, and `done` when the last one ends; background commands don't keep it `working`). Runs claude with `showThinkingSummaries` (otherwise thinking arrives empty), `--allow-dangerously-skip-permissions` (outside root, or when `bypassPermissions` is selected), `--forward-subagent-text`, `--prompt-suggestions true`, a note on `waddle split`, `waddle ls`, `waddle task new`, `waddle show` and `waddle todo` in its system prompt (for a chat in a task folder, also one telling it to link each repo it works on there before changing it, to the worktree it made in `~/.worktrees/<task-slug>/` or to the main checkout), `WADDLE_SESSION` set and this binary's folder at the end of `PATH`. For a bot, restarts claude when the context passes 70%. Sends "continue" once the usage limit a turn ended on resets (see Auto-resume). || `bridge_agy.rs` | Runs `agy acp` over stdio JSON-RPC and translates ACP updates (`agent_message_chunk`, `agent_thought_chunk`, `tool_call`/`tool_call_update` with unified diff hunks, `session/request_permission`, `ask_question`, `available_commands_update`, `config_option_update`, `session_info_update`, `usage_update`) into the same JSONL transcript format `chat.rs` reads. Supports image prompts, runtime model/effort/mode switching (`session/set_config_option`, plus bridge auto-approval in `bypass-permissions` mode), `session/cancel`, `/clear`, `session/resume`, `systemPrompt.append`, and bot context restarts at 70%. |
+| `bridge_cli.rs` | `waddle bridge --cli`: builds the agent's interactive command (model, effort, permission mode, extra directories, system note, the first message as its prompt with its images saved as files, `--session-id`/`--resume` for Claude, `resume --last` for Codex) and execs it in the session's terminal; it resumes only after an earlier CLI start, recorded in the transcript with claude's session id. |
 | `bridge_codex.rs` | Runs `codex app-server --stdio` over JSON-RPC and translates thread/turn/item notifications (`item/agentMessage/delta`, `reasoning`, `commandExecution`, `fileChange` unified diff hunks, `mcpToolCall`, `webSearch`, `collabAgentToolCall`, `turn/plan/updated`, `thread/tokenUsage/updated`, `thread/name/updated`, `thread/compacted`) and approval/input requests (`item/commandExecution/requestApproval`, `item/fileChange/requestApproval`, `item/permissions/requestApproval`, `item/tool/requestUserInput`) into the same JSONL transcript format `chat.rs` reads. Supports image prompts, live `model/list` and `skills/list`, `turn/steer` mid-turn sends, `turn/interrupt`, `/clear`, `/compact`, `thread/resume`, `developerInstructions`, and bot context restarts at 70%. |
-| `hc.rs` | hc through its CLI: `hc run` starts a bridge (labels `app=paddock`, `session=<id>`, name `pd-<id8>` or `bot-<name>`), a pane's shell (`app=paddock`, removed when it exits) or a split's command, on the folder's machine (on this machine, passing on this process's `KDE_*` and `QT_*` variables, which hc drops), `hc send`, `hc interrupt`, `hc kill`, `hc ls`, `hc exec`, `hc file read`, `hc file write`, and `hc events` to know when to refresh; `hc connect` for `doc.get` and `doc.set`, which the CLI lacks, and for `terminal.run` of a pane's shell on this machine, since only the API takes `env`. Sessions are matched to terminals by name and machine. |
-| `machine.rs` | Tasks, bots, and sessions on other machines: the `<machine>:<path>` form of their folders, and `paddock remote …`, run there through `hc exec` to list tasks, links, bots, local sessions and installed agents, make and remove tasks and bots, route session metadata patches, and look up merge requests. |
-| `control.rs` | `paddock split`, `paddock ls`, `paddock task new`, `paddock task remove`, `paddock show`, and `paddock.sock` (`$XDG_RUNTIME_DIR/paddock/paddock.sock`, else `run/paddock.sock`, both directories mode 0700; `PADDOCK_SOCKET` overrides both): bridges here send splits over it, `paddock ls` queries active/all sessions over it, `paddock task new` asks the server to start a task and waits for its folder and session id, `paddock task remove` asks it to remove one and gets the answer before the task's sessions end, `paddock show` has the server read the images and send them to the windows, and `paddock remote session` sends session patches over it so a running server updates in memory and saves `sessions.json`, and `paddock todo` tells the server to reload the todo list. A bridge on another machine gets `PADDOCK_RELAY`, and its splits go through the hc document `paddock-splits` on that machine instead. |
+| `hc.rs` | hc through its CLI: `hc run` starts a bridge (labels `app=waddle`, `session=<id>`, name `pd-<id8>` or `bot-<name>`), a pane's shell (`app=waddle`, removed when it exits) or a split's command, on the folder's machine (on this machine, passing on this process's `KDE_*` and `QT_*` variables, which hc drops), `hc send`, `hc interrupt`, `hc kill`, `hc ls`, `hc exec`, `hc file read`, `hc file write`, and `hc events` to know when to refresh; `hc connect` for `doc.get` and `doc.set`, which the CLI lacks, and for `terminal.run` of a pane's shell on this machine, since only the API takes `env`. Sessions are matched to terminals by name and machine. |
+| `machine.rs` | Tasks, bots, and sessions on other machines: the `<machine>:<path>` form of their folders, and `waddle remote …`, run there through `hc exec` to list tasks, links, bots, local sessions and installed agents, make and remove tasks and bots, route session metadata patches, and look up merge requests. |
+| `control.rs` | `waddle split`, `waddle ls`, `waddle task new`, `waddle task remove`, `waddle show`, and `waddle.sock` (`$XDG_RUNTIME_DIR/waddle/waddle.sock`, else `run/waddle.sock`, both directories mode 0700; `WADDLE_SOCKET` overrides both): bridges here send splits over it, `waddle ls` queries active/all sessions over it, `waddle task new` asks the server to start a task and waits for its folder and session id, `waddle task remove` asks it to remove one and gets the answer before the task's sessions end, `waddle show` has the server read the images and send them to the windows, and `waddle remote session` sends session patches over it so a running server updates in memory and saves `sessions.json`, and `waddle todo` tells the server to reload the todo list. A bridge on another machine gets `WADDLE_RELAY`, and its splits go through the hc document `waddle-splits` on that machine instead. |
 | `attach.rs` | A terminal pane's stream: `hc connect` in framed mode, `terminal.attach` with 10 000 lines of history; output, size changes from hc, keys, replies and resizes. |
-| `server/` | Authoritative HTTP/WebSocket daemon (`paddock serve`): owns `sessions.json`, `layout.json`, `paddock.sock`, `hc` polling, server-side `ghostty-vt` terminal actors (`terminals.rs`), JSONL transcript tailing from the last 2 MiB, with older pages on request (`transcripts.rs`), host font/icon serving, and desktop discovery/auto-start. |
-| `terminal_view.rs` | A terminal pane in `paddock-ui`: draws server-streamed `TermFrame` cell rows in GPUI and sends key, paste, scroll, resize, and selection requests over WebSocket. |
+| `server/` | Authoritative HTTP/WebSocket daemon (`waddle serve`): owns `sessions.json`, `layout.json`, `waddle.sock`, `hc` polling, server-side `ghostty-vt` terminal actors (`terminals.rs`), JSONL transcript tailing from the last 2 MiB, with older pages on request (`transcripts.rs`), host font/icon serving, and desktop discovery/auto-start. |
+| `terminal_view.rs` | A terminal pane in `waddle-ui`: draws server-streamed `TermFrame` cell rows in GPUI and sends key, paste, scroll, resize, and selection requests over WebSocket. |
 | `layout.rs` | Tabs (one per task, by folder) of panes split right or down, focus by direction, resize, close, move (swap, or beside another pane); saved as `layout.json`. A pane shows a chat, a subagent's conversation (session and Agent call id), an hc terminal (by address, and whether it is an agent's split), the todo list or nothing; a terminal shows in one pane, and its pane closes when the program ends. |
-| `store.rs` | `$XDG_STATE_HOME/paddock/` (default `~/.local/state/paddock/`): `sessions.json` (every session, with its agent, title and whether titled, its task folder, the turn last read and its composer choices), `layout.json` (tabs and panes, the turn last read of each terminal that is not a chat, and the task of each terminal a task's chat split open), `sessions/<id>.jsonl` (transcripts), `sessions/<id>.first` (a first message the bridge reads once). |
-| `projects.rs` | The task folders under `~/.paddock/tasks` and the checkouts they link to, making a task's empty folder and removing a task. |
+| `store.rs` | `$XDG_STATE_HOME/waddle/` (default `~/.local/state/waddle/`): `sessions.json` (every session, with its agent, title and whether titled, its task folder, the turn last read and its composer choices), `layout.json` (tabs and panes, the turn last read of each terminal that is not a chat, and the task of each terminal a task's chat split open), `sessions/<id>.jsonl` (transcripts), `sessions/<id>.first` (a first message the bridge reads once). |
+| `projects.rs` | The task folders under `~/.waddle/tasks` and the checkouts they link to, making a task's empty folder and removing a task. |
 | `planner.rs` | Names a new task from its description with a one-shot `claude -p`, `agy -p`, or `codex exec` (falling back to the other CLIs), the call `titles.rs` makes too. |
 | `titles.rs` | Titles a chat from an agent-reported title (`session_info_update`, `thread/name/updated`) or from its first exchange once the first turn ends. |
 | `forge.rs` | A task's repos' merge requests and pipelines, from `glab` or `gh`. |
-| `todos.rs`, `links.rs` | `paddock todo` and `todos.json`: every change is a read-modify-write under a `flock` on `todos.json.lock`, written through a temp file and a rename, so the CLI and the server don't drop each other's change. `links.rs` fetches the state of the todos' GitLab merge requests (`glab api graphql`) and Linear issues (the key goes to `curl` on stdin). |
+| `todos.rs`, `links.rs` | `waddle todo` and `todos.json`: every change is a read-modify-write under a `flock` on `todos.json.lock`, written through a temp file and a rename, so the CLI and the server don't drop each other's change. `links.rs` fetches the state of the todos' GitLab merge requests (`glab api graphql`) and Linear issues (the key goes to `curl` on stdin). |
 | `schedules.rs` | Bots' `schedule.toml`: cron lines, the matching of a local minute, the next matching minute, and the line in plain words for the Automations pane. |
 | `chat.rs` | Reads a transcript into chat items: messages, thinking, tool calls with results, images and a subagent's prompt and messages (by `parent_tool_use_id`, under its Agent call; `view` gives a subagent's view its items), permission requests and questions with their answers or withdrawal, messages sent or queued and not yet taken in (until claude replays them), slash commands as typed, the running subagents and background shell commands (from `task_*` events; a command's output file from its Bash call's `backgroundOutputPath`), `/clear`, restarts, errors, compaction, system events, and anything else as a collapsed item; keeps claude's latest prompt suggestion until the next turn starts or claude starts, exits or restarts. |
 | `actions.rs` | Every action with its label and key: the keymap, menus, palette and hints read it. |
-| `app.rs`, `app/` | The GPUI view root in `paddock-ui`: renders tasks, sessions, and terminals from server snapshots and streams, forwarding user actions over WebSocket. `sidebar.rs`, `panes.rs` (panes, headers, border drags), `commands.rs` (running actions, menus, the palette and theme picker), `new_task.rs` (the New task modal and pending rows), `todos.rs` and `automations.rs` (the Todos and Automations panes). |
+| `app.rs`, `app/` | The GPUI view root in `waddle-ui`: renders tasks, sessions, and terminals from server snapshots and streams, forwarding user actions over WebSocket. `sidebar.rs`, `panes.rs` (panes, headers, border drags), `commands.rs` (running actions, menus, the palette and theme picker), `new_task.rs` (the New task modal and pending rows), `todos.rs` and `automations.rs` (the Todos and Automations panes). |
 | `composer.rs` | Shared composer card for `chat_view.rs` and `new_task.rs`: image thumbnails, paste and `+` attach menu, model/effort/permission-mode dropdowns, and send/stop button. |
 | `chat_view.rs` | One chat, or read-only a subagent's: messages (markdown) with Copy and Edit, thinking, tool calls, diffs, images (they shrink with the pane; a click opens one large, closed by Esc, a click outside or the close button), permission and question cards, the running subagents and the background commands' pill and panel above the composer, composer with a menu of claude's slash commands and claude's suggested next message as its placeholder. Loads older history a page at a time when its top row comes into view. |
 | `tool_view.rs` | How tool calls read in the chat, after tcode's: a verb and argument per call, and each edit's hunks (claude's `structuredPatch`, else the call's input). |
@@ -433,13 +433,13 @@ Four crates in one Cargo workspace (ADR-0004):
 | `theme.rs`, `themes/` | Themes: colour roles from JSON, the active one, and the gpui-component theme made from it; the UI scale and every size, in rems of the scaled base: one spacing scale (2–24 px) and the roles every view uses (row padding, gaps, panel and card padding). |
 | `placement.rs` | Where the window opens, and saving where it is. |
 
-Messages go in through hc (`hc send`), so Paddock and other agents use the same path; output
+Messages go in through hc (`hc send`), so Waddle and other agents use the same path; output
 comes back through the transcript file, which also keeps a chat's history across bridge restarts.
 A session resumes with `claude --resume`, ACP `session/resume`, or Codex `thread/resume` using the last agent session id in its transcript.
 
 ### Bots
 
-A bot is a folder `~/.config/paddock/bots/<name>/` (on this machine or a connected machine, with
+A bot is a folder `~/.config/waddle/bots/<name>/` (on this machine or a connected machine, with
 unique names across machines) with `SOUL.md` (its job, written by the owner),
 `MEMORY.md` (kept by the bot), `CLAUDE.md` (imports both for Claude), `AGENTS.md` (for Antigravity and Codex),
 and an optional `agent` file (`antigravity` or `codex`, defaulting to Claude). Its agent runs in that folder
@@ -452,7 +452,7 @@ and agent, asks for a name and creates one from the template.
 *Remove bot…* in a bot's menu asks first, then ends its agent, moves the folder on its machine to the trash
 (`gio trash`, else `trash`) and archives its chats. If the trash fails the folder stays.
 
-A bot's folder can hold `schedule.toml`, prompts `paddock serve` sends it on a schedule:
+A bot's folder can hold `schedule.toml`, prompts `waddle serve` sends it on a schedule:
 
 ```toml
 [[run]]

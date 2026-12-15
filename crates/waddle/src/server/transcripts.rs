@@ -1,0 +1,206 @@
+//! Server-side JSONL transcript tailer: reads local transcript files (byte offset) and remote
+//! transcripts via `hc file read` (line offset), streaming complete UTF-8 lines to subscribed
+//! WebSocket clients.
+
+use std::collections::HashMap;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+
+use waddle_protocol::wire::ServerMsg;
+
+use crate::machine;
+use crate::server::terminals::{ClientId, ClientSink};
+
+struct Subscription {
+    sink: ClientSink,
+    offset: u64,
+}
+
+pub struct TranscriptHub {
+    /// `session_id -> (client_id -> Subscription)`.
+    subs: HashMap<String, HashMap<ClientId, Subscription>>,
+}
+
+impl TranscriptHub {
+    pub fn new() -> Self {
+        Self { subs: HashMap::new() }
+    }
+
+    pub fn subscribe(&mut self, session: String, client: ClientId, sink: ClientSink, from_offset: u64) {
+        self.subs.entry(session).or_default().insert(client, Subscription { sink, offset: from_offset });
+    }
+
+    pub fn unsubscribe(&mut self, session: &str, client: ClientId) {
+        if let Some(map) = self.subs.get_mut(session) {
+            map.remove(&client);
+            if map.is_empty() { self.subs.remove(session); }
+        }
+    }
+
+    pub fn disconnect(&mut self, client: ClientId) {
+        self.subs.retain(|_, map| {
+            map.remove(&client);
+            !map.is_empty()
+        });
+    }
+
+    /// Lists `(session_id, min_offset)` for every session that currently has subscribers.
+    pub fn active(&self) -> Vec<(String, u64)> {
+        self.subs
+            .iter()
+            .filter_map(|(id, map)| Some((id.clone(), map.values().map(|s| s.offset).min()?)))
+            .collect()
+    }
+
+    /// Reads newly appended complete lines for `session` at `path` (local or `<machine>:<path>`)
+    /// and pushes chunks to every subscriber whose offset is behind.
+    pub fn poll_one(&mut self, session: &str, path: &Path) {
+        let Some(map) = self.subs.get_mut(session) else { return };
+        match machine::split(path) {
+            (None, local) => poll_local(session, local, map),
+            (Some(m), remote) => poll_remote(session, m, remote, map),
+        }
+        if map.is_empty() { self.subs.remove(session); }
+    }
+}
+
+/// How much of a local transcript a subscription from offset 0 gets; the client pages in the
+/// rest (see `history`). Rounded to whole lines.
+const TAIL_BYTES: u64 = 2 << 20;
+
+fn poll_local(session: &str, path: &Path, map: &mut HashMap<ClientId, Subscription>) {
+    let Ok(mut file) = std::fs::File::open(path) else { return };
+    let Ok(len) = file.metadata().map(|m| m.len()) else { return };
+    let mut drop_clients = Vec::new();
+    for (&cid, sub) in map.iter_mut() {
+        let mut reset = len < sub.offset;
+        if reset { sub.offset = 0 }
+        if sub.offset == 0 && len > TAIL_BYTES {
+            let Ok(start) = line_start(&mut file, len - TAIL_BYTES) else { continue };
+            sub.offset = start;
+            reset |= start > 0;
+        }
+        if len <= sub.offset { continue }
+        let start = sub.offset;
+        if file.seek(SeekFrom::Start(sub.offset)).is_err() { continue }
+        let mut buf = Vec::new();
+        if file.read_to_end(&mut buf).is_err() { continue }
+        let Some(end) = buf.iter().rposition(|&b| b == b'\n') else { continue };
+        let chunk = &buf[..=end];
+        sub.offset += chunk.len() as u64;
+        let data = String::from_utf8_lossy(chunk).into_owned();
+        let msg = ServerMsg::TranscriptChunk {
+            session: session.to_string(),
+            next_offset: sub.offset,
+            reset,
+            data,
+            start,
+        };
+        if sub.sink.send(msg).is_err() { drop_clients.push(cid) }
+    }
+    for cid in drop_clients { map.remove(&cid); }
+}
+
+fn poll_remote(session: &str, machine_name: &str, path: &Path, map: &mut HashMap<ClientId, Subscription>) {
+    let mut drop_clients = Vec::new();
+    // Group identical offsets so multiple clients on the same remote transcript share one hc call.
+    let mut cache: HashMap<u64, Vec<u8>> = HashMap::new();
+    for (&cid, sub) in map.iter_mut() {
+        let bytes = cache
+            .entry(sub.offset)
+            .or_insert_with(|| crate::chat::fetch(machine_name, path, sub.offset));
+        if bytes.is_empty() { continue }
+        let lines = bytes.iter().filter(|&&b| b == b'\n').count() as u64;
+        sub.offset += lines;
+        let data = String::from_utf8_lossy(bytes).into_owned();
+        let msg = ServerMsg::TranscriptChunk {
+            session: session.to_string(),
+            next_offset: sub.offset,
+            reset: false,
+            data,
+            start: 0,
+        };
+        if sub.sink.send(msg).is_err() { drop_clients.push(cid) }
+    }
+    for cid in drop_clients { map.remove(&cid); }
+}
+
+/// The start of the line holding byte `at`: `at` itself when a line ends just before it.
+fn line_start(file: &mut std::fs::File, at: u64) -> std::io::Result<u64> {
+    const BLOCK: u64 = 64 << 10;
+    let mut end = at;
+    let mut buf = Vec::new();
+    while end > 0 {
+        let from = end.saturating_sub(BLOCK);
+        file.seek(SeekFrom::Start(from))?;
+        buf.clear();
+        file.by_ref().take(end - from).read_to_end(&mut buf)?;
+        if let Some(i) = buf.iter().rposition(|&b| b == b'\n') {
+            return Ok(from + i as u64 + 1);
+        }
+        end = from;
+    }
+    Ok(0)
+}
+
+/// The page of a local transcript before offset `before`: about `TAIL_BYTES` of whole lines, and
+/// the offset it starts at.
+pub fn history(path: &Path, before: u64) -> Option<(u64, String)> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let before = before.min(file.metadata().ok()?.len());
+    let start = line_start(&mut file, before.saturating_sub(TAIL_BYTES)).ok()?;
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut buf = Vec::new();
+    file.take(before - start).read_to_end(&mut buf).ok()?;
+    Some((start, String::from_utf8_lossy(&buf).into_owned()))
+}
+
+/// Reads the tail of a background command's output file (local or remote via `hc file read`).
+pub fn read_background_tail(session_machine: Option<&str>, path: &Path, lines: usize) -> Option<String> {
+    match session_machine {
+        None => crate::chat::output_tail(path, lines),
+        Some(m) => {
+            let text = crate::hc::read_lines(m, path, 0).ok()?;
+            Some(waddle_protocol::chat::last_lines(&text, lines, false))
+        }
+    }
+}
+
+/// Resolves a session's transcript path (local or `<machine>:<path>`).
+pub fn transcript_path(state_dir: &Path, session_id: &str) -> PathBuf {
+    crate::store::session_file(state_dir, session_id, "jsonl")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_pages_whole_lines_back_to_the_start() {
+        let dir = std::env::temp_dir().join(format!("waddle-transcript-history-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.jsonl");
+        let line = format!("{}\n", "x".repeat(999));
+        let lines = (3 * TAIL_BYTES as usize) / line.len();
+        std::fs::write(&path, line.repeat(lines)).unwrap();
+        let len = (lines * line.len()) as u64;
+
+        let mut file = std::fs::File::open(&path).unwrap();
+        let tail = line_start(&mut file, len - TAIL_BYTES).unwrap();
+        assert_eq!(tail % line.len() as u64, 0);
+        assert!(len - tail >= TAIL_BYTES);
+
+        let mut before = tail;
+        let mut pages = 0;
+        while before > 0 {
+            let (start, data) = history(&path, before).unwrap();
+            assert_eq!(start % line.len() as u64, 0);
+            assert_eq!(data.len() as u64, before - start);
+            assert!(data.ends_with('\n'));
+            before = start;
+            pages += 1;
+        }
+        assert_eq!(pages, 2);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}

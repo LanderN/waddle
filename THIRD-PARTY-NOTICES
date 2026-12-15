@@ -1,4 +1,4 @@
-Paddock third-party notices
+Waddle third-party notices
 ===========================
 
 herdr-app
@@ -8,11 +8,11 @@ Source: https://github.com/herdrdev/herdr-app
 Copyright the herdr-app authors.
 License: Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0)
 
-Paddock files that contain code adapted from herdr-app:
+Waddle files that contain code adapted from herdr-app:
 
 - src/control.rs: the control socket's listener (from herdr-app's src/control.rs).
 
-Paddock's theme files take herdr-app's terminal palette shape (`background`, `foreground`,
+Waddle's theme files take herdr-app's terminal palette shape (`background`, `foreground`,
 `selection`, `cursor`, 16 `ansi` colours) as a data format; no herdr-app code is used for it.
 
 Licensed under the Apache License, Version 2.0 (the "License"); you may not use these files except
@@ -31,7 +31,7 @@ tcode
 Source: https://github.com/Tryanks/tcode
 License: MIT
 
-Paddock files that follow tcode's chat design and wording (no tcode code is copied):
+Waddle files that follow tcode's chat design and wording (no tcode code is copied):
 
 - src/tool_view.rs: tool calls as a verb and argument, a run of calls folded into one line that
   counts them, and the files a turn changed.

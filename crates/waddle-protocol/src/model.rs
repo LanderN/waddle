@@ -1,0 +1,574 @@
+//! Shared domain models serialized between `waddle serve` and Waddle UI clients.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::agent::Agent;
+use crate::time;
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Session {
+    /// Waddle's id; also claude's session id when it started.
+    pub id: String,
+    /// The first message's first line; empty until one is sent. Once the first turn ends, claude's
+    /// title for the chat.
+    pub title: String,
+    /// Whether claude was asked for its title, which it is once.
+    #[serde(default)]
+    pub titled: bool,
+    /// Where its agent runs; `<machine>:<path>` on another machine.
+    pub cwd: PathBuf,
+    /// The task folder (`~/.waddle/tasks/<task-slug>/`) it belongs to; the task's key.
+    #[serde(default)]
+    pub task: Option<PathBuf>,
+    /// The bot this session runs, if any.
+    #[serde(default)]
+    pub bot: Option<String>,
+    /// Which coding agent runs this session (Claude Code by default).
+    #[serde(default)]
+    pub agent: Agent,
+    pub created_ms: u64,
+    /// The terminal address and turn the owner last looked at; a later finished turn is unread.
+    #[serde(default)]
+    pub seen: Option<(String, u64)>,
+    /// The model, effort and permission mode the owner picked in the composer.
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub mode: Option<String>,
+    /// Archived sessions leave the sidebar.
+    #[serde(default)]
+    pub archived: bool,
+    /// Runs the agent's own CLI in its terminal, which its pane shows in place of the chat.
+    #[serde(default)]
+    pub cli: bool,
+}
+
+impl Session {
+    /// The folder the sidebar lists it under and whose tab shows it.
+    pub fn folder(&self) -> &Path {
+        self.task.as_deref().unwrap_or(&self.cwd)
+    }
+
+    /// The machine it runs on; none for the server's own machine.
+    pub fn machine(&self) -> Option<&str> {
+        time::split_machine(&self.cwd).0
+    }
+}
+
+/// A `Session` enriched with server-side metadata so clients never stat the filesystem.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct SessionView {
+    #[serde(flatten)]
+    pub session: Session,
+    /// Last transcript modification time in Unix ms, or `created_ms`.
+    #[serde(default)]
+    pub activity_ms: u64,
+    /// Whether the session has a transcript on disk to resume from.
+    #[serde(default)]
+    pub has_transcript: bool,
+    /// Whether the server just started this session's bridge and is waiting for hc to list it.
+    #[serde(default)]
+    pub starting: bool,
+}
+
+/// What the composer's dropdowns set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SessionOption {
+    Model,
+    Effort,
+    Mode,
+}
+
+/// What `Close` closes: the focused pane, or the task's whole view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Closing {
+    Pane,
+    Tab,
+}
+
+/// An hc terminal snapshot.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct TerminalInfo {
+    pub address: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    /// "live" or "finished".
+    pub state: String,
+    /// idle, working, done, blocked or error; `hc ls` gives the word, `hc get` an object with it.
+    #[serde(default)]
+    pub status: Option<Value>,
+    /// Turns the program has started; the last one ended when the status is done.
+    #[serde(default)]
+    pub turn: u64,
+    #[serde(default)]
+    pub agent: String,
+    #[serde(default)]
+    pub cwd: PathBuf,
+    /// A finished program's exit code; none when a signal ended it.
+    #[serde(default)]
+    pub exit_code: Option<i64>,
+    /// Why it finished: "exited" on its own, "killed" by `hc kill`.
+    #[serde(default)]
+    pub reason: Option<String>,
+    /// The title its program set (OSC 0/2), known while `waddle serve` emulates the terminal:
+    /// while a pane shows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+impl TerminalInfo {
+    pub fn live(&self) -> bool {
+        self.state == "live"
+    }
+
+    pub fn machine(&self) -> Option<&str> {
+        self.address.split_once('/').map(|(m, _)| m)
+    }
+
+    /// What to call it: its title, else its hc name, else its command.
+    pub fn label(&self) -> &str {
+        self.title.as_deref().or(self.name.as_deref()).unwrap_or(&self.agent)
+    }
+
+    pub fn word(&self) -> &str {
+        match &self.status {
+            Some(Value::String(word)) => word,
+            Some(v) => v["state"].as_str().unwrap_or("idle"),
+            None => "idle",
+        }
+    }
+}
+
+/// One task folder (local or on another connected machine).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct TaskInfo {
+    /// Task folder path (`<machine>:<path>` on another machine).
+    pub path: PathBuf,
+    pub repos: Vec<String>,
+    /// Number of worktrees under `~/.worktrees/<slug>/` (0 for remote machines).
+    #[serde(default)]
+    pub worktrees: usize,
+    #[serde(default)]
+    pub modified_ms: u64,
+}
+
+/// A scanned folder or git repo available as task context on a machine.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectInfo {
+    /// Absolute path on its machine.
+    pub path: PathBuf,
+    /// Display path with `~` for that machine's home folder.
+    pub display: String,
+    /// Whether the folder contains `.git`.
+    #[serde(default)]
+    pub repo: bool,
+}
+
+/// A connected remote machine's listing status.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct MachineStatus {
+    pub name: String,
+    pub error: Option<String>,
+    #[serde(default)]
+    pub agents: Vec<Agent>,
+    #[serde(default)]
+    pub home: Option<PathBuf>,
+    #[serde(default)]
+    pub bots_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub projects: Vec<ProjectInfo>,
+}
+
+/// A bot folder on this or a connected machine.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct BotInfo {
+    pub name: String,
+    pub agent: Agent,
+    #[serde(default)]
+    pub machine: Option<String>,
+    /// The bot's picture, PNG or JPEG bytes in base64 (see `bots::avatar` in the server).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
+}
+
+/// A bot's scheduled prompt (`schedule.toml` in its folder), as the Automations pane shows it.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Automation {
+    pub bot: String,
+    /// The cron line in plain words where it is simple, otherwise the line itself.
+    pub schedule: String,
+    /// The next run in seconds since the epoch; none when the line matches no date soon.
+    pub next_run: Option<i64>,
+    pub prompt: String,
+}
+
+/// A task currently being named/created by `planner`, or one whose naming failed.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct PendingTask {
+    pub id: u64,
+    pub text: String,
+    pub images: Vec<(String, Vec<u8>)>,
+    pub title: String,
+    pub agent: Agent,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub mode: Option<String>,
+    pub machine: Option<String>,
+    #[serde(default)]
+    pub projects: Vec<String>,
+    pub error: Option<String>,
+}
+
+/// One changed file in a repo's working tree or index.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitFile {
+    /// Single-character status code: `M`, `A`, `D`, `R`, `C`, `T`.
+    pub code: String,
+    pub path: String,
+    #[serde(default)]
+    pub added: u32,
+    #[serde(default)]
+    pub deleted: u32,
+}
+
+/// Fast local git working-tree and upstream status for one repo.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitStatus {
+    /// Short commit SHA when HEAD is detached (`RepoStatus.branch` is `None`).
+    #[serde(default)]
+    pub head_sha: Option<String>,
+    #[serde(default)]
+    pub ahead: u32,
+    #[serde(default)]
+    pub behind: u32,
+    #[serde(default)]
+    pub staged: Vec<GitFile>,
+    #[serde(default)]
+    pub unstaged: Vec<GitFile>,
+    #[serde(default)]
+    pub untracked: Vec<String>,
+    #[serde(default)]
+    pub conflicts: Vec<String>,
+}
+
+impl GitStatus {
+    pub fn has_conflicts(&self) -> bool {
+        !self.conflicts.is_empty()
+    }
+
+    pub fn is_clean(&self) -> bool {
+        self.staged.is_empty()
+            && self.unstaged.is_empty()
+            && self.untracked.is_empty()
+            && self.conflicts.is_empty()
+    }
+
+    pub fn total_added(&self) -> u32 {
+        self.staged.iter().chain(&self.unstaged).map(|f| f.added).sum()
+    }
+
+    pub fn total_deleted(&self) -> u32 {
+        self.staged.iter().chain(&self.unstaged).map(|f| f.deleted).sum()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RepoStatus {
+    pub repo: String,
+    /// The checked-out branch; none on a detached HEAD.
+    pub branch: Option<String>,
+    pub review: Review,
+    /// A link to the repo's main checkout rather than a worktree.
+    pub main: bool,
+    /// The branch is the remote's default (`origin/HEAD`).
+    #[serde(default)]
+    pub on_default: bool,
+    /// Local working-tree status (`git status --porcelain=v2 --branch` + diff stats).
+    #[serde(default)]
+    pub git: Option<GitStatus>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Review {
+    NoRemote,
+    Unknown,
+    None,
+    Mr { number: u64, state: ReviewState, pipeline: Option<Pipeline>, url: String },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReviewState {
+    Draft,
+    Open,
+    Merged,
+    Closed,
+}
+
+impl ReviewState {
+    pub fn label(self) -> &'static str {
+        match self {
+            ReviewState::Draft => "Draft",
+            ReviewState::Open => "Open",
+            ReviewState::Merged => "Merged",
+            ReviewState::Closed => "Closed",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Pipeline {
+    Running,
+    Passed,
+    Failed,
+    Canceled,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Limit {
+    pub percent: f64,
+    /// Seconds since the epoch; none when untouched (0% used).
+    pub resets_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Usage {
+    pub session: Limit,
+    pub week: Limit,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AgyUsage {
+    pub gemini: Option<Usage>,
+    pub third_party: Option<Usage>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CodexLimit {
+    pub label: String,
+    pub limit: Limit,
+    /// True when the reset timestamp should show as a weekday rather than HH:MM.
+    #[serde(default)]
+    pub multi_day: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CodexUsage {
+    pub primary: Option<CodexLimit>,
+    pub secondary: Option<CodexLimit>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct IssueLabel {
+    pub name: String,
+    /// 0xrrggbb, None when Linear's `#rrggbb` does not parse.
+    pub colour: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Issue {
+    pub title: String,
+    pub project: Option<String>,
+    pub labels: Vec<IssueLabel>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Timer {
+    pub label: String,
+    /// Seconds since the epoch.
+    pub since: i64,
+    pub issue: Option<Issue>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Heavy {
+    pub slots: usize,
+    pub waiting: usize,
+    /// Each running build's command and RAM in bytes.
+    pub builds: Vec<(String, u64)>,
+}
+
+impl Heavy {
+    /// One line per running build, then how many wait.
+    pub fn lines(&self) -> Vec<String> {
+        self.builds
+            .iter()
+            .map(|(cmd, bytes)| format!("{cmd} · {}", time::gb(*bytes)))
+            .chain((self.waiting > 0).then(|| format!("{} waiting for a slot", self.waiting)))
+            .collect()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProbesSnapshot {
+    pub usage: Option<Usage>,
+    pub agy_usage: Option<AgyUsage>,
+    #[serde(default)]
+    pub codex_usage: Option<CodexUsage>,
+    /// None: not known yet; Some(None): no timer running.
+    pub timer: Option<Option<Timer>>,
+    pub heavy: Heavy,
+    #[serde(default)]
+    pub resources: Resources,
+}
+
+/// The server machine's load, sampled every 3 s (Linux and macOS).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Resources {
+    /// Share of CPU time busy since the previous sample.
+    pub cpu: Option<f64>,
+    /// The coretemp package temperature in °C.
+    pub temp: Option<f64>,
+    pub power: Option<Power>,
+    /// Only while the dGPU is awake.
+    pub gpu: Option<Power>,
+    /// Used and total bytes.
+    pub ram: Option<(u64, u64)>,
+    /// Used and total bytes; none without swap.
+    pub swap: Option<(u64, u64)>,
+    pub disks: Vec<Disk>,
+}
+
+/// A power draw: watts, the share of its limit, and the limits that cap it (`PL1`, `power cap`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Power {
+    pub watts: f64,
+    pub frac: f64,
+    pub capped: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Disk {
+    pub mount: String,
+    pub used: u64,
+    pub total: u64,
+}
+
+/// A named theme JSON object sent from server to clients (shipped + user overrides).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ThemeDef {
+    pub name: String,
+    pub json: Value,
+}
+
+/// Shared settings synced across clients.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SharedSettings {
+    #[serde(default)]
+    pub agent: Agent,
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default = "default_true")]
+    pub notifications: bool,
+    /// Last picked context projects per machine (`""` for the server's own machine).
+    #[serde(default)]
+    pub last_projects: BTreeMap<String, Vec<String>>,
+    /// Context projects picked for new tasks per machine, most recent first (see `last_projects`).
+    #[serde(default)]
+    pub recent_projects: BTreeMap<String, Vec<String>>,
+    /// New chats, and bots when they start, run the agent's own CLI (`agent_cli` in `settings.json`).
+    #[serde(default)]
+    pub agent_cli: bool,
+    /// A chat that stopped on the plan's usage limit gets "continue" when it resets
+    /// (`auto_resume` in `settings.json`, see `bridge`).
+    #[serde(default = "default_true")]
+    pub auto_resume: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for SharedSettings {
+    fn default() -> Self {
+        Self { agent: Agent::Claude, mode: None, notifications: true, last_projects: BTreeMap::new(),
+            recent_projects: BTreeMap::new(), agent_cli: false, auto_resume: true }
+    }
+}
+
+/// Where an agent's `waddle split` goes, beside the caller's chat pane.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Split {
+    pub address: String,
+    pub session: Option<String>,
+    pub down: bool,
+}
+
+/// Status of a chat, bot or terminal in the sidebar and its footer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Status {
+    Blocked,
+    Done,
+    Working,
+    Idle,
+    Ended,
+}
+
+impl Status {
+    /// Statuses worth counting in the sidebar footer, most urgent first.
+    pub const URGENT: [Status; 3] = [Status::Blocked, Status::Done, Status::Working];
+
+    pub fn of(word: &str) -> Status {
+        match word {
+            "working" => Status::Working,
+            "blocked" | "error" => Status::Blocked,
+            "done" => Status::Done,
+            "idle" => Status::Idle,
+            _ => Status::Ended,
+        }
+    }
+
+    /// Priority for a task card's heading dot: lower is more urgent.
+    pub fn rank(self) -> u8 {
+        match self {
+            Status::Blocked => 0,
+            Status::Done => 1,
+            Status::Working => 2,
+            Status::Idle => 3,
+            Status::Ended => 4,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Status::Blocked => "need you",
+            Status::Done => "done",
+            Status::Working => "working",
+            Status::Idle => "idle",
+            Status::Ended => "ended",
+        }
+    }
+}
+
+/// Notification transition wording, matching Herdr's rules.
+pub fn notify_event(old: Status, new: Status, looking: bool) -> Option<&'static str> {
+    if looking || old == new { return None }
+    match (old, new) {
+        (_, Status::Blocked) => Some("needs attention"),
+        (Status::Working | Status::Blocked, Status::Done) => Some("finished"),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TerminalInfo;
+
+    #[test]
+    fn a_terminal_is_called_by_its_title_else_its_name_else_its_command() {
+        let mut t: TerminalInfo = serde_json::from_str(r#"{"address":"t1","state":"live","agent":"bash"}"#).unwrap();
+        assert_eq!(t.label(), "bash");
+        t.name = Some("dev".into());
+        assert_eq!(t.label(), "dev");
+        t.title = Some("htop".into());
+        assert_eq!(t.label(), "htop");
+    }
+}

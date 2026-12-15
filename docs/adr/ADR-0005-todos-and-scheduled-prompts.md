@@ -7,26 +7,26 @@ Status: accepted.
 A bot keeps the owner's open work: it reads the sessions and the state of their merge requests
 and issues, adds what a session left open, and closes what is done. It needs a list it and other
 agents can write, a pane where the owner sees and sorts that list, and a way to start a review on
-a schedule (every weekday morning) without the owner asking. Paddock already calls work folders
+a schedule (every weekday morning) without the owner asking. Waddle already calls work folders
 "tasks", so the list's items are todos.
 
 ## Decision
 
-- The list is `todos.json` in Paddock's state folder, on the machine running `paddock serve`. Its
+- The list is `todos.json` in Waddle's state folder, on the machine running `waddle serve`. Its
   items have the field names of the list Paseo's Tasks plugin kept, so that file copies over as it
   is.
-- Agents use `paddock todo list|add|update|close`, which prints JSON. A CLI works the same for
-  Claude, Antigravity and Codex without per-agent tool or MCP configuration, as `paddock split` and
-  `paddock ls` do. The CLI writes the file itself, under a `flock`, and then tells a running server
-  over `paddock.sock` to reload it; so agents can keep the list while no server runs, and the
+- Agents use `waddle todo list|add|update|close`, which prints JSON. A CLI works the same for
+  Claude, Antigravity and Codex without per-agent tool or MCP configuration, as `waddle split` and
+  `waddle ls` do. The CLI writes the file itself, under a `flock`, and then tells a running server
+  over `waddle.sock` to reload it; so agents can keep the list while no server runs, and the
   server's own writes (the pane's check mark and drag) go through the same lock.
-- A bridge on another machine refuses `paddock todo`: its writes would land in a file no server
+- A bridge on another machine refuses `waddle todo`: its writes would land in a file no server
   shows.
 - The Todos pane is a pane content like a chat or terminal, so it splits, moves and closes like
   them and works in the web client.
 - A bot's scheduled prompts live in `schedule.toml` in its folder, so they move with the bot. The
   server reads them each minute and sends the prompts due for a bot as one message, through the
-  same path as the owner's messages (`paddock_queue` to a running bot, a first message to start
+  same path as the owner's messages (`waddle_queue` to a running bot, a first message to start
   one). Minutes a slow read held up are checked late; a gap of more than five minutes (the server
   down, a suspend) is not caught up.
 - The Automations pane is a pane content like the Todos pane and lists every bot's scheduled
