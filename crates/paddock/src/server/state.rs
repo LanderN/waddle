@@ -22,7 +22,7 @@ use tokio::sync::{Mutex, mpsc};
 use crate::push::PushHub;
 use crate::server::terminals::{ClientId, ClientSink, TerminalHub, TerminalTheme};
 use crate::server::transcripts::{TranscriptHub, read_background_tail, transcript_path};
-use crate::{bots, bridge, control, forge, hc, layout, links, machine, planner, probes, projects, store, titles, todos};
+use crate::{bots, bridge, control, forge, hc, layout, links, machine, planner, probes, projects, schedules, store, titles, todos};
 use paddock_protocol::todo::{LinkState, Todo};
 
 const SHIPPED_THEMES: [(&str, &str); 2] = [
@@ -1337,6 +1337,17 @@ impl ServerState {
     }
 
     fn open_bot(&mut self, shared: &SharedState, name: &str) {
+        let Some((id, created)) = self.bot_session(name) else { return };
+        if (created || self.listed) && !self.live_or_starting(&id) {
+            let resume = self.session(&id).is_some_and(|s| self.has_transcript(s));
+            let _ = self.start_session(shared, &id, None, resume);
+        }
+        let task = self.session(&id).map(|s| s.folder().to_path_buf());
+        self.open_content(task.as_deref(), Content::Chat(id));
+    }
+
+    /// The bot's chat, made when it has none (`true`), without starting it.
+    fn bot_session(&mut self, name: &str) -> Option<(String, bool)> {
         let bot = self.bots.iter().find(|b| b.name == name).cloned();
         let existing = self
             .sessions
@@ -1348,18 +1359,12 @@ impl ServerState {
                     && bot.as_ref().is_none_or(|b| s.machine() == b.machine.as_deref())
             })
             .cloned();
-        let id = match existing {
-            Some(s) => {
-                if self.listed && !self.live_or_starting(&s.id) {
-                    let resume = self.has_transcript(&s);
-                    let _ = self.start_session(shared, &s.id, None, resume);
-                }
-                s.id
-            }
+        match existing {
+            Some(s) => Some((s.id, false)),
             None => {
                 let Some(cwd) = self.bot_folder(name) else {
                     self.broadcast(ServerMsg::Error { message: format!("Bot {name}: machine unavailable") });
-                    return;
+                    return None;
                 };
                 let agent = bot.map(|b| b.agent).unwrap_or_else(|| bots::agent(name));
                 let session = Session {
@@ -1380,12 +1385,23 @@ impl ServerState {
                 if let Some(m) = created.machine().map(str::to_string) {
                     self.sync_remote_session(&created, machine::SessionPatch::upsert(&m, &created));
                 }
-                let _ = self.start_session(shared, &id, None, false);
-                id
+                Some((id, true))
             }
+        }
+    }
+
+    /// Sends a bot its scheduled prompt (see `schedules`): a running bot gets it after its turn,
+    /// one that isn't running is started with it.
+    fn run_scheduled(&mut self, shared: &SharedState, name: &str, prompt: &str) {
+        let Some((id, _)) = self.bot_session(name) else { return };
+        let line = if self.live_or_starting(&id) {
+            serde_json::json!({"type": "paddock_queue", "message": paddock_protocol::chat::user_message(prompt, &[])}).to_string()
+        } else {
+            prompt.to_string()
         };
-        let task = self.session(&id).map(|s| s.folder().to_path_buf());
-        self.open_content(task.as_deref(), Content::Chat(id));
+        if let Err(e) = self.send_message(shared, &id, line, false) {
+            self.broadcast(ServerMsg::Error { message: format!("Bot {name}: scheduled prompt: {e}") });
+        }
     }
 
     fn handle_layout(&mut self, shared: &SharedState, op: LayoutOp) {
@@ -2157,6 +2173,52 @@ fn spawn_background_loops(
             }
             drop(st);
             tokio::time::sleep(Duration::from_secs(120)).await;
+        }
+    });
+
+    // 4c. Bots' scheduled prompts, checked at the start of every minute
+    let st_sched = shared.clone();
+    rt.spawn(async move {
+        // The last error each bot's schedule gave, so it shows once, not every minute.
+        let mut errors: HashMap<String, String> = HashMap::new();
+        loop {
+            let now = store::now_ms();
+            tokio::time::sleep(Duration::from_millis(60_000 - now % 60_000 + 200)).await;
+            let at = schedules::Minute::local((store::now_ms() / 60_000 * 60) as i64);
+            let folders: Vec<(String, PathBuf)> = {
+                let st = st_sched.lock().await;
+                st.bots.iter().filter_map(|b| Some((b.name.clone(), st.bot_folder(&b.name)?))).collect()
+            };
+            let read = tokio::task::spawn_blocking(move || {
+                folders.into_iter().map(|(name, folder)| {
+                    let path = folder.join(schedules::FILE);
+                    let schedule = match machine::read(&path) {
+                        Ok(text) => schedules::parse(&text).map(Some).map_err(|e| format!("{}: {e}", path.display())),
+                        // A remote read can't tell a missing file from a failure; both mean no schedule.
+                        Err(_) if machine::split(&path).0.is_some() || !path.exists() => Ok(None),
+                        Err(e) => Err(e),
+                    };
+                    (name, schedule)
+                }).collect::<Vec<_>>()
+            }).await.unwrap_or_default();
+            let mut st = st_sched.lock().await;
+            for (name, schedule) in read {
+                match schedule {
+                    Ok(schedule) => {
+                        errors.remove(&name);
+                        for run in schedule.into_iter().flat_map(|s| s.run) {
+                            if schedules::Cron::parse(&run.cron).is_ok_and(|c| c.matches(at)) {
+                                st.run_scheduled(&st_sched, &name, &run.prompt);
+                            }
+                        }
+                    }
+                    Err(e) if errors.get(&name) != Some(&e) => {
+                        errors.insert(name, e.clone());
+                        st.broadcast(ServerMsg::Error { message: e });
+                    }
+                    Err(_) => {}
+                }
+            }
         }
     });
 

@@ -285,6 +285,14 @@ pub fn patch_session(machine: &str, patch: &SessionPatch) -> Result<(), String> 
     remote(machine, &["session", &json], 30).map(|_| ())
 }
 
+/// The text file `path`, here or on its machine.
+pub fn read(path: &Path) -> Result<String, String> {
+    match split(path) {
+        (Some(machine), path) => hc::read_lines(machine, path, 0),
+        (None, _) => std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display())),
+    }
+}
+
 /// Writes the file `path`, here or on its machine.
 pub fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     match split(path) {

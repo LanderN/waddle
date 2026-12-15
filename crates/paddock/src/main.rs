@@ -21,6 +21,7 @@ mod planner;
 mod probes;
 mod projects;
 mod push;
+mod schedules;
 mod server;
 mod store;
 mod titles;
