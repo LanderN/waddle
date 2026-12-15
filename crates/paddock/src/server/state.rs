@@ -2522,11 +2522,16 @@ fn spawn_background_loops(
     //    resources)
     let st_u = shared.clone();
     rt.spawn(async move {
+        // A failed request keeps the last reading until none has succeeded for this long.
+        const STALE: Duration = Duration::from_secs(15 * 60);
+        let mut last_ok: Option<Instant> = None;
         loop {
             let r = tokio::task::spawn_blocking(probes::usage).await.unwrap_or(Err(0));
             let wait = match &r { Err(secs) if *secs > 180 => *secs, _ => 180 };
-            // A rate limit keeps the last reading; any other failure hides it.
-            if !matches!(r, Err(secs) if secs > 0) {
+            if r.is_ok() {
+                last_ok = Some(Instant::now());
+            }
+            if r.is_ok() || last_ok.is_none_or(|t| t.elapsed() >= STALE) {
                 let u = r.ok();
                 let mut st = st_u.lock().await;
                 if st.probes.usage != u {

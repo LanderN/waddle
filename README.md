@@ -336,7 +336,7 @@ included). Menus and the palette show each action's key on the right.
   falling back to the working directory when a task has no linked repos); clicking opens a popover
   with the changed files, repo switcher tabs, and MR link.
 - **Sidebar footer**, top to bottom: Claude plan usage of the 5-hour window and the week (hover
-  for the reset time; hidden while the usage API fails); how many chats need you, are done and are
+  for the reset time; hidden after 15 minutes without a successful usage API reading); how many chats need you, are done and are
   working (as their sidebar dots, zero counts left out, the most urgent in its colour; a click on a
   count opens its chat, or lists its chats to pick one); heavy builds (slots, RAM, queued; hover
   lists each build with its RAM); the MetroGnome timer (click for the issue's title, project and
