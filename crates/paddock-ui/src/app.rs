@@ -652,10 +652,15 @@ impl Paddock {
     }
 
     /// The live terminal a CLI chat's pane shows in place of the chat (see `Session::cli`); once
-    /// the CLI exits the pane shows the chat, with its Resume button.
+    /// the CLI exits the pane shows "Session ended", with its Resume button.
     pub(super) fn cli_terminal(&self, id: &str) -> Option<String> {
         self.session(id).filter(|s| s.cli)?;
         self.terminals.get(id).filter(|t| t.live()).map(|t| t.address.clone())
+    }
+
+    /// The view of `cli_terminal`, which the chat's pane shows above its folder footer.
+    pub(crate) fn cli_terminal_view(&self, id: &str) -> Option<Entity<TerminalView>> {
+        self.cli_terminal(id).and_then(|a| self.terms.get(&a).cloned())
     }
 
     /// The terminal the focused pane shows: a terminal pane's, or a live CLI chat's.
@@ -963,7 +968,7 @@ impl Paddock {
             || self.terminals.get(id).is_some_and(|t| t.live())
     }
 
-    fn has_transcript(&self, id: &str) -> bool {
+    pub(crate) fn has_transcript(&self, id: &str) -> bool {
         self.session_view(id).is_some_and(|s| s.has_transcript)
     }
 

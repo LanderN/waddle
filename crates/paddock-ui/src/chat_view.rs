@@ -311,9 +311,9 @@ impl ChatView {
         self.agent.is_none() && !self.transcript.items.is_empty() && self.status(cx) == Status::Ended
     }
 
-    /// Whether the session runs the agent's own CLI (see `Session::cli`). Its pane shows this view
-    /// only while the CLI's terminal isn't live, and it takes input in that terminal, so the view
-    /// has no transcript or composer.
+    /// Whether the session runs the agent's own CLI (see `Session::cli`). The view then shows the
+    /// CLI's live terminal, which takes the input, or once it ran and exited "Session ended"; no
+    /// transcript or composer.
     fn cli(&self, cx: &App) -> bool {
         self.agent.is_none() && self.app.upgrade().is_some_and(|a| a.read(cx).session(&self.session).is_some_and(|s| s.cli))
     }
@@ -945,10 +945,18 @@ impl Render for ChatView {
         if self.cli(cx) {
             let touch = platform::is_touch(cx);
             let compact = touch || self.width.get() < 34.0;
+            // A CLI that never started has no transcript yet.
+            let (term, ran) = self.app.upgrade().map(|a| {
+                let a = a.read(cx);
+                (a.cli_terminal_view(&self.session), a.has_transcript(&self.session))
+            }).unwrap_or_default();
             return div().size_full().flex().flex_col().min_h_0()
                 .child(theme::width_probe(self.width.clone(), cx.entity_id()))
-                .child(div().flex_1().min_h_0().flex().items_center().justify_center()
-                    .when(status == Status::Ended, |d| d.child(self.ended_line(cx))))
+                .child(match term {
+                    Some(term) => div().flex_1().min_h_0().p(theme::TIGHT_GAP).child(term),
+                    None => div().flex_1().min_h_0().flex().items_center().justify_center()
+                        .when(status == Status::Ended && ran, |d| d.child(self.ended_line(cx))),
+                })
                 .child(div().px(theme::CONTENT_PAD).pb(theme::PANEL_PAD).child(self.footer(self.cwd(cx), compact, touch, cx)))
                 .into_any_element();
         }

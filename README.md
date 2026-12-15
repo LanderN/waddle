@@ -170,10 +170,10 @@ included). Menus and the palette show each action's key on the right.
   `settings.json`) runs each new chat in the agent's own interactive CLI (`claude`, `codex`,
   `agy`) in place of Paddock's chat, and so do bots from their next start (with a fresh context
   when that changes how they run). Existing chats keep the way they started in. The chat's pane
-  shows the CLI's terminal; it is listed, named, closed and archived like any chat, with the
-  status hc reads from the agent. Claude and Codex start with the chat's model, effort,
+  shows the CLI's terminal above the chat's folder footer; it is listed, named, closed and
+  archived like any chat, with the status hc reads from the agent. Claude and Codex start with the chat's model, effort,
   permission mode, extra directories and Paddock's system note; Antigravity with its model and
-  effort only. New task's text is the first prompt; its images, and a text over 64 KiB, are saved
+  effort only. New task's text is the first prompt; a chat added to a task starts without one; its images, and a text over 64 KiB, are saved
   under `sessions/<id>.files/` and passed as files. Once the CLI exits, the pane shows "Session ended"
   and a Resume button, which starts it again: Claude resumes its conversation by id, Codex
   the latest in the folder, and Antigravity starts afresh. Paddock keeps no transcript of a CLI

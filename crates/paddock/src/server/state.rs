@@ -773,6 +773,18 @@ impl ServerState {
         id
     }
 
+    /// A chat with the default mode, as the layout's "New chat" makes one. One in the agent's own
+    /// CLI (see `Session::cli`) starts right away: its pane has no composer to start it with a first
+    /// message.
+    fn add_chat(&mut self, shared: &SharedState, cwd: PathBuf, task: Option<PathBuf>, agent: Agent) -> String {
+        let mode = self.settings.mode.clone();
+        let id = self.new_chat(cwd, task, agent, None, None, mode.as_deref());
+        if self.settings.agent_cli && let Err(e) = self.start_session(shared, &id, None, false) {
+            self.broadcast(ServerMsg::Error { message: e });
+        }
+        id
+    }
+
     fn start_session(&mut self, shared: &SharedState, id: &str, first: Option<String>, mut resume: bool) -> Result<(), String> {
         let Some(session) = self.session(id) else { return Ok(()) };
         let state = self.state_of(session)?;
@@ -1508,8 +1520,7 @@ impl ServerState {
                     return;
                 }
                 self.set_preferred_agent(agent);
-                let mode = self.settings.mode.clone();
-                let id = self.new_chat(cwd, task, agent, None, None, mode.as_deref());
+                let id = self.add_chat(shared, cwd, task, agent);
                 self.layout.set(pane, Content::Chat(id));
                 self.layout.focus(pane);
                 self.emit_layout();
@@ -1540,8 +1551,7 @@ impl ServerState {
                             self.emit_layout();
                         } else {
                             let agent = self.default_agent_on(machine);
-                            let mode = self.settings.mode.clone();
-                            let id = self.new_chat(self.cwd_in(&task), Some(task.clone()), agent, None, None, mode.as_deref());
+                            let id = self.add_chat(shared, self.cwd_in(&task), Some(task.clone()), agent);
                             self.layout.show_task(&task);
                             self.layout.place(Content::Chat(id));
                             self.emit_layout();
@@ -1576,8 +1586,7 @@ impl ServerState {
                     }
                     None => self.default_agent_on(machine),
                 };
-                let mode = self.settings.mode.clone();
-                let id = self.new_chat(self.cwd_in(&task), Some(task.clone()), agent, None, None, mode.as_deref());
+                let id = self.add_chat(shared, self.cwd_in(&task), Some(task.clone()), agent);
                 self.layout.show_task(&task);
                 self.layout.place(Content::Chat(id));
                 self.emit_layout();
