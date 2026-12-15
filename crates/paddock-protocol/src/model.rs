@@ -44,6 +44,9 @@ pub struct Session {
     /// Archived sessions leave the sidebar.
     #[serde(default)]
     pub archived: bool,
+    /// Runs the agent's own CLI in its terminal, which its pane shows in place of the chat.
+    #[serde(default)]
+    pub cli: bool,
 }
 
 impl Session {
@@ -411,6 +414,9 @@ pub struct SharedSettings {
     /// Last picked context projects per machine (`""` for the server's own machine).
     #[serde(default)]
     pub last_projects: BTreeMap<String, Vec<String>>,
+    /// New chats, and bots when they start, run the agent's own CLI (`agent_cli` in `settings.json`).
+    #[serde(default)]
+    pub agent_cli: bool,
 }
 
 fn default_true() -> bool {
@@ -419,7 +425,7 @@ fn default_true() -> bool {
 
 impl Default for SharedSettings {
     fn default() -> Self {
-        Self { agent: Agent::Claude, mode: None, notifications: true, last_projects: BTreeMap::new() }
+        Self { agent: Agent::Claude, mode: None, notifications: true, last_projects: BTreeMap::new(), agent_cli: false }
     }
 }
 

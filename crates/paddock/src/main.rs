@@ -6,6 +6,7 @@ mod attach;
 mod bots;
 mod bridge;
 mod bridge_agy;
+mod bridge_cli;
 mod bridge_codex;
 mod chat;
 mod control;
@@ -76,7 +77,7 @@ fn main() {
         Some("remote") => std::process::exit(machine::serve(&rest[1..])),
         Some("bridge") => {
             if rest[1..].iter().any(|a| a == "-h" || a == "--help") {
-                println!("usage: paddock bridge --session <id> [--agent claude|antigravity|codex] [--task <folder>] [--resume] [--bot] [--model <m>] [--effort <e>] [--permission-mode <p>]");
+                println!("usage: paddock bridge --session <id> [--agent claude|antigravity|codex] [--task <folder>] [--resume] [--bot] [--cli] [--model <m>] [--effort <e>] [--permission-mode <p>]");
                 return;
             }
             let flag = |name: &str| rest[1..].iter().any(|a| a == name);
@@ -98,6 +99,7 @@ fn main() {
                 task: value("--task").map(Into::into),
                 resume: flag("--resume"),
                 bot: flag("--bot"),
+                cli: flag("--cli"),
                 model: value("--model"),
                 effort: value("--effort"),
                 mode: value("--permission-mode"),

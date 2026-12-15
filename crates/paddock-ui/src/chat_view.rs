@@ -306,9 +306,11 @@ impl ChatView {
     }
 
     /// Whether the chat has a conversation and its claude isn't running: it shows "Session ended"
-    /// and sending resumes it. Never in a subagent's view.
+    /// and sending resumes it. Never in a subagent's view. A CLI chat that ran has its conversation
+    /// in the CLI, not the transcript (see `Session::cli`).
     fn ended(&self, cx: &App) -> bool {
-        self.agent.is_none() && !self.transcript.items.is_empty() && self.status(cx) == Status::Ended
+        let cli = self.app.upgrade().is_some_and(|a| a.read(cx).session_view(&self.session).is_some_and(|s| s.session.cli && s.has_transcript));
+        self.agent.is_none() && (cli || !self.transcript.items.is_empty()) && self.status(cx) == Status::Ended
     }
 
     /// Sends the composer's message. With `queue`, while claude works, the bridge holds it until

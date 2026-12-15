@@ -123,6 +123,7 @@ impl ServerState {
                 .map(String::from),
             notifications: raw_settings["notifications"].as_bool() != Some(false),
             last_projects,
+            agent_cli: raw_settings["agent_cli"].as_bool() == Some(true),
         };
         let term_theme = resolve_terminal_theme(&themes, &active_theme);
         let ended_flag = dirty.clone();
@@ -755,6 +756,7 @@ impl ServerState {
             effort,
             mode: agent.normalize_mode(mode),
             created_ms: store::now_ms(),
+            cli: self.settings.agent_cli,
             ..Default::default()
         };
         let id = session.id.clone();
@@ -764,9 +766,23 @@ impl ServerState {
         id
     }
 
-    fn start_session(&mut self, shared: &SharedState, id: &str, first: Option<String>, resume: bool) -> Result<(), String> {
-        let Some(session) = self.session(id).cloned() else { return Ok(()) };
-        let state = self.state_of(&session)?;
+    fn start_session(&mut self, shared: &SharedState, id: &str, first: Option<String>, mut resume: bool) -> Result<(), String> {
+        let Some(session) = self.session(id) else { return Ok(()) };
+        let state = self.state_of(session)?;
+        // A bot follows the setting each time it starts, afresh when that changes how it runs.
+        let agent_cli = self.settings.agent_cli;
+        let switched = self.sessions.iter_mut().find(|s| s.id == id && s.bot.is_some() && s.cli != agent_cli).map(|s| {
+            s.cli = agent_cli;
+            s.clone()
+        });
+        if let Some(session) = switched {
+            resume = false;
+            store::save(&self.sessions);
+            if let Some(m) = session.machine().map(str::to_string) {
+                self.sync_remote_session(&session, machine::SessionPatch::upsert(&m, &session));
+            }
+        }
+        let session = self.session(id).expect("found above").clone();
         let first = first.map(|text| (store::session_file(&state, id, "first"), text));
         self.starting.insert(id.to_string(), Instant::now());
         self.emit_sessions();
@@ -911,7 +927,8 @@ impl ServerState {
         let ended: Vec<String> = self
             .sessions
             .iter()
-            .filter(|s| !s.titled && s.bot.is_none() && !s.title.is_empty() && !self.naming.contains(&s.id))
+            // A CLI's exchange is not in the transcript to title it from.
+            .filter(|s| !s.titled && !s.cli && s.bot.is_none() && !s.title.is_empty() && !self.naming.contains(&s.id))
             .filter(|s| {
                 self.last_status.get(&s.id).is_some_and(|old| *old != Status::Done)
                     && Status::of(self.word(&s.id)) == Status::Done
@@ -1144,6 +1161,14 @@ impl ServerState {
                     // Also after a failure, so the window drops the card's move.
                     st.reload_todos();
                 });
+            }
+            ClientMsg::SetAgentCli { on } => {
+                if self.settings.agent_cli != on {
+                    self.settings.agent_cli = on;
+                    let _ = store::save_setting("agent_cli", on.into());
+                    let settings = self.settings.clone();
+                    self.broadcast(ServerMsg::SettingsChanged { settings });
+                }
             }
             ClientMsg::SetTheme { name } => {
                 self.themes = load_themes();
@@ -1406,7 +1431,8 @@ impl ServerState {
     /// one that isn't running is started with it.
     fn run_scheduled(&mut self, shared: &SharedState, name: &str, prompt: &str) {
         let Some((id, _)) = self.bot_session(name) else { return };
-        let line = if self.live_or_starting(&id) {
+        let queue = self.live_or_starting(&id) && self.session(&id).is_some_and(|s| !s.cli);
+        let line = if queue {
             serde_json::json!({"type": "paddock_queue", "message": paddock_protocol::chat::user_message(prompt, &[])}).to_string()
         } else {
             prompt.to_string()
@@ -1665,6 +1691,8 @@ impl ServerState {
         if self.live_or_starting(id) {
             let name = hc::session_address(&session);
             let line = if line.len() > 64 * 1024 {
+                // Only a bridge reads the spooled file back (see `bridge::to_input_line`).
+                if session.cli { return Err("Message too large to paste into the agent's CLI".into()) }
                 let state = self.state_of(&session)?;
                 let path = store::spool_path(&state, id);
                 machine::write(&path, line.as_bytes()).map_err(|e| format!("message not sent: {e}"))?;
@@ -1728,7 +1756,8 @@ impl ServerState {
         if let Some(mode) = preferred_mode {
             self.set_preferred_mode(mode);
         }
-        if changed && self.live_or_starting(id) {
+        // A CLI takes the change at its next start; the request is the bridge's protocol.
+        if changed && self.live_or_starting(id) && self.session(id).is_some_and(|s| !s.cli) {
             let line = serde_json::json!({
                 "type": "control_request",
                 "request_id": bridge::new_uuid(),

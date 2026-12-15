@@ -236,6 +236,10 @@ pub enum ClientMsg {
     SetTheme {
         name: String,
     },
+    /// Picks whether new chats run in Paddock's chat or the agent's own CLI.
+    SetAgentCli {
+        on: bool,
+    },
     /// Moves a todo to another column, or closes it as done.
     SetTodoStatus {
         id: String,

@@ -187,6 +187,7 @@ impl Paddock {
         let touch = platform::is_touch(cx);
         let weak = cx.entity().downgrade();
         let push_hooks = self.hooks.push.clone();
+        let agent_cli = self.settings.agent_cli;
         let bottom = div()
             .h(theme::FOOT)
             .flex_none()
@@ -206,35 +207,9 @@ impl Paddock {
                         let mut menu = fill_menu(menu, &weak, &themes);
                         if let Some(push) = &push_hooks {
                             let status = if (push.is_subscribed)() { "On" } else { "Off" };
-                            let weak = weak.clone();
-                            menu = menu.item(
-                                gpui_kit::component::menu::PopupMenuItem::element(move |_, cx| {
-                                    let touch = platform::is_touch(cx);
-                                    div()
-                                        .w_full()
-                                        .h(if touch { theme::TOUCH } else { theme::ROW })
-                                        .px(theme::MENU_ROW_PAD_X)
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap(theme::HINT_GAP)
-                                        .child(
-                                            div()
-                                                .min_w_0()
-                                                .truncate()
-                                                .text_color(theme::text())
-                                                .child("Push notifications"),
-                                        )
-                                        .child(hint(status))
-                                })
-                                .on_click(move |_, window, cx| {
-                                    weak.update(cx, |this, cx| {
-                                        this.run(Act::TogglePush, Target::Focused, window, cx)
-                                    })
-                                    .ok();
-                                }),
-                            );
+                            menu = menu.item(toggle_item(&weak, Act::TogglePush, status));
                         }
+                        menu = menu.item(toggle_item(&weak, Act::ToggleAgentCli, if agent_cli { "On" } else { "Off" }));
                         let rest: MenuItems = vec![
                             None,
                             Some((Act::ZoomIn, Target::Focused)),
@@ -992,4 +967,25 @@ fn link(
         .hover(|s| s.bg(theme::surface()).text_color(theme::text()))
         .on_click(on_click)
         .child(text)
+}
+
+/// A gear menu row for an on/off setting: the action's label, its state on the right.
+fn toggle_item(weak: &WeakEntity<Paddock>, act: Act, status: &'static str) -> PopupMenuItem {
+    let weak = weak.clone();
+    PopupMenuItem::element(move |_, cx| {
+        let touch = platform::is_touch(cx);
+        div()
+            .w_full()
+            .h(if touch { theme::TOUCH } else { theme::ROW })
+            .px(theme::MENU_ROW_PAD_X)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(theme::HINT_GAP)
+            .child(div().min_w_0().truncate().text_color(theme::text()).child(actions::action(act).label))
+            .child(hint(status))
+    })
+    .on_click(move |_, window, cx| {
+        weak.update(cx, |this, cx| this.run(act, Target::Focused, window, cx)).ok();
+    })
 }

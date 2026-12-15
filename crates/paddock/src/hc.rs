@@ -223,6 +223,7 @@ pub fn start(session: &Session, resume: bool) -> Result<String, String> {
     if let Some(task) = &task { args.extend(["--task", task]) }
     if resume { args.push("--resume") }
     if session.bot.is_some() { args.push("--bot") }
+    if session.cli { args.push("--cli") }
     for (flag, value) in [("--model", &session.model), ("--effort", &session.effort), ("--permission-mode", &session.mode)] {
         if let Some(value) = value { args.extend([flag, value.as_str()]) }
     }

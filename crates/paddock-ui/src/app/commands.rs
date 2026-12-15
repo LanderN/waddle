@@ -166,6 +166,10 @@ impl Paddock {
                     (push.toggle)();
                 }
             }
+            Act::ToggleAgentCli => {
+                self.sidebar_over = false;
+                self.client.send(ClientMsg::SetAgentCli { on: !self.settings.agent_cli });
+            }
             Act::ZoomIn | Act::ZoomOut | Act::ZoomReset => {
                 self.sidebar_over = false;
                 let next = match act {
@@ -304,6 +308,7 @@ impl Paddock {
         if self.hooks.push.is_some() {
             acts.push(Act::TogglePush);
         }
+        acts.push(Act::ToggleAgentCli);
         acts.extend([
             Act::Todos, Act::Themes, Act::ZoomIn, Act::ZoomOut, Act::ZoomReset,
             Act::ShellTab, Act::SplitRight, Act::SplitDown, Act::ClosePane, Act::ZoomPane,
@@ -335,6 +340,8 @@ impl Paddock {
                 let a = actions::action(act);
                 let hint = if act == Act::TogglePush {
                     self.hooks.push.as_ref().map(|p| if (p.is_subscribed)() { "On" } else { "Off" }.to_string())
+                } else if act == Act::ToggleAgentCli {
+                    Some(if self.settings.agent_cli { "On" } else { "Off" }.to_string())
                 } else {
                     a.key.map(actions::hint)
                 };

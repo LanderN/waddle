@@ -376,6 +376,7 @@ impl Paddock {
             ServerMsg::SessionsChanged { sessions } => {
                 self.sessions = sessions;
                 self.rebuild_terminal_index();
+                self.sync_cli_terms_focus(window, cx);
                 self.mark_seen(window.is_window_active());
                 self.sync_badge();
                 self.notify_chats(cx);
@@ -384,6 +385,7 @@ impl Paddock {
             ServerMsg::TerminalsChanged { terminals, listed } => {
                 self.listed = listed;
                 self.set_terminals(terminals);
+                self.sync_cli_terms_focus(window, cx);
                 self.mark_seen(window.is_window_active());
                 self.sync_badge();
                 self.notify_chats(cx);
@@ -619,9 +621,7 @@ impl Paddock {
         self.agents.retain(|(session, tool), _| {
             panes.iter().any(|p| matches!(&p.2, Content::Subagent { session: s, tool: t } if s == session && t == tool))
         });
-        self.terms.retain(|a, _| {
-            panes.iter().any(|p| matches!(&p.2, Content::Terminal { address, .. } if address == a))
-        });
+        self.sync_cli_terms(cx);
         if !self.overlay() { self.focus_pane(window, cx) }
         self.sidebar_over = false;
         let active = window.is_window_active();
@@ -630,8 +630,49 @@ impl Paddock {
         cx.notify();
     }
 
+    /// The live terminal a CLI chat's pane shows in place of the chat (see `Session::cli`); once
+    /// the CLI exits the pane shows the chat, with its Resume button.
+    pub(super) fn cli_terminal(&self, id: &str) -> Option<String> {
+        self.session(id).filter(|s| s.cli)?;
+        self.terminals.get(id).filter(|t| t.live()).map(|t| t.address.clone())
+    }
+
+    /// `sync_cli_terms`, then focuses the focused pane again when it swapped between a CLI's
+    /// terminal and the chat.
+    fn sync_cli_terms_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = |this: &Self| match this.layout.focused().1 {
+            Content::Chat(id) => this.cli_terminal(&id),
+            _ => None,
+        };
+        let before = shown(self);
+        self.sync_cli_terms(cx);
+        if shown(self) != before && !self.overlay() { self.focus_pane(window, cx) }
+    }
+
+    /// Keeps a terminal view for each terminal pane and each live CLI chat's terminal.
+    fn sync_cli_terms(&mut self, cx: &mut Context<Self>) {
+        let panes = self.layout.all();
+        let cli: Vec<String> = panes.iter().filter_map(|p| match &p.2 {
+            Content::Chat(id) => self.cli_terminal(id),
+            _ => None,
+        }).collect();
+        self.terms.retain(|a, _| {
+            cli.contains(a) || panes.iter().any(|p| matches!(&p.2, Content::Terminal { address, .. } if address == a))
+        });
+        for address in cli {
+            if self.terms.contains_key(&address) { continue }
+            let client = self.client.clone();
+            let view = cx.new(|cx| TerminalView::new(address.clone(), client, cx));
+            self.terms.insert(address, view);
+        }
+    }
+
     fn focus_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.layout.focused().1 {
+            Content::Chat(id) if let Some(t) = self.cli_terminal(&id).and_then(|a| self.terms.get(&a)) => {
+                let handle = t.read(cx).focus.clone();
+                window.focus(&handle, cx)
+            }
             Content::Chat(id) => if let Some(chat) = self.chats.get(&id).cloned() {
                 chat.update(cx, |c, cx| c.focus(window, cx))
             },

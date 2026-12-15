@@ -184,7 +184,7 @@ pub(crate) fn system_note_with_bot(args: &Args) -> String {
             note.push_str(memory.trim());
         }
         note.push_str(
-            "\n\nYour context is restarted when it fills up; only `SOUL.md` and `MEMORY.md` (in this folder) carry over. \
+            "\n\nYour context is restarted or compacted when it fills up; only `SOUL.md` and `MEMORY.md` (in this folder) carry over in full. \
              Keep `MEMORY.md` current: open work, decisions, and what the owner told you. Edit it as things change, not only \
              when asked, and keep it short. Never edit `SOUL.md` unless the owner asks.",
         );
@@ -210,6 +210,8 @@ pub struct Args {
     pub task: Option<PathBuf>,
     pub resume: bool,
     pub bot: bool,
+    /// Runs the agent's own interactive CLI instead of Paddock's chat (see `bridge_cli`).
+    pub cli: bool,
     /// Model, effort and permission mode picked in the composer.
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -227,6 +229,7 @@ enum Event {
 }
 
 pub fn run(args: Args) -> ! {
+    if args.cli { crate::bridge_cli::run(args) }
     match args.agent {
         crate::agent::Agent::Claude => run_claude(args),
         crate::agent::Agent::Antigravity => crate::bridge_agy::run(args),
@@ -247,7 +250,7 @@ fn run_claude(mut args: Args) -> ! {
     spawn_input(tx.clone(), Event::Submit, || Event::Interrupt);
 
     let resume_id = if args.resume { last_session_id(&transcript) } else { None };
-    let fresh_id = (!args.resume || resume_id.is_none()).then(|| args.session.clone());
+    let fresh_id = (!args.resume || resume_id.is_none()).then(|| fresh_claude_id(&args.session));
     let mut generation = 0;
     let mut claude = Claude::start(&args, resume_id.as_deref(), fresh_id.as_deref(), generation, tx.clone());
     // Marks where claude started and ended, for the chat's running subagents and its clock; `queue` / `queue_ops` advertise queue capabilities.
@@ -465,7 +468,7 @@ impl Claude {
 
 /// CLI permission flags for `claude`: enables runtime switching into `bypassPermissions`
 /// (except under root unless explicitly requested, since Claude refuses the flag for root).
-fn claude_permission_args(mode: Option<&str>, is_root: bool) -> Vec<String> {
+pub(crate) fn claude_permission_args(mode: Option<&str>, is_root: bool) -> Vec<String> {
     let mode = crate::agent::Agent::Claude.normalize_mode(mode);
     let mut out = Vec::new();
     if !is_root || mode.as_deref() == Some("bypassPermissions") {
@@ -704,12 +707,30 @@ pub(crate) fn status(state: &str) {
     std::io::stdout().flush().ok();
 }
 
-/// Last agent session/thread id from the transcript's last init or restart line, for resume.
+/// Last agent session/thread id from the transcript's last init, restart or CLI start line, for
+/// resume.
 pub(crate) fn last_session_id(transcript: &PathBuf) -> Option<String> {
-    let text = std::fs::read_to_string(transcript).ok()?;
+    last_session_id_in(&std::fs::read_to_string(transcript).ok()?)
+}
+
+/// `last_session_id` of a transcript's text.
+pub(crate) fn last_session_id_in(text: &str) -> Option<String> {
     text.lines().rev()
-        .filter(|l| l.contains("\"subtype\":\"init\"") || l.contains("\"event\":\"restarted\""))
+        .filter(|l| l.contains("\"subtype\":\"init\"") || l.contains("\"event\":\"restarted\"") || l.contains("\"event\":\"started\""))
         .find_map(|l| serde_json::from_str::<Value>(l).ok()?["session_id"].as_str().map(String::from))
+}
+
+/// The id a fresh claude starts with: the session's own, unless claude already has a conversation
+/// by that id (a bot that switched between Paddock's chat and its CLI), which it refuses to reuse.
+pub(crate) fn fresh_claude_id(session: &str) -> String {
+    if claude_has_session(session) { new_uuid() } else { session.to_string() }
+}
+
+/// Whether claude keeps a conversation with this id.
+pub(crate) fn claude_has_session(id: &str) -> bool {
+    let config = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|| store::home().join(".claude"));
+    std::fs::read_dir(config.join("projects")).into_iter().flatten().flatten()
+        .any(|project| project.path().join(format!("{id}.jsonl")).exists())
 }
 
 /// Reads the terminal: plain keys collect into a line submitted on Enter, a bracketed paste is
