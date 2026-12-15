@@ -576,9 +576,13 @@ fn send_new_task(path: &Path, task: &NewTask) -> Result<Created, String> {
 /// The `paddock show` command: opens images in Paddock's image viewer, beside this chat when
 /// `PADDOCK_SESSION` names one.
 pub fn show(args: &[String]) -> i32 {
-    if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
+    if args.is_empty() {
+        eprintln!("paddock show: {SHOW_USAGE}");
+        return 2;
+    }
+    if args.iter().any(|a| a == "-h" || a == "--help") {
         println!("{SHOW_USAGE}");
-        return if args.is_empty() { 2 } else { 0 };
+        return 0;
     }
     if std::env::var_os(RELAY).is_some() && std::env::var_os("PADDOCK_SOCKET").is_none() {
         eprintln!("paddock show: not available on a relayed machine");
