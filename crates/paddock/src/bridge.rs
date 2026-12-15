@@ -34,7 +34,7 @@ pub(crate) const BOT_CONTEXT_LIMIT: f64 = 0.7;
 /// Tells the agent about `paddock split`, `paddock ls` and `paddock task new` (see `control`), and `paddock todo` (see `todos`).
 const SPLIT_NOTE: &str = "To run something long-running or interactive that the person should see (a dev server, a watcher, a test run, logs), run `paddock split [--place right|down] -- <command> [args…]`: it opens the command in a terminal pane beside this chat and prints its hc address, for `hc read` (while it runs: hc keeps no screen once it exits), `hc wait`, `hc send` and `hc kill`. Run `paddock ls [--all] [--json]` to list Paddock's active tasks and sessions. `paddock task new [--project <dir>]… --prompt <text>|-` starts a new task with its own agent chat (`paddock task --help`). `paddock todo list|add|update|close` reads and keeps the owner's todo list (`paddock todo --help`).";
 
-/// Tells the agent where a task's repos go, so the sidebar shows them (see `forge::repos`),
+/// Tells the agent to link each repo it works on into the task folder, so the sidebar shows them (see `forge::repos`),
 /// and lists any context folders selected when creating the task.
 fn task_note(task: &std::path::Path) -> String {
     task_note_for(task, &crate::projects::task_projects(task))
@@ -42,9 +42,9 @@ fn task_note(task: &std::path::Path) -> String {
 
 fn task_note_for(task: &std::path::Path, projects: &[PathBuf]) -> String {
     let (dir, slug) = (task.display(), crate::projects::name(task));
-    let mut note = format!("{dir} is this task's folder: each repo you work on gets a link here named after the repo, so Paddock's \
-        sidebar shows it with its branch and MR. The link points at the worktree you made for the repo \
-        (~/.worktrees/{slug}/<repo>, per your rules) or at its main checkout.");
+    let mut note = format!("{dir} is this task's folder. Before you change a repo, link it here, named after the repo: \
+        `ln -s <path> {dir}/<repo>`, where <path> is the worktree you made for it (~/.worktrees/{slug}/<repo>, per your rules) \
+        or its main checkout. Paddock's sidebar shows each link with its branch and MR.");
     if !projects.is_empty() {
         let list: Vec<String> = projects.iter().map(|p| p.display().to_string()).collect();
         note.push_str(&format!("\n\nContext folders for this task: {}.", list.join(", ")));
