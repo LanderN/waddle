@@ -146,6 +146,10 @@ included). Menus and the palette show each action's key on the right.
   its clicks, drags and wheel (shift keeps them for selecting); on the alternate screen the wheel
   sends arrow keys, elsewhere it scrolls back. Kitty graphics images show, placed directly or
   through Unicode placeholders (as Claude Code draws them), from inline RGB, RGBA or PNG data.
+  On touch devices, while a terminal (or a chat showing its CLI) has focus, one key bar spans the
+  bottom of the window above the on-screen keyboard: Esc, Tab, Ctrl and Alt (each held for the
+  next key), arrows, `|` `/` `-` `~`, Home, End, PgUp and PgDn, scrolling sideways, and a button
+  that opens or closes the keyboard.
 - **Sidebar**: `ctrl+b` `b` or the button at the start of the top left pane's header shows or
   hides it. In a window too narrow for it beside a readable chat it is hidden, and opening it
   shows it over the panes until a click outside, Esc, or opening something from it; in a wider

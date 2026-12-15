@@ -23,7 +23,7 @@ use paddock_protocol::wire::ClientMsg;
 
 use crate::client::Client;
 use crate::terminal_links::{self, Link};
-use crate::{platform, theme};
+use crate::theme;
 
 const LINE_HEIGHT: f32 = 1.25;
 const KEY_CONTEXT: &str = "Terminal";
@@ -434,70 +434,24 @@ impl TerminalView {
             self.client.send(ClientMsg::TermKey { address: self.address.clone(), event });
         }
     }
+}
 
-    fn accessory_bar(&self, keyboard_open: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let key_h = theme::TOUCH_SM;
-        let key_min_w = rems(2.35);
-        let key_px = rems(0.6);
-        let key_gap = rems(0.3);
-        let key_btn = |id: &'static str, label: &'static str, key: &'static str, ch: Option<&'static str>, cx: &mut Context<Self>| {
-            div()
-                .id(id)
-                .h(key_h)
-                .min_w(key_min_w)
-                .px(key_px)
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(theme::RADIUS)
-                .border_1()
-                .border_color(theme::divider())
-                .bg(theme::surface())
-                .text_sm()
-                .font_family(theme::font_mono())
-                .text_color(theme::text())
-                .cursor_pointer()
-                .active(|s| s.bg(theme::selected()))
-                .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
-                    window.focus(&this.focus, cx);
-                    this.send_named_key(key, ch, cx);
-                    window.prevent_default();
-                    cx.stop_propagation();
-                }))
-                .child(label)
-        };
-        let mod_btn = |id: &'static str, label: &'static str, on: bool, is_ctrl: bool, cx: &mut Context<Self>| {
-            div()
-                .id(id)
-                .h(key_h)
-                .min_w(key_min_w)
-                .px(key_px)
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(theme::RADIUS)
-                .border_1()
-                .border_color(if on { theme::info() } else { theme::divider() })
-                .bg(if on { theme::selected() } else { theme::surface() })
-                .text_sm()
-                .font_family(theme::font_mono())
-                .text_color(if on { theme::info() } else { theme::text() })
-                .cursor_pointer()
-                .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
-                    window.focus(&this.focus, cx);
-                    if is_ctrl { this.sticky_ctrl = !this.sticky_ctrl } else { this.sticky_alt = !this.sticky_alt }
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    cx.notify();
-                }))
-                .child(label)
-        };
-        let kbd_btn = div()
-            .id("term-kbd-toggle")
+/// The touch key bar: one per window, docked above the on-screen keyboard and acting on `term`,
+/// the focused terminal. Ctrl and Alt stick until the next key; the last button opens or closes
+/// the keyboard.
+pub(crate) fn key_bar(term: Entity<TerminalView>, keyboard_open: bool, cx: &App) -> impl IntoElement {
+    let key_h = theme::TOUCH_SM;
+    let key_min_w = rems(2.35);
+    let key_px = rems(0.6);
+    let key_gap = rems(0.3);
+    let (sticky_ctrl, sticky_alt) = { let t = term.read(cx); (t.sticky_ctrl, t.sticky_alt) };
+    let key_btn = |id: &'static str, label: &'static str, key: &'static str, ch: Option<&'static str>| {
+        let term = term.clone();
+        div()
+            .id(id)
             .h(key_h)
-            .w(key_h)
+            .min_w(key_min_w)
+            .px(key_px)
             .flex_none()
             .flex()
             .items_center()
@@ -506,60 +460,119 @@ impl TerminalView {
             .border_1()
             .border_color(theme::divider())
             .bg(theme::surface())
-            .text_color(theme::secondary())
+            .text_sm()
+            .font_family(theme::font_mono())
+            .text_color(theme::text())
             .cursor_pointer()
-            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
-                if keyboard_open {
-                    window.dismiss_virtual_keyboard();
-                } else {
+            .active(|s| s.bg(theme::selected()))
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                term.update(cx, |this, cx| {
                     window.focus(&this.focus, cx);
-                    crate::platform::apply_web_text_input_config(&TextInputConfiguration::default());
-                    window.request_virtual_keyboard();
-                }
+                    this.send_named_key(key, ch, cx);
+                });
                 window.prevent_default();
                 cx.stop_propagation();
-            }))
-            .child(Icon::new(if keyboard_open { IconName::ChevronDown } else { IconName::ChevronUp }).size(theme::ICON));
-
+            })
+            .child(label)
+    };
+    let mod_btn = |id: &'static str, label: &'static str, on: bool, is_ctrl: bool| {
+        let term = term.clone();
         div()
+            .id(id)
+            .h(key_h)
+            .min_w(key_min_w)
+            .px(key_px)
             .flex_none()
-            .w_full()
-            .py(key_gap)
-            .px(key_gap)
-            .border_t_1()
-            .border_color(theme::divider())
-            .bg(theme::sidebar())
             .flex()
             .items_center()
-            .gap(key_gap)
-            .child(
-                div()
-                    .id("term-keys-scroll")
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_x_scroll()
-                    .flex()
-                    .items_center()
-                    .gap(key_gap)
-                    .child(key_btn("tk-esc", "Esc", "escape", None, cx))
-                    .child(key_btn("tk-tab", "Tab", "tab", None, cx))
-                    .child(mod_btn("tk-ctrl", "Ctrl", self.sticky_ctrl, true, cx))
-                    .child(mod_btn("tk-alt", "Alt", self.sticky_alt, false, cx))
-                    .child(key_btn("tk-left", "←", "left", None, cx))
-                    .child(key_btn("tk-down", "↓", "down", None, cx))
-                    .child(key_btn("tk-up", "↑", "up", None, cx))
-                    .child(key_btn("tk-right", "→", "right", None, cx))
-                    .child(key_btn("tk-pipe", "|", "|", Some("|"), cx))
-                    .child(key_btn("tk-slash", "/", "/", Some("/"), cx))
-                    .child(key_btn("tk-dash", "-", "-", Some("-"), cx))
-                    .child(key_btn("tk-tilde", "~", "~", Some("~"), cx))
-                    .child(key_btn("tk-home", "Home", "home", None, cx))
-                    .child(key_btn("tk-end", "End", "end", None, cx))
-                    .child(key_btn("tk-pgup", "PgUp", "pageup", None, cx))
-                    .child(key_btn("tk-pgdn", "PgDn", "pagedown", None, cx)),
-            )
-            .child(kbd_btn)
-    }
+            .justify_center()
+            .rounded(theme::RADIUS)
+            .border_1()
+            .border_color(if on { theme::info() } else { theme::divider() })
+            .bg(if on { theme::selected() } else { theme::surface() })
+            .text_sm()
+            .font_family(theme::font_mono())
+            .text_color(if on { theme::info() } else { theme::text() })
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                term.update(cx, |this, cx| {
+                    window.focus(&this.focus, cx);
+                    if is_ctrl { this.sticky_ctrl = !this.sticky_ctrl } else { this.sticky_alt = !this.sticky_alt }
+                    cx.notify();
+                });
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .child(label)
+    };
+    let kbd_term = term.clone();
+    let kbd_btn = div()
+        .id("term-kbd-toggle")
+        .h(key_h)
+        .w(key_h)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(theme::RADIUS)
+        .border_1()
+        .border_color(theme::divider())
+        .bg(theme::surface())
+        .text_color(theme::secondary())
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            if keyboard_open {
+                window.dismiss_virtual_keyboard();
+            } else {
+                let focus = kbd_term.read(cx).focus.clone();
+                window.focus(&focus, cx);
+                crate::platform::apply_web_text_input_config(&TextInputConfiguration::default());
+                window.request_virtual_keyboard();
+            }
+            window.prevent_default();
+            cx.stop_propagation();
+        })
+        .child(Icon::new(if keyboard_open { IconName::ChevronDown } else { IconName::ChevronUp }).size(theme::ICON));
+
+    div()
+        .id("term-key-bar")
+        .flex_none()
+        .w_full()
+        .py(key_gap)
+        .px(key_gap)
+        .border_t_1()
+        .border_color(theme::divider())
+        .bg(theme::sidebar())
+        .flex()
+        .items_center()
+        .gap(key_gap)
+        .child(
+            div()
+                .id("term-keys-scroll")
+                .flex_1()
+                .min_w_0()
+                .overflow_x_scroll()
+                .flex()
+                .items_center()
+                .gap(key_gap)
+                .child(key_btn("tk-esc", "Esc", "escape", None))
+                .child(key_btn("tk-tab", "Tab", "tab", None))
+                .child(mod_btn("tk-ctrl", "Ctrl", sticky_ctrl, true))
+                .child(mod_btn("tk-alt", "Alt", sticky_alt, false))
+                .child(key_btn("tk-left", "←", "left", None))
+                .child(key_btn("tk-down", "↓", "down", None))
+                .child(key_btn("tk-up", "↑", "up", None))
+                .child(key_btn("tk-right", "→", "right", None))
+                .child(key_btn("tk-pipe", "|", "|", Some("|")))
+                .child(key_btn("tk-slash", "/", "/", Some("/")))
+                .child(key_btn("tk-dash", "-", "-", Some("-")))
+                .child(key_btn("tk-tilde", "~", "~", Some("~")))
+                .child(key_btn("tk-home", "Home", "home", None))
+                .child(key_btn("tk-end", "End", "end", None))
+                .child(key_btn("tk-pgup", "PgUp", "pageup", None))
+                .child(key_btn("tk-pgdn", "PgDn", "pagedown", None)),
+        )
+        .child(kbd_btn)
 }
 
 fn char_to_key_event(ch: char, chars: &mut std::iter::Peekable<std::str::Chars<'_>>, mods: TermMods) -> TermKeyEvent {
@@ -721,8 +734,6 @@ impl Render for TerminalView {
         let input_entity = cx.entity();
         let focus = self.focus.clone();
         let current = self.size;
-        let touch = platform::is_touch(cx);
-        let keyboard_open = platform::touch_keyboard_open(window, cx);
 
         div().id("terminal").key_context(KEY_CONTEXT).size_full().flex().flex_col().bg(theme::pane()).track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
@@ -772,7 +783,6 @@ impl Render for TerminalView {
                         },
                     ).size_full()),
             )
-            .when(touch, |d| d.child(self.accessory_bar(keyboard_open, cx)))
     }
 }
 

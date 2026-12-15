@@ -44,6 +44,9 @@ impl Render for Paddock {
         } else {
             crate::platform::safe_area_bottom(window)
         };
+        let key_bar = touch.then(|| self.focused_terminal()).flatten()
+            .and_then(|a| self.terms.get(&a).cloned())
+            .filter(|t| t.read(cx).focus.is_focused(window));
         let drop_bottom_gap = keyboard_open || (touch && bottom_inset >= theme::PANE_GAP.to_pixels(window.rem_size()));
         if self.sidebar_drag.is_some() && !cx.has_active_drag() {
             self.sidebar_drag = None;
@@ -140,6 +143,7 @@ impl Render for Paddock {
                 .when(beside, |d| d.child(sidebar_handle))
                 .when(!touch, |d| d.children(self.alerts(cx)))
                 .children(over))
+            .when_some(key_bar, |d, t| d.child(crate::terminal_view::key_bar(t, keyboard_open, cx)))
             .when(touch && !keyboard_open && self.error.is_some(), |d| {
                 let err = self.error.clone().unwrap_or_default();
                 d.child(
