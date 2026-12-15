@@ -66,7 +66,7 @@ included). Menus and the palette show each action's key on the right.
   button creates it; `+` or `Ctrl+V` attaches images, sent with the text, as in a chat), pick
   Claude, Antigravity, or Codex (remembered as the default for `+ agent` and new tasks in `settings.json`),
   and pick the model, effort and permission mode (or `Shift+Tab` to step through modes), plus any
-  context projects (multi-select from depth-1 folders under `"project_roots"` in `settings.json`,
+  context projects (multi-select from the folders `"project_roots"` in `settings.json` lists,
   or typed `~/…`/`/…` paths; the last picked set is remembered per machine in `last_projects`).
   The modal closes at once and a row in the sidebar shows the progress while
   `claude -p` (`claude-sonnet-5-5`), `agy -p` (`gemini-4-hydrogen`), or `codex exec` (falling back to the other CLIs)
@@ -257,7 +257,9 @@ included). Menus and the palette show each action's key on the right.
   each task's worktree root, linked repos, selected context projects (which are also listed in
   the system prompt and passed to Claude via `--add-dir`), and the dedicated socket directories of
   `PADDOCK_SOCKET` and `HC_TERMINAL_SOCKET`. `"project_roots"` in `settings.json` lists parent
-  directories whose depth-1 subfolders populate the Create task project picker (none when unset).
+  directories whose depth-1 subfolders populate the Create task project picker (none when unset),
+  along with the git repos directly inside a subfolder that is not a repo itself
+  (`~/dev/group/repo`); the scan never looks inside a repo.
 - **Questions** (AskUserQuestion): one question at a time, with a tab per question that shows a
   tick and the answer once it has one. Options are a numbered list (several picks for a
   multi-select question), the recommended one marked, with a free-text answer last; picking an

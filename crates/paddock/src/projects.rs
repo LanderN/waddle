@@ -53,7 +53,9 @@ pub fn create_task(slug: &str) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-/// Scans depth-1 non-hidden directories under `project_roots` in `settings.json` (none if unset).
+/// Scans depth-1 non-hidden directories under `project_roots` in `settings.json` (none if unset),
+/// plus the git repos directly inside a depth-1 directory that is not itself a repo
+/// (`~/dev/Asano_S4/clogics`). It never looks inside a repo, so submodules stay out.
 pub fn scan_projects() -> Vec<ProjectInfo> {
     scan_projects_in(&crate::store::settings(), &crate::store::home())
 }
@@ -63,25 +65,17 @@ fn scan_projects_in(settings: &serde_json::Value, home: &Path) -> Vec<ProjectInf
     let mut out = Vec::new();
     for raw in settings["project_roots"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str) {
         let Some(root) = crate::store::expand_dir(raw, home) else { continue };
-        let mut entries: Vec<PathBuf> = std::fs::read_dir(root)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
-            .map(|e| e.path())
-            .collect();
-        entries.sort();
-        for path in entries {
-            if !path.is_dir() {
-                continue;
-            }
-            let key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-            if !seen.insert(key) {
-                continue;
-            }
+        for path in visible_dirs(&root) {
             let repo = path.join(".git").exists();
-            let display = crate::store::tilde_with_home(&path, home);
-            out.push(ProjectInfo { path, display, repo });
+            let nested = if repo { vec![] } else { visible_dirs(&path) };
+            let nested_repos = nested.into_iter().filter(|p| p.join(".git").exists());
+            for (path, repo) in std::iter::once((path, repo)).chain(nested_repos.map(|p| (p, true))) {
+                let key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+                if seen.insert(key) {
+                    let display = crate::store::tilde_with_home(&path, home);
+                    out.push(ProjectInfo { path, display, repo });
+                }
+            }
         }
     }
     out.sort_by(|a, b| {
@@ -91,6 +85,20 @@ fn scan_projects_in(settings: &serde_json::Value, home: &Path) -> Vec<ProjectInf
             .then_with(|| a.display.to_lowercase().cmp(&b.display.to_lowercase()))
     });
     out
+}
+
+/// The non-hidden directories directly in `dir`, sorted.
+fn visible_dirs(dir: &Path) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    dirs.sort();
+    dirs
 }
 
 /// Saves a task's selected context project paths in its folder (no file written when empty).
@@ -330,6 +338,11 @@ mod tests {
         let dev = home.join("dev");
         let ws = root.join("workspaces");
         std::fs::create_dir_all(dev.join("paddock/.git")).unwrap();
+        std::fs::create_dir_all(dev.join("paddock/sub/.git")).unwrap();
+        std::fs::create_dir_all(dev.join("group/clogics/.git")).unwrap();
+        std::fs::create_dir_all(dev.join("group/plain")).unwrap();
+        std::fs::create_dir_all(dev.join("group/.hidden/.git")).unwrap();
+        std::fs::create_dir_all(dev.join("group/deeper/repo/.git")).unwrap();
         std::fs::create_dir_all(dev.join(".hidden")).unwrap();
         std::fs::write(dev.join("file.txt"), "not a dir").unwrap();
         std::fs::create_dir_all(ws.join("miel")).unwrap();
@@ -341,11 +354,15 @@ mod tests {
             "project_roots": ["~/dev", ws.to_string_lossy(), "~/missing", "relative"]
         });
         let found = super::scan_projects_in(&settings, &home);
-        assert_eq!(found.len(), 2);
-        assert_eq!(found[0].display, ws.join("miel").display().to_string());
-        assert!(!found[0].repo);
-        assert_eq!(found[1].display, "~/dev/paddock");
-        assert!(found[1].repo);
+        // A plain folder's repos are listed beside it; nothing deeper, nothing inside a repo.
+        let listed: Vec<(&str, bool)> = found.iter().map(|p| (p.display.as_str(), p.repo)).collect();
+        let miel = ws.join("miel").display().to_string();
+        assert_eq!(listed, [
+            ("~/dev/group/clogics", true),
+            ("~/dev/group", false),
+            (miel.as_str(), false),
+            ("~/dev/paddock", true),
+        ]);
         assert_eq!(crate::store::expand_dir("~//dev/paddock", &home), Some(dev.join("paddock")));
         assert_eq!(crate::store::expand_dir("~///", &home), Some(home.clone()));
         std::fs::remove_dir_all(&root).ok();
