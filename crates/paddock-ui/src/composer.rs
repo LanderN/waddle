@@ -191,7 +191,7 @@ pub fn card(
                 .child(div().flex_none().child(attach))
                 .children(option_buttons)
                 .child(div().flex_1().min_w(theme::TIGHT_GAP))
-                .when_some(extra_right, |d, el| d.child(div().flex_none().child(el)))
+                .when_some(extra_right, |d, el| d.child(div().flex_none().mr(theme::ICON_GAP).child(el)))
                 .child(action),
         );
     #[cfg(target_family = "wasm")]
