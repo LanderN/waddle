@@ -133,6 +133,14 @@ pub fn after_prefix(key: &str, shift: bool, ctrl: bool) -> Option<Act> {
     ctrl.then(|| find(&format!("ctrl-{name}"))).flatten().or_else(|| find(&name))
 }
 
+/// Every action behind the prefix, with the key after ctrl+b as `key_label` shows it.
+pub fn prefix_actions() -> impl Iterator<Item = (String, &'static Action)> {
+    ACTIONS.iter().filter_map(|a| match a.key {
+        Some(Prefix(k)) => Some((key_label(k), a)),
+        _ => None,
+    })
+}
+
 /// The action a single keystroke runs, e.g. "ctrl-shift-p".
 pub fn chord(stroke: &str) -> Option<Act> {
     ACTIONS.iter().find(|a| matches!(a.key, Some(Chord(k)) if k == stroke)).map(|a| a.act)
@@ -148,18 +156,20 @@ pub fn stroke(k: &gpui_kit::Keystroke) -> String {
     s + &k.key.to_lowercase()
 }
 
+/// One keystroke as menus show it: `V`, `⇧X`, `⌃⇧P`, `Esc`.
+pub fn key_label(mut s: &str) -> String {
+    let mut out = String::new();
+    for (prefix, symbol) in [("ctrl-", "⌃"), ("alt-", "⌥"), ("shift-", "⇧")] {
+        if let Some(rest) = s.strip_prefix(prefix) { out += symbol; s = rest }
+    }
+    out + &if s == "escape" { "Esc".to_string() } else { s.to_uppercase() }
+}
+
 /// A key as menus show it: `⌃B V`, `⌃B ⇧X`, `⌃⇧P`, `Esc`.
 pub fn hint(key: Key) -> String {
-    let stroke = |mut s: &str| {
-        let mut out = String::new();
-        for (prefix, symbol) in [("ctrl-", "⌃"), ("alt-", "⌥"), ("shift-", "⇧")] {
-            if let Some(rest) = s.strip_prefix(prefix) { out += symbol; s = rest }
-        }
-        out + &if s == "escape" { "Esc".to_string() } else { s.to_uppercase() }
-    };
     match key {
-        Prefix(k) => format!("⌃B {}", stroke(k)),
-        Chord(k) => stroke(k),
+        Prefix(k) => format!("⌃B {}", key_label(k)),
+        Chord(k) => key_label(k),
     }
 }
 
@@ -177,5 +187,6 @@ mod tests {
         assert_eq!(chord("ctrl-shift-p"), Some(Act::Palette));
         assert_eq!(hint(action(Act::CloseTab).key.unwrap()), "⌃B ⇧X");
         assert_eq!(hint(action(Act::Palette).key.unwrap()), "⌃⇧P");
+        assert!(prefix_actions().any(|(k, a)| k == "⇧X" && a.act == Act::CloseTab));
     }
 }

@@ -162,7 +162,7 @@ impl Render for Paddock {
                         .child(err),
                 )
             })
-            .children(overlay.map(|o| div().absolute().top(top_inset).left(left_inset).right(right_inset).bottom(bottom_inset).child(o)))
+            .children(overlay.or_else(|| self.prefix_sheet(cx)).map(|o| div().absolute().top(top_inset).left(left_inset).right(right_inset).bottom(bottom_inset).child(o)))
     }
 }
 
@@ -214,16 +214,36 @@ impl Paddock {
         cx.notify();
     }
 
+    /// Every action behind ctrl+b with its key, centred over the window while the prefix waits
+    /// for its next key; clicking anywhere dismisses it.
+    fn prefix_sheet(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.prefix { return None }
+        let in_terminal = self.focused_terminal().is_some();
+        let mut rows: Vec<(String, &str)> = crate::actions::prefix_actions()
+            .map(|(key, a)| (key, if a.act == Act::Background && in_terminal { "Send ctrl+b" } else { a.label }))
+            .collect();
+        rows.push(("1–9".into(), "Go to task"));
+        let half = rows.len().div_ceil(2);
+        let column = |rows: &[(String, &str)]| div().flex().flex_col().gap(theme::ROW_GAP).children(rows.iter().map(|(key, label)| {
+            div().flex().items_center().gap(theme::ICON_GAP).text_sm()
+                .child(div().flex_none().w(theme::CHIP).py(px(1.)).rounded(theme::RADIUS_SM)
+                    .bg(theme::selected()).font_family(theme::font_mono()).text_size(theme::TEXT_NOTE)
+                    .text_color(theme::text()).flex().justify_center().child(key.clone()))
+                .child(div().text_color(theme::secondary()).child(label.to_string()))
+        }));
+        let card = div().p(theme::CARD_PAD).flex().flex_col().gap(theme::SECTION_GAP).rounded(theme::RADIUS_XL)
+            .border_1().border_color(theme::divider()).bg(theme::surface()).shadow(theme::shadow())
+            .child(div().text_size(theme::TEXT_NOTE).text_color(theme::faint()).font_family(theme::font_mono()).child("ctrl+b"))
+            .child(div().flex().gap(theme::HINT_GAP).child(column(&rows[..half])).child(column(&rows[half..])));
+        Some(div().id("prefix-sheet").absolute().inset_0().occlude().flex().items_center().justify_center()
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| { this.prefix = false; cx.notify() }))
+            .child(card).into_any_element())
+    }
+
     /// The key mode and the last error, floating over the main area's bottom right corner so
     /// they never resize panes; None when there is neither.
     fn alerts(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let mode = if self.resizing {
-            Some("RESIZE  h/j/k/l, any other key ends")
-        } else if self.prefix {
-            Some("ctrl+b")
-        } else {
-            None
-        };
+        let mode = self.resizing.then_some("RESIZE  h/j/k/l, any other key ends");
         if mode.is_none() && self.error.is_none() { return None }
         Some(div().absolute().bottom(theme::PANE_GAP * 2.).right(theme::PANE_GAP * 2.).max_w(relative(0.6)).px(theme::ICON_GAP).py(theme::TIGHT_GAP)
             .rounded(theme::RADIUS).bg(theme::surface()).border_1().border_color(theme::divider()).shadow(theme::shadow()).text_size(theme::TEXT_NOTE)
