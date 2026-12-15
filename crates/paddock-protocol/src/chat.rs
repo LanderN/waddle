@@ -474,17 +474,7 @@ impl Transcript {
             Some("rate_limit_event" | "tool_progress" | "command_lifecycle") => {}
             Some("result") => {
                 self.partial = Partial::default();
-                for i in 0..self.items.len() {
-                    match &mut self.items[i] {
-                        Item::Permission { answer, .. } | Item::Question { answer, acp_prompt: false, .. }
-                            if *answer == Answer::Pending =>
-                        {
-                            *answer = Answer::Withdrawn;
-                            self.touch(i);
-                        }
-                        _ => {}
-                    }
-                }
+                self.withdraw_pending(false);
                 let window = v["modelUsage"].as_object()
                     .and_then(|m| m.values().filter_map(|u| u["contextWindow"].as_u64()).max());
                 if let Some(window) = window {
@@ -687,11 +677,27 @@ impl Transcript {
         self.shells.iter().filter(|c| c.background).collect()
     }
 
+    /// Called when the agent process ends: nothing is left to answer its pending requests.
     fn end_runs(&mut self) {
+        self.withdraw_pending(true);
         self.shells.clear();
         let tools: Vec<String> = self.tasks.values().cloned().collect();
         for id in tools {
             if let Some(t) = self.tool_mut(&id) { t.run = None }
+        }
+    }
+
+    /// Marks pending permissions and questions withdrawn; ACP prompts only when `acp` is set,
+    /// since a turn's result leaves them open to be answered by the next user message.
+    fn withdraw_pending(&mut self, acp: bool) {
+        for i in 0..self.items.len() {
+            match &mut self.items[i] {
+                Item::Permission { answer, .. } | Item::Question { answer, acp_prompt: false, .. }
+                    if *answer == Answer::Pending => *answer = Answer::Withdrawn,
+                Item::Question { answer, acp_prompt: true, .. } if acp && *answer == Answer::Pending => *answer = Answer::Withdrawn,
+                _ => continue,
+            }
+            self.touch(i);
         }
     }
 
@@ -1169,8 +1175,11 @@ mod tests {
         assert!(t.bridge_queues);
         t.add(&json!({"type": "paddock", "event": "restarted"}));
         assert!(t.bridge_queues);
+        t.add(&json!({"type": "control_request", "request_id": "q1", "request": {
+            "subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": {"questions": []}}}));
         t.add(&json!({"type": "paddock", "event": "started"}));
         assert!(!t.bridge_queues);
+        assert!(matches!(&t.items[1], Item::Question { answer: Answer::Withdrawn, .. }));
         t.add(&json!({"type": "system", "subtype": "status", "status": "requesting", "written_at": "1970-01-01T00:01:40Z"}));
         assert_eq!((t.started, t.cache_expires()), (Some(100), Some(400)));
         t.add(&json!({"type": "assistant", "message": {"content": [], "usage": {"cache_creation": {"ephemeral_1h_input_tokens": 9}}}}));
