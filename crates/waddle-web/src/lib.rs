@@ -76,6 +76,7 @@ pub fn start() {
                     let _ = cx.text_system().add_fonts(fonts);
                 }
                 gpui_kit::init(cx);
+                cx.set_http_client(Arc::new(gpui_kit::web::FetchHttpClient::new(cx.foreground_executor().to_send())));
                 let (client, hooks) = (client.clone(), hooks.clone());
                 gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
                     remove_loading();
@@ -208,6 +209,7 @@ fn web_hooks(
 ) -> HostHooks {
     let fonts = Some(font_hooks(base.clone()));
     let upload_base = base.clone();
+    let server_url = base.clone();
     HostHooks {
         notify: Arc::new(|title, body, _clicked| {
             // Skip foreground Notification API when Web Push is active so desktop browsers do not
@@ -251,6 +253,7 @@ fn web_hooks(
         }),
         open_session: Some(open_session),
         local_server: false,
+        server_url,
         fonts,
         upload: Some(Arc::new(move |session, name, bytes| Box::pin(upload(upload_base.clone(), session.to_string(), name, bytes)))),
     }

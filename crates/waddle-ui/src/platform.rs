@@ -57,6 +57,8 @@ pub struct HostHooks {
     pub open_session: Option<async_channel::Receiver<String>>,
     /// The server runs on this machine, so a path picked here means the same there.
     pub local_server: bool,
+    /// The server's base URL, without a trailing slash.
+    pub server_url: String,
     /// None where the fonts are drawn by name from the system's own.
     pub fonts: Option<FontHooks>,
     /// Where a dropped file has no path the server can read (the browser): sends it to the server.
@@ -75,6 +77,7 @@ impl Default for HostHooks {
             push: None,
             open_session: None,
             local_server: false,
+            server_url: String::new(),
             fonts: None,
             upload: None,
         }

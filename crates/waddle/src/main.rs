@@ -14,6 +14,7 @@ mod control;
 mod desktop;
 mod forge;
 mod hc;
+mod http;
 mod layout;
 mod links;
 mod machine;

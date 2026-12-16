@@ -9,7 +9,7 @@ use waddle_ui::AppAssets;
 use waddle_ui::app::Waddle;
 use waddle_ui::platform::HostHooks;
 
-use crate::{forge, notify, placement, server, store, transport};
+use crate::{forge, http, notify, placement, server, store, transport};
 
 pub fn run(explicit_url: Option<&str>) {
     let base_url = match server::discover_or_start(explicit_url) {
@@ -61,11 +61,16 @@ pub fn run(explicit_url: Option<&str>) {
         }),
         save_window_bounds: Some(Arc::new(placement::save)),
         local_server: is_local,
+        server_url: base_url.trim_end_matches('/').to_string(),
         ..Default::default()
     };
 
     gpui_kit::application().with_assets(AppAssets::default()).run(move |cx| {
         gpui_kit::init(cx);
+        match http::Http::new() {
+            Ok(client) => cx.set_http_client(Arc::new(client)),
+            Err(e) => eprintln!("waddle: no HTTP client: {e}"),
+        }
         let options = WindowOptions {
             window_bounds: Some(placement::initial(cx)),
             titlebar: Some(TitlebarOptions { title: Some("Waddle".into()), ..Default::default() }),

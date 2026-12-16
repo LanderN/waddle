@@ -8547,6 +8547,7 @@ dependencies = [
 name = "waddle"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "async-channel",
  "axum",
  "base64 0.22.1",
@@ -8587,10 +8588,12 @@ dependencies = [
  "async-channel",
  "base64 0.22.1",
  "fancy-regex",
+ "futures",
  "gpui-kit",
  "image",
  "js-sys",
  "libc",
+ "percent-encoding",
  "serde",
  "serde_json",
  "uuid",

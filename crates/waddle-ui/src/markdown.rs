@@ -1,12 +1,74 @@
 //! How the chat view draws markdown: gpui-kit's `TextView` with code blocks, tables and quotes as
-//! cards and a language and Copy capsule on each code block.
+//! cards, a language and Copy capsule on each code block, and paragraphs that hold only images
+//! drawn with the chat's own image element (see `chat_view::image_el`).
 
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use futures::AsyncReadExt as _;
 use gpui_kit::base::text::CodeBlock;
-use gpui_kit::base::{TextView, TextViewStyle};
+use gpui_kit::base::{MarkdownNode, MarkdownParseContext, TextView, TextViewStyle, markdown_ast as mdast};
+use gpui_kit::http_client::AsyncBody;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use waddle_protocol::chat::{ImageBytes, ImageKind};
 
+use crate::app::Waddle;
+use crate::chat_view::{CachedImage, ChatView, image_el};
 use crate::theme;
+
+/// The largest image a markdown image may be; `waddle show` takes the same.
+const MAX_IMAGE: usize = 20 << 20;
+
+/// The custom node a paragraph of only images becomes.
+const IMAGES: &str = "waddle-images";
+
+/// Where the server is, for images at a path: read directly when it runs on this machine, else
+/// fetched from its `/api/image`.
+pub struct Server {
+    pub url: String,
+    pub local: bool,
+}
+
+impl Global for Server {}
+
+/// A markdown image's source.
+#[derive(Debug, PartialEq)]
+pub enum Source {
+    Url(String),
+    /// Relative to the chat's folder unless absolute.
+    Path(PathBuf),
+}
+
+/// The sources Waddle loads itself: http(s) URLs, `file://` URLs and paths. Other schemes
+/// (`data:` and the like) stay with `TextView`.
+pub fn source(src: &str) -> Option<Source> {
+    if src.starts_with("http://") || src.starts_with("https://") {
+        return Some(Source::Url(src.to_string()));
+    }
+    let path = match src.strip_prefix("file://") {
+        Some(rest) => rest.strip_prefix("localhost").unwrap_or(rest),
+        None if has_scheme(src) => return None,
+        None => src,
+    };
+    if path.is_empty() { return None }
+    Some(Source::Path(percent_encoding::percent_decode_str(path).decode_utf8_lossy().into_owned().into()))
+}
+
+fn has_scheme(src: &str) -> bool {
+    src.split_once(':').is_some_and(|(scheme, _)| {
+        !scheme.is_empty() && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+    })
+}
+
+/// `source` as an absolute path or URL; None for a relative path without a local folder.
+pub fn resolve(source: Source, cwd: Option<&Path>) -> Option<Source> {
+    match source {
+        Source::Path(p) if p.is_relative() => cwd.map(|c| Source::Path(c.join(p))),
+        s => Some(s),
+    }
+}
 
 /// The text views' style: the theme's colours, cards for code, tables and quotes.
 pub fn style() -> TextViewStyle {
@@ -90,7 +152,153 @@ fn code_bar(block: &CodeBlock, _: &mut Window, _: &mut App) -> Div {
             .child("Copy"))
 }
 
-/// `view` with the chat view's look.
-pub fn dress(view: TextView) -> TextView {
-    view.style(style()).code_block_actions(code_bar)
+/// Turns a paragraph that holds only images Waddle can load into an `IMAGES` node.
+fn parse_images(node: &mdast::Node, cx: &MarkdownParseContext) -> Option<MarkdownNode> {
+    let mdast::Node::Paragraph(p) = node else { return None };
+    let mut images = Vec::new();
+    for child in &p.children {
+        match child {
+            mdast::Node::Image(i) if source(&i.url).is_some() => images.push((i.alt.clone(), i.url.clone())),
+            mdast::Node::Text(t) if t.value.trim().is_empty() => {}
+            mdast::Node::Break(_) => {}
+            _ => return None,
+        }
+    }
+    if images.is_empty() { return None }
+    let alts = images.iter().map(|(alt, _)| alt.as_str()).collect::<Vec<_>>().join("\n");
+    Some(MarkdownNode::new(IMAGES, images).text(alts).markdown(cx.node_source(node).unwrap_or_default().to_string()))
+}
+
+enum Load {
+    Pending,
+    Ready(ImageBytes),
+    Failed,
+}
+
+/// Markdown images a chat has loaded, by resolved source, and their decoded handles.
+#[derive(Clone, Default)]
+pub struct Images(Arc<Mutex<ImageCache>>);
+
+#[derive(Default)]
+struct ImageCache {
+    loads: HashMap<String, Load>,
+    decoded: HashMap<usize, CachedImage>,
+}
+
+/// What a chat's text views need to draw its images.
+pub struct Context {
+    pub images: Images,
+    /// The chat's folder, for relative paths; None for a chat on another machine.
+    pub cwd: Option<PathBuf>,
+    pub room: Rems,
+    pub app: WeakEntity<Waddle>,
+    /// Redrawn when an image arrives.
+    pub chat: WeakEntity<ChatView>,
+}
+
+/// `view` with the chat view's look and images.
+pub fn dress(view: TextView, ctx: &Context) -> TextView {
+    let (images, cwd, room, app, chat) = (ctx.images.clone(), ctx.cwd.clone(), ctx.room, ctx.app.clone(), ctx.chat.clone());
+    view.style(style())
+        .code_block_actions(code_bar)
+        .markdown_block_parser(parse_images)
+        .markdown_block_renderer(IMAGES, move |node, window, cx| {
+            let list = node.data::<Vec<(String, String)>>().cloned().unwrap_or_default();
+            div().flex().flex_wrap().gap(theme::ICON_GAP).children(list.into_iter().map(|(alt, src)| {
+                let target = source(&src).and_then(|s| resolve(s, cwd.as_deref()));
+                image_card(alt, target, &images, room, &app, &chat, window, cx)
+            }))
+        })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn image_card(alt: String, target: Option<Source>, images: &Images, room: Rems, app: &WeakEntity<Waddle>,
+    chat: &WeakEntity<ChatView>, window: &mut Window, cx: &mut App) -> Div {
+    let pad = theme::TIGHT_GAP;
+    let card = div().flex_none().max_w_full().p(pad).flex().flex_col().gap(theme::TIGHT_GAP)
+        .bg(theme::style().card.unwrap_or_else(theme::surface)).border_1()
+        .border_color(theme::style().edge.unwrap_or_else(theme::divider))
+        .rounded(if theme::style().glass.is_some() { theme::RADIUS_XL } else { theme::RADIUS });
+    let caption = |text: String| div().px(theme::TIGHT_GAP).text_xs().text_color(theme::faint()).child(text);
+    let Some(target) = target else { return card.child(caption(format!("Can't load {alt}"))) };
+    let key = match &target { Source::Url(u) => u.clone(), Source::Path(p) => p.to_string_lossy().into_owned() };
+    let mut cache = images.0.lock().unwrap();
+    let ImageCache { loads, decoded } = &mut *cache;
+    match loads.get(&key) {
+        Some(Load::Ready(bytes)) => {
+            let room = rems((room.0 - 2. * pad.0).max(1.));
+            card.child(image_el(bytes, decoded, app.clone(), room, window.rem_size()))
+                .when(!alt.is_empty(), |d| d.child(caption(alt)))
+        }
+        Some(Load::Failed) => card.child(caption(format!("Can't load {}", if alt.is_empty() { &key } else { &alt }))),
+        Some(Load::Pending) => card.child(caption(alt)),
+        None => {
+            loads.insert(key.clone(), Load::Pending);
+            let (images, chat) = (images.clone(), chat.clone());
+            let load = fetch(target, cx);
+            cx.spawn(async move |cx| {
+                let result = load.await.map_or(Load::Failed, Load::Ready);
+                images.0.lock().unwrap().loads.insert(key, result);
+                chat.update(cx, |_, cx| cx.notify()).ok();
+            }).detach();
+            card.child(caption(alt))
+        }
+    }
+}
+
+/// Loads `target` (absolute): a path from the disk when the server runs here, else from the
+/// server; a URL with the app's HTTP client.
+fn fetch(target: Source, cx: &mut App) -> Task<Option<ImageBytes>> {
+    let (url, local) = cx.try_global::<Server>().map_or((String::new(), false), |s| (s.url.clone(), s.local));
+    let url = match target {
+        Source::Path(path) if local => return cx.background_spawn(async move { std::fs::read(path).ok().and_then(image_bytes) }),
+        Source::Path(path) => image_url(&url, &path),
+        Source::Url(url) => url,
+    };
+    let http = cx.http_client();
+    cx.spawn(async move |_| {
+        let mut res = http.get(&url, AsyncBody::empty(), true).await.ok()?;
+        if !res.status().is_success() { return None }
+        let mut bytes = Vec::new();
+        res.body_mut().take(MAX_IMAGE as u64 + 1).read_to_end(&mut bytes).await.ok()?;
+        image_bytes(bytes)
+    })
+}
+
+fn image_bytes(bytes: Vec<u8>) -> Option<ImageBytes> {
+    if bytes.len() > MAX_IMAGE { return None }
+    Some(ImageBytes { kind: ImageKind::sniff(&bytes)?, bytes: bytes.into() })
+}
+
+/// The server's URL for the image at `path`.
+pub fn image_url(server: &str, path: &Path) -> String {
+    let path = percent_encoding::utf8_percent_encode(&path.to_string_lossy(), percent_encoding::NON_ALPHANUMERIC).to_string();
+    format!("{}/api/image?path={path}", server.trim_end_matches('/'))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use super::{Source, image_url, resolve, source};
+
+    #[test]
+    fn sources_resolve_against_the_chat_folder() {
+        let cwd = Some(Path::new("/work"));
+        let path = |s: &str| resolve(source(s).unwrap(), cwd);
+        assert_eq!(path("/tmp/a.png"), Some(Source::Path(PathBuf::from("/tmp/a.png"))));
+        assert_eq!(path("img/chart.png"), Some(Source::Path(PathBuf::from("/work/img/chart.png"))));
+        assert_eq!(path("file:///tmp/a%20b.png"), Some(Source::Path(PathBuf::from("/tmp/a b.png"))));
+        assert_eq!(path("file://localhost/tmp/a.png"), Some(Source::Path(PathBuf::from("/tmp/a.png"))));
+        assert_eq!(path("https://x.org/a.png"), Some(Source::Url("https://x.org/a.png".into())));
+        assert_eq!(resolve(source("img/chart.png").unwrap(), None), None);
+        assert_eq!(source("data:image/png;base64,AAAA"), None);
+        assert_eq!(source("mailto:a@b.c"), None);
+    }
+
+    #[test]
+    fn image_url_encodes_the_path() {
+        assert_eq!(image_url("http://h:7420/", Path::new("/tmp/a b&c.png")),
+            "http://h:7420/api/image?path=%2Ftmp%2Fa%20b%26c%2Epng");
+    }
 }

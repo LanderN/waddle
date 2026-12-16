@@ -142,6 +142,7 @@ impl Waddle {
             .and_then(|s| s.parse::<f32>().ok())
             .unwrap_or(1.0);
         theme::install_default(initial_scale, cx);
+        cx.set_global(crate::markdown::Server { url: hooks.server_url.clone(), local: hooks.local_server });
         let sidebar = (hooks.load_pref)("sidebar")
             .and_then(|s| s.parse::<bool>().ok())
             .unwrap_or(true);

@@ -45,7 +45,7 @@ use crate::tool_view::{self, Hunk};
 const REJECTED: &str = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file).";
 const REJECTED_NOTE: &str = "Note: The user's next message may contain a correction or preference. Pay close attention — if they explain what went wrong or how they'd prefer you to work, consider saving that to memory for future sessions.";
 
-struct CachedImage {
+pub(crate) struct CachedImage {
     src: Arc<[u8]>,
     image: Arc<Image>,
     size: Option<(u32, u32)>,
@@ -85,6 +85,8 @@ pub struct ChatView {
     markdown: HashMap<usize, (String, Entity<TextViewState>, Subscription)>,
     /// Decoded GPUI image handles and pixel sizes cached across scroll frames, by source slice ptr.
     images: HashMap<usize, CachedImage>,
+    /// Images that markdown names, loaded by the text views (see `markdown::dress`).
+    md_images: markdown::Images,
     /// The highlighted entry in the command menu (see `commands`).
     pick: usize,
     /// Images pasted into the composer: mime type and bytes.
@@ -157,7 +159,7 @@ impl ChatView {
         });
         input.update(cx, |s, cx| s.focus(window, cx));
         ChatView { session, agent, app, client, transcript, transcript_offset: 0, history_start: 0, raw: Vec::new(), history_pending: false, scroller, input, open: HashSet::new(), open_calls: HashSet::new(), slots: Vec::new(), picked: HashMap::new(), pick: 0,
-            other: HashMap::new(), question_at: HashMap::new(), markdown: HashMap::new(), images: HashMap::new(), attachments: vec![], width: Default::default(), background_open: false, todos_open: false, outputs: HashMap::new(),
+            other: HashMap::new(), question_at: HashMap::new(), markdown: HashMap::new(), images: HashMap::new(), md_images: Default::default(), attachments: vec![], width: Default::default(), background_open: false, todos_open: false, outputs: HashMap::new(),
             applied_title: None, selected_repo: None, _tick: tick, _subscription: subscription }
     }
 
@@ -803,6 +805,11 @@ impl ChatView {
         self.width.get() < 19.
     }
 
+    /// What the text views need to draw markdown images with `room` to spare.
+    fn md(&self, room: Rems, chat: WeakEntity<Self>) -> markdown::Context {
+        markdown::Context { images: self.md_images.clone(), cwd: self.transcript.cwd.clone(), room, app: self.app.clone(), chat }
+    }
+
     /// The room an image has in this pane, in rems: `share` of the message column, less `inset`.
     fn image_room(&self, share: f32, inset: f32) -> Rems {
         match self.width.get() {
@@ -815,22 +822,24 @@ impl ChatView {
     /// way to it.
     #[allow(clippy::too_many_arguments)]
     fn partial_row(&mut self, ix: usize, working: bool, links: Links, rem: Pixels, touch: bool, entity: WeakEntity<Self>) -> AnyElement {
-        let streaming = self.streaming(ix, working, links);
+        let streaming = self.streaming(ix, working, links, entity.clone());
         let room = self.image_room(BUBBLE, 2. * theme::PANEL_PAD.0);
+        let md = self.md(room, entity.clone());
         let queue_ops = self.transcript.bridge_queue_ops;
         let outbox = self.agent.is_none().then_some(&self.transcript.outbox).into_iter().flatten();
         let rows: Vec<_> = outbox
             .enumerate()
-            .map(|(i, o)| outgoing(o, i, &mut self.images, self.app.clone(), entity.clone(), queue_ops, touch, room, rem))
+            .map(|(i, o)| outgoing(o, i, &mut self.images, self.app.clone(), entity.clone(), queue_ops, touch, room, rem, &md))
             .collect();
         div().flex().flex_col().pb(theme::PANEL_PAD).child(streaming).children(rows).into_any_element()
     }
 
     /// The text claude is writing, then while it works the indicator of what it does, unless the
     /// row of the call it waits on shows that (see `live_row`).
-    fn streaming(&self, ix: usize, working: bool, links: Links) -> AnyElement {
+    fn streaming(&self, ix: usize, working: bool, links: Links, entity: WeakEntity<Self>) -> AnyElement {
+        let md = self.md(self.image_room(1., 0.), entity);
         let text = self.streamed_text().map(|t| div().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y)
-            .child(markdown::dress(TextView::markdown(("partial", ix), t.to_string()).selectable(true))));
+            .child(markdown::dress(TextView::markdown(("partial", ix), t.to_string()).selectable(true), &md)));
         let links = Links { up: links.up && text.is_none(), down: false };
         let indicator = (self.turn_running(working) && self.live_row(working).is_none()).then(|| rail_row(links, Some(dot_breathing()), false, shimmer_line(self.phase(), self.turn_started())));
         div().flex().flex_col().children(text).children(indicator).into_any_element()
@@ -882,7 +891,8 @@ impl ChatView {
             Item::User { text, images } => {
                 let (copy, edit) = (text.clone(), text.clone());
                 let imgs: Vec<_> = images.iter().map(|i| image_el(i, &mut self.images, self.app.clone(), bubble_room, rem)).collect();
-                let body = (!text.is_empty()).then(|| markdown::dress(cached_markdown(&mut self.markdown, ix, text, cx)));
+                let md = self.md(bubble_room, entity.clone());
+                let body = (!text.is_empty()).then(|| markdown::dress(cached_markdown(&mut self.markdown, ix, text, cx), &md));
                 div().group("message").relative().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).flex().flex_col().items_end().child(
                     bubble()
                         .children(imgs)
@@ -897,7 +907,8 @@ impl ChatView {
             }
             Item::Assistant { text } => {
                 let copy = text.clone();
-                let body = markdown::dress(cached_markdown(&mut self.markdown, ix, text, cx));
+                let md = self.md(self.image_room(1., 0.), entity.clone());
+                let body = markdown::dress(cached_markdown(&mut self.markdown, ix, text, cx), &md);
                 div().group("message").relative().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).flex().flex_col()
                     .child(body)
                     .child(message_actions(touch)
@@ -1110,7 +1121,8 @@ impl ChatView {
                 let long = text.lines().count() > 4 || text.chars().count() > 400;
                 let open = !long || self.open.contains(&ix);
                 let preview = (!open).then(|| text.lines().next().unwrap_or("").to_string());
-                let body = open.then(|| markdown::dress(cached_markdown(&mut self.markdown, ix, text, cx)));
+                let md = self.md(tool_room, entity.clone());
+                let body = open.then(|| markdown::dress(cached_markdown(&mut self.markdown, ix, text, cx), &md));
                 let head = rail_head(("message", ix), entity, ix, None, touch)
                     .child(verb_el("Message from", theme::text()))
                     .child(div().flex_none().text_color(theme::secondary()).child(from.clone()))
@@ -1545,6 +1557,7 @@ fn outgoing(
     touch: bool,
     room: Rems,
     rem: Pixels,
+    md: &markdown::Context,
 ) -> Div {
     let imgs: Vec<_> = o.images.iter().map(|img| image_el(img, images, app.clone(), room, rem)).collect();
     let footer = if o.queued && queue_ops {
@@ -1574,7 +1587,7 @@ fn outgoing(
     div().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).flex().flex_col().items_end().gap(theme::TIGHT_GAP)
         .child(bubble().opacity(0.6)
             .children(imgs)
-            .when(!o.text.is_empty(), |d| d.child(markdown::dress(TextView::markdown(("outgoing", i), o.text.clone()).selectable(true))))
+            .when(!o.text.is_empty(), |d| d.child(markdown::dress(TextView::markdown(("outgoing", i), o.text.clone()).selectable(true), md)))
             .children(glass_highlight(theme::card_radius())))
         .child(footer)
 }
@@ -2107,7 +2120,7 @@ fn cached_image(cache: &mut HashMap<usize, CachedImage>, img_bytes: &ImageBytes)
     (image, size)
 }
 
-fn image_el(
+pub(crate) fn image_el(
     img_bytes: &ImageBytes,
     cache: &mut HashMap<usize, CachedImage>,
     app: WeakEntity<Waddle>,

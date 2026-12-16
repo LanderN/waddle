@@ -141,7 +141,13 @@ on any tab (by its title), which it shows.
   no server or window, or a file is missing or not such an image.
 - **Markdown in chats**: code blocks, tables and quotes sit in cards; each code block has its
   language and a Copy button, scrolls sideways instead of wrapping, and scrolls inside itself past a
-  fixed height.
+  fixed height. A paragraph of only images (`![alt](src)`) shows each image in a card with its
+  alt text, scaled to the pane, and a click opens it in the image viewer. `src` is an http(s) URL, a
+  `file://` URL, an absolute path or a path relative to the chat's folder. The desktop window reads
+  paths itself when the server runs on its machine; otherwise, and in the browser, paths load
+  from the server's `/api/image?path=<absolute path>`, which serves any PNG, JPEG, GIF or WebP file
+  (up to 20 MB) its user can read, decided by the file's content, and nothing else. In the browser
+  an http(s) image loads only when its server allows cross-origin requests (CORS).
 - **Image viewer**: an image opens at 100% (one image pixel per logical pixel), or scaled down to
   fit the window when larger, never above 100%. The mouse wheel (also with Ctrl), a trackpad
   pinch, a two-finger pinch on a touchscreen in the web client, and `+`/`=` and `-` zoom, around
@@ -512,6 +518,7 @@ Four crates in one Cargo workspace (ADR-0004):
 | `control.rs` | `waddle split`, `waddle ls`, `waddle task new`, `waddle task remove`, `waddle chat new`, `waddle show`, and `waddle.sock` (`$XDG_RUNTIME_DIR/waddle/waddle.sock`, else `run/waddle.sock`, both directories mode 0700; `WADDLE_SOCKET` overrides both): bridges here send splits over it, `waddle ls` queries active/all sessions over it, `waddle task new` asks the server to start a task and waits for its folder and session id, `waddle chat new` asks it to add a chat beside the caller's pane and waits for its session id and hc address, `waddle task remove` asks it to remove one and gets the answer before the task's sessions end, `waddle show` has the server read the images and send them to the windows, and `waddle remote session` sends session patches over it so a running server updates in memory and saves `sessions.json`, and `waddle todo` tells the server to reload the todo list. A bridge on another machine gets `WADDLE_RELAY`, and its splits go through the hc document `waddle-splits` on that machine instead. |
 | `attach.rs` | A terminal pane's stream: `hc connect` in framed mode, `terminal.attach` with 10 000 lines of history; output, size changes from hc, keys, replies and resizes. |
 | `server/` | Authoritative HTTP/WebSocket daemon (`waddle serve`): owns `sessions.json`, `layout.json`, `waddle.sock`, `hc` polling, server-side `ghostty-vt` terminal actors (`terminals.rs`), JSONL transcript tailing from the last 2 MiB, with older pages on request (`transcripts.rs`), host font/icon serving, image files for markdown (`/api/image`), and desktop discovery/auto-start. |
+| `http.rs` | The desktop window's HTTP client (hyper) for GPUI: markdown images from URLs and from a server on another machine. |
 | `terminal_view.rs` | A terminal pane in `waddle-ui`: draws server-streamed `TermFrame` cell rows in GPUI and sends key, paste, scroll, resize, and selection requests over WebSocket. |
 | `layout.rs` | Tabs (one per task, by folder) of panes split right or down, focus by direction, resize, close, move (swap, or beside another pane); saved as `layout.json`. A pane shows a chat, a subagent's conversation (session and Agent call id), an hc terminal (by address, and whether it is an agent's split), the todo list or nothing; a terminal shows in one pane, and its pane closes when the program ends. |
 | `store.rs` | `$XDG_STATE_HOME/waddle/` (default `~/.local/state/waddle/`): `sessions.json` (every session, with its agent, title and whether titled, its task folder, the turn last read and its composer choices), `layout.json` (tabs and panes, the turn last read of each terminal that is not a chat, and the task of each terminal a task's chat split open), `sessions/<id>.jsonl` (transcripts), `sessions/<id>.first` (a first message the bridge reads once), `uploads/<id>/` (files dropped on a chat's composer in the browser). |
@@ -527,7 +534,7 @@ Four crates in one Cargo workspace (ADR-0004):
 | `timeline.rs` | Which items sit on the chat's activity rail, which consecutive calls fold into one row, and a command's short result (test count, commit hash, failing line). |
 | `actions.rs` | Every action with its label and key: the keymap, menus, palette and hints read it. |
 | `app.rs`, `app/` | The GPUI view root in `waddle-ui`: renders tasks, sessions, and terminals from server snapshots and streams, forwarding user actions over WebSocket. `sidebar.rs`, `panes.rs` (panes, headers, border drags), `commands.rs` (running actions, menus, the palette and theme picker), `new_task.rs` (the New task modal and pending rows), `todos.rs` and `automations.rs` (the Todos and Automations panes). |
-| `markdown.rs` | The chat view's markdown look over gpui-kit's `TextView`: cards for code blocks, tables and quotes, and the code block bar. |
+| `markdown.rs` | The chat view's markdown look over gpui-kit's `TextView` (cards, code block bar) and the block plugin that draws image-only paragraphs with the chat's image element, loading their files and URLs. |
 | `composer.rs` | Shared composer card for `chat_view.rs` and `new_task.rs`: image thumbnails, paste, file drop and `+` attach menu, model/effort/permission-mode dropdowns, and send/stop button. |
 | `chat_view.rs` | One chat, or read-only a subagent's: messages (markdown, see `markdown.rs`) with Copy and Edit, the activity rail with thinking and tool calls (runs folded by `timeline.rs`), diffs, images (they shrink with the pane; a click opens one large, closed by Esc, a click outside or the close button), permission and question cards, the running subagents and the background commands' pill and panel above the composer, composer with a menu of claude's slash commands and claude's suggested next message as its placeholder. Loads older history a page at a time when its top row comes into view. |
 | `tool_view.rs` | How tool calls read in the chat, after tcode's: a verb and argument per call, and each edit's hunks (claude's `structuredPatch`, else the call's input). |
