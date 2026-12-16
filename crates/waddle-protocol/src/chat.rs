@@ -789,7 +789,11 @@ impl Transcript {
             let content = &v["message"]["content"];
             let body = content.as_str().map(String::from).unwrap_or_else(|| content.as_array().into_iter().flatten()
                 .map(|b| b["text"].as_str().map(String::from).unwrap_or_else(|| b.to_string())).collect::<Vec<_>>().join("\n"));
-            self.items.push(Item::Folded { label: format!("Hidden message · {kind}"), body });
+            let folded = Item::Folded { label: format!("Hidden message · {kind}"), body };
+            match v["parent_tool_use_id"].as_str() {
+                Some(p) => self.push_child(p, folded),
+                None => self.items.push(folded),
+            }
             return;
         }
         let subagent = v["parent_tool_use_id"].as_str();
@@ -1282,6 +1286,9 @@ mod tests {
         assert!(matches!(&t.items[7], Item::Folded { label, body } if label == "Switched to Opus 4.8 after a safeguard flag (cyber)"
             && body == "Flagged as cyber.\n\nFable 5.2's safeguards flagged this message. Switched to Opus 4.8.\n\nRequest req_1"));
         assert!(matches!(&t.items[8], Item::Note(text) if text == "Kept Fable 5.2."));
+        t.add(&json!({"type": "user", "isMeta": true, "parent_tool_use_id": "agent1",
+            "message": {"role": "user", "content": [{"type": "text", "text": "[Image: original 1500x2800]"}]}}));
+        assert!(matches!(&t.items[1], Item::Tool(a) if matches!(a.children.last(), Some(Item::Folded { label, .. }) if label == "Hidden message · meta")));
         assert_eq!(t.items.len(), 9);
     }
 
