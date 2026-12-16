@@ -1458,7 +1458,6 @@ impl ChatView {
                 .child(format!("/{c}"))
                 .on_click(cx.listener(move |this, _, window, cx| this.complete(&c, window, cx))))));
         let pane_w = self.width.get();
-        let icons_only = pane_w < theme::COMPOSER_LABELS.0;
         let compact = touch || pane_w < 34.0;
         let choices = self.option_choices(cx);
         let session_agent = self.session_agent(cx);
@@ -1487,8 +1486,8 @@ impl ChatView {
             &self.input,
             &self.attachments,
             choices,
-            icons_only,
-            pane_w < theme::COMPOSER_NARROW.0,
+            window,
+            pane_w - 2. * theme::CONTENT_PAD.0,
             compact,
             touch,
             Some(ctx_ring),

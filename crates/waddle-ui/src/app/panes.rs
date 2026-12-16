@@ -70,7 +70,7 @@ impl Render for Waddle {
             true => Node::Pane { id: focused, content: self.layout.focused().1 },
             false => self.layout.tab().root.clone(),
         };
-        let overlay = self.new_task_modal(cx)
+        let overlay = self.new_task_modal(window, cx)
             .or_else(|| self.picker_overlay(cx))
             .or_else(|| self.removing_overlay(cx))
             .or_else(|| self.removing_bot_overlay(cx))

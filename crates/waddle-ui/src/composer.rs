@@ -100,7 +100,8 @@ impl OptionChoices {
 }
 
 /// Renders the composer card: image thumbnails, textarea with paste support, and the toolbar
-/// (`+` attach menu, model/effort/mode dropdowns, and right-aligned action button). Dropped images
+/// (`+` attach menu, model/effort/mode dropdowns, and right-aligned action button). `outer_w` is the
+/// width in rems of the space the card is laid out in; the chips shrink to fit it (see `fit_chips`). Dropped images
 /// are attached and other dropped files' paths typed at the cursor (see `drop_files`).
 #[allow(clippy::too_many_arguments)]
 pub fn card(
@@ -108,8 +109,8 @@ pub fn card(
     input: &Entity<TextareaState>,
     images: &[(String, Vec<u8>)],
     choices: Option<OptionChoices>,
-    icons_only: bool,
-    narrow: bool,
+    window: &Window,
+    outer_w: f32,
     compact: bool,
     touch: bool,
     extra_right: Option<AnyElement>,
@@ -154,9 +155,15 @@ pub fn card(
                 }))
             })
     };
-    let option_buttons = choices
-        .map(|c| options(id_prefix, c, icons_only, narrow, compact, touch, on_option))
-        .unwrap_or_default();
+    let (option_buttons, ring) = match choices {
+        Some(c) => {
+            let texts = chip_texts(&c, compact);
+            let row_w = outer_w - 2. * theme::PANEL_PAD.0 - 2. / theme::REM;
+            let layout = fit_chips(row_w, &texts, theme::style().glass.is_some(), touch, extra_right.is_some(), window);
+            (options(id_prefix, c, texts, layout, touch, on_option), layout.ring)
+        }
+        None => (Vec::new(), true),
+    };
     let paste_cb = on_images.clone();
     let style = theme::style();
     let composer_box = div()
@@ -221,7 +228,7 @@ pub fn card(
                 .child(div().flex_none().child(attach))
                 .children(option_buttons)
                 .child(div().flex_1().min_w(theme::TIGHT_GAP))
-                .when_some(extra_right.filter(|_| !narrow), |d, el| d.child(div().flex_none().mr(theme::ICON_GAP).child(el)))
+                .when_some(extra_right.filter(|_| ring), |d, el| d.child(div().flex_none().mr(theme::ICON_GAP).child(el)))
                 .child(action),
         )
         .children(style.glass.and_then(|_| theme::highlight(theme::panel_radius())));
@@ -360,19 +367,7 @@ fn short_mode_label(label: &str) -> String {
     }
 }
 
-/// Model, effort and permission-mode dropdowns. All three truncate their labels as space shrinks
-/// (the `+`, context ring and action button never do); mode labels are shortened on narrow/touch
-/// screens, and below `theme::COMPOSER_LABELS` (`icons_only`) only icons show with the label in a tooltip.
-/// Below `theme::COMPOSER_NARROW` (`narrow`) only the model dropdown stays and the context ring is dropped.
-fn options(
-    id_prefix: &'static str,
-    choices: OptionChoices,
-    icons_only: bool,
-    narrow: bool,
-    compact: bool,
-    touch: bool,
-    on_pick: impl Fn(SessionOption, Option<String>, &mut App) + Clone + 'static,
-) -> Vec<AnyElement> {
+fn chip_texts(choices: &OptionChoices, compact: bool) -> [String; 3] {
     let label = |list: &[(Option<String>, String)], value: &Option<String>| -> String {
         list.iter()
             .find(|(v, _)| v == value)
@@ -380,10 +375,76 @@ fn options(
             .or_else(|| value.as_deref().map(model_label))
             .unwrap_or_default()
     };
-    let model = label(&choices.models, &choices.model);
-    let effort = label(&choices.efforts, &choices.effort);
-    let raw_mode = label(&choices.modes, &choices.mode);
-    let mode = if compact { short_mode_label(&raw_mode) } else { raw_mode };
+    let mode = label(&choices.modes, &choices.mode);
+    [
+        label(&choices.models, &choices.model),
+        label(&choices.efforts, &choices.effort),
+        if compact { short_mode_label(&mode) } else { mode },
+    ]
+}
+
+/// What the toolbar shows, see `fit_chips`. Index 0 is Model, 1 Effort, 2 Mode.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ChipLayout {
+    icon_only: [bool; 3],
+    shown: [bool; 3],
+    ring: bool,
+}
+
+/// The layouts from roomiest to tightest: Effort, Mode and Model go icon-only in that order, then
+/// Effort, Mode and the context ring are dropped in that order. A chip is never truncated.
+fn chip_layout(step: usize) -> ChipLayout {
+    ChipLayout {
+        icon_only: [step >= 3, step >= 1, step >= 2],
+        shown: [true, step < 4, step < 5],
+        ring: step < 6,
+    }
+}
+
+const CHIP_STEPS: usize = 7;
+
+/// The first layout whose estimated width fits `row_w` (rems). The estimate measures each label
+/// with the UI font at the button text size (`text-xs`) and adds the button's padding, icon and
+/// gap; the `+`, action button and (when `has_ring`) context ring are always counted.
+fn fit_chips(row_w: f32, texts: &[String; 3], glass: bool, touch: bool, has_ring: bool, window: &Window) -> ChipLayout {
+    let measure = |t: &str| theme::text_width(t, Rems(0.75), window);
+    let widths = texts.each_ref().map(|t| measure(t));
+    chip_layout_for(row_w, widths, glass, touch, has_ring)
+}
+
+fn chip_layout_for(row_w: f32, text_w: [f32; 3], glass: bool, touch: bool, has_ring: bool) -> ChipLayout {
+    let gap = theme::TIGHT_GAP.0;
+    let pad = if glass && !touch { theme::ICON_GAP.0 } else { theme::TIGHT_GAP.0 };
+    let icon = if touch { theme::ICON_LG.0 } else { theme::ICON.0 };
+    let button = if touch { theme::TOUCH_SM.0 } else { theme::BAR.0 };
+    // Effort has no icon beside its label; Model and Mode do.
+    let full = [text_w[0] + icon + gap, text_w[1], text_w[2] + icon + gap].map(|w| w + 2. * pad + gap);
+    let icon_only = if touch { button } else { icon + 2. * pad } + gap;
+    let ring = if has_ring { button + gap + theme::ICON_GAP.0 } else { 0. };
+    // `+`, action button, the spacer's minimum and a margin for the estimate.
+    let fixed = 2. * button + 3. * gap + 0.5;
+    let width = |l: &ChipLayout| {
+        let chips: f32 = (0..3).filter(|&i| l.shown[i]).map(|i| if l.icon_only[i] { icon_only } else { full[i] }).sum();
+        fixed + chips + if l.ring { ring } else { 0. }
+    };
+    (0..CHIP_STEPS)
+        .map(chip_layout)
+        .find(|l| width(l) <= row_w)
+        .unwrap_or_else(|| chip_layout(CHIP_STEPS - 1))
+}
+
+/// Model, effort and permission-mode dropdowns, laid out by `chip_layout`. An icon-only chip
+/// carries its label as a tooltip. Chips never shrink or truncate, nor do the `+`, context ring
+/// and action button.
+fn options(
+    id_prefix: &'static str,
+    choices: OptionChoices,
+    texts: [String; 3],
+    layout: ChipLayout,
+    touch: bool,
+    on_pick: impl Fn(SessionOption, Option<String>, &mut App) + Clone + 'static,
+) -> Vec<AnyElement> {
+    let [model, effort, mode] = texts;
     let bypass = Agent::is_bypass_mode(choices.mode.as_deref());
     let mode_icon = if bypass {
         Icon::new(IconName::ShieldAlert).text_color(theme::warning())
@@ -392,14 +453,16 @@ fn options(
     };
     let items = [
         (SessionOption::Model, "model", Some(crate::agent_icon(choices.agent)), model, choices.models, choices.model, false, false),
-        (SessionOption::Effort, "effort", icons_only.then(|| Icon::new(IconName::Brain)), effort, choices.efforts, choices.effort, true, false),
+        (SessionOption::Effort, "effort", layout.icon_only[1].then(|| Icon::new(IconName::Brain)), effort, choices.efforts, choices.effort, true, false),
         (SessionOption::Mode, "mode", Some(mode_icon), mode, choices.modes, choices.mode, !bypass, bypass),
     ];
     let glass = theme::style().glass;
     items
         .into_iter()
-        .filter(|(option, ..)| !(narrow && *option != SessionOption::Model))
-        .map(|(option, kind, icon, text, list, current, muted, warn)| {
+        .enumerate()
+        .filter(|(i, _)| layout.shown[*i])
+        .map(|(i, (option, kind, icon, text, list, current, muted, warn))| {
+            let icons_only = layout.icon_only[i];
             let on_pick = on_pick.clone();
             let mut button = Button::new(SharedString::from(format!("{id_prefix}-{kind}")))
                 .ghost()
@@ -412,7 +475,6 @@ fn options(
             }
             let button = if icons_only { button.tooltip(text) } else { button.label(text) };
             let button = button
-                .max_w(relative(1.))
                 .when(warn, |b| b.text_color(theme::warning()))
                 .when(muted && !icons_only, |b| b.text_color(theme::secondary()))
                 .dropdown_menu(move |mut menu, _, _| {
@@ -427,11 +489,7 @@ fn options(
                     }
                     menu
                 });
-            if icons_only {
-                div().flex_none().child(button).into_any_element()
-            } else {
-                div().min_w_0().flex_shrink(1.).truncate().child(button).into_any_element()
-            }
+            div().flex_none().child(button).into_any_element()
         })
         .collect()
 }
@@ -640,7 +698,7 @@ fn paste_images(
 mod tests {
     use waddle_protocol::agent::Agent;
 
-    use super::OptionChoices;
+    use super::{OptionChoices, chip_layout, chip_layout_for};
 
     #[test]
     fn dropped_images_attach_and_other_files_stay_paths() {
@@ -685,5 +743,25 @@ mod tests {
                 (Some("bypass-permissions".into()), "Bypass permissions".into()),
             ]
         );
+    }
+
+    #[test]
+    fn chips_go_icon_only_then_drop_as_room_shrinks() {
+        let texts = [9., 3., 5.];
+        let at = |w| chip_layout_for(w, texts, true, false, true);
+        assert_eq!(at(100.), chip_layout(0));
+        let mut prev = 0;
+        for w in (0..100).rev() {
+            let step = (0..super::CHIP_STEPS).find(|&s| chip_layout(s) == at(w as f32)).unwrap();
+            assert!(step >= prev, "room {w} went back to step {step} from {prev}");
+            prev = step;
+        }
+        assert_eq!(prev, super::CHIP_STEPS - 1);
+        let order: Vec<_> = (0..super::CHIP_STEPS).map(chip_layout).collect();
+        assert_eq!(order[1].icon_only, [false, true, false]);
+        assert_eq!(order[2].icon_only, [false, true, true]);
+        assert_eq!(order[3].icon_only, [true, true, true]);
+        assert!(order[3].shown == [true; 3] && order[4].shown == [true, false, true]);
+        assert!(order[5].shown == [true, false, false] && order[5].ring && !order[6].ring);
     }
 }

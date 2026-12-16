@@ -570,9 +570,6 @@ pub const ENDED_OPACITY: f32 = 0.45;
 pub const POPOVER: Rems = r(240.);
 pub const CHOOSER: Rems = r(320.);
 pub const HEADER_BUTTONS: Rems = r(260.);
-pub const COMPOSER_LABELS: Rems = r(300.);
-/// Below this pane width the composer drops the effort and mode dropdowns and the context ring so the action button stays visible.
-pub const COMPOSER_NARROW: Rems = r(230.);
 pub const FIELD_MAX: Rems = r(480.);
 pub const GRIP_W: Rems = r(32.);
 pub const GRIP_H: Rems = r(4.);

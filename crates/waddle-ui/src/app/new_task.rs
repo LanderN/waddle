@@ -431,11 +431,10 @@ impl Waddle {
         )
     }
 
-    pub(super) fn new_task_modal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn new_task_modal(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let form = self.new_task.as_ref()?;
         let touch = crate::platform::is_touch(cx);
         let empty = form.text.read(cx).value().trim().is_empty();
-        let icons_only = form.width.get() < theme::COMPOSER_LABELS.0;
         let choices = OptionChoices::from_agent(
             form.agent,
             form.model.clone(),
@@ -458,8 +457,8 @@ impl Waddle {
             &form.text,
             &form.images,
             Some(choices),
-            icons_only,
-            form.width.get() < theme::COMPOSER_NARROW.0,
+            window,
+            form.width.get() - 2. * if touch { theme::CONTENT_PAD.0 } else { theme::CARD_PAD.0 } - 2. / theme::REM,
             touch,
             touch,
             None,
