@@ -14,7 +14,11 @@ lookup.
 - Waddle talks to the tracker through one command, `timer_command` in `settings.json`: an argv
   prefix (an argument's leading `~/` is the home folder) to which Waddle appends `start <target>`,
   `stop` or `current`. `current` prints one line of JSON, `{"target":"COR-1631","since":"<RFC 3339
-  time>"}` or `{"target":null}`. A non-zero exit is an error whose message is the last line of
+  time>"}` or `{"target":null}`. A running timer may carry optional fields for display: `title`,
+  `project`, `labels` (`[{"name","color":"#rrggbb"}]`) and `links` (`[{"text","url"}]`). Waddle
+  shows them as given (the title beside the target in the strip, everything in the strip's
+  popover, links opened in the browser) and a tracker that prints none still works; malformed
+  optional fields are dropped together, keeping the target and start. A non-zero exit is an error whose message is the last line of
   stderr. A target is an opaque label (an issue key, or a name like `Support`); Waddle compares
   targets ignoring case and never interprets them otherwise. A small script adapts any tracker to
   this contract.

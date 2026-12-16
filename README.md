@@ -109,8 +109,10 @@ included). Menus and the palette show each action's key on the right.
   code 1; outside a Waddle chat, or in a chat that is not in a task, it fails.
 - **Time tracking**: with `timer_command` in `settings.json` (an argv prefix, e.g.
   `["~/bin/tracker"]`; see ADR-0007 for the `start <target>`, `stop` and `current` contract), a
-  strip on top of the sidebar shows the running timer's target, its elapsed time and a stop
-  button, or "Not tracking". The server asks `current` every 60 s and after each start or stop.
+  strip on top of the sidebar shows the running timer's target and title, its elapsed time and a
+  stop button, or "Not tracking". A click on the target opens a popover with the title, project,
+  coloured labels, elapsed time, start time and the tracker's links, as far as `current` prints
+  them. The server asks `current` every 60 s and after each start or stop.
   A task's target is its hand-set issue, else the issue key one of its branches starts with after
   the type prefix (`feature/cor-1616-…` → `COR-1616`), else the key its name starts with; a bot's
   is the first line of a `timer` file in its folder. The running task shows a green pill with the
@@ -455,7 +457,7 @@ Four crates in one Cargo workspace (ADR-0004):
 | `chat_view.rs` | One chat, or read-only a subagent's: messages (markdown) with Copy and Edit, thinking, tool calls, diffs, images (they shrink with the pane; a click opens one large, closed by Esc, a click outside or the close button), permission and question cards, the running subagents and the background commands' pill and panel above the composer, composer with a menu of claude's slash commands and claude's suggested next message as its placeholder. Loads older history a page at a time when its top row comes into view. |
 | `tool_view.rs` | How tool calls read in the chat, after tcode's: a verb and argument per call, and each edit's hunks (claude's `structuredPatch`, else the call's input). |
 | `diff_view.rs` | An edit's hunks as a diff: line-number gutter, removed and added lines tinted, text highlighted with gpui-component's highlighter by the file's extension (`tree-sitter` on native, `syntect` on `wasm32`). |
-| `sidebar_footer.rs`, `status_line.rs`, `probes.rs` | The sidebar footer, the composer context ring + git status footer popovers, and server polls: Claude OAuth usage API (token passed to curl on stdin), `agy usage --json`, `codex app-server` `account/rateLimits/read`, `tracker.ts status`, the issue's title, project and labels from `metrognome.ts search` (run through deno), heavy-build scopes, and resources (Linux: `/proc/stat`, `/proc/meminfo`, coretemp, `/run/power-status/status.json`, `nvidia-smi` while the dGPU is awake, `df`; macOS: `iostat`, `vm_stat`, `sysctl hw.memsize vm.swapusage`, `df` of `/System/Volumes/Data`). |
+| `sidebar_footer.rs`, `status_line.rs`, `probes.rs` | The sidebar footer, the composer context ring + git status footer popovers, and server polls: Claude OAuth usage API (token passed to curl on stdin), `agy usage --json`, `codex app-server` `account/rateLimits/read`, heavy-build scopes, and resources (Linux: `/proc/stat`, `/proc/meminfo`, coretemp, `/run/power-status/status.json`, `nvidia-smi` while the dGPU is awake, `df`; macOS: `iostat`, `vm_stat`, `sysctl hw.memsize vm.swapusage`, `df` of `/System/Volumes/Data`). |
 | `bots.rs` | Bot folders, their avatars (sent in `BotInfo` as base64), and the template in `templates/bot/`. |
 | `notify.rs` | Desktop notifications on a session's status changes, through `notify-send`. |
 | `push.rs` | Web Push (VAPID + `aes128gcm` + Declarative Web Push payloads) persisted in `web-push.json`, pruning expired `404`/`410` endpoints. |

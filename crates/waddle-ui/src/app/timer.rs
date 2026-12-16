@@ -75,17 +75,18 @@ impl Waddle {
         cx.notify();
     }
 
-    /// The strip pinned on top of the sidebar: the running target, its elapsed time and a stop
-    /// button, or "Not tracking". None without a `timer_command`.
+    /// The strip pinned on top of the sidebar: the running target and title, its elapsed time and
+    /// a stop button, or "Not tracking". A click on the target opens `timer_details`. None without
+    /// a `timer_command`.
     pub(super) fn timer_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let timer = self.timer.as_ref()?;
         let touch = platform::is_touch(cx);
         let glass = theme::style().glass;
         let running = timer.running.is_some();
+        let h = if touch { theme::TOUCH } else { theme::ROW };
         let strip = div()
             .flex_none()
-            .h(if touch { theme::TOUCH } else { theme::ROW })
-            .pl(theme::ROW_PAD_X)
+            .h(h)
             .pr(theme::TIGHT_GAP)
             .flex()
             .items_center()
@@ -105,6 +106,7 @@ impl Waddle {
             let dim = theme::faint().opacity(0.6);
             return Some(
                 strip
+                    .pl(theme::ROW_PAD_X)
                     .child(Icon::new(IconName::Timer).size(theme::ICON_SM).text_color(dim))
                     .child(div().text_color(theme::faint()).child("Not tracking"))
                     .into_any_element(),
@@ -112,12 +114,41 @@ impl Waddle {
         };
         let key = time::is_issue_key(&r.target);
         let size = if touch { theme::TOUCH_SM } else { theme::LINE };
+        let trigger = Button::new("timer-details-trigger")
+            .ghost()
+            .w_full()
+            .h(h)
+            .pl(theme::ROW_PAD_X)
+            .pr(theme::TIGHT_GAP)
+            // Its hover fills the strip, so it takes the strip's shape.
+            .map(|b| if glass.is_some() { b.rounded_full() } else { b.rounded_none() })
+            .text_size(theme::TEXT_NOTE)
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(theme::ICON_GAP)
+                    .overflow_hidden()
+                    .child(Icon::new(IconName::Timer).size(theme::ICON_SM).text_color(run()))
+                    .child(div().flex_none().text_color(if key { run() } else { theme::text() }).child(r.target.clone()))
+                    .children(r.details.title.clone().map(|t| {
+                        div().flex_1().min_w_0().truncate().text_color(theme::secondary()).child(format!("· {t}"))
+                    }))
+                    .child(div().flex_none().ml_auto().text_color(theme::text()).child(elapsed(r))),
+            );
+        let details = r.clone();
         Some(
             strip
                 .bg(run_bg(0.14))
-                .child(Icon::new(IconName::Timer).size(theme::ICON_SM).text_color(run()))
-                .child(div().flex_1().min_w_0().truncate().text_color(if key { run() } else { theme::text() }).child(r.target.clone()))
-                .child(div().flex_none().text_color(theme::text()).child(elapsed(r)))
+                .child(
+                    Popover::new("timer-details")
+                        .anchor(Anchor::TopLeft)
+                        .trigger(trigger)
+                        .trigger_style(StyleRefinement::default().flex_1().min_w_0())
+                        .content(move |_, _, _| timer_details(&details, touch)),
+                )
                 .child(
                     div()
                         .id("timer-stop")
@@ -262,4 +293,49 @@ impl Waddle {
                     })
             })
     }
+}
+
+/// The strip's popover: the running timer's title, project, labels, elapsed time and start, and
+/// the tracker's links.
+fn timer_details(r: &RunningTimer, touch: bool) -> impl IntoElement + use<> {
+    let d = &r.details;
+    let heading = match &d.title {
+        Some(t) if t != &r.target => format!("{} {t}", r.target),
+        _ => r.target.clone(),
+    };
+    let (_, hour, min) = platform::local(r.since);
+    div()
+        .w(theme::POPOVER)
+        .flex()
+        .flex_col()
+        .gap(theme::TIGHT_GAP)
+        .text_size(theme::TEXT_ROW)
+        // The popover inherits the strip's nowrap; a long title wraps.
+        .whitespace_normal()
+        .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(heading))
+        .children(d.project.clone().map(|p| div().truncate().text_color(theme::faint()).child(p)))
+        .when(!d.labels.is_empty(), |el| {
+            el.child(div().flex().flex_wrap().gap(theme::TIGHT_GAP).children(d.labels.iter().map(|l| {
+                let colour = u32::from_str_radix(l.color.trim_start_matches('#'), 16).map_or_else(|_| theme::secondary(), theme::c);
+                div()
+                    .px(theme::ICON_GAP)
+                    .rounded_full()
+                    .text_size(theme::TEXT_TINY)
+                    .text_color(colour)
+                    .bg(colour.opacity(0.15))
+                    .child(l.name.clone())
+            })))
+        })
+        .child(div().text_color(theme::secondary()).child(format!("{} · since {hour:02}:{min:02}", elapsed(r))))
+        .children(d.links.iter().enumerate().map(|(i, l)| {
+            let url = l.url.clone();
+            div()
+                .id(("timer-link", i))
+                .cursor_pointer()
+                .text_color(theme::primary())
+                .hover(|s| s.underline())
+                .when(touch, |el| el.h(theme::TOUCH_SM).flex().items_center())
+                .on_click(move |_, _, cx| cx.open_url(&url))
+                .child(format!("{} ↗", l.text))
+        }))
 }

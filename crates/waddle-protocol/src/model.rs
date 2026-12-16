@@ -170,12 +170,38 @@ pub struct TimerState {
     pub running: Option<RunningTimer>,
 }
 
-/// The timer the tracker runs: an opaque target label (`COR-1631`, `Support`) and its start.
+/// The timer the tracker runs: an opaque target label (`COR-1631`, `Support`), its start and what
+/// the tracker tells about the target.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunningTimer {
     pub target: String,
     /// Seconds since the epoch.
     pub since: i64,
+    #[serde(default)]
+    pub details: TimerDetails,
+}
+
+/// The optional fields of the tracker's `current`, under the same names.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TimerDetails {
+    pub title: Option<String>,
+    pub project: Option<String>,
+    pub labels: Vec<TimerLabel>,
+    pub links: Vec<TimerLink>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerLabel {
+    pub name: String,
+    /// `#rrggbb`.
+    pub color: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerLink {
+    pub text: String,
+    pub url: String,
 }
 
 impl TimerState {

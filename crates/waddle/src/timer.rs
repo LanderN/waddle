@@ -1,14 +1,17 @@
 //! The external time tracker. `timer_command` in `settings.json` is an argv prefix, an argument's
 //! leading `~/` standing for the home folder; Waddle appends `start <target>`, `stop` or `current`.
 //! `current` prints one line of JSON: `{"target":"COR-1631","since":"2026-12-16T13:02:00Z"}`, or
-//! `{"target":null}` when no timer runs. A non-zero exit is an error, the last line of stderr its
-//! message. Targets are opaque labels. Without `timer_command`, clients show no timer.
+//! `{"target":null}` when no timer runs, optionally followed by `title`, `project`, `labels`
+//! (`[{"name","color"}]`) and `links` (`[{"text","url"}]`). A non-zero exit is an error, the last
+//! line of stderr its message. Targets are opaque labels. Without `timer_command`, clients show no
+//! timer.
 
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use serde::Deserialize;
 use serde_json::Value;
-use waddle_protocol::model::RunningTimer;
+use waddle_protocol::model::{RunningTimer, TimerDetails};
 use waddle_protocol::time;
 
 /// `timer_command` from `settings.json`, when it is a non-empty array of strings.
@@ -51,7 +54,9 @@ pub fn parse_current(out: &str) -> Result<Option<RunningTimer>, String> {
         Value::Null => Ok(None),
         Value::String(target) if !target.trim().is_empty() => {
             let since = v["since"].as_str().and_then(time::parse_utc).ok_or("current: no since time")?;
-            Ok(Some(RunningTimer { target: target.trim().to_string(), since }))
+            // Malformed optional fields leave the timer without details.
+            let details = TimerDetails::deserialize(&v).unwrap_or_default();
+            Ok(Some(RunningTimer { target: target.trim().to_string(), since, details }))
         }
         _ => Err("current: no target".into()),
     }
@@ -64,6 +69,7 @@ fn last_line(text: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use waddle_protocol::model::{TimerLabel, TimerLink};
 
     #[test]
     fn command_is_a_string_array_with_home_expanded() {
@@ -79,10 +85,19 @@ mod tests {
 
     #[test]
     fn current_is_the_running_target_and_its_start_or_none() {
+        let since = time::parse_utc("2026-12-16T13:02:00Z").unwrap();
         assert_eq!(parse_current(r#"{"target":"COR-1631","since":"2026-12-16T13:02:00Z"}"#),
-            Ok(Some(RunningTimer { target: "COR-1631".into(), since: time::parse_utc("2026-12-16T13:02:00Z").unwrap() })));
+            Ok(Some(RunningTimer { target: "COR-1631".into(), since, details: TimerDetails::default() })));
         assert_eq!(parse_current("warming up\n{\"target\":\"Support\",\"since\":\"2026-12-16T14:02:00+01:00\"}\n"),
-            Ok(Some(RunningTimer { target: "Support".into(), since: time::parse_utc("2026-12-16T13:02:00Z").unwrap() })));
+            Ok(Some(RunningTimer { target: "Support".into(), since, details: TimerDetails::default() })));
+        let full = r##"{"target":"COR-1631","since":"2026-12-16T13:02:00Z","title":"Fix it","project":"Hawkeye",
+            "labels":[{"name":"Bug","color":"#eb5757"}],"links":[{"text":"Open in Linear","url":"https://linear.app/x"}]}"##;
+        assert_eq!(parse_current(&full.replace('\n', "")).unwrap().unwrap().details, TimerDetails {
+            title: Some("Fix it".into()),
+            project: Some("Hawkeye".into()),
+            labels: vec![TimerLabel { name: "Bug".into(), color: "#eb5757".into() }],
+            links: vec![TimerLink { text: "Open in Linear".into(), url: "https://linear.app/x".into() }],
+        });
         assert_eq!(parse_current(r#"{"target":null}"#), Ok(None));
         assert!(parse_current(r#"{"target":"COR-1"}"#).is_err());
         assert!(parse_current("").is_err());
