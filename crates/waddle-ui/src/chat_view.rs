@@ -1743,11 +1743,13 @@ fn line_h(touch: bool) -> Rems {
 fn rail_row(links: Links, touch: bool, dot: Option<AnyElement>, tight: bool, body: impl IntoElement) -> Div {
     let pad = if tight { Rems(1. / theme::REM) } else { RAIL_PAD };
     let dot_h = line_h(touch);
+    // The dot sits centred in its box; the line runs up and down to the dot's own edges.
+    let gap = Rems((dot_h.0 - RAIL_DOT.0) / 2.);
     let line = || div().absolute().left(Rems(theme::CONTENT_PAD.0 + RAIL_DOT.0 / 2.)).w(px(1.)).bg(rail_colour());
     let dotted = dot.is_some();
     div().relative().px(theme::CONTENT_PAD).py(pad).flex().items_start().gap(theme::ICON_GAP)
-        .when(dotted && links.up, |d| d.child(line().top_0().h(pad)))
-        .when(dotted && links.down, |d| d.child(line().top(Rems(pad.0 + dot_h.0)).bottom_0()))
+        .when(dotted && links.up, |d| d.child(line().top_0().h(Rems(pad.0 + gap.0))))
+        .when(dotted && links.down, |d| d.child(line().top(Rems(pad.0 + gap.0 + RAIL_DOT.0)).bottom_0()))
         .when(!dotted && links.down, |d| d.child(line().top_0().bottom_0()))
         .child(div().flex_none().w(RAIL_DOT).when(dotted, |d| d.h(dot_h)).flex().items_center().justify_center().children(dot))
         .child(div().flex_1().min_w_0().child(body))
