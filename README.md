@@ -47,10 +47,9 @@ terminal included). Menus and the palette show each action's key on the right.
   panes. Clicking a task in the sidebar (or *Open* in its menu) brings up its tab as it was; a task
   without one gets a tab showing its most recently active chat, or a new chat when it has none.
   `ctrl+b` `n` / `p` step through the tasks in the sidebar's order and `1`–`9` pick one by its
-  place there. "+ agent" opens a new chat and
-  "+ terminal" a shell, in the task folder, or in one of its repos when the focused pane is there.
-  *New pane* in a task's menu (`ctrl+b` `a` in the task's tab) opens an empty pane there instead,
-  whose choice opens in that same folder.
+  place there. *New pane* in a task's menu (`ctrl+b` `a` in the task's tab) opens an empty pane
+  there, whose choice opens in the task folder, or in one of its repos when the focused pane is
+  there; *New chat* and *New terminal* in the command palette open a chat or a shell directly.
   The sidebar's *Shell* button opens a tab of its own, with no task, holding a shell in `~` (when
   other machines are connected, it lets you pick this machine or any connected machine, and the
   command palette lists each machine too); it is listed under Terminals, and closing the tab ends
@@ -74,7 +73,7 @@ terminal included). Menus and the palette show each action's key on the right.
   steps), in memory.
 - **New task**: describe the task in the composer (Enter makes a new line; `Ctrl+Enter` or the send
   button creates it; `+` or `Ctrl+V` attaches images, sent with the text, as in a chat), pick
-  Claude, Antigravity, or Codex (remembered as the default for `+ agent` and new tasks in `settings.json`),
+  Claude, Antigravity, or Codex (remembered as the default for *New chat* and new tasks in `settings.json`),
   and pick the model, effort and permission mode (or `Shift+Tab` to step through modes), plus any
   context projects (multi-select from the folders `"project_roots"` in `settings.json` lists, set
   under Project folders in Settings,
@@ -111,9 +110,9 @@ terminal included). Menus and the palette show each action's key on the right.
   folder; it prints `{"task":"<folder>"}`, or the error and exit code 1.
 - **Chats from agents**: `waddle chat new [--place right|down] [--agent claude|antigravity|codex]
   [--model <m>] [--effort <e>] [--mode <mode>] [--prompt <text>|-]` adds a chat to the caller's
-  task (the task of `WADDLE_SESSION`) as "+ agent" on its task card does, in the task folder, and
+  task (the task of `WADDLE_SESSION`) as *New chat* in the palette does, in the task folder, and
   shows it right of (default) or under the calling chat's pane, placed as `waddle split` places
-  its terminal. The agent and mode default to "+ agent"'s, the model and effort to the agent's;
+  its terminal. The agent and mode default to *New chat*'s, the model and effort to the agent's;
   with `agent_cli` the agent's CLI starts at once. `--prompt` sends its first message (`-` reads
   it from stdin). It prints `{"session":"<id>","address":"<hc address>"}`, or the error and exit
   code 1; outside a Waddle chat, or in a chat that is not in a task, it fails.
@@ -173,7 +172,7 @@ terminal included). Menus and the palette show each action's key on the right.
   Waddle's chat or its CLI) starts where that chat's Bash commands run now, after any `cd`: the
   `cwd` on the last line of Claude Code's own transcript of the conversation that has one, if that
   folder still exists. A tab with no task offers only Terminal. A new chat belongs to the tab's task and remembers its agent
-  as the default for `+ agent` (the command palette also offers the other agents). Esc closes it. Dragging the
+  as the default for *New chat* (the command palette also offers the other agents). Esc closes it. Dragging the
   border between two panes resizes them. To move a pane, drag the grip that shows at the top
   centre of its header on hover: dropped on the centre of another pane the two swap, on an edge it
   goes beside that pane on that side, and a preview shows where it lands. Escape, or dropping

@@ -359,7 +359,13 @@ impl Waddle {
         if task_slug(task, &self.home).is_some() {
             items.extend([None, Some((Act::RemoveTask, Target::Task(task.to_path_buf())))]);
         }
-        let (show, agent, terminal) = (task.to_path_buf(), task.to_path_buf(), task.to_path_buf());
+        let show = task.to_path_buf();
+        // The hover action that sets the task's issue, or opens its popup while it is edited.
+        let issue = match (&target, self.timer.is_some()) {
+            (Some(_), true) if editing => Some("issue"),
+            (None, true) if local => Some("+ issue"),
+            _ => None,
+        };
         let group = SharedString::from(format!("task-{key}"));
         let colour = badge_colour(&slug);
         let letter = name.name.chars().next().unwrap_or('?').to_uppercase().to_string();
@@ -411,7 +417,7 @@ impl Waddle {
             .when_some(time::split_machine(task).0, |d, m| d.child(tag(m.to_string())))
             .child(theme::status_dot(status))
             .when(touch && editing, |d| d.child(self.issue_popover(task, "issue", cx)))
-            .when(!touch, |d| {
+            .when_some(issue.filter(|_| !touch), |d, label| {
                 d.child(
                     div()
                         .absolute()
@@ -423,29 +429,7 @@ impl Waddle {
                         .rounded(theme::capsule(theme::RADIUS))
                         .bg(under)
                         .when(!editing, |d| d.invisible().group_hover(group.clone(), |s| s.visible()))
-                        .when(self.timer.is_some(), |d| match target.clone() {
-                            Some(_) if editing => d.child(self.issue_popover(task, "issue", cx)),
-                            None if local => d.child(self.issue_popover(task, "+ issue", cx)),
-                            _ => d,
-                        })
-                        .when(self.has_any_agent_on(machine), |d| {
-                            d.child(link(
-                                SharedString::from(format!("add-agent-{key}")),
-                                "+ agent",
-                                cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.add_agent(agent.clone(), None, window, cx);
-                                }),
-                            ))
-                        })
-                        .child(link(
-                            SharedString::from(format!("add-terminal-{key}")),
-                            "+ terminal",
-                            cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.add_terminal(terminal.clone(), window, cx);
-                            }),
-                        )),
+                        .child(self.issue_popover(task, label, cx)),
                 )
             })
             .context_menu(move |menu, _, _| fill_menu(menu, &weak, &items))
@@ -1107,24 +1091,6 @@ fn section(title: &'static str) -> impl IntoElement {
         .font_weight(FontWeight::MEDIUM)
         .text_color(theme::faint())
         .child(title)
-}
-
-fn link(
-    id: impl Into<ElementId>,
-    text: &'static str,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    div()
-        .id(id)
-        .flex_none()
-        .px(theme::TIGHT_GAP)
-        .rounded(theme::RADIUS_SM)
-        .cursor_pointer()
-        .text_xs()
-        .text_color(theme::faint())
-        .hover(|s| s.bg(theme::surface()).text_color(theme::text()))
-        .on_click(on_click)
-        .child(text)
 }
 
 #[cfg(test)]
