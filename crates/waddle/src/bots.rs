@@ -61,19 +61,23 @@ fn avatar(folder: &Path) -> Option<String> {
     })
 }
 
-/// Longer subtitles are cut; the tile shows fewer characters still, with an ellipsis.
-const SUBTITLE_MAX: usize = 40;
+/// Longer lines are cut; the tile shows fewer characters still, with an ellipsis.
+const LINE_MAX: usize = 40;
 
-/// The first line of the bot's `subtitle` file, trimmed and cut to `SUBTITLE_MAX` characters,
-/// when it is not empty.
+/// The first line of the bot's `subtitle` file (see `first_line`).
 fn subtitle(folder: &Path) -> Option<String> {
+    first_line(&folder.join("subtitle"))
+}
+
+/// The first line of the file at `path`, trimmed and cut to `LINE_MAX` characters, when it is not
+/// empty.
+fn first_line(path: &Path) -> Option<String> {
     use std::io::Read as _;
-    let path = folder.join("subtitle");
-    cached(&path, |_| {
+    cached(path, |_| {
         let mut bytes = Vec::new();
-        std::fs::File::open(&path).ok()?.take(4096).read_to_end(&mut bytes).ok()?;
+        std::fs::File::open(path).ok()?.take(4096).read_to_end(&mut bytes).ok()?;
         let text = String::from_utf8_lossy(&bytes);
-        let line: String = text.lines().next()?.trim().chars().take(SUBTITLE_MAX).collect();
+        let line: String = text.lines().next()?.trim().chars().take(LINE_MAX).collect();
         let line = line.trim_end().to_owned();
         (!line.is_empty()).then_some(line)
     })
@@ -172,7 +176,7 @@ mod tests {
             ("", None),
             ("  \n", None),
             ("  Paddock overseer  \nsecond line\n", Some("Paddock overseer")),
-            (&"é".repeat(50), Some("é".repeat(SUBTITLE_MAX)).as_deref()),
+            (&"é".repeat(50), Some("é".repeat(LINE_MAX)).as_deref()),
         ] {
             std::fs::write(&file, text).unwrap();
             assert_eq!(subtitle(&dir).as_deref(), want, "{text:?}");
