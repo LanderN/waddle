@@ -32,6 +32,8 @@ impl Waddle {
             _ => None,
         };
         let now_ms = platform::now_ms();
+        let style = theme::style();
+        let active_task = self.layout.tab().task.clone();
         let mut list = div()
             .id("sidebar-list")
             .flex_1()
@@ -75,18 +77,22 @@ impl Waddle {
                     .chain(terminals.iter().map(|t| self.terminal_status(t))),
             );
             let repos = self.task_repos(task);
+            let on = style.card_on.filter(|_| active_task.as_ref() == Some(task));
+            let card_bg = on.or(style.card).unwrap_or_else(theme::pane);
             let mut card = div()
+                .relative()
                 .flex_none()
                 .flex()
                 .flex_col()
                 .mx(theme::LIST_PAD)
                 .mt(theme::LIST_PAD)
                 .mb(theme::CARD_GAP)
-                .bg(theme::pane())
+                .bg(card_bg)
                 .border_1()
-                .border_color(theme::divider())
-                .rounded(theme::RADIUS_LG)
-                .child(self.task_heading(task, &repos, status, cx));
+                .border_color(on.and(style.card_on_edge).unwrap_or_else(theme::divider))
+                .rounded(theme::card_radius())
+                .when_some(style.card_hover.filter(|_| on.is_none()), |d, hover| d.hover(|s| s.bg(hover)))
+                .child(self.task_heading(task, &repos, status, on.or(style.card_hover).unwrap_or(card_bg), cx));
             let mut lines = self.review_lines(task, &repos, platform::is_touch(cx), width.0 < theme::SIDEBAR_NARROW.0);
             if let Some(r) = self.running_on(self.task_target(task).as_deref()) {
                 let pill = self.timer_pill(format!("timer-{}", task.display()), r, true, cx);
@@ -159,7 +165,7 @@ impl Waddle {
                         .children(rows),
                 );
             }
-            list = list.child(card);
+            list = list.child(card.children(theme::highlight(theme::card_radius())));
         }
         list = list.children(self.pending_rows(cx));
         let loose: Vec<&TerminalInfo> = self
@@ -179,8 +185,7 @@ impl Waddle {
             .flex_col()
             .p(theme::LIST_PAD)
             .gap(theme::ROW_GAP)
-            .border_b_1()
-            .border_color(theme::divider())
+            .when(style.glass.is_none(), |d| d.border_b_1().border_color(theme::divider()))
             .when(self.has_any_agent_anywhere(), |d| d.child(self.top_row("new-task", IconName::Plus, Act::NewTask, cx)))
             .child(self.top_row("search", IconName::Search, Act::Palette, cx))
             .child(self.shell_row(cx));
@@ -236,23 +241,31 @@ impl Waddle {
             .px(theme::LIST_PAD)
             .pt(theme::ICON_GAP)
             .pb(theme::LIST_PAD)
-            .border_t_1()
-            .border_color(theme::divider())
+            .map(|d| match style.glass {
+                None => d.border_t_1().border_color(theme::divider()),
+                Some(glass) => d.relative().mx(theme::LIST_PAD).mb(theme::LIST_PAD).rounded(theme::card_radius()).bg(glass)
+                    .children(theme::highlight(theme::card_radius())),
+            })
             .child(self.sidebar_footer(cx))
             .child(icons);
-        div()
-            .w(width)
-            .max_w_full()
-            .flex_none()
+        let panel = div()
             .flex()
             .flex_col()
             .bg(theme::sidebar())
-            .border_r_1()
-            .border_color(theme::divider())
             .children(self.timer_strip(cx))
             .child(top)
             .child(list)
-            .child(bottom)
+            .child(bottom);
+        let outer = div().w(width).max_w_full().flex_none().flex();
+        match style.glass {
+            None => outer.child(panel.flex_1().min_w_0().border_r_1().border_color(theme::divider())),
+            // Floats inset from the window edges; the pane area's own padding spaces its right side.
+            Some(_) => outer.pl(theme::PANE_GAP).py(theme::PANE_GAP).child(
+                panel.relative().flex_1().min_w_0().border_1().border_color(style.edge.unwrap_or_else(theme::divider))
+                    .rounded(theme::panel_radius()).shadow(theme::panel_shadow())
+                    .children(theme::highlight(theme::panel_radius())),
+            ),
+        }
     }
 
     fn in_bot_folder(&self, t: &TerminalInfo, bot: &BotInfo) -> bool {
@@ -286,6 +299,8 @@ impl Waddle {
             .ghost()
             .w_full()
             .h(if touch { theme::TOUCH } else { theme::ROW })
+            .when(theme::style().capsules, |b| b.rounded(px(999.)))
+            .when_some(theme::style().glass, |b, glass| b.bg(glass))
             .px(theme::ROW_PAD_X)
             .text_sm()
             .text_color(theme::secondary())
@@ -328,18 +343,23 @@ impl Waddle {
         } else {
             a.label
         };
-        list_row(id, false)
+        let style = theme::style();
+        lit_row(id, false, style.glass_hover.unwrap_or_else(theme::selected))
+            .relative()
             .h(if touch { theme::TOUCH } else { theme::ROW })
             .items_center()
             .text_sm()
             .text_color(theme::secondary())
+            .when_some(style.glass, |d, glass| d.bg(glass))
+            .children(theme::highlight(theme::capsule(theme::RADIUS)))
             .on_click(cx.listener(move |this, _, window, cx| this.run(act, Target::Focused, window, cx)))
             .child(Icon::new(icon).size(theme::ICON))
             .child(div().flex_1().min_w_0().truncate().child(label))
             .when(!touch, |d| d.when_some(a.key.map(actions::hint), |d, h| d.child(hint(h))))
     }
 
-    fn task_heading(&self, task: &Path, repos: &[String], status: Status, cx: &mut Context<Self>) -> impl IntoElement {
+    /// `under` is the card's colour while the heading is hovered, which its hover actions sit on.
+    fn task_heading(&self, task: &Path, repos: &[String], status: Status, under: Hsla, cx: &mut Context<Self>) -> impl IntoElement {
         let touch = platform::is_touch(cx);
         let key = task.to_string_lossy().to_string();
         let slug = task_name(task, &self.home);
@@ -412,7 +432,7 @@ impl Waddle {
                 div()
                     .size(theme::ICON_LG)
                     .flex_none()
-                    .rounded(theme::RADIUS_SM)
+                    .rounded(theme::capsule(theme::RADIUS_SM))
                     .bg(colour.opacity(0.22))
                     .flex()
                     .items_center()
@@ -448,7 +468,8 @@ impl Waddle {
                         .flex()
                         .items_center()
                         .pl(theme::ICON_GAP)
-                        .bg(theme::pane())
+                        .rounded(theme::capsule(theme::RADIUS))
+                        .bg(under)
                         .when(!editing, |d| d.invisible().group_hover(group.clone(), |s| s.visible()))
                         .when(self.timer.is_some(), |d| match target.clone() {
                             Some(t) if !running && !editing => d.child(self.start_button(format!("timer-start-{key}"), t, cx)),
@@ -689,9 +710,9 @@ impl Waddle {
         let colour = theme::name_colour(&name);
         let avatar = div().relative().size(theme::AVATAR);
         let avatar = match self.avatars.get(&name) {
-            Some(image) => avatar.child(img(image.clone()).size_full().rounded(theme::RADIUS).object_fit(ObjectFit::Cover)),
+            Some(image) => avatar.child(img(image.clone()).size_full().rounded(theme::capsule(theme::RADIUS)).object_fit(ObjectFit::Cover)),
             None => avatar
-                .rounded(theme::RADIUS)
+                .rounded(theme::capsule(theme::RADIUS))
                 .bg(colour)
                 .flex()
                 .items_center()
@@ -773,6 +794,7 @@ impl Waddle {
                 .items_center()
                 .invisible()
                 .group_hover(group.clone(), |s| s.visible())
+                .rounded(theme::capsule(theme::RADIUS))
                 .bg(theme::selected())
                 .when_some(start, |d, t| d.child(self.start_button(format!("{group}-timer-start"), t, cx)))
                 .child(more(&group, format!("bot-{}-menu", group), menu, false))
@@ -786,12 +808,12 @@ impl Waddle {
             .when(touch, |d| d.min_h(theme::TOUCH))
             .py(theme::CARD_ROW_PAD_Y)
             .px(theme::CARD_ROW_PAD_X)
-            .rounded(theme::RADIUS)
+            .rounded(theme::capsule(theme::RADIUS))
             .flex()
             .items_center()
             .gap(theme::ICON_GAP)
             .cursor_pointer()
-            .when(on, |d| d.bg(theme::selected()))
+            .when(on, |d| d.bg(theme::selected()).children(theme::highlight(theme::capsule(theme::RADIUS))))
             .hover(|s| s.bg(theme::selected()))
             .on_click(cx.listener(move |this, _, window, cx| this.open_bot(&n, window, cx)))
             .child(avatar.flex_none())
@@ -973,7 +995,7 @@ impl Waddle {
 const BOT_SUBTITLE: Rems = Rems(11. / theme::REM);
 
 fn card_row(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
-    lit_row(id, on, theme::surface()).px(theme::CARD_ROW_PAD_X)
+    lit_row(id, on, theme::style().glass_hover.unwrap_or_else(theme::surface)).px(theme::CARD_ROW_PAD_X)
 }
 
 fn more(group: &SharedString, id: String, menu: impl MenuBuilder, touch: bool) -> impl IntoElement {

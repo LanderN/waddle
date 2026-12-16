@@ -111,7 +111,7 @@ impl Render for Waddle {
                     .when(dragging_sidebar, |d| d.bg(theme::primary()))
                     .when(!dragging_sidebar, |d| d.group_hover("sidebar-border", |s| s.bg(theme::faint()))),
             );
-        div().relative().size_full().pt(top_inset).pb(bottom_inset).pl(left_inset).pr(right_inset).flex().flex_col().bg(theme::sidebar()).text_color(theme::text())
+        div().relative().size_full().pt(top_inset).pb(bottom_inset).pl(left_inset).pr(right_inset).flex().flex_col().bg(theme::window()).text_color(theme::text())
             .font_family(theme::font_ui()).text_size(theme::TEXT)
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::command_key))
@@ -168,6 +168,18 @@ impl Render for Waddle {
             })
             .children(overlay.or_else(|| self.prefix_sheet(cx)).map(|o| div().absolute().top(top_inset).left(left_inset).right(right_inset).bottom(bottom_inset).child(o)))
     }
+}
+
+/// A pane header's buttons, in one glass capsule when the theme has glass.
+fn header_buttons(style: &theme::Style, buttons: Vec<AnyElement>) -> AnyElement {
+    let Some(glass) = style.glass else {
+        return div().flex_none().flex().items_center().gap(theme::TIGHT_GAP).children(buttons).into_any_element();
+    };
+    div().relative().flex_none().flex().items_center().gap(theme::ROW_GAP).px(theme::TIGHT_GAP).py(theme::ROW_GAP)
+        .rounded_full().bg(glass).border_1().border_color(theme::divider())
+        .children(buttons)
+        .children(theme::highlight(theme::capsule(theme::RADIUS)))
+        .into_any_element()
 }
 
 fn roomy(width: f32) -> bool {
@@ -370,6 +382,7 @@ impl Waddle {
             Content::Todos => self.todos_pane(id, cx),
             Content::Automations => self.automations_pane(id, cx),
         };
+        let style = theme::style();
         let items = self.pane_menu(id, content);
         let weak = cx.entity().downgrade();
         let (items2, weak2) = (items.clone(), weak.clone());
@@ -383,9 +396,30 @@ impl Waddle {
                 .child(div().w(theme::GRIP_W).h(theme::GRIP_H).rounded_full().bg(theme::faint())));
         let roomy = width.get() >= if touch { theme::MAIN_MIN.0 } else { theme::HEADER_BUTTONS.0 };
         let zoomed = self.zoomed == Some(id) && focused;
+        let mut buttons = vec![];
+        if matches!(content, Content::Chat(s) if self.session(s).is_some_and(|s| s.bot.is_some())) {
+            buttons.push(self.header_button(id, Act::Todos, IconName::ListTodo, None, cx));
+        }
+        if roomy {
+            buttons.extend([
+                self.header_button(id, Act::SplitRight, IconName::Columns2, None, cx),
+                self.header_button(id, Act::SplitDown, IconName::Rows2, None, cx),
+                if zoomed { self.header_button(id, Act::ZoomPane, IconName::Minimize2, Some("Unzoom pane"), cx) }
+                else { self.header_button(id, Act::ZoomPane, IconName::Maximize2, None, cx) },
+                self.header_button(id, Act::ClosePane, IconName::Close, None, cx),
+            ]);
+        }
+        buttons.push(Button::new(("pane-menu", id as usize)).ghost()
+            .when(!touch, |b| b.xsmall())
+            .when(touch, |b| b.size(theme::TOUCH_SM))
+            .when(style.capsules, |b| b.rounded(px(999.)))
+            .icon(Icon::new(IconName::Ellipsis).size(if touch { theme::ICON_LG } else { theme::ICON_SM }))
+            .dropdown_menu(move |menu, _, _| super::commands::fill_menu(menu, &weak, &items))
+            .into_any_element());
         let header = div().id(("header", id as usize)).group(SharedString::from(format!("header-{id}"))).relative()
             .h(if touch { theme::TOUCH } else { theme::ROW }).flex_none().pl(if corner { theme::TIGHT_GAP } else { theme::PANEL_PAD }).pr(theme::TIGHT_GAP)
-            .flex().items_center().gap(theme::TIGHT_GAP).border_b_1().border_color(theme::divider()).text_sm().text_color(theme::faint())
+            .flex().items_center().gap(theme::TIGHT_GAP).when(style.glass.is_none(), |d| d.border_b_1().border_color(theme::divider()))
+            .text_sm().text_color(theme::faint())
             .child(theme::width_probe(width, cx.entity_id()))
             .when(movable, |d| d.child(grip))
             .when(corner, |d| {
@@ -409,21 +443,7 @@ impl Waddle {
                 )
             })
             .child(div().flex_1().min_w_0().truncate().child(self.header_text(content, cx)))
-            .when(matches!(content, Content::Chat(s) if self.session(s).is_some_and(|s| s.bot.is_some())), |d| {
-                d.child(self.header_button(id, Act::Todos, IconName::ListTodo, None, cx))
-            })
-            .when(roomy, |d| d.children([
-                self.header_button(id, Act::SplitRight, IconName::Columns2, None, cx),
-                self.header_button(id, Act::SplitDown, IconName::Rows2, None, cx),
-                if zoomed { self.header_button(id, Act::ZoomPane, IconName::Minimize2, Some("Unzoom pane"), cx) }
-                else { self.header_button(id, Act::ZoomPane, IconName::Maximize2, None, cx) },
-                self.header_button(id, Act::ClosePane, IconName::Close, None, cx),
-            ]))
-            .child(Button::new(("pane-menu", id as usize)).ghost()
-                .when(!touch, |b| b.xsmall())
-                .when(touch, |b| b.size(theme::TOUCH_SM))
-                .icon(Icon::new(IconName::Ellipsis).size(if touch { theme::ICON_LG } else { theme::ICON_SM }))
-                .dropdown_menu(move |menu, _, _| super::commands::fill_menu(menu, &weak, &items)))
+            .child(header_buttons(&style, buttons))
             .context_menu(move |menu, _, _| super::commands::fill_menu(menu, &weak2, &items2));
         let preview = self.drop_at.filter(|d| d.0 == id).map(|(_, zone)| {
             let half = relative(0.5);
@@ -436,8 +456,14 @@ impl Waddle {
                 Drop::Bottom => area.left_0().right_0().bottom_0().h(half),
             }
         });
-        div().id(("pane", id as usize)).relative().size_full().flex().flex_col().rounded(theme::RADIUS).bg(theme::pane())
-            .border_1().border_color(if focused { theme::faint() } else { theme::divider() }).overflow_hidden()
+        let edge = match style.edge {
+            Some(e) if focused => Hsla { a: (e.a * 2.).min(1.), ..e },
+            Some(e) => e,
+            None if focused => theme::faint(),
+            None => theme::divider(),
+        };
+        div().id(("pane", id as usize)).relative().size_full().flex().flex_col().rounded(theme::panel_radius()).bg(theme::pane())
+            .border_1().border_color(edge).shadow(theme::panel_shadow()).overflow_hidden()
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
                 if this.layout.tab().focus != id {
                     this.layout.focus(id);
@@ -465,7 +491,9 @@ impl Waddle {
             .child(header)
             .child(div().flex_1().min_h_0().child(body))
             .children(preview)
+            .children(theme::highlight(theme::panel_radius()))
     }
+
 
     /// An empty pane's options in the order shown; digit N picks the Nth.
     pub(super) fn chooser_options(&self) -> Vec<Act> {
@@ -486,8 +514,12 @@ impl Waddle {
                 Act::ChooseCodex => crate::agent_icon(Agent::Codex),
                 _ => Icon::new(IconName::SquareTerminal),
             };
-            super::commands::list_row(SharedString::from(format!("{act:?}-{pane}")), false).h(theme::FOOT).items_center()
-                .border_1().border_color(theme::divider()).text_color(theme::text())
+            let style = theme::style();
+            super::commands::lit_row(SharedString::from(format!("{act:?}-{pane}")), false, style.glass_hover.unwrap_or_else(theme::selected))
+                .h(theme::FOOT).items_center()
+                .relative().border_1().border_color(theme::divider()).text_color(theme::text())
+                .when_some(style.glass, |d, glass| d.bg(glass))
+                .children(theme::highlight(theme::capsule(theme::RADIUS)))
                 .on_click(cx.listener(move |this, _, window, cx| this.run(act, Target::Pane(pane), window, cx)))
                 .child(icon.size(theme::ICON_LG).text_color(theme::secondary()))
                 .child(div().flex_1().min_w_0().truncate().child(crate::actions::action(act).label))
@@ -508,6 +540,7 @@ impl Waddle {
         let tip = format!("{}{}", label.unwrap_or(a.label), a.key.map(|k| format!("  {}", crate::actions::hint(k))).unwrap_or_default());
         Button::new(SharedString::from(format!("{act:?}-{pane}"))).ghost()
             .when(!touch, |b| b.xsmall())
+            .when(theme::style().capsules, |b| b.rounded(px(999.)))
             .when(touch, |b| b.size(theme::TOUCH_SM))
             .icon(Icon::new(icon).size(if touch { theme::ICON_LG } else { theme::ICON_SM }).text_color(theme::faint()))
             .tooltip(tip)

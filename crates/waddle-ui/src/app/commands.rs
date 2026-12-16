@@ -72,7 +72,7 @@ pub(super) fn lit_row(id: impl Into<ElementId>, on: bool, lit: Hsla) -> Stateful
         .id(id)
         .flex_none()
         .px(theme::ROW_PAD_X)
-        .rounded(theme::RADIUS)
+        .rounded(theme::capsule(theme::RADIUS))
         .flex()
         .gap(theme::ICON_GAP)
         .cursor_pointer()

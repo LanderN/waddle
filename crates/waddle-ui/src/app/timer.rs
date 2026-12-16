@@ -80,6 +80,8 @@ impl Waddle {
     pub(super) fn timer_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let timer = self.timer.as_ref()?;
         let touch = platform::is_touch(cx);
+        let glass = theme::style().glass;
+        let running = timer.running.is_some();
         let strip = div()
             .flex_none()
             .h(if touch { theme::TOUCH } else { theme::ROW })
@@ -88,8 +90,14 @@ impl Waddle {
             .flex()
             .items_center()
             .gap(theme::ICON_GAP)
-            .border_b_1()
-            .border_color(theme::divider())
+            .map(|d| match glass {
+                None => d.border_b_1().border_color(theme::divider()),
+                // A capsule inset from the sidebar's edges; a running timer tints it.
+                Some(glass) => d.relative().mx(theme::LIST_PAD).mt(theme::LIST_PAD).rounded_full().border_1()
+                    .when(running, |d| d.border_color(run().opacity(0.25)))
+                    .when(!running, |d| d.bg(glass).border_color(theme::divider()))
+                    .children(theme::highlight(theme::capsule(theme::RADIUS))),
+            })
             .text_size(theme::TEXT_NOTE)
             .font_weight(FontWeight::MEDIUM)
             .whitespace_nowrap();
@@ -115,7 +123,7 @@ impl Waddle {
                         .id("timer-stop")
                         .flex_none()
                         .size(size)
-                        .rounded(theme::RADIUS)
+                        .rounded(theme::capsule(theme::RADIUS))
                         .flex()
                         .items_center()
                         .justify_center()

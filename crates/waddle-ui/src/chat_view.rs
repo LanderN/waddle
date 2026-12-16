@@ -991,14 +991,15 @@ impl Render for ChatView {
                 cx.stop_propagation();
             }))
         };
-        chat.child(div().flex_1().min_h_0().child(
+        chat.child(div().relative().flex_1().min_h_0().child(
                 MessageScroller::new("messages", self.scroller.clone(), move |ix, _window, cx| {
                     entity.update(cx, |this, cx| this.item_row(ix, working, _window, cx))
                         .unwrap_or_else(|_| div().into_any_element())
                 })
                 // Each item spaces itself (see `row`), from the theme's roles.
                 .with_row_style(StyleRefinement::default().p_0())
-                .size_full()))
+                .size_full())
+                .children(theme::edge_fade(theme::pane()).into_iter().flatten()))
             .when(ended, |d| d.child(self.ended_line(cx)))
             .when(self.agent.is_none(), |d| d.children(self.subagents(status, cx)).children(self.todos(working, cx)).children(self.background(cx)).child(self.composer(working, window, cx)))
             .into_any_element()
