@@ -238,7 +238,7 @@ mod linux {
     /// One sample of this machine's resources: the cpu line of /proc/stat, the memory lines of
     /// /proc/meminfo, the coretemp package temperature, power-status.service's JSON, the dGPU's draw
     /// from nvidia-smi only while it is awake (nvidia-smi would wake it), and df's local filesystems
-    /// except the boot and EFI partitions. `cpu` carries the previous (idle, total)
+    /// except the boot and EFI partitions and read-only mounts. `cpu` carries the previous (idle, total)
     /// jiffies between calls.
     #[cfg(not(target_os = "macos"))]
         pub(super) fn resources(cpu: &mut Option<(u64, u64)>) -> Resources {
@@ -263,7 +263,7 @@ mod linux {
         let gpu = gpu_awake.then(|| run("nvidia-smi", &["--format=csv,noheader,nounits",
             "--query-gpu=power.draw.average,enforced.power.limit,clocks_event_reasons.sw_power_cap,clocks_event_reasons.hw_power_brake_slowdown,clocks_event_reasons.sw_thermal_slowdown,clocks_event_reasons.hw_thermal_slowdown"]))
             .and_then(|csv| parse_gpu(&csv));
-        let df = run("df", &["-lP", "-B1", "-x", "tmpfs", "-x", "devtmpfs", "-x", "efivarfs", "-x", "overlay", "-x", "squashfs"]);
+        let df = run("df", &["-lP", "-B1", "-x", "tmpfs", "-x", "devtmpfs", "-x", "efivarfs", "-x", "overlay"]);
         Resources {
             cpu: busy,
             temp,
@@ -271,7 +271,7 @@ mod linux {
             gpu,
             ram: pair("MemTotal", "MemAvailable"),
             swap: pair("SwapTotal", "SwapFree"),
-            disks: parse_df(&df),
+            disks: parse_df(&df, &read_only_mounts(&read("/proc/self/mounts"))),
         }
     }
 
@@ -317,15 +317,47 @@ mod linux {
         Some(Power { watts, frac: watts / if limit > 0. { limit } else { 1. }, capped })
     }
 
-    /// `df -lP -B1`: one disk per local filesystem, except /boot and /efi.
-    pub(super) fn parse_df(out: &str) -> Vec<Disk> {
+    /// `df -lP -B1`: one disk per local filesystem, except /boot, /efi and read-only mounts
+    /// (squashfs, AppImage FUSE mounts), which df shows as full.
+    pub(super) fn parse_df(out: &str, read_only: &[String]) -> Vec<Disk> {
         out.lines().skip(1).filter_map(|l| {
             let f: Vec<&str> = l.split_whitespace().collect();
             let mount = f.get(5..)?.join(" ");
             if ["/boot", "/efi"].iter().any(|b| mount == *b || mount.starts_with(&format!("{b}/"))) { return None }
+            if read_only.contains(&mount) { return None }
             let (used, avail): (u64, u64) = (f.get(2)?.parse().ok()?, f.get(3)?.parse().ok()?);
             Some(Disk { mount, used, total: used + avail })
         }).collect()
+    }
+
+    /// The mount points of /proc/self/mounts mounted `ro`. A mount point mounted over another
+    /// takes the flags of its last line, the mount df reports.
+    pub(super) fn read_only_mounts(mounts: &str) -> Vec<String> {
+        let mut flags: Vec<(String, bool)> = Vec::new();
+        for l in mounts.lines() {
+            let f: Vec<&str> = l.split(' ').collect();
+            let (Some(mount), Some(opts)) = (f.get(1), f.get(3)) else { continue };
+            let mount = unescape_octal(mount);
+            let ro = opts.split(',').any(|o| o == "ro");
+            flags.retain(|(m, _)| *m != mount);
+            flags.push((mount, ro));
+        }
+        flags.into_iter().filter(|(_, ro)| *ro).map(|(m, _)| m).collect()
+    }
+
+    /// The kernel writes space, tab, newline and backslash in mount points as `\ooo` octal escapes.
+    fn unescape_octal(s: &str) -> String {
+        let b = s.as_bytes();
+        let mut out = Vec::with_capacity(b.len());
+        let mut i = 0;
+        while i < b.len() {
+            let oct = b.get(i + 1..i + 4).filter(|d| b[i] == b'\\' && d.iter().all(|c| (b'0'..=b'7').contains(c)));
+            match oct {
+                Some(d) => { out.push(d.iter().fold(0u8, |n, c| n.wrapping_mul(8) + (c - b'0'))); i += 4 }
+                None => { out.push(b[i]); i += 1 }
+            }
+        }
+        String::from_utf8_lossy(&out).into_owned()
     }
 }
 
@@ -455,8 +487,11 @@ mod tests {
         assert_eq!(parse_power(no_msr, 100.).unwrap().capped, vec!["PL1".to_string()]);
         let gpu = parse_gpu("6.20, 80.00, Not Active, Not Active, Active, Not Active\n").unwrap();
         assert_eq!((gpu.watts, gpu.capped), (6.2, vec!["thermal".to_string()]));
-        let df = "Filesystem 1-blocks Used Available Capacity Mounted on\n/dev/a 100 60 40 60% /\n/dev/b 10 1 9 10% /boot\n/dev/c 10 2 8 20% /mnt/my disk\n";
-        assert_eq!(parse_df(df), vec![Disk { mount: "/".into(), used: 60, total: 100 }, Disk { mount: "/mnt/my disk".into(), used: 2, total: 10 }]);
+        let df = "Filesystem 1-blocks Used Available Capacity Mounted on\n/dev/a 100 60 40 60% /\n/dev/b 10 1 9 10% /boot\n/dev/c 10 2 8 20% /mnt/my disk\n\
+            rusty 5 5 0 100% /tmp/.mount_rusty\n/dev/d 5 5 0 100% /mnt/ro disk\n";
+        let mounts = "/dev/a / ext4 rw,relatime 0 0\n/dev/c /mnt/my\\040disk ext4 rw 0 0\n\
+            rusty /tmp/.mount_rusty fuse.rusty.AppImage ro,nosuid,nodev 0 0\n/dev/d /mnt/ro\\040disk ext4 rw 0 0\n/dev/d /mnt/ro\\040disk ext4 ro 0 0\n";
+        assert_eq!(parse_df(df, &read_only_mounts(mounts)), vec![Disk { mount: "/".into(), used: 60, total: 100 }, Disk { mount: "/mnt/my disk".into(), used: 2, total: 10 }]);
     }
 
     #[test]
