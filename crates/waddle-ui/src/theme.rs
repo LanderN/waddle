@@ -4,6 +4,7 @@
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, RwLock};
 
+use gpui_kit::component::scroll::ScrollbarMode;
 use gpui_kit::component::{Theme as ComponentTheme, ThemeMode};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, BoxShadow, EntityId, Hsla, IntoElement, Pixels, Rems, canvas, point, px, rgb};
@@ -203,6 +204,8 @@ fn apply(theme: Theme, cx: &mut App) {
         t.mono_font_size = px(13. * scale());
         t.radius = px(7.);
         t.radius_lg = px(9.);
+        // Every scrollbar shows while its content overflows, and draws nothing when it fits.
+        t.scrollbar_mode = ScrollbarMode::Always;
         let k = &mut t.colors;
         k.background = pane();
         k.foreground = text();
@@ -228,8 +231,9 @@ fn apply(theme: Theme, cx: &mut App) {
         k.list_active_border = primary();
         k.list_hover = selected();
         k.scrollbar = gpui_kit::transparent_black();
-        k.scrollbar_thumb = divider();
-        k.scrollbar_thumb_hover = faint();
+        // Text at low alpha reads on light and dark themes alike.
+        k.scrollbar_thumb = text().opacity(0.25);
+        k.scrollbar_thumb_hover = text().opacity(0.4);
         k.selection = primary().opacity(0.28);
         k.caret = text();
         k.link = primary();
