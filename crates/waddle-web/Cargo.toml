@@ -10,7 +10,7 @@ crate-type = ["cdylib"]
 [dependencies]
 waddle-protocol.workspace = true
 waddle-ui.workspace = true
-gpui-kit = { version = "0.13", default-features = false, features = ["gpui-pre", "component", "assets", "syntect"] }
+gpui-kit = { version = "1.0", default-features = false, features = ["gpui-pre", "component", "assets", "syntect"] }
 async-channel.workspace = true
 serde.workspace = true
 serde_json.workspace = true

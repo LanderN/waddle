@@ -17,7 +17,7 @@ percent-encoding = "2"
 fancy-regex = "0.16"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-gpui-kit = { version = "0.13", features = ["tree-sitter-rust", "tree-sitter-toml", "tree-sitter-markdown",
+gpui-kit = { version = "1.0", features = ["tree-sitter-rust", "tree-sitter-toml", "tree-sitter-markdown",
   "tree-sitter-bash", "tree-sitter-python", "tree-sitter-javascript", "tree-sitter-typescript", "tree-sitter-tsx",
   "tree-sitter-c", "tree-sitter-cpp", "tree-sitter-cmake", "tree-sitter-yaml", "tree-sitter-html", "tree-sitter-css",
   "tree-sitter-proto", "tree-sitter-go"] }
@@ -25,7 +25,7 @@ libc = "0.2"
 uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
-gpui-kit = { version = "0.13", default-features = false, features = ["gpui-pre", "component", "assets", "syntect"] }
+gpui-kit = { version = "1.0", default-features = false, features = ["gpui-pre", "component", "assets", "syntect"] }
 js-sys = "0.3"
 wasm-bindgen = "0.2"
 web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlElement", "DomRect", "CssStyleDeclaration", "HtmlInputElement", "FileList", "File", "FileReader", "MediaQueryList", "Storage", "Notification", "NotificationOptions", "NotificationPermission", "Event", "EventTarget", "ClipboardEvent", "DataTransfer", "DataTransferItemList", "DataTransferItem", "MouseEvent", "PointerEvent", "DragEvent"] }
