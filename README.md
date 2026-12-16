@@ -279,7 +279,19 @@ on any tab (by its title), which it shows.
   (Claude Code's aliases, Antigravity's live ACP `configOptions`, or Codex's live `model/list`), effort and permission mode (including bypass permissions / full access, highlighted in the warning colour), and Shift+Tab steps through the active agent's modes; a change reaches the running agent at once (`set_model`,
   `apply_flag_settings` with `effortLevel`, `set_permission_mode` for Claude; `session/set_config_option` and bridge auto-approval for Antigravity; `turn/start` overrides for Codex) and is kept for its next start. In a narrow pane their labels truncate,
   then only their icons show, with the label in a tooltip. In a narrow pane a subagent's row
-  truncates what it does, then drops its time and tokens, then truncates its type. Thinking and tool calls are collapsed;
+  truncates what it does, then drops its time and tokens, then truncates its type. The owner's
+  messages and claude's text run the chat's full width; everything else claude does sits on a thin
+  rail to their left, a row per step with a dot for its state: a check for a command that
+  succeeded, a cross for one that failed, a shield for a permission request, a spinner while it
+  runs, else the tool's icon. Consecutive reads, searches and globs fold into one row ("Explored 3
+  files, 1 search, 1 glob"), consecutive edits into another ("Edited 4 files +121 −9"); a click
+  opens it to a row per call, with the first lines of each edit's diff, and a click on a call opens
+  it whole. Anything else between two calls ends the run. A command's row shows its test count
+  ("7 passed", "1 failed", from cargo, pytest or jest) or the hash `git commit` made, and a
+  failed command the line of its output that says what went wrong. Thinking shows as a faint
+  line, a todo list update as its progress, current item and count, and a subagent's call as its
+  description, type, steps and time with its report below; a click opens its steps, with Open for
+  its own pane. Thinking and tool calls are collapsed;
   click one to open it (an edit shows as a diff, highlighted by the file's language, with line numbers and context when claude reports them). Both stream while claude writes them. While claude works and writes nothing, the chat ends in a
   spinner and a pulsing "Working", in the working colour. While a
   subagent runs, its Agent call shows its latest progress in a faint line, and a panel above the
@@ -292,7 +304,7 @@ on any tab (by its title), which it shows.
   each does. Clicking the pill opens a panel under it with each command: what it does, how long
   it has run, its command (whole in a tooltip), the last 10 lines of its output file (reread
   each second while open; "Output unavailable" for a chat on another machine) and a Stop button,
-  which asks claude to stop it (`stop_task`). Clicking the pill again closes it. Clicking the call, or its subagent's row in the panel,
+  which asks claude to stop it (`stop_task`). Clicking the pill again closes it. A subagent call's Open, or its subagent's row in the panel,
   opens the subagent's conversation in a pane right of the chat (or focuses the pane already
   showing it): its prompt, messages, tool calls and results and its report (or why it failed),
   as the chat shows them and updating while it runs, under a header with its description. It
@@ -488,10 +500,11 @@ Four crates in one Cargo workspace (ADR-0004):
 | `todos.rs`, `links.rs` | `waddle todo` and `todos.json`: every change is a read-modify-write under a `flock` on `todos.json.lock`, written through a temp file and a rename, so the CLI and the server don't drop each other's change. `links.rs` fetches the state of the todos' GitLab merge requests (`glab api graphql`) and Linear issues (the key goes to `curl` on stdin). |
 | `schedules.rs` | Bots' `schedule.toml`: cron lines, the matching of a local minute, the next matching minute, and the line in plain words for the Automations pane. |
 | `chat.rs` | Reads a transcript into chat items: messages, thinking, tool calls with results, images and a subagent's prompt and messages (by `parent_tool_use_id`, under its Agent call; `view` gives a subagent's view its items), permission requests and questions with their answers or withdrawal, messages sent or queued and not yet taken in (until claude replays them), slash commands as typed, the running subagents and background shell commands (from `task_*` events; a command's output file from its Bash call's `backgroundOutputPath`), `/clear`, restarts, errors, compaction, system events, and anything else as a collapsed item; keeps claude's latest prompt suggestion until the next turn starts or claude starts, exits or restarts. |
+| `timeline.rs` | Which items sit on the chat's activity rail, which consecutive calls fold into one row, and a command's short result (test count, commit hash, failing line). |
 | `actions.rs` | Every action with its label and key: the keymap, menus, palette and hints read it. |
 | `app.rs`, `app/` | The GPUI view root in `waddle-ui`: renders tasks, sessions, and terminals from server snapshots and streams, forwarding user actions over WebSocket. `sidebar.rs`, `panes.rs` (panes, headers, border drags), `commands.rs` (running actions, menus, the palette and theme picker), `new_task.rs` (the New task modal and pending rows), `todos.rs` and `automations.rs` (the Todos and Automations panes). |
 | `composer.rs` | Shared composer card for `chat_view.rs` and `new_task.rs`: image thumbnails, paste and `+` attach menu, model/effort/permission-mode dropdowns, and send/stop button. |
-| `chat_view.rs` | One chat, or read-only a subagent's: messages (markdown) with Copy and Edit, thinking, tool calls, diffs, images (they shrink with the pane; a click opens one large, closed by Esc, a click outside or the close button), permission and question cards, the running subagents and the background commands' pill and panel above the composer, composer with a menu of claude's slash commands and claude's suggested next message as its placeholder. Loads older history a page at a time when its top row comes into view. |
+| `chat_view.rs` | One chat, or read-only a subagent's: messages (markdown) with Copy and Edit, the activity rail with thinking and tool calls (runs folded by `timeline.rs`), diffs, images (they shrink with the pane; a click opens one large, closed by Esc, a click outside or the close button), permission and question cards, the running subagents and the background commands' pill and panel above the composer, composer with a menu of claude's slash commands and claude's suggested next message as its placeholder. Loads older history a page at a time when its top row comes into view. |
 | `tool_view.rs` | How tool calls read in the chat, after tcode's: a verb and argument per call, and each edit's hunks (claude's `structuredPatch`, else the call's input). |
 | `diff_view.rs` | An edit's hunks as a diff: line-number gutter, removed and added lines tinted, text highlighted with gpui-component's highlighter by the file's extension (`tree-sitter` on native, `syntect` on `wasm32`). |
 | `sidebar_footer.rs`, `status_line.rs`, `probes.rs` | The sidebar footer, the composer context ring + git status footer popovers, and server polls: Claude OAuth usage API (token passed to curl on stdin), `agy usage --json`, `codex app-server` `account/rateLimits/read`, heavy-build scopes, and resources (Linux: `/proc/stat`, `/proc/meminfo`, coretemp, `/run/power-status/status.json`, `nvidia-smi` while the dGPU is awake, `df`; macOS: `iostat`, `vm_stat`, `sysctl hw.memsize vm.swapusage`, `df` of `/System/Volumes/Data`). |

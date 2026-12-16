@@ -20,6 +20,7 @@ use waddle_protocol::chat::{
 };
 use waddle_protocol::model::Status;
 use waddle_protocol::time;
+use waddle_protocol::timeline::{self, Group, Slot};
 use waddle_protocol::wire::ClientMsg;
 use serde_json::Value;
 
@@ -66,8 +67,12 @@ pub struct ChatView {
     history_pending: bool,
     scroller: Entity<MessageScrollerState>,
     input: Entity<TextareaState>,
-    /// Tool calls and thinking blocks the owner opened, by item index.
+    /// Tool calls, folded runs and thinking blocks the owner opened, by item index.
     open: HashSet<usize>,
+    /// Calls inside an open run that the owner opened, by item index.
+    open_calls: HashSet<usize>,
+    /// Which calls fold together, by item index (see `timeline::layout`).
+    slots: Vec<Slot>,
     /// An open question's picked options, by item and question index.
     picked: HashMap<(usize, usize), Vec<String>>,
     /// An open question's free-text answer, by item and question index.
@@ -149,7 +154,7 @@ impl ChatView {
             if alive.is_err() { break }
         });
         input.update(cx, |s, cx| s.focus(window, cx));
-        ChatView { session, agent, app, client, transcript, transcript_offset: 0, history_start: 0, raw: Vec::new(), history_pending: false, scroller, input, open: HashSet::new(), picked: HashMap::new(), pick: 0,
+        ChatView { session, agent, app, client, transcript, transcript_offset: 0, history_start: 0, raw: Vec::new(), history_pending: false, scroller, input, open: HashSet::new(), open_calls: HashSet::new(), slots: Vec::new(), picked: HashMap::new(), pick: 0,
             other: HashMap::new(), question_at: HashMap::new(), markdown: HashMap::new(), images: HashMap::new(), attachments: vec![], width: Default::default(), background_open: false, todos_open: false, outputs: HashMap::new(),
             applied_title: None, selected_repo: None, _tick: tick, _subscription: subscription }
     }
@@ -174,6 +179,7 @@ impl ChatView {
         if reset {
             self.transcript.reset();
             self.open.clear();
+            self.open_calls.clear();
             self.picked.clear();
             self.other.clear();
             self.question_at.clear();
@@ -194,9 +200,11 @@ impl ChatView {
         let fed = self.transcript.feed(data.as_bytes());
         self.transcript.share_window(windows);
         if fed || reset {
+            self.relayout();
             let after = self.transcript.view(self.agent.as_deref()).len();
             let touched = if self.agent.is_some() { running } else { self.transcript.touched };
-            let from = if reset { 0 } else { touched.unwrap_or(before).min(before.saturating_sub(1)) };
+            // A call that joins a folded run changes the run's first row too.
+            let from = if reset { 0 } else { timeline::row_start(&self.slots, touched.unwrap_or(before).min(before.saturating_sub(1))) };
             self.scroller.update(cx, |s, cx| {
                 if reset {
                     s.reset(after + 1, cx);
@@ -244,6 +252,8 @@ impl ChatView {
         self.history_pending = false;
         self.raw = if start > 0 { raw } else { Vec::new() };
         self.open = self.open.drain().map(|ix| ix + added).collect();
+        self.open_calls = self.open_calls.drain().map(|ix| ix + added).collect();
+        self.relayout();
         self.picked = self.picked.drain().map(|((ix, q), v)| ((ix + added, q), v)).collect();
         self.other = self.other.drain().map(|((ix, q), v)| ((ix + added, q), v)).collect();
         self.question_at = self.question_at.drain().map(|(ix, q)| (ix + added, q)).collect();
@@ -647,14 +657,13 @@ impl ChatView {
                 })
             });
 
-        div().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).child(
-            div().min_w_0().p(theme::PANEL_PAD).pt(theme::TIGHT_GAP).rounded(theme::RADIUS).border_1().border_color(theme::warning())
-                .flex().flex_col().gap(theme::ICON_GAP)
-                .child(tabs)
-                .child(div().min_w_0().pt(theme::TIGHT_GAP).text_sm().text_color(theme::text()).child(str_of(&q["question"]))
-                    .when(multi, |d| d.child(div().text_xs().text_color(theme::faint()).child("Pick any"))))
-                .child(div().min_w_0().flex().flex_col().gap(theme::ROW_GAP).children(rows).child(other_row))
-                .child(foot))
+        div().min_w_0().p(theme::PANEL_PAD).pt(theme::TIGHT_GAP).rounded(theme::RADIUS).border_1().border_color(theme::warning())
+            .flex().flex_col().gap(theme::ICON_GAP)
+            .child(tabs)
+            .child(div().min_w_0().pt(theme::TIGHT_GAP).text_sm().text_color(theme::text()).child(str_of(&q["question"]))
+                .when(multi, |d| d.child(div().text_xs().text_color(theme::faint()).child("Pick any"))))
+            .child(div().min_w_0().flex().flex_col().gap(theme::ROW_GAP).children(rows).child(other_row))
+            .child(foot)
             .into_any_element()
     }
 
@@ -694,24 +703,47 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Opens or closes an item. A subagent's call in the chat opens its view instead (see
-    /// `Waddle::open_subagent`).
-    fn toggle(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.agent.is_none()
-            && let Some(Item::Tool(t)) = self.transcript.items.get(ix)
-            && tool_view::is_agent(t) {
-                let (app, session, tool) = (self.app.clone(), self.session.clone(), t.id.clone());
-                // Opening it updates every view, this one included.
-                window.defer(cx, move |window, cx| { app.update(cx, |app, cx| app.open_subagent(&session, &tool, window, cx)).ok(); });
-                return;
-            }
+    /// Opens or closes an item; for the first call of a folded run, the whole run (see
+    /// `timeline::layout`).
+    fn toggle(&mut self, ix: usize, cx: &mut Context<Self>) {
         if !self.open.remove(&ix) { self.open.insert(ix); }
+        let end = match self.slots.get(ix) { Some(Slot::Head { end, .. }) => *end, _ => ix + 1 };
+        self.scroller.update(cx, |s, cx| { s.remeasure_items(ix..end, cx); });
+        cx.notify();
+    }
+
+    /// Opens or closes one call's input and output inside an open run.
+    fn toggle_call(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if !self.open_calls.remove(&ix) { self.open_calls.insert(ix); }
         self.scroller.update(cx, |s, cx| { s.remeasure_items(ix..ix + 1, cx); });
         cx.notify();
     }
 
-    /// The last row: what claude is writing, then the messages on their way to it. A tool call
-    /// being written shows as its verb.
+    /// Recomputes which calls fold together after the transcript changed.
+    fn relayout(&mut self) {
+        self.slots = timeline::layout(self.transcript.view(self.agent.as_deref()));
+    }
+
+    /// Whether the rail runs on from row `ix` to the rows shown above and below it.
+    fn links(&self, ix: usize, working: bool) -> Links {
+        let items = self.transcript.view(self.agent.as_deref());
+        let visible = |i: usize| !timeline::hidden(&items[i])
+            && match self.slots.get(i) { Some(Slot::Member { head }) => self.open.contains(head), _ => true };
+        let up = (0..ix.min(items.len())).rev().find(|&i| visible(i)).is_some_and(|i| timeline::on_rail(&items[i]));
+        let down = ix < items.len() && match (ix + 1..items.len()).find(|&i| visible(i)) {
+            Some(i) => timeline::on_rail(&items[i]),
+            None => self.partial_on_rail(working),
+        };
+        Links { up, down }
+    }
+
+    /// Whether the last row starts with a rail row: a tool call being written, or "Working".
+    fn partial_on_rail(&self, working: bool) -> bool {
+        let p = &self.transcript.partial;
+        let tool = matches!(p.kind, PartialKind::Tool(_));
+        if self.agent.is_some() || p.text.is_empty() && !tool { working } else { tool }
+    }
+
     /// The room an image has in this pane, in rems: `share` of the message column, less `inset`.
     fn image_room(&self, share: f32, inset: f32) -> Rems {
         match self.width.get() {
@@ -720,8 +752,11 @@ impl ChatView {
         }
     }
 
-    fn partial_row(&mut self, ix: usize, working: bool, rem: Pixels, home: &Path, touch: bool, entity: WeakEntity<Self>) -> AnyElement {
-        let streaming = self.streaming(ix, working, home);
+    /// The last row: what claude is writing, then the messages on their way to it. A tool call
+    /// being written shows as its verb.
+    #[allow(clippy::too_many_arguments)]
+    fn partial_row(&mut self, ix: usize, working: bool, links: Links, rem: Pixels, home: &Path, touch: bool, entity: WeakEntity<Self>) -> AnyElement {
+        let streaming = self.streaming(ix, working, links, home);
         let room = self.image_room(BUBBLE, 2. * theme::PANEL_PAD.0);
         let queue_ops = self.transcript.bridge_queue_ops;
         let outbox = self.agent.is_none().then_some(&self.transcript.outbox).into_iter().flatten();
@@ -729,47 +764,76 @@ impl ChatView {
             .enumerate()
             .map(|(i, o)| outgoing(o, i, &mut self.images, self.app.clone(), entity.clone(), queue_ops, touch, room, rem))
             .collect();
-        div().flex().flex_col().child(streaming).children(rows).into_any_element()
+        div().flex().flex_col().pb(theme::PANEL_PAD).child(streaming).children(rows).into_any_element()
     }
 
-    fn streaming(&self, ix: usize, working: bool, home: &Path) -> AnyElement {
+    fn streaming(&self, ix: usize, working: bool, links: Links, home: &Path) -> AnyElement {
         let p = &self.transcript.partial;
-        let row = div().px(theme::CONTENT_PAD).pb(theme::PANEL_PAD);
+        let links = Links { down: false, ..links };
         if self.agent.is_some() || p.text.is_empty() && !matches!(p.kind, PartialKind::Tool(_)) {
-            return row.when(working, |d| d.child(div().px(theme::TIGHT_GAP).flex().gap(theme::ICON_GAP).items_center().text_sm()
-                    .text_color(theme::status_colour(Status::Working))
-                    .child(div().flex_none().w(theme::ICON).flex().justify_center().child(Spinner::new().color(theme::status_colour(Status::Working))))
-                    .child(div().font_weight(FontWeight::MEDIUM).child("Working").with_animation("working",
-                        Animation::new(Duration::from_secs(2)).repeat().with_easing(pulsating_between(0.4, 1.)), |d, t| d.opacity(t)))))
+            if !working { return div().into_any_element() }
+            return rail_row(links, Some(dot_spinner()), false, rail_line()
+                .text_color(theme::status_colour(Status::Working))
+                .child(div().font_weight(FontWeight::MEDIUM).child("Working").with_animation("working",
+                    Animation::new(Duration::from_secs(2)).repeat().with_easing(pulsating_between(0.4, 1.)), |d, t| d.opacity(t))))
                 .into_any_element();
         }
         match &p.kind {
-            PartialKind::Text => row.child(TextView::markdown(("partial", ix), p.text.clone()).selectable(true)),
+            PartialKind::Text => div().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y)
+                .child(TextView::markdown(("partial", ix), p.text.clone()).selectable(true)).into_any_element(),
             PartialKind::Tool(name) => {
                 let look = tool_view::look(name);
                 let verb = if look.done == "Called" { format!("{} {}", look.running, tool_view::subject(name)) } else { look.running.to_string() };
                 let target = if is_file_tool(name) { tool_view::short_path(&p.text, self.transcript.cwd.as_deref(), home) } else { p.text.clone() };
-                let mono = is_file_tool(name) || matches!(name.as_str(), "Bash" | "run_command" | "Grep" | "Glob" | "grep_search" | "find_by_name" | "list_dir");
-                row.child(div().px(theme::TIGHT_GAP).flex().gap(theme::ICON_GAP).items_center().text_sm()
-                    .child(div().flex_none().w(theme::ICON).flex().justify_center().child(Spinner::new().color(theme::info())))
-                    .child(div().flex_none().text_color(theme::secondary()).font_weight(FontWeight::MEDIUM).child(verb))
-                    .when(!target.is_empty(), |d| d.child(div().min_w_0().truncate().text_color(theme::faint())
-                        .when(mono, |d| d.font_family(theme::font_mono()).text_xs()).child(target))))
+                rail_row(links, Some(dot_spinner()), false, rail_line()
+                    .child(verb_el(verb, theme::text()))
+                    .when(!target.is_empty(), |d| d.child(arg_el(target, is_mono(name)))))
+                    .into_any_element()
             }
-        }.into_any_element()
+        }
     }
 
     fn item_row(&mut self, ix: usize, working: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let home = self.home(cx);
         let touch = platform::is_touch(cx);
         let bubble_room = self.image_room(BUBBLE, 2. * theme::PANEL_PAD.0);
-        let tool_room = self.image_room(1., theme::NEST.0);
+        let tool_room = self.image_room(1., RAIL_INSET.0);
         let rem = window.rem_size();
         let entity = cx.entity().downgrade();
         if ix == 0 { self.request_history() }
+        let links = self.links(ix, working);
         let Some(item) = self.transcript.view(self.agent.as_deref()).get(ix) else {
-            return self.partial_row(ix, working, rem, &home, touch, entity);
+            return self.partial_row(ix, working, links, rem, &home, touch, entity);
         };
+        let cwd = self.transcript.cwd.as_deref();
+        match self.slots.get(ix).copied().unwrap_or(Slot::Single) {
+            Slot::Single => {}
+            Slot::Member { head } if !self.open.contains(&head) => return div().into_any_element(),
+            slot => {
+                let Item::Tool(tool) = item else { return div().into_any_element() };
+                let call = call_block(tool, ix, self.open_calls.contains(&ix), entity.clone(), cwd, &home, touch, cx)
+                    .children(tool.images.iter().map(|i| div().pt(theme::TIGHT_GAP).child(image_el(i, &mut self.images, self.app.clone(), tool_room, rem))));
+                let Slot::Head { group, end } = slot else { return rail_row(links, None, true, call).into_any_element() };
+                let items = self.transcript.view(self.agent.as_deref());
+                let tools: Vec<&Tool> = items[ix..end].iter().filter_map(|i| match i { Item::Tool(t) => Some(t), _ => None }).collect();
+                let open = self.open.contains(&ix);
+                let running = tools.iter().any(|t| t.result.is_none());
+                let head = rail_head(("group", ix), entity, ix, Some(open), touch);
+                let (icon, head) = match group {
+                    Group::Explore => (IconName::Search, head
+                        .child(verb_el(if running { "Exploring" } else { "Explored" }, theme::text()))
+                        .child(arg_el(timeline::explore_label(tools.iter().copied()), false))),
+                    Group::Edit => {
+                        let (files, added, removed) = timeline::edit_totals(tools.iter().copied());
+                        let verb = format!("{} {files} file{}", if running { "Editing" } else { "Edited" }, if files == 1 { "" } else { "s" });
+                        (IconName::FilePen, head.child(verb_el(verb, theme::text())).child(line_counts(added, removed)))
+                    }
+                };
+                let dot = if running { dot_spinner() } else { dot_icon(icon, None) };
+                return rail_row(links, Some(dot), false, div().flex().flex_col().child(head).when(open, |d| d.child(call)))
+                    .into_any_element();
+            }
+        }
         match item {
             Item::User { text, images } => {
                 let (copy, edit) = (text.clone(), text.clone());
@@ -798,11 +862,64 @@ impl ChatView {
             }
             Item::Thinking { text } => {
                 let open = self.open.contains(&ix);
-                div().px(theme::CONTENT_PAD).py(theme::ROW_GAP).flex().flex_col()
-                    .child(header_row(("thinking", ix), entity, ix, Icon::new(IconName::Brain).size(theme::ICON_XS).text_color(theme::faint()).into_any_element(),
-                        "Thought".into(), None, Some(text.lines().next().unwrap_or("").to_string()), false, touch))
-                    .when(open, |d| d.child(div().ml(theme::NEST).my(theme::TIGHT_GAP).text_sm().italic().text_color(theme::faint())
-                        .child(text.clone())))
+                let line = div().id(("thinking", ix)).min_h(RAIL_DOT).flex().items_center().cursor_pointer()
+                    .when(touch, |d| d.min_h(theme::TOUCH_SM))
+                    .text_sm().italic().text_color(theme::faint())
+                    .on_click(move |_, _, cx| { entity.update(cx, |this, cx| this.toggle(ix, cx)).ok(); })
+                    .child(if open { div().min_w_0().whitespace_normal().child(text.clone()) }
+                        else { div().min_w_0().truncate().child(text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").to_string()) });
+                rail_row(links, Some(dot_small()), false, line).into_any_element()
+            }
+            Item::Tool(tool) if tool_view::is_agent(tool) => {
+                let open = self.open.contains(&ix);
+                let now = platform::now_secs();
+                let steps = timeline::subagent_steps(tool);
+                let secs = tool.duration_ms.map(|ms| (ms / 1000) as i64)
+                    .or_else(|| tool.run.as_ref().and_then(|r| r.started).map(|s| now - s));
+                let stats: Vec<String> = [(steps > 0).then(|| format!("{steps} step{}", if steps == 1 { "" } else { "s" })), secs.map(elapsed)]
+                    .into_iter().flatten().collect();
+                let kind = tool.input["subagent_type"].as_str().map(String::from).or_else(|| tool.run.as_ref().map(|r| r.kind.clone()));
+                let failed = tool.result.is_some() && tool.is_error;
+                let dot = if tool.result.is_none() { dot_spinner() }
+                    else if failed { dot_icon(IconName::Close, Some(theme::error())) } else { dot_icon(IconName::Bot, None) };
+                let below = tool.run.as_ref().and_then(|r| r.activity.clone())
+                    .or_else(|| tool.result.as_deref().and_then(|r| r.lines().map(str::trim).find(|l| !l.is_empty())).map(String::from));
+                let head = rail_head(("tool", ix), entity, ix, Some(open), touch)
+                    .child(verb_el(tool_summary(&tool.name, &tool.input, &home), theme::text()))
+                    .children(kind.map(|k| arg_el(k, false)))
+                    .child(div().flex_1())
+                    .when(!stats.is_empty(), |d| d.child(right_el(stats.join(" · "), theme::faint())));
+                let (app, session, tool_id) = (self.app.clone(), self.session.clone(), tool.id.clone());
+                let steps_list = open.then(|| div().pt(theme::TIGHT_GAP).flex().flex_col()
+                    .children(tool.children.iter().filter_map(|c| match c { Item::Tool(t) => Some(t), _ => None }).map(|t| step_line(t, cwd, &home)))
+                    .when(self.agent.is_none(), |d| d.child(div().pt(theme::TIGHT_GAP).flex().child(Button::new(("open-subagent", ix)).ghost()
+                        .when(!touch, |b| b.xsmall())
+                        .when(touch, |b| b.h(theme::TOUCH_SM).px(theme::ROW_PAD_X))
+                        .label("Open")
+                        .on_click(move |_, window, cx| { app.update(cx, |app, cx| app.open_subagent(&session, &tool_id, window, cx)).ok(); })))));
+                rail_row(links, Some(dot), false, div().flex().flex_col()
+                    .child(head)
+                    .children(below.map(|b| div().min_w_0().truncate().text_xs().text_color(if failed { theme::error() } else { theme::faint() }).child(b)))
+                    .children(steps_list))
+                    .into_any_element()
+            }
+            Item::Tool(tool) if !parse_todos(&tool.name, &tool.input).is_empty() => {
+                let open = self.open.contains(&ix);
+                let todos = parse_todos(&tool.name, &tool.input);
+                let done = todos.iter().filter(|t| t.status == TodoStatus::Done).count();
+                let current = todos.iter().find(|t| t.status == TodoStatus::InProgress).map(|t| t.active.clone().unwrap_or_else(|| t.title.clone()))
+                    .or_else(|| todos.iter().all(|t| matches!(t.status, TodoStatus::Done | TodoStatus::Skipped)).then(|| "all done".to_string()))
+                    .or_else(|| todos.iter().find(|t| t.status == TodoStatus::Pending).map(|t| t.title.clone()))
+                    .unwrap_or_default();
+                let dot = if tool.result.is_none() { dot_spinner() } else { dot_icon(IconName::ListTodo, None) };
+                let head = rail_head(("tool", ix), entity, ix, None, touch)
+                    .child(verb_el("Todos", theme::text()))
+                    .child(progress(&todos))
+                    .child(arg_el(current, false))
+                    .child(div().flex_1())
+                    .child(right_el(format!("{done}/{}", todos.len()), theme::faint()));
+                rail_row(links, Some(dot), false, div().flex().flex_col().child(head)
+                    .when(open, |d| d.child(card().mt(theme::TIGHT_GAP).child(todo_list(&todos)))))
                     .into_any_element()
             }
             Item::Tool(tool) => {
@@ -811,8 +928,18 @@ impl ChatView {
                 let foreground = working && self.agent.is_none() && tool.name == "Bash" && tool.result.is_none()
                     && self.session_agent(cx) == Agent::Claude;
                 let (app, session, tool_id) = (self.app.clone(), self.session.clone(), tool.id.clone());
+                let look = tool_view::look(&tool.name);
+                let command = timeline::is_command(tool);
+                let failed = tool.result.is_some() && tool.is_error;
+                let dot = if tool.result.is_none() { dot_spinner() }
+                    else if failed { dot_icon(IconName::Close, Some(theme::error())) }
+                    else if command { dot_icon(IconName::Check, Some(theme::success())) }
+                    else { dot_icon(look.icon, None) };
+                let summary = command.then(|| timeline::command_summary(tool)).flatten();
+                let excerpt = (command && failed).then(|| tool.result.as_deref().and_then(timeline::error_excerpt)).flatten();
                 let header = div().flex().items_center().gap(theme::ICON_GAP)
-                    .child(tool_header(tool, ix, entity, self.transcript.cwd.as_deref(), &home, touch).flex_1().min_w_0())
+                    .child(tool_head(tool, ix, entity, open, cwd, &home, touch).flex_1().min_w_0()
+                        .when_some(summary, |d, s| d.child(right_el(s, if failed { theme::error() } else { theme::faint() }))))
                     .when(foreground, |d| d.child(Button::new(("background-tool", ix)).ghost()
                         .when(!touch, |b| b.xsmall())
                         .when(touch, |b| b.h(theme::TOUCH_SM).px(theme::ROW_PAD_X))
@@ -820,18 +947,12 @@ impl ChatView {
                         .on_click(move |_, _, cx| { app.update(cx, |app, cx| app.background(&session, Some(&tool_id), cx)).ok(); })));
                 let call = div().flex().flex_col()
                     .child(header)
-                    .when_some(tool.run.as_ref().and_then(|r| r.activity.clone()), |d, p| d.child(div().ml(theme::NEST).text_xs().text_color(theme::faint()).truncate().child(p)))
-                    .when_some(tool.denied.clone(), |d, why| d.child(div().ml(theme::NEST).text_xs().text_color(theme::error()).truncate().child(format!("Denied: {why}"))))
+                    .when_some(excerpt, |d, e| d.child(div().min_w_0().truncate().font_family(theme::font_mono()).text_xs().text_color(theme::error()).child(e)))
+                    .when_some(tool.run.as_ref().and_then(|r| r.activity.clone()), |d, p| d.child(div().text_xs().text_color(theme::faint()).truncate().child(p)))
+                    .when_some(tool.denied.clone(), |d, why| d.child(div().text_xs().text_color(theme::error()).truncate().child(format!("Denied: {why}"))))
                     .when(open, |d| d.child(tool_body(tool, ix, cx)))
-                    .children(tool.images.iter().map(|i| div().pl(theme::NEST).pt(theme::TIGHT_GAP).child(image_el(i, &mut self.images, self.app.clone(), tool_room, rem))));
-                let glass = theme::style().glass;
-                div().px(theme::CONTENT_PAD).py(if glass.is_some() { theme::TIGHT_GAP } else { theme::ROW_GAP })
-                    .child(match glass {
-                        None => call,
-                        Some(glass) => call.relative().px(theme::TIGHT_GAP).py(theme::ICON_GAP).rounded(TOOL_CARD).bg(glass).border_1().border_color(edge())
-                            .children(theme::highlight(TOOL_CARD)),
-                    })
-                    .into_any_element()
+                    .children(tool.images.iter().map(|i| div().pt(theme::TIGHT_GAP).child(image_el(i, &mut self.images, self.app.clone(), tool_room, rem))));
+                rail_row(links, Some(dot), false, call).into_any_element()
             }
             // A request claude withdrew needs nothing from the owner any more.
             Item::Permission { answer: Answer::Withdrawn, .. } | Item::Question { answer: Answer::Withdrawn, .. } =>
@@ -869,7 +990,7 @@ impl ChatView {
                         .when_some(rules.as_ref(), |d, r| d.child(button(("always", ix), always_label(r, &home), theme::surface(), touch, mk(true, true))))
                         .child(button(("deny", ix), "No".into(), theme::surface(), touch, mk(false, false)))
                 };
-                div().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).child(div().p(theme::PANEL_PAD).rounded(theme::RADIUS).border_1()
+                let card = div().p(theme::PANEL_PAD).rounded(theme::RADIUS).border_1()
                     .border_color(if pending { theme::warning() } else { theme::divider() })
                     .flex().flex_col().gap(theme::ICON_GAP)
                     .child(div().text_sm().text_color(theme::warning()).child(format!("{tool} wants permission")))
@@ -884,30 +1005,33 @@ impl ChatView {
                         _ => div().text_sm().text_color(theme::faint()).child("Denied"),
                     })
                     .when_some(rules.as_ref().filter(|_| pending), |d, r| d.child(div().text_xs().text_color(theme::faint())
-                        .child(format!("Don't ask again: {}", describe_rules(r, &home))))))
+                        .child(format!("Don't ask again: {}", describe_rules(r, &home)))));
+                rail_row(links, Some(dot_icon(IconName::Shield, Some(if pending { theme::warning() } else { theme::faint() }))), false, card)
                     .into_any_element()
             }
             Item::Question { request_id, input, answer, answers, .. } => {
+                let dot = dot_icon(IconName::CircleQuestionMark, (*answer == Answer::Pending).then(theme::warning));
                 if *answer != Answer::Pending {
                     let lines: Vec<String> = answers.as_object().into_iter().flatten().map(|(q, a)| {
                         let a = match a { Value::Array(v) => v.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", "),
                             v => v.as_str().unwrap_or("").to_string() };
                         format!("{q}  →  {a}")
                     }).collect();
-                    return div().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).child(div().p(theme::PANEL_PAD).rounded(theme::RADIUS).border_1().border_color(theme::divider())
+                    return rail_row(links, Some(dot), false, div().p(theme::PANEL_PAD).rounded(theme::RADIUS).border_1().border_color(theme::divider())
                         .flex().flex_col().gap(theme::TIGHT_GAP).text_sm()
                         .child(div().text_color(theme::faint()).child(if *answer == Answer::Denied { "Question skipped" } else { "Answered" }))
                         .children(lines.into_iter().map(|l| div().text_color(theme::secondary()).child(l))))
                         .into_any_element();
                 }
                 let (rid, inp) = (request_id.clone(), input.clone());
-                self.question_card(ix, &rid, &inp, touch, window, cx)
+                rail_row(links, Some(dot), false, self.question_card(ix, &rid, &inp, touch, window, cx)).into_any_element()
             }
             Item::Restarted => div().px(theme::CONTENT_PAD).py(theme::PANEL_PAD).text_sm().text_color(theme::faint()).flex().justify_center()
                 .child("── context restarted with MEMORY.md ──").into_any_element(),
-            Item::Info(text) => div().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).flex().text_sm().text_color(theme::faint())
-                .child(info_capsule(text.clone())).into_any_element(),
-            Item::Notice(text) => div().px(theme::CONTENT_PAD).py(theme::TIGHT_GAP).text_sm().text_color(theme::error()).child(text.clone()).into_any_element(),
+            Item::Info(text) => rail_row(links, Some(dot_icon(IconName::Info, None)), false,
+                rail_line().text_color(theme::faint()).child(div().min_w_0().child(text.clone()))).into_any_element(),
+            Item::Notice(text) => rail_row(links, Some(dot_icon(IconName::CircleAlert, Some(theme::error()))), false,
+                rail_line().text_color(theme::error()).child(div().min_w_0().child(text.clone()))).into_any_element(),
             Item::Limit { resets } => {
                 let now = platform::now_secs();
                 let resume = self.transcript.resume.filter(|_| self.agent.is_none() && self.transcript.limit == Some(ix));
@@ -916,14 +1040,14 @@ impl ChatView {
                     (None, Some(t)) => format!("Usage limit · resets {}", clock_at(*t, now)),
                     (None, None) => "Usage limit".to_string(),
                 };
-                div().px(theme::CONTENT_PAD).py(theme::ROW_GAP).flex().items_center().gap(theme::ICON_GAP).text_sm().text_color(theme::warning())
+                rail_row(links, Some(dot_icon(IconName::Clock, Some(theme::warning()))), false, rail_line().text_color(theme::warning())
                     .child(text)
                     .when(resume.is_some(), |d| d.child(Button::new(("limit-cancel", ix)).ghost()
                         .when(!touch, |b| b.xsmall())
                         .when(touch, |b| b.h(theme::TOUCH_SM).px(theme::ICON_GAP))
                         .label("Cancel")
                         .text_color(theme::secondary())
-                        .on_click(move |_, _, cx| { entity.update(cx, |this, cx| this.cancel_resume(cx)).ok(); })))
+                        .on_click(move |_, _, cx| { entity.update(cx, |this, cx| this.cancel_resume(cx)).ok(); }))))
                     .into_any_element()
             }
             Item::Compacted { trigger, pre_tokens } => {
@@ -933,31 +1057,28 @@ impl ChatView {
                 divider(text).into_any_element()
             }
             Item::Cleared => divider("Conversation cleared".into()).into_any_element(),
-            Item::Note(text) => div().px(theme::CONTENT_PAD).py(theme::ROW_GAP).flex().text_xs().text_color(theme::faint())
-                .child(info_capsule(text.clone())).into_any_element(),
+            Item::Note(text) => rail_row(links, Some(dot_icon(IconName::Info, None)), false,
+                rail_line().text_xs().text_color(theme::faint()).child(div().min_w_0().child(text.clone()))).into_any_element(),
             Item::Message { from, text } => {
                 // A long message opens on a click, like a thought.
                 let long = text.lines().count() > 4 || text.chars().count() > 400;
                 let open = !long || self.open.contains(&ix);
                 let preview = (!open).then(|| text.lines().next().unwrap_or("").to_string());
-                div().px(theme::CONTENT_PAD).py(theme::ROW_GAP).flex().flex_col()
-                    .child(header_row(("message", ix), entity, ix, Icon::new(IconName::Inbox).size(theme::ICON_XS).text_color(theme::faint()).into_any_element(),
-                        "Message from".into(), Some(from.clone()), preview, false, touch))
-                    .when(open, |d| d.child(div().ml(theme::NEST).my(theme::TIGHT_GAP).child(cached_markdown(&mut self.markdown, ix, text, cx))))
+                let head = rail_head(("message", ix), entity, ix, None, touch)
+                    .child(verb_el("Message from", theme::text()))
+                    .child(div().flex_none().text_color(theme::secondary()).child(from.clone()))
+                    .children(preview.map(|p| arg_el(p, false)));
+                rail_row(links, Some(dot_icon(IconName::Inbox, None)), false, div().flex().flex_col().child(head)
+                    .when(open, |d| d.child(div().my(theme::TIGHT_GAP).child(cached_markdown(&mut self.markdown, ix, text, cx)))))
                     .into_any_element()
             }
             Item::Folded { label, body } => {
                 let open = self.open.contains(&ix);
-                div().px(theme::CONTENT_PAD).py(theme::ROW_GAP).flex().flex_col()
-                    .child(div().id(("folded", ix)).flex().gap(theme::ICON_GAP).items_center().text_xs().text_color(theme::faint())
-                        .when(touch, |d| d.min_h(theme::TOUCH_SM).py(theme::TIGHT_GAP))
-                        .cursor_pointer().rounded(theme::RADIUS_SM).px(theme::TIGHT_GAP).hover(|s| s.bg(theme::surface()))
-                        .when_some(theme::style().glass, |d, glass| d.self_start().max_w_full().rounded(px(999.)).px(theme::ICON_GAP).bg(glass))
-                        .on_click(move |_, window, cx| { entity.update(cx, |this, cx| this.toggle(ix, window, cx)).ok(); })
-                        .child(div().child(if open { "▾" } else { "▸" }))
-                        .child(div().min_w_0().truncate().child(label.clone())))
-                    .when(open, |d| d.child(div().ml(theme::NEST).my(theme::TIGHT_GAP).p(theme::ICON_GAP).rounded(theme::RADIUS_SM)
-                        .bg(theme::sidebar()).child(mono(clip(body, 60), theme::faint()))))
+                let head = rail_head(("folded", ix), entity, ix, Some(open), touch)
+                    .text_xs().text_color(theme::faint())
+                    .child(div().min_w_0().truncate().child(label.clone()));
+                rail_row(links, Some(dot_small()), false, div().flex().flex_col().child(head)
+                    .when(open, |d| d.child(card().mt(theme::TIGHT_GAP).child(mono(clip(body, 60), theme::faint())))))
                     .into_any_element()
             }
         }
@@ -1495,53 +1616,182 @@ fn action(id: (&'static str, usize), icon: IconName, tooltip: &'static str, touc
         .icon(icon).tooltip(tooltip).on_click(move |_, window, cx| on_click(window, cx))
 }
 
-/// A clickable row that opens an item: its glyph, a verb, a name, and an argument in mono or plain.
-#[allow(clippy::too_many_arguments)]
-fn header_row(id: (&'static str, usize), entity: WeakEntity<ChatView>, ix: usize, glyph: AnyElement, verb: SharedString,
-    subject: Option<String>, argument: Option<String>, mono: bool, touch: bool) -> Stateful<Div> {
-    div().id(id).flex().gap(theme::ICON_GAP).items_center().text_sm().cursor_pointer()
-        .when(touch, |d| d.min_h(theme::TOUCH_SM).py(theme::TIGHT_GAP))
-        .rounded(theme::RADIUS_SM).px(theme::TIGHT_GAP).hover(|s| s.bg(theme::surface()))
-        .on_click(move |_, window, cx| { entity.update(cx, |this, cx| this.toggle(ix, window, cx)).ok(); })
-        .child(div().flex_none().w(theme::ICON).flex().justify_center().child(glyph))
-        .child(div().flex_none().text_color(theme::secondary()).font_weight(FontWeight::MEDIUM)
-            .when_some(theme::style().glass, |d, glass| d.relative().px(theme::ICON_GAP).rounded(px(999.)).bg(glass)
-                .children(theme::highlight(rems(999.))))
-            .child(verb))
-        .when_some(subject, |d, s| d.child(div().flex_none().text_color(theme::secondary()).child(s)))
-        .when_some(argument.filter(|a| !a.is_empty()), |d, a| d.child(div().min_w_0().truncate().text_color(theme::faint())
-            .when(mono, |d| d.font_family(theme::font_mono()).text_xs()).child(a)))
+/// The activity rail's dot, and the room above and below it in a rail row.
+const RAIL_DOT: Rems = Rems(20. / theme::REM);
+const RAIL_PAD: Rems = Rems(3. / theme::REM);
+/// How far a rail row's body sits right of the chat's edge.
+const RAIL_INSET: Rems = Rems(RAIL_DOT.0 + theme::ICON_GAP.0);
+/// How many lines of an edit's diff an open run shows before the call is opened.
+const DIFF_PREVIEW: usize = 8;
+/// The width of a call's verb in an open run's list.
+const CALL_VERB: Rems = Rems(62. / theme::REM);
+
+/// Whether the rail runs on to the rows shown above and below a row (see `ChatView::links`).
+#[derive(Clone, Copy)]
+struct Links {
+    up: bool,
+    down: bool,
 }
 
-fn tool_header(tool: &Tool, ix: usize, entity: WeakEntity<ChatView>, cwd: Option<&Path>, home: &Path, touch: bool) -> Stateful<Div> {
+fn rail_colour() -> Hsla {
+    if theme::style().glass.is_some() { edge() } else { theme::divider() }
+}
+
+/// A row on the activity rail: `dot` in the rail's column and `body` beside it. Without a dot
+/// (a call in an open run) the line runs past; `tight` packs such rows closer.
+fn rail_row(links: Links, dot: Option<AnyElement>, tight: bool, body: impl IntoElement) -> Div {
+    let pad = if tight { Rems(1. / theme::REM) } else { RAIL_PAD };
+    let line = || div().absolute().left(Rems(theme::CONTENT_PAD.0 + RAIL_DOT.0 / 2.)).w(px(1.)).bg(rail_colour());
+    let dotted = dot.is_some();
+    div().relative().px(theme::CONTENT_PAD).py(pad).flex().items_start().gap(theme::ICON_GAP)
+        .when(dotted && links.up, |d| d.child(line().top_0().h(pad)))
+        .when(dotted && links.down, |d| d.child(line().top(Rems(pad.0 + RAIL_DOT.0)).bottom_0()))
+        .when(!dotted && links.down, |d| d.child(line().top_0().bottom_0()))
+        .child(div().flex_none().w(RAIL_DOT).when(dotted, |d| d.h(RAIL_DOT)).flex().items_center().justify_center().children(dot))
+        .child(div().flex_1().min_w_0().child(body))
+}
+
+/// A rail row's single line of text, centred on its dot.
+fn rail_line() -> Div {
+    div().min_h(RAIL_DOT).flex().flex_wrap().items_center().gap(theme::ICON_GAP).text_sm()
+}
+
+/// A round dot on the rail with an icon; `colour` rims and tints it, else it is neutral.
+fn dot_icon(icon: IconName, colour: Option<Hsla>) -> AnyElement {
+    dot_ring(colour).child(Icon::new(icon).size(theme::ICON_XS).text_color(colour.unwrap_or_else(theme::faint))).into_any_element()
+}
+
+fn dot_spinner() -> AnyElement {
+    dot_ring(None).child(Spinner::new().xsmall().color(theme::info())).into_any_element()
+}
+
+fn dot_ring(colour: Option<Hsla>) -> Div {
+    div().size(RAIL_DOT).rounded_full().border_1().border_color(colour.unwrap_or_else(rail_colour))
+        .bg(theme::style().glass.unwrap_or_else(theme::pane)).flex().items_center().justify_center()
+}
+
+/// A small filled dot, for thinking and folded lines.
+fn dot_small() -> AnyElement {
+    div().size(Rems(8. / theme::REM)).rounded_full().bg(theme::faint().opacity(0.6)).into_any_element()
+}
+
+/// A rail row's clickable first line, which opens item `ix`; `chevron` shows whether it is open.
+fn rail_head(id: (&'static str, usize), entity: WeakEntity<ChatView>, ix: usize, chevron: Option<bool>, touch: bool) -> Stateful<Div> {
+    div().id(id).min_w_0().min_h(RAIL_DOT).flex().items_center().gap(theme::ICON_GAP).text_sm().cursor_pointer()
+        .when(touch, |d| d.min_h(theme::TOUCH_SM))
+        .on_click(move |_, _, cx| { entity.update(cx, |this, cx| this.toggle(ix, cx)).ok(); })
+        .when_some(chevron, |d, open| d.child(div().flex_none().text_xs().text_color(theme::faint()).child(if open { "▾" } else { "▸" })))
+}
+
+fn verb_el(text: impl Into<SharedString>, colour: Hsla) -> Div {
+    div().flex_none().text_color(colour).font_weight(FontWeight::MEDIUM).child(text.into())
+}
+
+fn arg_el(text: String, mono: bool) -> Div {
+    div().min_w_0().truncate().text_color(theme::faint()).when(mono, |d| d.font_family(theme::font_mono()).text_xs()).child(text)
+}
+
+/// A short result at the right end of a rail row.
+fn right_el(text: String, colour: Hsla) -> Div {
+    div().flex_none().pl(theme::ICON_GAP).text_xs().text_color(colour).child(text)
+}
+
+/// Whether a tool's argument is a path, command or pattern, shown in mono.
+fn is_mono(name: &str) -> bool {
+    is_file_tool(name) || matches!(name, "Bash" | "run_command" | "Grep" | "Glob" | "grep_search" | "find_by_name" | "list_dir" | "LS")
+}
+
+/// A tool call's first line: its verb and argument, an edit's line counts and, for an edit, a
+/// chevron.
+fn tool_head(tool: &Tool, ix: usize, entity: WeakEntity<ChatView>, open: bool, cwd: Option<&Path>, home: &Path, touch: bool) -> Stateful<Div> {
     let look = tool_view::look(&tool.name);
-    let glyph = if tool.result.is_none() {
-        Spinner::new().color(theme::info()).into_any_element()
-    } else {
-        Icon::new(if tool_view::is_agent(tool) { IconName::Bot } else { look.icon }).size(theme::ICON_XS).text_color(mark(tool)).into_any_element()
-    };
     let path = || waddle_protocol::chat::file_path(&tool.input).map(|p| tool_view::short_path(p, cwd, home));
-    let (verb, subject, argument, mono): (SharedString, _, _, _) = match tool.name.as_str() {
-        _ if tool_view::is_agent(tool) => (tool.name.clone().into(), None, Some(tool_summary(&tool.name, &tool.input, home)), false),
-        "Bash" | "run_command" => (look.done.into(), None, Some(tool_summary(&tool.name, &tool.input, home)), true),
-        _ if is_file_tool(&tool.name) => (look.done.into(), None, path(), true),
-        "Grep" | "Glob" | "grep_search" | "find_by_name" | "list_dir" => (look.done.into(), None, Some(tool_summary(&tool.name, &tool.input, home)), true),
+    let (verb, subject, argument): (String, _, _) = match tool.name.as_str() {
+        _ if is_file_tool(&tool.name) => (look.done.into(), None, path()),
         "call_mcp_tool" => {
             let server = tool.input["ServerName"].as_str().unwrap_or("");
             let name = tool.input["ToolName"].as_str().unwrap_or("mcp");
             let subj = if server.is_empty() { name.to_string() } else { format!("{server} · {name}") };
-            (look.done.into(), Some(subj), None, false)
+            (look.done.into(), Some(subj), None)
         }
-        _ if look.done == "Called" => (look.done.into(), Some(tool_view::subject(&tool.name)), Some(tool_summary(&tool.name, &tool.input, home)), false),
-        _ => (look.done.into(), None, Some(tool_summary(&tool.name, &tool.input, home)), false),
+        _ if look.done == "Called" => (look.done.into(), Some(tool_view::subject(&tool.name)), Some(tool_summary(&tool.name, &tool.input, home))),
+        _ => (look.done.into(), None, Some(tool_summary(&tool.name, &tool.input, home))),
     };
-    let verb = if tool.result.is_none() && !tool_view::is_agent(tool) { look.running.into() } else { verb };
-    let steps = tool.children.iter().filter(|c| matches!(c, Item::Tool(_))).count();
-    let stats = waddle_protocol::timeline::edit_stats(tool).filter(|_| tool.result.is_some() && !tool.is_error);
-    header_row(("tool", ix), entity, ix, glyph, verb, subject, argument, mono, touch)
+    let verb = if tool.result.is_none() { look.running.into() } else { verb };
+    let stats = timeline::edit_stats(tool).filter(|_| tool.result.is_some() && !tool.is_error);
+    let failed = tool.result.is_some() && tool.is_error;
+    let edit = timeline::group_of(tool) == Some(Group::Edit);
+    rail_head(("tool", ix), entity, ix, edit.then_some(open), touch)
+        .child(verb_el(verb, if failed { theme::error() } else { theme::text() }))
+        .when_some(subject, |d, s| d.child(div().flex_none().text_color(theme::secondary()).child(s)))
+        .when_some(argument.filter(|a| !a.is_empty()), |d, a| d.child(arg_el(a, is_mono(&tool.name))))
         .when_some(stats, |d, (_, added, removed)| d.child(line_counts(added, removed)))
-        .when(steps > 0, |d| d.child(div().flex_none().text_xs().text_color(theme::faint())
-            .child(format!("· {steps} tool call{}", if steps == 1 { "" } else { "s" }))))
+        .child(div().flex_1())
+}
+
+/// One call in an open run: its verb and argument, below it the first lines of an edit's diff,
+/// and once opened the call's whole input and output (see `ChatView::toggle_call`).
+#[allow(clippy::too_many_arguments)]
+fn call_block(tool: &Tool, ix: usize, open: bool, entity: WeakEntity<ChatView>, cwd: Option<&Path>, home: &Path, touch: bool, cx: &App) -> Div {
+    let line = call_line(tool, cwd, home).id(("call", ix)).when(touch, |d| d.min_h(theme::TOUCH_SM)).cursor_pointer()
+        .on_click(move |_, _, cx| { entity.update(cx, |this, cx| this.toggle_call(ix, cx)).ok(); });
+    let hunks = if timeline::group_of(tool) == Some(Group::Edit) { tool_view::hunks(tool) } else { vec![] };
+    let path = waddle_protocol::chat::file_path(&tool.input).unwrap_or("");
+    div().flex().flex_col().child(line)
+        .when(open, |d| d.child(tool_body(tool, ix, cx)))
+        .when(!open && !hunks.is_empty(), |d| d.child(card().mt(theme::TIGHT_GAP).mb(theme::TIGHT_GAP)
+            .child(diff_view::diff(path, &hunks, DIFF_PREVIEW, cx))))
+}
+
+/// A call as a line in a list: verb, argument, an edit's line counts, and on the right a
+/// command's result.
+fn call_line(tool: &Tool, cwd: Option<&Path>, home: &Path) -> Div {
+    let look = tool_view::look(&tool.name);
+    let target = match waddle_protocol::chat::file_path(&tool.input) {
+        Some(p) if is_file_tool(&tool.name) => tool_view::short_path(p, cwd, home),
+        _ => tool_summary(&tool.name, &tool.input, home),
+    };
+    let failed = tool.result.is_some() && tool.is_error;
+    let stats = timeline::edit_stats(tool).filter(|_| tool.result.is_some() && !tool.is_error);
+    let summary = timeline::is_command(tool).then(|| timeline::command_summary(tool)).flatten();
+    div().min_w_0().min_h(theme::META_LINE).flex().items_center().gap(theme::ICON_GAP).text_xs()
+        .child(div().flex_none().w(CALL_VERB).text_color(if failed { theme::error() } else { theme::secondary() })
+            .child(if tool.result.is_none() { look.running } else { look.done }))
+        .child(div().min_w_0().truncate().text_color(theme::faint()).when(is_mono(&tool.name), |d| d.font_family(theme::font_mono())).child(target))
+        .when_some(stats, |d, (_, added, removed)| d.child(line_counts(added, removed)))
+        .child(div().flex_1())
+        .when_some(summary, |d, s| d.child(right_el(s, if failed { theme::error() } else { theme::faint() })))
+}
+
+/// A subagent's call in its row's open list: a small dot, then the call's line.
+fn step_line(tool: &Tool, cwd: Option<&Path>, home: &Path) -> Div {
+    let colour = match (&tool.result, tool.is_error) {
+        (None, _) => theme::info(),
+        (Some(_), true) => theme::error(),
+        _ => theme::faint().opacity(0.6),
+    };
+    div().flex().items_center().gap(theme::ICON_GAP)
+        .child(div().flex_none().size(Rems(6. / theme::REM)).rounded_full().bg(colour))
+        .child(call_line(tool, cwd, home).flex_1())
+}
+
+/// A todo list's progress: a segment per item, green when done, the accent while in progress.
+fn progress(todos: &[Todo]) -> Div {
+    div().flex_none().flex().gap(px(2.)).children(todos.iter().map(|t| div().w(px(14.)).h(px(4.)).rounded(px(2.)).bg(match t.status {
+        TodoStatus::Done => theme::success(),
+        TodoStatus::InProgress => theme::info(),
+        TodoStatus::Failed => theme::error(),
+        TodoStatus::Pending | TodoStatus::Skipped => rail_colour(),
+    })))
+}
+
+/// The box an expanded call's input, output or diff sits in.
+fn card() -> Div {
+    let d = div().p(theme::ICON_GAP).rounded(theme::RADIUS_SM);
+    match theme::style().glass {
+        Some(_) => d.bg(black().opacity(0.14)).border_1().border_color(edge()),
+        None => d.bg(theme::sidebar()),
+    }
 }
 
 /// Lines added and removed: "+3 −1".
@@ -1551,32 +1801,15 @@ fn line_counts(added: usize, removed: usize) -> Div {
         .child(div().text_color(theme::error()).child(format!("−{removed}")))
 }
 
-/// A tool call's state: running, failed or done.
-fn mark(tool: &Tool) -> Hsla {
-    match (&tool.result, tool.is_error) {
-        (None, _) => theme::info(),
-        (Some(_), true) => theme::error(),
-        (Some(_), false) => theme::faint(),
-    }
-}
-
-/// An expanded tool call: its input and its output. A subagent's work shows in its own view
-/// (see `ChatView::toggle`).
-fn tool_body(tool: &Tool, ix: usize, cx: &App) -> impl IntoElement {
-    // Inside a glass theme's tool card (see `ChatView::item_row`) a line sets the body apart instead.
-    let glass = theme::style().glass.is_some();
-    let line = if glass { edge() } else { theme::divider() };
-    let mut body = div().flex().flex_col().gap(theme::TIGHT_GAP)
-        .map(|d| if glass {
-            d.mt(theme::TIGHT_GAP).p(theme::ICON_GAP).pb_0().border_t_1().border_color(line)
-        } else {
-            d.ml(theme::NEST).my(theme::TIGHT_GAP).p(theme::ICON_GAP).rounded(theme::RADIUS_SM).bg(theme::sidebar())
-        })
+/// An expanded tool call: its input and its output. A subagent's steps show in its row (see
+/// `ChatView::item_row`).
+fn tool_body(tool: &Tool, ix: usize, cx: &App) -> Div {
+    let mut body = card().mt(theme::TIGHT_GAP).flex().flex_col().gap(theme::TIGHT_GAP)
         .child(div().max_h(theme::LIST_SM).overflow_y_scrollbar().id(("tool-input", ix))
             .child(tool_input(&tool.name, &tool.input, &tool_view::hunks(tool), cx)));
     let is_todo = !parse_todos(&tool.name, &tool.input).is_empty();
     if let Some(out) = tool.result.as_ref().filter(|o| !o.is_empty() && (!is_todo || tool.is_error)) {
-        body = body.child(div().h(px(1.)).bg(line))
+        body = body.child(div().h(px(1.)).bg(rail_colour()))
             .child(mono(clip(out, 40), if tool.is_error { theme::error() } else { theme::faint() }));
     }
     body
@@ -1649,8 +1882,6 @@ fn clip(text: &str, lines: usize) -> String {
 
 /// A user bubble's share of the message column (see `item_row`).
 const BUBBLE: f32 = 0.85;
-/// A tool card's corner radius in a glass theme.
-const TOOL_CARD: Rems = theme::RADIUS_XL;
 
 /// The owner's message bubble. A glass theme tints it with the accent, rims it and gives it a tail
 /// at the bottom right; end it with `glass_highlight(theme::card_radius())`.
@@ -1666,11 +1897,6 @@ fn bubble() -> Div {
 /// The theme's top highlight, only in a glass theme.
 fn glass_highlight(r: Rems) -> Option<Div> {
     theme::style().glass.and_then(|_| theme::highlight(r))
-}
-
-/// An informational line's text, on a faint capsule in a glass theme.
-fn info_capsule(text: String) -> Div {
-    div().when_some(theme::style().glass, |d, glass| d.max_w_full().px(theme::ICON_GAP).rounded(px(999.)).bg(glass)).child(text)
 }
 
 /// A glass card's rim.
