@@ -41,6 +41,25 @@ pub fn branch(branch: Option<&str>, main_default: bool, slug: &str, repos: &[Str
     (!main_default && last != slug && last != split(slug, repos).1).then(|| branch.to_string())
 }
 
+/// A task's timer target: the one set by hand, else the issue key one of its branches names, else
+/// the key its slug starts with.
+pub fn timer_target<'a>(issue: Option<&str>, branches: impl IntoIterator<Item = &'a str>, slug: &str) -> Option<String> {
+    issue.map(String::from)
+        .or_else(|| branches.into_iter().find_map(branch_key))
+        .or_else(|| ticket_key(slug).map(str::to_uppercase))
+}
+
+/// The issue key a branch starts with after its type prefix, uppercased:
+/// `feature/cor-1616-swupdate-install` → `COR-1616`.
+fn branch_key(branch: &str) -> Option<String> {
+    let rest = branch.split_once('/').map_or(branch, |(_, rest)| rest);
+    let letters = rest.find(|c: char| !c.is_ascii_alphabetic()).filter(|&n| n > 0)?;
+    let digits = rest[letters..].strip_prefix('-')?;
+    let n = digits.find(|c: char| !c.is_ascii_digit()).unwrap_or(digits.len());
+    let ends_word = !digits[n..].starts_with(|c: char| c.is_alphanumeric() || c == '_');
+    (n > 0 && ends_word).then(|| rest[..letters + 1 + n].to_uppercase())
+}
+
 /// A row's folder within its task, unless it is the task's only repo.
 pub fn place(place: Option<String>, repos: &[String]) -> Option<String> {
     place.filter(|p| !matches!(repos, [only] if only == p))
@@ -107,5 +126,17 @@ mod tests {
         assert_eq!(place(Some("basalte-nvr".into()), &nvr), None);
         assert_eq!(place(Some("basalte-nvr/src".into()), &nvr).as_deref(), Some("basalte-nvr/src"));
         assert_eq!(place(Some("clogics".into()), &two).as_deref(), Some("clogics"));
+    }
+
+    #[test]
+    fn a_timer_target_is_the_hand_set_one_else_a_branch_key_else_the_slug_key() {
+        let slug = "cor-623-core-super-swupdate-install";
+        assert_eq!(timer_target(Some("Support"), ["feature/cor-1616-x"], slug).as_deref(), Some("Support"));
+        assert_eq!(timer_target(None, ["main", "feature/cor-1616-swupdate-install"], slug).as_deref(), Some("COR-1616"));
+        assert_eq!(timer_target(None, ["fix/COR-7"], "waddle-bot-subtitles").as_deref(), Some("COR-7"));
+        assert_eq!(timer_target(None, ["cor-8.x"], "waddle-bot-subtitles").as_deref(), Some("COR-8"));
+        assert_eq!(timer_target(None, ["feature/cor-16x", "feature/cor-", "feature/bot-subtitles"], slug).as_deref(), Some("COR-623"));
+        assert_eq!(timer_target(None, ["feature/a/cor-9-x"], "waddle-bot-subtitles"), None);
+        assert_eq!(timer_target(None, [], "waddle-bot-subtitles"), None);
     }
 }

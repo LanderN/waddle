@@ -32,6 +32,7 @@ mod names;
 mod new_task;
 mod panes;
 mod sidebar;
+mod timer;
 mod todos;
 
 pub use commands::Target;
@@ -78,9 +79,9 @@ pub struct Waddle {
     /// The Todos pane shows the last week's closed todos.
     show_closed: bool,
     automations: Vec<Automation>,
-    /// Context window per model, learned from any session's transcript. See `Transcript::share_window`.
     /// The time tracker's state; none when the server has no `timer_command`.
     timer: Option<TimerState>,
+    /// Context window per model, learned from any session's transcript. See `Transcript::share_window`.
     context_windows: HashMap<String, u64>,
     /// The task the remove dialog is for, and what its folder holds besides links (see
     /// `ServerMsg::TaskLeftovers`), empty until the server reports some.
@@ -111,6 +112,9 @@ pub struct Waddle {
     bot_machine: Option<String>,
     bot_open: bool,
     bot_error: Option<String>,
+    /// The task whose issue popup is open, and its field.
+    issue_task: Option<PathBuf>,
+    issue_field: Entity<InputState>,
     clicked: async_channel::Sender<String>,
     pending_open_session: Option<String>,
     reported_viewing: Option<Option<String>>,
@@ -141,7 +145,12 @@ impl Waddle {
         let (clicked, clicks) = async_channel::unbounded::<String>();
         let rx = client.rx.clone();
 
-        let mut subs = vec![sub];
+        let issue_field = cx.new(|cx| InputState::new(window, cx).placeholder("Issue"));
+        let issue_sub = cx.subscribe_in(&issue_field, window, |this: &mut Self, _, ev: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { .. } = ev { this.save_issue(false, window, cx) }
+        });
+
+        let mut subs = vec![sub, issue_sub];
         subs.push(cx.observe_window_activation(window, |this, window, cx| {
             let active = window.is_window_active();
             this.mark_seen(active);
@@ -296,6 +305,7 @@ impl Waddle {
             todos: vec![],
             link_states: HashMap::new(),
             automations: vec![],
+            timer: None,
             show_closed: false,
             closing: None,
             images: vec![],
@@ -305,10 +315,11 @@ impl Waddle {
             focus: cx.focus_handle(),
             bot_name,
             bot_agent: Agent::Claude,
-            timer: None,
             bot_machine: None,
             bot_open: false,
             bot_error: None,
+            issue_task: None,
+            issue_field,
             clicked,
             pending_open_session: None,
             reported_viewing: None,
@@ -340,6 +351,7 @@ impl Waddle {
             && self.removing_bot.is_none()
             && self.closing.is_none()
             && !self.bot_open
+            && self.issue_task.is_none()
             && self.images.is_empty()
             && matches!(self.layout.focused().1, Content::Chat(_))
     }
@@ -481,6 +493,10 @@ impl Waddle {
                 self.automations = automations;
                 cx.notify();
             }
+            ServerMsg::TimerChanged { timer } => {
+                self.timer = timer;
+                cx.notify();
+            }
             ServerMsg::Notify { session, title, body } => {
                 let looking = window.is_window_active() && self.selected().as_deref() == Some(session.as_str());
                 if !looking && self.settings.notifications {
@@ -491,10 +507,6 @@ impl Waddle {
             }
             ServerMsg::Error { message } => {
                 self.error = Some(message);
-                cx.notify();
-            }
-            ServerMsg::TimerChanged { timer } => {
-                self.timer = timer;
                 cx.notify();
             }
             ServerMsg::TaskLeftovers { task, leftovers } => {
@@ -576,6 +588,7 @@ impl Waddle {
         self.todos = snap.todos;
         self.link_states = snap.link_states;
         self.automations = snap.automations;
+        self.timer = snap.timer;
         self.reconcile_new_task();
         self.reconcile_bot_form();
         theme::apply_server_theme(&self.active_theme, &self.themes, cx);
@@ -588,7 +601,6 @@ impl Waddle {
         self.sync_badge();
         if let Some(id) = self.pending_open_session.take()
             && self.session(&id).is_some()
-        self.timer = snap.timer;
         {
             self.select(&id, window, cx);
         }
@@ -854,6 +866,8 @@ impl Waddle {
             self.sidebar_over = false;
         } else if self.bot_open && k.key == "escape" {
             self.adding_bot(false, window, cx);
+        } else if self.issue_task.is_some() && k.key == "escape" {
+            self.editing_issue(None, window, cx);
         } else if !self.images.is_empty() {
             if k.key == "escape" {
                 self.close_image(window, cx)
@@ -912,6 +926,8 @@ impl Waddle {
         } else if m.control && !m.shift && !m.alt && k.key == "b" {
             self.prefix = true;
         } else if let (_, Content::Empty) = self.layout.focused()
+            && self.issue_task.is_none()
+            && !self.bot_open
             && let Some(act) = if k.key == "escape" {
                 Some(Act::ClosePane)
             } else {

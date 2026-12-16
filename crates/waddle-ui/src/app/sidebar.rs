@@ -86,7 +86,11 @@ impl Waddle {
                 .border_color(theme::divider())
                 .rounded(theme::RADIUS_LG)
                 .child(self.task_heading(task, &repos, status, cx));
-            let lines = self.review_lines(task, &repos, platform::is_touch(cx), width.0 < theme::SIDEBAR_NARROW.0);
+            let mut lines = self.review_lines(task, &repos, platform::is_touch(cx), width.0 < theme::SIDEBAR_NARROW.0);
+            if let Some(r) = self.running_on(self.task_target(task).as_deref()) {
+                let pill = self.timer_pill(format!("timer-{}", task.display()), r, true, cx);
+                lines.insert(0, div().flex_none().h(theme::META_LINE).flex().items_center().child(pill).into_any_element());
+            }
             if !lines.is_empty() {
                 card = card.child(
                     div()
@@ -244,6 +248,7 @@ impl Waddle {
             .bg(theme::sidebar())
             .border_r_1()
             .border_color(theme::divider())
+            .children(self.timer_strip(cx))
             .child(top)
             .child(list)
             .child(bottom)
@@ -357,6 +362,18 @@ impl Waddle {
             }
         }
         acts.push(Act::AddTerminal);
+        let target = self.task_target(task);
+        let running = self.running_on(target.as_deref()).is_some();
+        let local = machine.is_none() && task_slug(task, &self.home).is_some();
+        let editing = self.issue_task.as_deref() == Some(task);
+        if self.timer.is_some() {
+            acts.extend(match (&target, running) {
+                (_, true) => Some(Act::StopTimer),
+                (Some(_), false) => Some(Act::StartTimer),
+                (None, false) => None,
+            });
+            if local { acts.push(Act::SetIssue) }
+        }
         let mut items: MenuItems = acts
             .into_iter()
             .map(|a| Some((a, Target::Task(task.to_path_buf()))))
@@ -416,6 +433,7 @@ impl Waddle {
             )
             .when_some(time::split_machine(task).0, |d, m| d.child(tag(m.to_string())))
             .child(theme::status_dot(status))
+            .when(touch && editing, |d| d.child(self.issue_popover(task, "issue", cx)))
             .when(touch, {
                 let (weak, items, key) = (weak.clone(), items.clone(), key.clone());
                 move |d| d.child(more_button(format!("task-menu-{key}"), theme::TOUCH_SM, menu_of(weak, items)))
@@ -430,8 +448,13 @@ impl Waddle {
                         .items_center()
                         .pl(theme::ICON_GAP)
                         .bg(theme::pane())
-                        .invisible()
-                        .group_hover(group.clone(), |s| s.visible())
+                        .when(!editing, |d| d.invisible().group_hover(group.clone(), |s| s.visible()))
+                        .when(self.timer.is_some(), |d| match target.clone() {
+                            Some(t) if !running && !editing => d.child(self.start_button(format!("timer-start-{key}"), t, cx)),
+                            Some(_) if editing => d.child(self.issue_popover(task, "issue", cx)),
+                            None if local => d.child(self.issue_popover(task, "+ issue", cx)),
+                            _ => d,
+                        })
                         .when(self.has_any_agent_on(machine), |d| {
                             d.child(link(
                                 SharedString::from(format!("add-agent-{key}")),
@@ -646,6 +669,11 @@ impl Waddle {
         if let Some(s) = session {
             items.extend(self.session_acts(&s.id).into_iter().map(|a| Some((a, Target::Bot(name.clone())))));
         }
+        let running = self.running_on(bot.timer.as_deref()).cloned();
+        let on_timer = running.is_some();
+        if self.timer.is_some() && bot.timer.is_some() {
+            items.push(Some((if running.is_some() { Act::StopTimer } else { Act::StartTimer }, Target::Bot(name.clone()))));
+        }
         let remove: MenuItems = vec![None, Some((Act::RemoveBot, Target::Bot(name.clone())))];
         let terminals: Vec<(String, String, Status)> = self
             .others
@@ -745,6 +773,7 @@ impl Waddle {
                         .child(s),
                 )
             })
+            .when_some(running, |d, r| d.child(self.timer_pill(format!("{group}-timer"), &r, false, cx)))
             .when_some(machine, |d, m| {
                 d.child(
                     div()
@@ -758,6 +787,17 @@ impl Waddle {
                         .opacity(dim)
                         .text_color(theme::faint())
                         .child(m),
+                )
+            })
+            .when_some(bot.timer.clone().filter(|_| self.timer.is_some() && !touch && !on_timer), |d, t| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .invisible()
+                        .group_hover(group.clone(), |s| s.visible())
+                        .child(self.start_button(format!("{group}-timer-start"), t, cx)),
                 )
             })
             .child(div().absolute().top_0().right_0().child(if touch {
@@ -1074,7 +1114,7 @@ pub(super) fn task_name(task: &Path, home: &Path) -> String {
     })
 }
 
-fn task_slug(task: &Path, home: &Path) -> Option<String> {
+pub(super) fn task_slug(task: &Path, home: &Path) -> Option<String> {
     let tasks_dir = home.join(".waddle/tasks");
     let folder = match time::split_machine(task) {
         (None, _) => task.parent() == Some(tasks_dir.as_path()),

@@ -96,6 +96,22 @@ included). Menus and the palette show each action's key on the right.
   already gone counts as removed), then ends the task's chats and closes its tab. It prints
   `{"task":"<folder>"}`, or the error and exit code 1, before the sessions end, so an agent can
   remove its own task.
+  `waddle task issue <key>|clear` sets or clears the timer target of the caller's task (the task
+  of `WADDLE_SESSION`, else the task holding the current folder), kept as `.issue` in the task
+  folder; it prints `{"task":"<folder>"}`, or the error and exit code 1.
+- **Time tracking**: with `timer_command` in `settings.json` (an argv prefix, e.g.
+  `["~/bin/tracker"]`; see ADR-0007 for the `start <target>`, `stop` and `current` contract), a
+  strip on top of the sidebar shows the running timer's target, its elapsed time and a stop
+  button, or "Not tracking". The server asks `current` every 60 s and after each start or stop.
+  A task's target is its hand-set issue, else the issue key one of its branches starts with after
+  the type prefix (`feature/cor-1616-…` → `COR-1616`), else the key its name starts with; a bot's
+  is the first line of a `timer` file in its folder. The running task shows a green pill with the
+  target and elapsed time under its heading, a running bot one with the elapsed time under its
+  subtitle; a click on the pill stops the timer. Hovering a task with a target shows ⏱, which
+  starts the timer on it; one without shows "+ issue", whose popup sets the issue (Enter; an empty
+  field or Clear removes it). Hovering a bot with a target shows ⏱ on its tile. The task and bot
+  menus also start and stop the timer, and the task menu opens the issue popup ("Set issue…").
+  Without `timer_command` none of this shows.
 - **Images from agents**: `waddle show <file>…` opens PNG, JPEG, GIF or WebP files (up to 20 MB
   each) in the image viewer of the windows looking at the calling chat (`WADDLE_SESSION`), or of
   every window when none is; closing one shows the next. It exits 1 with the reason when there is
@@ -165,7 +181,7 @@ included). Menus and the palette show each action's key on the right.
   shows it over the panes until a click outside, Esc, or opening something from it; in a wider
   window, whether it shows is kept as `sidebar` in `settings.json`, and dragging its right border
   resizes it (double-clicking resets to default), kept as `sidebar_width`. It lists bots pinned at the top as tiles (an avatar: `avatar.png` or `avatar.jpg` from the bot's folder, PNG or JPEG up to 1 MB, picked up on the next bot refresh, else its first letter in a colour from the name; its status dot
-  on it unless idle or ended, its name under it, and under that the first line of a `subtitle` file in the bot's folder when it has one, faint and cut short with an ellipsis; all dimmed while the bot's claude isn't running; a count of the other
+  on it unless idle or ended, its name under it, and under that the first line of a `subtitle` file in the bot's folder when it has one, faint and cut short with an ellipsis (see Time tracking for its `timer` file); all dimmed while the bot's claude isn't running; a count of the other
   terminals in the bot's folder on its bottom corner, which opens the only one or lists them; its menu opens each too), then each task as a card: a heading with a letter badge,
   the task's name and its state dot, under it one line per repo: the repo's name, its merge request
   as an outlined pill in the state's colour (icon and number, the state as its tooltip), the pipeline
@@ -395,6 +411,7 @@ Four crates in one Cargo workspace (ADR-0004):
   - `waddle ls [--all] [--json]` lists active (or all) tasks and sessions over `waddle.sock`.
   - `waddle task new […] --prompt <text>|-` starts a local task with a chat over `waddle.sock`.
   - `waddle task remove [--trash-leftovers] [<folder>]` removes a task (default: the caller's) and ends its sessions over `waddle.sock`.
+  - `waddle task issue <key>|clear` sets or clears the timer target of the caller's task over `waddle.sock`.
   - `waddle show <file>…` opens images in the windows' image viewer over `waddle.sock`.
   - `waddle todo list|add|update|close` reads and changes the owner's todo list.
   - `waddle remote tasks | new-task <slug> [project...] | remove-task <folder> | reviews <folder> | new-bot <name> [agent] | remove-bot <name> | session <json>` reads and mutates another machine's tasks, bots, and sessions through `hc exec`.
@@ -417,6 +434,7 @@ Four crates in one Cargo workspace (ADR-0004):
 | `planner.rs` | Names a new task from its description with a one-shot `claude -p`, `agy -p`, or `codex exec` (falling back to the other CLIs), the call `titles.rs` makes too. |
 | `titles.rs` | Titles a chat from an agent-reported title (`session_info_update`, `thread/name/updated`) or from its first exchange once the first turn ends. |
 | `forge.rs` | A task's repos' merge requests and pipelines, from `glab` or `gh`. |
+| `timer.rs` | `timer_command` from `settings.json`: runs it with `start <target>`, `stop` or `current` and parses `current`'s JSON line (see ADR-0007). |
 | `todos.rs`, `links.rs` | `waddle todo` and `todos.json`: every change is a read-modify-write under a `flock` on `todos.json.lock`, written through a temp file and a rename, so the CLI and the server don't drop each other's change. `links.rs` fetches the state of the todos' GitLab merge requests (`glab api graphql`) and Linear issues (the key goes to `curl` on stdin). |
 | `schedules.rs` | Bots' `schedule.toml`: cron lines, the matching of a local minute, the next matching minute, and the line in plain words for the Automations pane. |
 | `chat.rs` | Reads a transcript into chat items: messages, thinking, tool calls with results, images and a subagent's prompt and messages (by `parent_tool_use_id`, under its Agent call; `view` gives a subagent's view its items), permission requests and questions with their answers or withdrawal, messages sent or queued and not yet taken in (until claude replays them), slash commands as typed, the running subagents and background shell commands (from `task_*` events; a command's output file from its Bash call's `backgroundOutputPath`), `/clear`, restarts, errors, compaction, system events, and anything else as a collapsed item; keeps claude's latest prompt suggestion until the next turn starts or claude starts, exits or restarts. |

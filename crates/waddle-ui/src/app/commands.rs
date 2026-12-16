@@ -253,6 +253,15 @@ impl Waddle {
                 self.removing = Some((t, Vec::new()));
                 window.focus(&self.focus, cx);
             },
+            Act::StartTimer => {
+                let target = match &target {
+                    Target::Bot(name) => self.bots.iter().find(|b| b.name == *name).and_then(|b| b.timer.clone()),
+                    _ => task.as_deref().and_then(|t| self.task_target(t)),
+                };
+                if let Some(t) = target { self.start_timer(t) }
+            }
+            Act::StopTimer => self.stop_timer(),
+            Act::SetIssue => if let Some(t) = task { self.editing_issue(Some(t), window, cx) },
             Act::RemoveBot => if let Target::Bot(name) = target {
                 self.removing_bot = Some(name);
                 window.focus(&self.focus, cx);
