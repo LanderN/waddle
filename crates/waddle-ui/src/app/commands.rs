@@ -50,6 +50,26 @@ pub fn fill_menu(mut menu: PopupMenu, app: &WeakEntity<Waddle>, items: &MenuItem
     menu
 }
 
+/// A terminal's right-click menu, for the pane on the current tab that shows it.
+pub(crate) fn terminal_menu(mut menu: PopupMenu, app: &WeakEntity<Waddle>, address: &str, cx: &App) -> PopupMenu {
+    let Some((pane, on)) = app.upgrade().and_then(|a| {
+        let a = a.read(cx);
+        Some((a.pane_showing(address)?, a.settings.terminal_right_click_to_pane))
+    }) else { return menu };
+    let t = Target::Pane(pane);
+    let item = |act| Some((act, t.clone()));
+    menu = fill_menu(menu, app, &vec![item(Act::SplitRight), item(Act::SplitDown), item(Act::ZoomPane)]);
+    let (toggle, app2) = (Act::ToggleTerminalRightClick, app.clone());
+    menu = menu.item(
+        PopupMenuItem::element(move |_, cx| item_row(actions::action(toggle).label, None, crate::platform::is_touch(cx)))
+            .checked(on)
+            .on_click(move |_, window, cx| {
+                app2.update(cx, |this, cx| this.run(toggle, Target::Focused, window, cx)).ok();
+            }),
+    );
+    fill_menu(menu.separator(), app, &vec![item(Act::ClosePane)])
+}
+
 pub(super) fn item_row(label: impl Into<SharedString>, key: Option<String>, touch: bool) -> Div {
     div()
         .w_full()
@@ -182,6 +202,9 @@ impl Waddle {
             Act::ToggleAutoResume => {
                 self.sidebar_over = false;
                 self.client.send(ClientMsg::SetAutoResume { on: !self.settings.auto_resume });
+            }
+            Act::ToggleTerminalRightClick => {
+                self.client.send(ClientMsg::SetTerminalRightClick { on: !self.settings.terminal_right_click_to_pane });
             }
             Act::ZoomIn | Act::ZoomOut | Act::ZoomReset => {
                 self.sidebar_over = false;

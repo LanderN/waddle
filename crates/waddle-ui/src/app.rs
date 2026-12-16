@@ -36,6 +36,7 @@ mod timer;
 mod todos;
 
 pub use commands::Target;
+pub(crate) use commands::terminal_menu;
 
 pub struct Waddle {
     pub(crate) client: Client,
@@ -696,8 +697,8 @@ impl Waddle {
                     self.agents.insert(key, view);
                 }
                 Content::Terminal { address, .. } if !self.terms.contains_key(address) => {
-                    let client = self.client.clone();
-                    let view = cx.new(|cx| TerminalView::new(address.clone(), client, cx));
+                    let (client, app) = (self.client.clone(), cx.entity().downgrade());
+                    let view = cx.new(|cx| TerminalView::new(address.clone(), client, app, cx));
                     self.terms.insert(address.clone(), view);
                 }
                 _ => {}
@@ -737,6 +738,17 @@ impl Waddle {
         }
     }
 
+    /// The pane on the current tab that shows terminal `address`: its terminal pane, or its CLI chat's.
+    pub(crate) fn pane_showing(&self, address: &str) -> Option<u64> {
+        let mut panes = Vec::new();
+        self.layout.tab().root.panes(&mut panes);
+        panes.into_iter().find(|(_, c)| match c {
+            Content::Terminal { address: a, .. } => a == address,
+            Content::Chat(id) => self.cli_terminal(id).as_deref() == Some(address),
+            _ => false,
+        }).map(|(id, _)| id)
+    }
+
     /// `sync_cli_terms`, then focuses the focused pane again when it swapped between a CLI's
     /// terminal and the chat.
     fn sync_cli_terms_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -761,8 +773,8 @@ impl Waddle {
         });
         for address in cli {
             if self.terms.contains_key(&address) { continue }
-            let client = self.client.clone();
-            let view = cx.new(|cx| TerminalView::new(address.clone(), client, cx));
+            let (client, app) = (self.client.clone(), cx.entity().downgrade());
+            let view = cx.new(|cx| TerminalView::new(address.clone(), client, app, cx));
             self.terms.insert(address, view);
         }
     }

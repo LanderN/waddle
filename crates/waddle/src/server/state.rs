@@ -134,6 +134,7 @@ impl ServerState {
             recent_projects,
             agent_cli: raw_settings["agent_cli"].as_bool() == Some(true),
             auto_resume: raw_settings["auto_resume"].as_bool() != Some(false),
+            terminal_right_click_to_pane: raw_settings["terminal_right_click_to_pane"].as_bool() == Some(true),
         };
         let term_theme = resolve_terminal_theme(&themes, &active_theme);
         let ended_flag = dirty.clone();
@@ -1270,6 +1271,14 @@ impl ServerState {
                 if self.settings.auto_resume != on {
                     self.settings.auto_resume = on;
                     let _ = store::save_setting("auto_resume", on.into());
+                    let settings = self.settings.clone();
+                    self.broadcast(ServerMsg::SettingsChanged { settings });
+                }
+            }
+            ClientMsg::SetTerminalRightClick { on } => {
+                if self.settings.terminal_right_click_to_pane != on {
+                    self.settings.terminal_right_click_to_pane = on;
+                    let _ = store::save_setting("terminal_right_click_to_pane", on.into());
                     let settings = self.settings.clone();
                     self.broadcast(ServerMsg::SettingsChanged { settings });
                 }

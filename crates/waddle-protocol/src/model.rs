@@ -517,6 +517,10 @@ pub struct SharedSettings {
     /// (`auto_resume` in `settings.json`, see `bridge`).
     #[serde(default = "default_true")]
     pub auto_resume: bool,
+    /// A right-click in a terminal pane goes to the program in it, and Shift+right-click opens the
+    /// pane's menu (`terminal_right_click_to_pane` in `settings.json`).
+    #[serde(default)]
+    pub terminal_right_click_to_pane: bool,
 }
 
 fn default_true() -> bool {
@@ -526,7 +530,8 @@ fn default_true() -> bool {
 impl Default for SharedSettings {
     fn default() -> Self {
         Self { agent: Agent::Claude, mode: None, notifications: true, last_projects: BTreeMap::new(),
-            recent_projects: BTreeMap::new(), agent_cli: false, auto_resume: true }
+            recent_projects: BTreeMap::new(), agent_cli: false, auto_resume: true,
+            terminal_right_click_to_pane: false }
     }
 }
 

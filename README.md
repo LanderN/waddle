@@ -35,7 +35,7 @@ the reload, but a chat's bridge keeps its old code until the chat is ended and r
 ## Use
 
 Every action is reachable with the mouse: the "⋯" menu of each pane header (or a right-click on
-it), the right-click menu of each sidebar row (a long press on touch), the buttons at the top of
+it), the right-click menu of each terminal pane, the right-click menu of each sidebar row (a long press on touch), the buttons at the top of
 the sidebar, and the command palette (Search, or `ctrl+shift+p` from anywhere, a text field or
 terminal included). Menus and the palette show each action's key on the right.
 
@@ -181,8 +181,12 @@ terminal included). Menus and the palette show each action's key on the right.
   click pastes the primary selection (Linux). Files dropped on the pane from the file manager
   are pasted as their paths, shell-quoted, separated and followed by a space (desktop only; the
   browser does not expose file paths). Ctrl+click (cmd+click on macOS) opens a URL or an
-  OSC 8 link; holding ctrl underlines the one under the pointer. A program that asks for the mouse gets
-  its clicks, drags and wheel (shift keeps them for selecting); on the alternate screen the wheel
+  OSC 8 link; holding ctrl underlines the one under the pointer. A right-click (a long press on
+  touch) opens the pane's menu: Split right, Split down, Zoom pane, Send right-clicks to pane, and
+  Close pane, each with its key. Send right-clicks to pane (`terminal_right_click_to_pane` in
+  `settings.json`, off by default) gives right-clicks to the program instead, and shift+right-click
+  opens the menu. A program that asks for the mouse gets
+  its other clicks, drags and wheel (shift keeps them for selecting); on the alternate screen the wheel
   sends arrow keys, elsewhere it scrolls back. Kitty graphics images show, placed directly or
   through Unicode placeholders (as Claude Code draws them), from inline RGB, RGBA or PNG data.
   On touch devices, while a terminal (or a chat showing its CLI) has focus, one key bar spans the

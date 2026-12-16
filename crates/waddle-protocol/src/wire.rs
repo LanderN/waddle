@@ -284,6 +284,10 @@ pub enum ClientMsg {
     SetAutoResume {
         on: bool,
     },
+    /// Picks whether a right-click in a terminal pane goes to its program or opens the menu.
+    SetTerminalRightClick {
+        on: bool,
+    },
     /// Starts the time tracker's timer on `target`, through `timer_command`.
     StartTimer {
         target: String,

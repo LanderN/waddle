@@ -12,6 +12,7 @@ use base64::Engine as _;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
+use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use waddle_protocol::terminal::{
@@ -21,6 +22,7 @@ use waddle_protocol::terminal::{
 };
 use waddle_protocol::wire::ClientMsg;
 
+use crate::app::{Waddle, terminal_menu};
 use crate::client::Client;
 use crate::terminal_links::{self, Link};
 use crate::theme;
@@ -53,6 +55,8 @@ pub struct TerminalView {
     pub title: String,
     pub closed: bool,
     client: Client,
+    /// For the right-click menu and its setting (see `commands::terminal_menu`).
+    app: WeakEntity<Waddle>,
     rows: Vec<Vec<TermSpan>>,
     /// Kitty graphics images by `TermImage` id, and where the viewport shows them.
     images: HashMap<u64, Arc<RenderImage>>,
@@ -95,7 +99,7 @@ pub struct TerminalView {
 }
 
 impl TerminalView {
-    pub fn new(address: String, client: Client, cx: &mut Context<Self>) -> Self {
+    pub fn new(address: String, client: Client, app: WeakEntity<Waddle>, cx: &mut Context<Self>) -> Self {
         ensure_key_bindings(cx);
         client.send(ClientMsg::TermAttach { address: address.clone(), cols: 80, rows: 24 });
         TerminalView {
@@ -103,6 +107,7 @@ impl TerminalView {
             title: String::new(),
             closed: false,
             client,
+            app,
             rows: Vec::new(),
             images: HashMap::new(),
             placements: Vec::new(),
@@ -372,6 +377,16 @@ impl TerminalView {
         self.update_link(&ev.modifiers, cx);
         if ev.pressed_button.is_none() {
             self.report(TermMouseAction::Motion, None, ev.position, ev.modifiers);
+        }
+    }
+
+    /// With `terminal_right_click_to_pane` on, a right-click without Shift goes to the program
+    /// and never opens the menu; otherwise it bubbles up to the menu and the program never sees it.
+    fn right_down(&mut self, ev: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let to_pane = self.app.upgrade().is_some_and(|a| a.read(cx).settings.terminal_right_click_to_pane);
+        if to_pane && !ev.modifiers.shift {
+            self.report(TermMouseAction::Press, Some(ev.button), ev.position, ev.modifiers);
+            cx.stop_propagation();
         }
     }
 
@@ -747,6 +762,7 @@ impl Render for TerminalView {
         let input_entity = cx.entity();
         let focus = self.focus.clone();
         let current = self.size;
+        let (menu_app, menu_address) = (self.app.clone(), self.address.clone());
 
         div().id("terminal").key_context(KEY_CONTEXT).relative().size_full().flex().flex_col().bg(theme::pane()).track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
@@ -757,9 +773,7 @@ impl Render for TerminalView {
                     .map(|d| if on_link { d.cursor_pointer() } else { d.cursor_text() })
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
                     .on_mouse_down(MouseButton::Middle, cx.listener(Self::middle_down))
-                    .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &MouseDownEvent, _, _| {
-                        this.report(TermMouseAction::Press, Some(ev.button), ev.position, ev.modifiers);
-                    }))
+                    .on_mouse_down(MouseButton::Right, cx.listener(Self::right_down))
                     .on_mouse_move(cx.listener(Self::hover_move))
                     .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                         if !hovered {
@@ -803,7 +817,8 @@ impl Render for TerminalView {
                                 }
                             });
                         },
-                    ).size_full()),
+                    ).size_full())
+                    .context_menu(move |menu, _, cx| terminal_menu(menu, &menu_app, &menu_address, cx)),
             )
             // Browsers never deliver `ExternalPaths`, so this stays hidden in the web client.
             .child(
