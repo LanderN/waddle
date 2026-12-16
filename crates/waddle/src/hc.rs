@@ -138,48 +138,44 @@ pub fn shell_home(machine: Option<&str>) -> Result<String, String> {
     }
 }
 
-/// The shell is hc's own (`terminal.run` without argv). On this machine it gets `desktop_env`
-/// through the API's `env`, which the CLI lacks; hc keeps that `env` for a recovered shell too.
+/// The shell is hc's own (`terminal.run` without argv). On this machine it gets `desktop_env`;
+/// hc keeps that `env` for a recovered shell too.
 fn shell_at(machine: Option<&str>, cwd: Option<&std::path::Path>) -> Result<String, String> {
     let cwd = cwd.map(|p| p.to_string_lossy().into_owned());
     let desktop = if machine.is_none() { desktop_env(std::env::vars_os()) } else { Vec::new() };
-    if !desktop.is_empty() {
-        let v = call("terminal.run", shell_params(cwd.as_deref(), &desktop))?;
-        return v["address"].as_str().map(String::from).ok_or_else(|| format!("hc terminal.run: {v}"));
-    }
-    let mut args = vec!["run", "--bg", "--json", "--no-parent", "--no-notify", "--outlive-parent", "--rm",
-        "--label", APP_LABEL];
-    if let Some(cwd) = cwd.as_deref() { args.extend(["--cwd", cwd]) }
-    if let Some(m) = machine { args.extend(["--on", m]) }
-    let out = hc(&args)?;
-    let v: serde_json::Value = serde_json::from_str(&out).map_err(|e| e.to_string())?;
-    v["address"].as_str().map(String::from).ok_or_else(|| format!("hc run: {out}"))
+    let mut params = run_params(cwd.as_deref(), machine, &[APP_LABEL], &desktop, &[]);
+    params["rm"] = true.into();
+    run_api(params)
 }
 
-/// `terminal.run`'s params for a shell on this machine with `env` (`KEY=value` each), matching
-/// `shell_at`'s CLI flags.
-fn shell_params(cwd: Option<&str>, env: &[String]) -> serde_json::Value {
-    let (key, value) = APP_LABEL.split_once('=').unwrap();
-    let env: serde_json::Map<_, _> = env.iter().filter_map(|kv| kv.split_once('='))
-        .map(|(k, v)| (k.to_string(), v.into())).collect();
-    serde_json::json!({"cwd": cwd, "no_parent": true, "no_notify": true, "outlive_parent": true, "rm": true,
-        "labels": {key: value}, "env": env})
+/// `terminal.run`'s params for `argv` (`KEY=value` each in `labels` and `env`). Programs get
+/// their variables through `env` rather than an `env K=V …` wrapper, so hc sees the real program
+/// (its row title, its agent).
+fn run_params(cwd: Option<&str>, on: Option<&str>, labels: &[&str], env: &[String], argv: &[&str]) -> serde_json::Value {
+    let mut params = serde_json::json!({"cwd": cwd, "no_parent": true, "no_notify": true, "outlive_parent": true,
+        "labels": kv_map(labels.iter().copied()), "env": kv_map(env.iter().map(String::as_str)), "argv": argv});
+    if let Some(on) = on { params["on"] = on.into() }
+    params
+}
+
+/// `KEY=value` strings as a JSON object.
+fn kv_map<'a>(kvs: impl Iterator<Item = &'a str>) -> serde_json::Map<String, serde_json::Value> {
+    kvs.filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_string(), v.into())).collect()
+}
+
+/// Starts a terminal through hc's API (the CLI has no `env` option) and returns its address.
+fn run_api(params: serde_json::Value) -> Result<String, String> {
+    let v = call("terminal.run", params)?;
+    v["address"].as_str().map(String::from).ok_or_else(|| format!("hc terminal.run: {v}"))
 }
 
 /// Starts `argv` in `cwd` for an agent's split (see `control`). It stays listed after it exits,
 /// so the agent can still `hc read` it.
 pub fn run(cwd: &std::path::Path, name: Option<&str>, argv: &[String]) -> Result<String, String> {
-    let cwd = cwd.to_string_lossy();
-    let mut args = vec!["run", "--bg", "--json", "--no-parent", "--no-notify", "--outlive-parent",
-        "--cwd", &cwd, "--label", APP_LABEL];
-    if let Some(name) = name { args.extend(["--name", name]) }
-    let desktop = desktop_env(std::env::vars_os());
-    args.extend(["--", "env"]);
-    args.extend(desktop.iter().map(String::as_str));
-    args.extend(argv.iter().map(String::as_str));
-    let out = hc(&args)?;
-    let v: serde_json::Value = serde_json::from_str(&out).map_err(|e| e.to_string())?;
-    v["address"].as_str().map(String::from).ok_or_else(|| format!("hc run: {out}"))
+    let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let mut params = run_params(Some(&cwd.to_string_lossy()), None, &[APP_LABEL], &desktop_env(std::env::vars_os()), &argv);
+    if let Some(name) = name { params["name"] = name.into() }
+    run_api(params)
 }
 
 /// `KEY=value` for each `KDE_*` and `QT_*` variable, to pass to a program started through hc on
@@ -226,11 +222,6 @@ pub fn start(session: &Session, resume: bool) -> Result<String, String> {
     let _ = hc(&["rm", &session_address(session)]);
     let label = format!("session={}", session.id);
     let (on, cwd) = machine::split(&session.cwd);
-    let cwd = cwd.to_string_lossy();
-    let mut args = vec!["run", "--bg", "--json", "--no-parent", "--no-notify", "--outlive-parent",
-        "--name", &name, "--cwd", &cwd, "--label", APP_LABEL, "--label", &label];
-    if let Some(m) = on { args.extend(["--on", m]) }
-    args.extend(["--", "env"]);
     // hc starts programs with its own environment; the bridge must write where Waddle reads, and
     // its agents' `waddle split` must reach this Waddle: over the socket here, through an hc
     // document from another machine (see `control`).
@@ -244,8 +235,16 @@ pub fn start(session: &Session, resume: bool) -> Result<String, String> {
         }
         Some(_) => ("waddle".to_string(), vec![format!("{}=1", crate::control::RELAY)]),
     };
-    args.extend(env.iter().map(String::as_str));
-    args.extend([exe.as_str(), "bridge", "--session", &session.id]);
+    let argv = bridge_argv(&exe, session, resume);
+    let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let mut params = run_params(Some(&cwd.to_string_lossy()), on, &[APP_LABEL, &label], &env, &argv);
+    params["name"] = name.into();
+    run_api(params)
+}
+
+/// `waddle bridge`'s argv for `session`, run by `exe`.
+fn bridge_argv(exe: &str, session: &Session, resume: bool) -> Vec<String> {
+    let mut args = vec![exe, "bridge", "--session", &session.id];
     if session.agent != crate::agent::Agent::Claude {
         args.extend(["--agent", session.agent.id()]);
     }
@@ -257,9 +256,7 @@ pub fn start(session: &Session, resume: bool) -> Result<String, String> {
     for (flag, value) in [("--model", &session.model), ("--effort", &session.effort), ("--permission-mode", &session.mode)] {
         if let Some(value) = value { args.extend([flag, value.as_str()]) }
     }
-    let out = hc(&args)?;
-    let v: serde_json::Value = serde_json::from_str(&out).map_err(|e| e.to_string())?;
-    v["address"].as_str().map(String::from).ok_or_else(|| format!("hc run: {out}"))
+    args.into_iter().map(String::from).collect()
 }
 
 /// Pastes text into the terminal and submits it. `force` types even while it waits on a permission.
@@ -323,10 +320,11 @@ mod tests {
     }
 
     #[test]
-    fn shell_params_pass_env_as_a_map() {
-        let params = shell_params(Some("/home/u"), &["KDE_SESSION_VERSION=6".into(), "QT_X=a=b".into()]);
-        assert_eq!(params, serde_json::json!({"cwd": "/home/u", "no_parent": true, "no_notify": true,
-            "outlive_parent": true, "rm": true, "labels": {"app": "waddle"},
-            "env": {"KDE_SESSION_VERSION": "6", "QT_X": "a=b"}}));
+    fn run_params_pass_env_as_a_map_beside_the_real_argv() {
+        let params = run_params(Some("/home/u"), Some("mac"), &[APP_LABEL, "session=s1"],
+            &["KDE_SESSION_VERSION=6".into(), "QT_X=a=b".into()], &["claude", "-p"]);
+        assert_eq!(params, serde_json::json!({"cwd": "/home/u", "on": "mac", "no_parent": true, "no_notify": true,
+            "outlive_parent": true, "labels": {"app": "waddle", "session": "s1"},
+            "env": {"KDE_SESSION_VERSION": "6", "QT_X": "a=b"}, "argv": ["claude", "-p"]}));
     }
 }
