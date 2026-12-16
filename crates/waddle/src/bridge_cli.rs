@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 
 use crate::agent::Agent;
 use crate::bridge::{
-    Args, claude_has_session, claude_permission_args, extra_dirs, fail, fresh_claude_id, last_session_id_in,
-    path_with_own_exe, system_note, system_note_with_bot, to_input_line,
+    Args, claude_config_dir, claude_has_session, claude_permission_args, extra_dirs, fail, fresh_claude_id,
+    last_session_id_in, latest_claude_id, path_with_own_exe, system_note, system_note_with_bot, to_input_line,
 };
 use crate::store;
 
@@ -62,7 +62,11 @@ fn start(args: &Args, transcript: &str) -> Start {
     let ran = transcript.lines().any(|l| l.contains("\"event\":\"started\"") && l.contains("\"cli\":true"));
     match args.agent {
         Agent::Claude => {
-            let last = last_session_id_in(transcript).filter(|id| ran && claude_has_session(id));
+            // claude's project folder is named after the folder it starts in: this process's.
+            let cwd = std::env::current_dir().unwrap_or_default();
+            let last = last_session_id_in(transcript).filter(|_| ran)
+                .map(|id| latest_claude_id(&claude_config_dir(), &cwd, &id))
+                .filter(|id| claude_has_session(id));
             match last {
                 Some(id) if args.resume => Start::Resume(Some(id)),
                 _ => Start::Fresh(Some(fresh_claude_id(&args.session))),

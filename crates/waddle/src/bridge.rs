@@ -847,13 +847,23 @@ pub(crate) fn claude_transcripts(config: &Path, cwd: &Path, id: &str) -> Vec<Pat
     std::iter::once(first).chain(later.into_iter().map(|(_, p)| p)).collect()
 }
 
+/// The conversation the CLI started as `id` is in now: the `sessionId` of the newest of
+/// `claude_transcripts`, so `--resume` continues after the last `/clear`; `id` without one.
+pub(crate) fn latest_claude_id(config: &Path, cwd: &Path, id: &str) -> String {
+    let latest = claude_transcripts(config, cwd, id).pop().filter(|p| *p != claude_transcript(config, cwd, id));
+    latest.and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|text| text.lines().rev()
+            .find_map(|l| serde_json::from_str::<Value>(l).ok()?["sessionId"].as_str().map(String::from)))
+        .unwrap_or_else(|| id.to_string())
+}
+
 /// The folder the Bash tool of the claude that Waddle's `transcript` records runs in now (a `cd`
-/// moves it): the `cwd` on the last line of claude's own transcript that has one, given claude's
-/// config folder and the `cwd` it started in. None when `transcript` names no claude session id,
-/// or the folder is gone.
+/// moves it): the `cwd` on the last line of claude's latest transcript (see `claude_transcripts`)
+/// that has one, given claude's config folder and the `cwd` it started in. None when `transcript`
+/// names no claude session id, or the folder is gone.
 pub(crate) fn claude_cwd(config: &Path, cwd: &Path, transcript: &Path) -> Option<PathBuf> {
     let id = last_session_id_in(&std::fs::read_to_string(transcript).ok()?)?;
-    let log = std::fs::read_to_string(claude_transcript(config, cwd, &id)).ok()?;
+    let log = std::fs::read_to_string(claude_transcripts(config, cwd, &id).pop()?).ok()?;
     last_cwd_in(&log).filter(|dir| dir.is_dir())
 }
 
@@ -978,10 +988,13 @@ mod tests {
             path
         };
         write("s1", r#"{"sessionId":"s1","session_id":"s1"}"#);
+        assert_eq!(latest_claude_id(&config, cwd, "s1"), "s1");
         let cleared = write("s2", r#"{"sessionId":"s2","session_id":"s1"}"#);
+        assert_eq!(latest_claude_id(&config, cwd, "s1"), "s2");
         write("other", r#"{"sessionId":"other","session_id":"other"}"#);
         let cleared_again = write("s3", r#"{"sessionId":"s3","session_id":"s1"}"#);
         assert_eq!(claude_transcripts(&config, cwd, "s1"), [first, cleared, cleared_again]);
+        assert_eq!(latest_claude_id(&config, cwd, "s1"), "s3");
         std::fs::remove_dir_all(&config).unwrap();
     }
 

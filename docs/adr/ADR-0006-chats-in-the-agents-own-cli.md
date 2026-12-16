@@ -28,8 +28,9 @@ them. The owner wants to pick between the two.
 - Each start writes a `started` line with `cli: true` to the transcript, with claude's session
   id. A start resumes only after such a line, so a session that ran in Waddle's chat (a bot that
   switched) starts fresh. Claude starts with `--session-id <session>`, or a new id when claude
-  already has a conversation by that one, and resumes with `--resume <last id>` when claude still
-  has it; Codex resumes with `codex resume --last`, the latest session in the folder;
+  already has a conversation by that one, and resumes with `--resume` when claude still has it:
+  the last id, or the newest conversation a `/clear` moved that one to (a later file in its
+  claude project folder whose lines carry the last id as `session_id`); Codex resumes with `codex resume --last`, the latest session in the folder;
   Antigravity starts fresh.
 - Images attached to a first message, and a first message over 64 KiB (one argument is limited
   to 128 KiB), are saved under `sessions/<id>.files/`: Codex gets the images as `--image`, the
