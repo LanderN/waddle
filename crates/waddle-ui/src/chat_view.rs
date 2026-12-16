@@ -14,7 +14,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use waddle_protocol::agent::Agent;
 use waddle_protocol::chat::{
-    Answer, ImageBytes, ImageKind, Item, Outgoing, PartialKind, Todo, TodoStatus, Tool, Transcript,
+    Answer, ImageBytes, ImageKind, Item, Outgoing, PartialKind, Run, Todo, TodoStatus, Tool, Transcript,
     image_message, is_file_tool, parse_todos, todo_summary, tokens,
     tool_summary, tool_target, user_message,
 };
@@ -786,6 +786,11 @@ impl ChatView {
         }
     }
 
+    /// Whether the pane is too narrow to keep a subagent's description and its time on one line.
+    fn narrow(&self) -> bool {
+        self.width.get() < 19.
+    }
+
     /// The room an image has in this pane, in rems: `share` of the message column, less `inset`.
     fn image_room(&self, share: f32, inset: f32) -> Rems {
         match self.width.get() {
@@ -906,13 +911,15 @@ impl ChatView {
                 let failed = tool.result.is_some() && tool.is_error;
                 let dot = if tool.result.is_none() { dot_spinner() }
                     else if failed { dot_icon(IconName::Close, Some(theme::error())) } else { dot_icon(IconName::Bot, None) };
-                let below = tool.run.as_ref().and_then(|r| r.activity.clone())
+                let below = tool.run.as_ref().and_then(|r| subagent_activity(tool, r))
                     .or_else(|| tool.result.as_deref().and_then(|r| r.lines().map(str::trim).find(|l| !l.is_empty())).map(String::from));
-                let head = rail_head(("tool", ix), entity, ix, Some(open), touch)
-                    .child(verb_el(tool_summary(&tool.name, &tool.input, &home), theme::text()))
+                let head = rail_head(("tool", ix), entity, ix, None, touch)
+                    .when(self.narrow(), |d| d.flex_wrap())
+                    .child(div().min_w_0().flex().items_center().gap(theme::ICON_GAP)
+                        .child(verb_el(tool_summary(&tool.name, &tool.input, &home), theme::text()).flex_shrink_1().min_w_0().truncate())
+                        .child(chevron(open)))
                     .children(kind.map(|k| arg_el(k, false)))
-                    .child(div().flex_1())
-                    .when(!stats.is_empty(), |d| d.child(right_el(stats.join(" · "), theme::faint())));
+                    .when(!stats.is_empty(), |d| d.child(right_el(stats.join(" · "), theme::faint()).ml_auto()));
                 let (app, session, tool_id) = (self.app.clone(), self.session.clone(), tool.id.clone());
                 let steps_list = open.then(|| div().pt(theme::TIGHT_GAP).flex().flex_col()
                     .children(tool.children.iter().filter_map(|c| match c { Item::Tool(t) => Some(t), _ => None }).map(|t| step_line(t, cwd, &home)))
@@ -1193,35 +1200,48 @@ impl ChatView {
         ))
     }
 
-    /// While subagents run, as in Claude Code: a row for the chat itself in its state's colour,
-    /// then one per subagent with its type, what it does, its time and its tokens. A click opens
-    /// its view. In a narrow pane what it does truncates, then its time and tokens wrap onto a
-    /// line the row hides, then its type truncates.
+    /// While subagents run: a row for the chat itself in its state's colour, then two lines per
+    /// subagent. The first has what it does (its Agent call's description, shimmering), a chip with
+    /// its type unless it is general-purpose, and its time; the second, faint, its latest call (see
+    /// `subagent_activity`) and its tokens. A click opens its view. In a narrow pane the
+    /// description wraps onto two lines and the type and second line drop.
     fn subagents(&self, status: Status, cx: &App) -> Option<Div> {
         let running = self.transcript.running();
         if running.is_empty() { return None }
         let touch = platform::is_touch(cx);
+        let narrow = self.narrow();
         let now = platform::now_secs();
         let home = self.home(cx);
-        let row = |glyph: AnyElement| div().flex().items_center().gap(theme::ICON_GAP).px(theme::TIGHT_GAP).text_sm()
-            .child(div().flex_none().w(theme::ICON).flex().justify_center().child(glyph));
+        let row = |glyph: AnyElement| div().flex().items_start().gap(theme::ICON_GAP).px(theme::TIGHT_GAP).text_sm()
+            .child(div().flex_none().w(theme::ICON).h(theme::LINE).flex().items_center().justify_center().child(glyph));
         let main = row(theme::status_dot(status).into_any_element())
-            .child(div().font_weight(FontWeight::MEDIUM).text_color(theme::status_colour(status)).child("main"));
+            .child(div().h(theme::LINE).flex().items_center().font_weight(FontWeight::MEDIUM).text_color(theme::status_colour(status)).child("main"));
         let rows = running.into_iter().enumerate().map(|(i, (tool, run))| {
-            let mut stats = run.started.map(|s| elapsed(now - s)).into_iter().collect::<Vec<_>>();
-            if run.tokens > 0 { stats.push(format!("↓ {} tokens", tokens(run.tokens))) }
-            let activity = run.activity.clone().unwrap_or_else(|| tool_summary(&tool.name, &tool.input, &home));
+            let description = SharedString::from(match tool_summary(&tool.name, &tool.input, &home) {
+                d if d.is_empty() => run.kind.clone(),
+                d => d,
+            });
+            let activity = subagent_activity(tool, run);
             let (app, session, id) = (self.app.clone(), self.session.clone(), tool.id.clone());
+            let line = div().flex().items_start().gap_x(theme::ICON_GAP).when(narrow, |d| d.flex_wrap())
+                .child(div().min_w_0().font_weight(FontWeight::MEDIUM)
+                    .when(narrow, |d| d.w_full().line_clamp(2).text_ellipsis()).when(!narrow, |d| d.truncate())
+                    .with_animation(("subagent-shimmer", i), Animation::new(Duration::from_secs(3)).repeat().with_easing(ease_in_out),
+                        move |d, t| d.child(shimmer_text(&description, t))))
+                .when(!narrow && run.kind != "general-purpose", |d| d.child(div().flex_none().h(theme::LINE).flex().items_center()
+                    .child(div().px(theme::ICON_GAP).rounded_full().bg(theme::selected()).text_xs().text_color(theme::secondary()).child(run.kind.clone()))))
+                .when(!narrow, |d| d.child(div().flex_1()))
+                .children(run.started.map(|s| div().flex_none().h(theme::LINE).flex().items_center().text_xs().text_color(theme::faint()).child(elapsed(now - s))));
+            let below = (!narrow).then(|| div().flex().gap(theme::ICON_GAP).text_xs().text_color(theme::faint())
+                .child(div().flex_1().min_w_0().truncate().child(activity.unwrap_or_default()))
+                .when(run.tokens > 0, |d| d.child(div().flex_none().child(format!("↓ {}", tokens(run.tokens))))));
             row(Spinner::new().color(theme::status_colour(Status::Working)).into_any_element())
-                .id(("subagent", i)).when(touch, |d| d.min_h(theme::TOUCH_SM).py(theme::TIGHT_GAP))
+                .id(("subagent", i)).py(theme::TIGHT_GAP).when(touch, |d| d.min_h(theme::TOUCH_SM))
                 .cursor_pointer().rounded(theme::RADIUS_SM).hover(|s| s.bg(theme::surface()))
                 .on_click(move |_, window, cx| { app.update(cx, |app, cx| app.open_subagent(&session, &id, window, cx)).ok(); })
-                .child(div().flex_1().min_w_0().h(theme::LINE).line_height(theme::LINE).overflow_hidden().flex().flex_wrap().gap_x(theme::ICON_GAP)
-                    .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).text_color(theme::secondary()).child(run.kind.clone()))
-                    .child(div().flex_1().min_w_0().truncate().text_color(theme::faint()).child(activity))
-                    .child(div().flex_none().text_xs().text_color(theme::faint()).child(stats.join(" · "))))
+                .child(div().flex_1().min_w_0().flex().flex_col().child(line).children(below))
         });
-        Some(div().px(theme::CONTENT_PAD).pt(theme::TIGHT_GAP).flex().flex_col().gap(theme::TIGHT_GAP).child(main).children(rows))
+        Some(div().px(theme::CONTENT_PAD).pt(theme::TIGHT_GAP).flex().flex_col().child(main).children(rows))
     }
 
     /// The agent's current checklist from its latest `TodoWrite`/`update_steps` call, shown above
@@ -1743,6 +1763,22 @@ fn tool_phase(name: &str, target: &str) -> String {
     if target.is_empty() { verb } else { format!("{verb} {target}") }
 }
 
+/// A subagent's latest call as its tool and target ("Edit chat.rs", "Bash: cargo test"), else
+/// claude's progress line without its leading "Running ", which would repeat the tool.
+fn subagent_activity(tool: &Tool, run: &Run) -> Option<String> {
+    let Some(call) = tool.children.iter().rev().find_map(|c| match c { Item::Tool(t) => Some(t), _ => None }) else {
+        return run.activity.as_deref().map(|a| a.strip_prefix("Running ").unwrap_or(a).to_string());
+    };
+    let target = tool_target(&call.name, &call.input);
+    let subject = tool_view::subject(&call.name);
+    Some(match (timeline::is_command(call), is_file_tool(&call.name)) {
+        (true, _) => format!("{subject}: {target}"),
+        (_, true) => format!("{subject} {}", Path::new(&target).file_name().map_or(target.clone(), |f| f.to_string_lossy().into_owned())),
+        _ if target.is_empty() => subject,
+        _ => format!("{subject} {target}"),
+    })
+}
+
 /// A round dot on the rail with an icon; `colour` rims and tints it, else it is neutral.
 fn dot_icon(icon: IconName, colour: Option<Hsla>) -> AnyElement {
     dot_ring(colour).child(Icon::new(icon).size(theme::ICON_XS).text_color(colour.unwrap_or_else(theme::faint))).into_any_element()
@@ -1773,10 +1809,17 @@ fn dot_small() -> AnyElement {
 
 /// A rail row's clickable first line, which opens item `ix`; `chevron` shows whether it is open.
 fn rail_head(id: (&'static str, usize), entity: WeakEntity<ChatView>, ix: usize, chevron: Option<bool>, touch: bool) -> Stateful<Div> {
+    // On touch the line grows to TOUCH_SM and moves up by the part above RAIL_DOT, so its text
+    // stays centred on its row's dot.
+    let lift = Rems((RAIL_DOT.0 - theme::TOUCH_SM.0) / 2.);
     div().id(id).min_w_0().min_h(RAIL_DOT).flex().items_center().gap(theme::ICON_GAP).text_sm().cursor_pointer()
-        .when(touch, |d| d.min_h(theme::TOUCH_SM))
+        .when(touch, |d| d.min_h(theme::TOUCH_SM).mt(lift))
         .on_click(move |_, _, cx| { entity.update(cx, |this, cx| this.toggle(ix, cx)).ok(); })
-        .when_some(chevron, |d, open| d.child(div().flex_none().text_xs().text_color(theme::faint()).child(if open { "▾" } else { "▸" })))
+        .when_some(chevron, |d, open| d.child(self::chevron(open)))
+}
+
+fn chevron(open: bool) -> Div {
+    div().flex_none().text_xs().text_color(theme::faint()).child(if open { "▾" } else { "▸" })
 }
 
 fn verb_el(text: impl Into<SharedString>, colour: Hsla) -> Div {
@@ -2092,6 +2135,20 @@ fn option_name(label: &str) -> &str {
 mod tests {
     use std::path::Path;
     use super::always_label;
+
+    #[test]
+    fn subagent_activity_names_the_latest_call_without_running() {
+        use serde_json::{Value, json};
+        use waddle_protocol::chat::{Item, Run, Tool};
+        let tool = |name: &str, input: Value, children: Vec<Item>| Tool { id: String::new(), name: name.into(), input, result: None,
+            is_error: false, images: vec![], children, run: None, denied: None, patch: Value::Null, duration_ms: None };
+        let run = Run { kind: "general-purpose".into(), activity: Some("Running Check the branch".into()), tokens: 0, started: None };
+        assert_eq!(super::subagent_activity(&tool("Agent", json!({}), vec![]), &run).as_deref(), Some("Check the branch"));
+        let calls = |c: Tool| tool("Agent", json!({}), vec![Item::Tool(tool("Read", json!({"file_path": "/w/a.rs"}), vec![])), Item::Tool(c)]);
+        assert_eq!(super::subagent_activity(&calls(tool("Bash", json!({"command": "cargo test\nmore"}), vec![])), &run).as_deref(), Some("Bash: cargo test"));
+        assert_eq!(super::subagent_activity(&calls(tool("Edit", json!({"file_path": "/w/src/chat.rs"}), vec![])), &run).as_deref(), Some("Edit chat.rs"));
+        assert_eq!(super::subagent_activity(&calls(tool("Grep", json!({"pattern": "fn main"}), vec![])), &run).as_deref(), Some("Grep fn main"));
+    }
 
     #[test]
     fn recommended_suffix_becomes_a_badge() {

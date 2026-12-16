@@ -278,8 +278,8 @@ on any tab (by its title), which it shows.
   image, or picking one with "+", attaches it. The composer's dropdowns pick the model
   (Claude Code's aliases, Antigravity's live ACP `configOptions`, or Codex's live `model/list`), effort and permission mode (including bypass permissions / full access, highlighted in the warning colour), and Shift+Tab steps through the active agent's modes; a change reaches the running agent at once (`set_model`,
   `apply_flag_settings` with `effortLevel`, `set_permission_mode` for Claude; `session/set_config_option` and bridge auto-approval for Antigravity; `turn/start` overrides for Codex) and is kept for its next start. In a narrow pane their labels truncate,
-  then only their icons show, with the label in a tooltip. In a narrow pane a subagent's row
-  truncates what it does, then drops its time and tokens, then truncates its type. The owner's
+  then only their icons show, with the label in a tooltip. In a narrow pane a subagent's
+  description wraps onto two lines above its time, and its type, latest call and tokens drop. The owner's
   messages and claude's text run the chat's full width; everything else claude does sits on a thin
   rail to their left, a row per step with a dot for its state: a check for a command that
   succeeded, a cross for one that failed, a shield for a permission request, a spinner for a
@@ -297,9 +297,10 @@ on any tab (by its title), which it shows.
   "Thinking" while claude starts a thinking block, "Writing" under the text it streams, the call it
   waits on ("Running cargo test", "Reading main.rs"), else "Working". Subagents left running after
   the turn don't show it. While a
-  subagent runs, its Agent call shows its latest progress in a faint line, and a panel above the
-  composer, as in Claude Code, lists "main" in the chat's status colour and then each running
-  subagent: its type, what it does, its time and its tokens (a subagent counts as ended when
+  subagent runs, its Agent call shows its latest call in a faint line ("Edit chat.rs",
+  "Bash: cargo test"), and a panel above the composer lists "main" in the chat's status colour and
+  then each running subagent on two lines: its description in a shimmering label, its type unless
+  general-purpose, and its time; then, faint, its latest call and its tokens (a subagent counts as ended when
   claude restarts or exits). A Bash call claude waits on has a Background button, and `ctrl+b`
   `ctrl+b` in the chat moves every command and subagent the turn waits on, as Claude Code's
   ctrl+b does (`background_tasks`). While shell commands run in the background (started so, or moved
