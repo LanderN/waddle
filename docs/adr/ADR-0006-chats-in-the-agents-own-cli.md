@@ -26,20 +26,32 @@ them. The owner wants to pick between the two.
   exits, the terminal gives way to "Session ended" with a Resume button, which starts the CLI
   again; no transcript or composer, since the CLI takes input in its terminal.
 - Each start writes a `started` line with `cli: true` to the transcript, with claude's session
-  id. A start resumes only after such a line, so a session that ran in Waddle's chat (a bot that
-  switched) starts fresh. Claude starts with `--session-id <session>`, or a new id when claude
-  already has a conversation by that one, and resumes with `--resume` when claude still has it:
-  the last id, or the newest conversation a `/clear` moved that one to (a later file in its
-  claude project folder whose lines carry the last id as `session_id`); Codex resumes with `codex resume --last`, the latest session in the folder;
-  Antigravity starts fresh.
+  id. A bot that switched starts fresh: Waddle starts it without resuming. Claude starts with
+  `--session-id <session>`, or a new id when claude already has a conversation by that one, and
+  resumes with `--resume` when claude still has it: the last id the transcript names (a CLI
+  start's, or the `init` of a run in Waddle's chat), or the newest conversation a `/clear` moved
+  that one to (a later file in its claude project folder whose lines carry the last id as
+  `session_id`); Codex resumes with `codex resume --last`, the latest session in the folder, and
+  only after a CLI start; Antigravity starts fresh.
+- A Claude chat on this machine that is not a bot can move between the two: *Switch to CLI* and
+  *Switch to chat view* end it if it runs, flip its `cli` and resume it, in the same conversation
+  either way. claude's CLI replays the chat's turns itself. Waddle's chat draws from its own
+  transcript, where a CLI writes nothing of its turns, so the bridge, resuming after CLI starts,
+  first appends what claude's transcripts of those starts hold since the first of them, as the
+  lines claude's stream-json prints: the owner's messages, tool results and replies, a slash
+  command as the bridge's `command` line; subagents' lines, `isMeta` notes and command output
+  are left out. Remote chats, Codex, Antigravity and bots don't switch: claude's transcripts are
+  read on this machine, the other agents have no shared conversation to resume, and a bot follows
+  `agent_cli`.
 - Images attached to a first message, and a first message over 64 KiB (one argument is limited
   to 128 KiB), are saved under `sessions/<id>.files/`: Codex gets the images as `--image`, the
   others the paths in the prompt (Claude with `--add-dir` on that folder).
 
 ## Consequences
 
-- Waddle has no transcript of a CLI session: no chat history, subagent panes, context ring or
-  suggested next message. A Claude CLI chat is titled from claude's own transcript; a Codex or
+- Waddle has no transcript of a CLI session while it runs there: no chat history, subagent panes,
+  context ring or suggested next message. Switched to Waddle's chat, it shows the CLI's turns but
+  not their subagents' own lines. A Claude CLI chat is titled from claude's own transcript; a Codex or
   Antigravity CLI chat keeps its first message's first line as its title.
 - A bot in a CLI has no restart at 70% context; it relies on the agent compacting its context,
   and on keeping `MEMORY.md` current as it works.

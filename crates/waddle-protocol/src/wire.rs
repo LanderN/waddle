@@ -230,6 +230,11 @@ pub enum ClientMsg {
     End {
         session: String,
     },
+    /// Ends the session if it runs and resumes it in claude's CLI (`cli`) or in Waddle's chat.
+    SwitchMode {
+        session: String,
+        cli: bool,
+    },
     Archive {
         session: String,
     },

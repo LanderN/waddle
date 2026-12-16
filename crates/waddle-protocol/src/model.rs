@@ -59,6 +59,12 @@ impl Session {
     pub fn machine(&self) -> Option<&str> {
         time::split_machine(&self.cwd).0
     }
+
+    /// Whether it can move between claude's CLI and Waddle's chat: a Claude chat on this machine
+    /// (claude's transcripts are read here), not a bot (a bot follows `agent_cli`).
+    pub fn can_switch_mode(&self) -> bool {
+        self.agent == Agent::Claude && self.bot.is_none() && self.machine().is_none()
+    }
 }
 
 /// A `Session` enriched with server-side metadata so clients never stat the filesystem.

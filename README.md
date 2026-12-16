@@ -230,7 +230,11 @@ terminal included). Menus and the palette show each action's key on the right.
 - **Agent CLI**: *Run agents in their own CLI* in Settings, or *Agent CLI instead of chat* in the palette (`"agent_cli": true` in
   `settings.json`) runs each new chat in the agent's own interactive CLI (`claude`, `codex`,
   `agy`) in place of Waddle's chat, and so do bots from their next start (with a fresh context
-  when that changes how they run). Existing chats keep the way they started in. The chat's pane
+  when that changes how they run). Existing chats keep the way they started in, unless moved: a
+  Claude chat on this machine that is not a bot has *Switch to CLI* or *Switch to chat view* in its
+  menus, which ends it if it runs and resumes the same conversation (the newest after a `/clear`)
+  the other way. Waddle's chat then shows the turns that ran in the CLI, copied from claude's
+  transcripts into the chat's own when it starts; the CLI replays the chat's turns itself. The chat's pane
   shows the CLI's terminal above the chat's folder footer; it is listed, named, closed and
   archived like any chat, with the status hc reads from the agent. Claude and Codex start with the chat's model, effort,
   permission mode, extra directories and Waddle's system note; Antigravity with its model and
@@ -238,7 +242,7 @@ terminal included). Menus and the palette show each action's key on the right.
   under `sessions/<id>.files/` and passed as files. Once the CLI exits, the pane shows "Session ended"
   and a Resume button, which starts it again: Claude resumes its conversation by id, Codex
   the latest in the folder, and Antigravity starts afresh. Waddle keeps no transcript of a CLI
-  chat, so it has no history view or subagent panes, and a bot in a CLI is not
+  chat while it runs there, so it has no history view or subagent panes, and a bot in a CLI is not
   restarted at 70% context: the agent compacts it. A machine running CLI chats needs this
   version of `waddle` (ADR-0006).
 - **Auto-resume**: *Resume after usage limits* in Settings, or *Auto-resume after usage limit* in the palette (on unless

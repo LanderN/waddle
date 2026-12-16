@@ -908,6 +908,28 @@ impl ServerState {
         }
     }
 
+    /// Ends `id` if it runs, then moves it between claude's CLI (`cli`) and Waddle's chat and
+    /// resumes it there. The chat's bridge first copies the turns that ran in the CLI into the
+    /// transcript (see `bridge::cli_turns`); the CLI replays the chat's turns itself.
+    fn switch_mode(&mut self, shared: &SharedState, id: &str, cli: bool) {
+        if !self.session(id).is_some_and(|s| s.can_switch_mode() && s.cli != cli) { return }
+        let address = self.session_terms.get(id).filter(|t| t.live()).map(|t| t.address.clone());
+        let (shared, id) = (shared.clone(), id.to_string());
+        self.rt.spawn(async move {
+            let ended = tokio::task::spawn_blocking(move || address.map_or(Ok(()), |a| hc::kill(&a)))
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+            let mut st = shared.lock().await;
+            if let Err(message) = ended { return st.broadcast(ServerMsg::Error { message }) }
+            if !set_cli(&mut st.sessions, &id, cli) { return }
+            store::save(&st.sessions);
+            let resume = st.session(&id).is_some_and(|s| st.has_transcript(s));
+            if let Err(message) = st.start_session(&shared, &id, None, resume) {
+                st.broadcast(ServerMsg::Error { message });
+            }
+        });
+    }
+
     fn retire_session(&mut self, shared: &SharedState, id: &str) {
         self.end_session(shared, id);
         let archived = self
@@ -1188,6 +1210,7 @@ impl ServerState {
                 }
             }
             ClientMsg::End { session: id } => self.end_session(shared, &id),
+            ClientMsg::SwitchMode { session: id, cli } => self.switch_mode(shared, &id, cli),
             ClientMsg::Archive { session: id } => {
                 self.retire_session(shared, &id);
                 for (_, pane, content) in self.layout.all() {
@@ -2288,6 +2311,14 @@ fn chosen(v: Option<String>) -> Option<String> {
     v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && s != "default")
 }
 
+/// Sets where session `id` runs (see `Session::cli`); true when that changed for one that can
+/// switch (see `Session::can_switch_mode`).
+fn set_cli(sessions: &mut [Session], id: &str, cli: bool) -> bool {
+    let Some(s) = sessions.iter_mut().find(|s| s.id == id && s.can_switch_mode() && s.cli != cli) else { return false };
+    s.cli = cli;
+    true
+}
+
 fn spawn_hc_bg(
     shared: &SharedState,
     rt: &tokio::runtime::Handle,
@@ -3050,6 +3081,25 @@ mod tests {
         assert_eq!(image_windows(&[1, 2, 3], &viewing, Some("s1")), vec![1]);
         assert_eq!(image_windows(&[1, 2, 3], &viewing, Some("s9")), vec![1, 2, 3]);
         assert_eq!(image_windows(&[1, 2, 3], &viewing, None), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn only_a_local_claude_chat_switches_between_cli_and_chat() {
+        let chat = |id: &str| Session { id: id.into(), cwd: "/w".into(), ..Default::default() };
+        let mut sessions = vec![
+            chat("claude"),
+            Session { agent: Agent::Codex, ..chat("codex") },
+            Session { bot: Some("skipper".into()), ..chat("bot") },
+            Session { cwd: "alpha:/w".into(), ..chat("remote") },
+        ];
+        assert!(set_cli(&mut sessions, "claude", true));
+        assert!(sessions[0].cli);
+        assert!(!set_cli(&mut sessions, "claude", true));
+        assert!(set_cli(&mut sessions, "claude", false));
+        assert!(!sessions[0].cli);
+        for id in ["codex", "bot", "remote", "gone"] {
+            assert!(!set_cli(&mut sessions, id, true), "{id}");
+        }
     }
 
     #[test]

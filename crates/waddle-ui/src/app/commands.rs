@@ -147,6 +147,7 @@ impl Waddle {
         if self.word(id) == "working" { acts.push(Act::Interrupt) }
         if self.live_or_starting(id) { acts.push(Act::End) }
         else if self.has_transcript(id) { acts.push(Act::Resume) }
+        if s.can_switch_mode() { acts.push(if s.cli { Act::SwitchToChat } else { Act::SwitchToCli }) }
         if s.bot.is_some() {
             acts.push(Act::OpenMemory);
         } else {
@@ -313,6 +314,9 @@ impl Waddle {
                 && self.session(id).is_some_and(|s| s.agent == Agent::Claude && !s.cli)) { self.background(&id, None, cx) },
             Act::End => if let Some(id) = session { self.end(&id, cx) },
             Act::Resume => if let Some(id) = session { self.resume(&id, cx) },
+            Act::SwitchToCli | Act::SwitchToChat => if let Some(id) = session {
+                self.client.send(ClientMsg::SwitchMode { session: id, cli: act == Act::SwitchToCli });
+            },
             Act::Archive => if let Some(id) = session { self.archive(&id, cx) },
         }
         cx.notify();
