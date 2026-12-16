@@ -28,5 +28,4 @@ if [[ $profile == release ]] && command -v wasm-opt >/dev/null; then
 fi
 
 cp "$root/crates/waddle-web/web/"* "$out/"
-cp "$root/assets/waddle.svg" "$out/icon.svg"
 echo "Built web UI into $out" >&2

@@ -22,7 +22,7 @@ Practical notes for working in this repository. For architecture, module respons
   cargo check -p waddle-web --target wasm32-unknown-unknown
   cargo clippy -p waddle-web --target wasm32-unknown-unknown -- -D warnings
   ```
-- **Web bundle:** `scripts/build-web.sh` (debug) or `scripts/build-web.sh --release` (runs `wasm-bindgen`, optional `wasm-opt -O3`, copies `crates/waddle-web/web/*` and `assets/waddle.svg` into `web-dist/`).
+- **Web bundle:** `scripts/build-web.sh` (debug) or `scripts/build-web.sh --release` (runs `wasm-bindgen`, optional `wasm-opt -O3`, copies `crates/waddle-web/web/*` into `web-dist/`).
 - **`ghostty-vt-sys` build dependency:** compiling `crates/waddle` into a cold `target/` directory or after `Cargo.lock` changes invokes `ghostty-vt-sys`'s build script, which downloads the `libghostty-vt` release tarball or builds with Zig. In a network-less or PATH-restricted sandbox, that fails with DNS errors or missing `zig`; run the `cargo` step outside the sandbox, or supply `GHOSTTY_RELEASE_DIR` / `ZIG`.
 - **Worktrees build in their own `target/`:** the workspace's own crates get the same artifact paths in every checkout (`target/debug/build/waddle/<hash>/…`), so a worktree passing `--target-dir <main-checkout>/target` overwrites the main checkout's binaries, and `cargo test` can run the other checkout's test binary as fresh. A first build takes several minutes and gigabytes of disk.
 - **Temp dirs in unit tests:** tests in `control.rs`, `bridge.rs`, and `projects.rs` create directories in `std::env::temp_dir()`. Give every test a distinct prefix plus `std::process::id()` so parallel `cargo test` runs do not collide.
