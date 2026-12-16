@@ -839,7 +839,7 @@ impl ChatView {
                 let (copy, edit) = (text.clone(), text.clone());
                 let imgs: Vec<_> = images.iter().map(|i| image_el(i, &mut self.images, self.app.clone(), bubble_room, rem)).collect();
                 let body = (!text.is_empty()).then(|| cached_markdown(&mut self.markdown, ix, text, cx));
-                div().group("message").px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).flex().flex_col().items_end().child(
+                div().group("message").relative().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).flex().flex_col().items_end().child(
                     bubble()
                         .children(imgs)
                         .children(body)
@@ -854,7 +854,7 @@ impl ChatView {
             Item::Assistant { text } => {
                 let copy = text.clone();
                 let body = cached_markdown(&mut self.markdown, ix, text, cx);
-                div().group("message").px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).flex().flex_col()
+                div().group("message").relative().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).flex().flex_col()
                     .child(body)
                     .child(message_actions(touch)
                         .child(action(("copy", ix), IconName::Copy, "Copy", touch, move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone())))))
@@ -1599,12 +1599,16 @@ fn tool_input(name: &str, input: &Value, hunks: &[Hunk], cx: &App) -> Div {
     body.child(mono(clip(&text, 40), theme::secondary()))
 }
 
-/// The buttons under a message, shown on hover on desktop and always visible on touch.
+/// A message's buttons: on desktop over the message's bottom right corner while the pointer is on
+/// it, taking no room of their own; on touch under the message, always shown. The message's row
+/// must be `relative`.
 fn message_actions(touch: bool) -> Div {
     if touch {
         div().flex().gap(theme::ICON_GAP).opacity(0.75)
     } else {
-        div().flex().gap(theme::TIGHT_GAP).opacity(0.).group_hover("message", |s| s.opacity(1.))
+        div().absolute().bottom(theme::TIGHT_GAP).right(theme::CONTENT_PAD).flex().gap(theme::TIGHT_GAP).p(px(1.))
+            .rounded(theme::RADIUS_SM).border_1().border_color(edge()).bg(theme::pane())
+            .invisible().group_hover("message", |s| s.visible())
     }
 }
 
