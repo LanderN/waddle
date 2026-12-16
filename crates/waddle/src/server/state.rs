@@ -25,9 +25,10 @@ use crate::server::transcripts::{TranscriptHub, read_background_tail, transcript
 use crate::{bots, bridge, control, forge, hc, layout, links, machine, planner, probes, projects, schedules, store, timer, titles, todos};
 use waddle_protocol::todo::{LinkState, Todo};
 
-const SHIPPED_THEMES: [(&str, &str); 2] = [
+const SHIPPED_THEMES: [(&str, &str); 3] = [
     ("Paseo Dark", include_str!("../../../../themes/paseo-dark.json")),
     ("Catppuccin Mocha", include_str!("../../../../themes/catppuccin-mocha.json")),
+    ("Liquid", include_str!("../../../../themes/liquid.json")),
 ];
 
 pub type SharedState = Arc<Mutex<ServerState>>;

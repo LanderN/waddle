@@ -364,8 +364,8 @@ included). Menus and the palette show each action's key on the right.
   Linear issue's state, using the API key in `~/.config/waddle/linear-api-key` (without it,
   Linear links show no state), refreshed every 2 minutes.
 - **Themes**: *Theme…* in the gear menu at the bottom of the sidebar (or `ctrl+b t`) picks one; it
-  applies at once and is kept as `theme` in `~/.config/waddle/settings.json`. Paseo Dark (the default) and
-  Catppuccin Mocha are built in; a JSON file in `~/.config/waddle/themes/<name>.json` adds one
+  applies at once and is kept as `theme` in `~/.config/waddle/settings.json`. Paseo Dark (the default),
+  Catppuccin Mocha and Liquid are built in; a JSON file in `~/.config/waddle/themes/<name>.json` adds one
   (see `theme.rs` for the roles; a role it leaves out comes from Paseo Dark), or replaces a built-in
   one of the same name. Its optional `style` object sets shapes and effects: corner radii, capsule
   controls, panel rims, highlights and shadows, glass controls and a floating sidebar (see `Style`

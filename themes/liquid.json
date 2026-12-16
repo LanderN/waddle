@@ -1,0 +1,49 @@
+{
+  "name": "Liquid",
+  "sidebar": "#353538",
+  "pane": "#37373a",
+  "surface": "#3d3d41",
+  "code": "#303033",
+  "selected": "#4b4b4e",
+  "bubble": "#4a4e65",
+  "divider": "#434346",
+  "text": "#f2f2f4",
+  "secondary": "#c4c4cc",
+  "faint": "#8e8e98",
+  "success": "#6fe0a8",
+  "warning": "#ffc47a",
+  "info": "#8fb4ff",
+  "ok": "#6fe0a8",
+  "error": "#ff8fa3",
+  "primary": "#8fb4ff",
+  "mr_open": "#6fe0a8",
+  "mr_merged": "#8fb4ff",
+  "mr_closed": "#ff8fa3",
+  "mr_draft": "#a4a3a8",
+  "style": {
+    "window": "#2b2b2e",
+    "panel_radius": 20,
+    "card_radius": 18,
+    "capsules": true,
+    "edge": "#ffffff1f",
+    "highlight": "#ffffff24",
+    "shadow": true,
+    "glass": "#ffffff0d",
+    "glass_hover": "#ffffff1f",
+    "card": "#3f3f42",
+    "card_hover": "#454548",
+    "card_on": "#494d59",
+    "card_on_edge": "#8fb4ff59",
+    "edge_fade": 18
+  },
+  "terminal": {
+    "background": "#37373a",
+    "foreground": "#dcdce2",
+    "selection": "#4a4e65",
+    "cursor": "#f2f2f4",
+    "ansi": [
+      "#2b2b2e", "#ff8fa3", "#6fe0a8", "#ffc47a", "#8fb4ff", "#d6a8ff", "#7fdbe0", "#c4c4cc",
+      "#5a5a62", "#ffa8b8", "#8ff0bf", "#ffd59e", "#a9c6ff", "#e2c0ff", "#9de8ec", "#f2f2f4"
+    ]
+  }
+}
