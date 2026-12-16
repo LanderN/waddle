@@ -195,6 +195,9 @@ pub struct BotInfo {
     /// The bot's picture, PNG or JPEG bytes in base64 (see `bots::avatar` in the server).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar: Option<String>,
+    /// The first line of the bot's `subtitle` file (see `bots::subtitle` in the server).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitle: Option<String>,
 }
 
 /// A bot's scheduled prompt (`schedule.toml` in its folder), as the Automations pane shows it.

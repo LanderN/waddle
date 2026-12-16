@@ -3,7 +3,8 @@
 //! - `SOUL.md`: who the bot is and what it does (the owner writes this),
 //! - `MEMORY.md`: what it keeps across context restarts (the bot writes this),
 //! - `CLAUDE.md`: loads both into every new context,
-//! - `avatar.png` (or `avatar.jpg`), optional: the picture on its sidebar tile.
+//! - `avatar.png` (or `avatar.jpg`), optional: the picture on its sidebar tile,
+//! - `subtitle`, optional: its first line shows under the name on the tile.
 //!
 //! The bot's bridge restarts claude when the context fills (see `bridge`).
 
@@ -38,8 +39,8 @@ pub fn list_info() -> Vec<BotInfo> {
         .into_iter()
         .map(|name| {
             let agent = agent(&name);
-            let avatar = avatar(&dir().join(&name));
-            BotInfo { name, agent, machine: None, avatar }
+            let folder = dir().join(&name);
+            BotInfo { name, agent, machine: None, avatar: avatar(&folder), subtitle: subtitle(&folder) }
         })
         .collect()
 }
@@ -48,30 +49,52 @@ pub fn list_info() -> Vec<BotInfo> {
 const AVATAR_MAX: u64 = 1 << 20;
 
 /// The bot's `avatar.png` or `avatar.jpg` in base64, when it is at most `AVATAR_MAX` bytes and
-/// starts like a PNG or JPEG. The bot list is read every few seconds, so a file is read again
-/// only when its size or modification time changes. Clients decode it and keep the letter
-/// avatar when that fails.
+/// starts like a PNG or JPEG. Clients decode it and keep the letter avatar when that fails.
 fn avatar(folder: &Path) -> Option<String> {
+    let path = ["avatar.png", "avatar.jpg"].iter().map(|f| folder.join(f)).find(|p| p.is_file())?;
+    cached(&path, |len| {
+        (len <= AVATAR_MAX)
+            .then(|| std::fs::read(&path).ok())
+            .flatten()
+            .filter(|b| matches!(ImageKind::sniff(b), Some(ImageKind::Png | ImageKind::Jpeg)))
+            .map(|b| base64::engine::general_purpose::STANDARD.encode(b))
+    })
+}
+
+/// Longer subtitles are cut; the tile shows fewer characters still, with an ellipsis.
+const SUBTITLE_MAX: usize = 40;
+
+/// The first line of the bot's `subtitle` file, trimmed and cut to `SUBTITLE_MAX` characters,
+/// when it is not empty.
+fn subtitle(folder: &Path) -> Option<String> {
+    use std::io::Read as _;
+    let path = folder.join("subtitle");
+    cached(&path, |_| {
+        let mut bytes = Vec::new();
+        std::fs::File::open(&path).ok()?.take(4096).read_to_end(&mut bytes).ok()?;
+        let text = String::from_utf8_lossy(&bytes);
+        let line: String = text.lines().next()?.trim().chars().take(SUBTITLE_MAX).collect();
+        let line = line.trim_end().to_owned();
+        (!line.is_empty()).then_some(line)
+    })
+}
+
+/// `read(len)` for the file at `path`, when it is a file. The bot list is read every few
+/// seconds, so a file is read again only when its size or modification time changes.
+fn cached(path: &Path, read: impl FnOnce(u64) -> Option<String>) -> Option<String> {
     type Read = (SystemTime, u64, Option<String>);
     static CACHE: Mutex<BTreeMap<PathBuf, Read>> = Mutex::new(BTreeMap::new());
-    let (path, meta) = ["avatar.png", "avatar.jpg"]
-        .iter()
-        .map(|f| folder.join(f))
-        .find_map(|p| Some((p.clone(), std::fs::metadata(&p).ok().filter(|m| m.is_file())?)))?;
+    let meta = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
     let (mtime, len) = (meta.modified().ok()?, meta.len());
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((t, l, b64)) = cache.get(&path)
+    if let Some((t, l, value)) = cache.get(path)
         && (*t, *l) == (mtime, len)
     {
-        return b64.clone();
+        return value.clone();
     }
-    let b64 = (len <= AVATAR_MAX)
-        .then(|| std::fs::read(&path).ok())
-        .flatten()
-        .filter(|b| matches!(ImageKind::sniff(b), Some(ImageKind::Png | ImageKind::Jpeg)))
-        .map(|b| base64::engine::general_purpose::STANDARD.encode(b));
-    cache.insert(path, (mtime, len, b64.clone()));
-    b64
+    let value = read(len);
+    cache.insert(path.to_path_buf(), (mtime, len, value.clone()));
+    value
 }
 
 /// Bot names, from their folders.
@@ -135,6 +158,25 @@ mod tests {
         big.resize(AVATAR_MAX as usize + 1, 0);
         std::fs::write(dir.join("avatar.png"), big).unwrap();
         assert_eq!(avatar(&dir), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn subtitle_is_the_trimmed_first_line_cut_short() {
+        let dir = std::env::temp_dir().join(format!("waddle-bot-subtitle-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("subtitle");
+        assert_eq!(subtitle(&dir), None);
+        // Each write changes the size, so the cache reads the file again.
+        for (text, want) in [
+            ("", None),
+            ("  \n", None),
+            ("  Paddock overseer  \nsecond line\n", Some("Paddock overseer")),
+            (&"é".repeat(50), Some("é".repeat(SUBTITLE_MAX)).as_deref()),
+        ] {
+            std::fs::write(&file, text).unwrap();
+            assert_eq!(subtitle(&dir).as_deref(), want, "{text:?}");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

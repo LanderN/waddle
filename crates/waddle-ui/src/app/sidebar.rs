@@ -732,6 +732,19 @@ impl Waddle {
                     .text_color(if on { theme::text() } else { theme::secondary() })
                     .child(name),
             )
+            .when_some(bot.subtitle.clone(), |d, s| {
+                d.child(
+                    div()
+                        .w_full()
+                        .mt(-theme::TIGHT_GAP)
+                        .text_center()
+                        .truncate()
+                        .text_size(theme::TEXT_TINY)
+                        .opacity(dim)
+                        .text_color(theme::faint())
+                        .child(s),
+                )
+            })
             .when_some(machine, |d, m| {
                 d.child(
                     div()
@@ -1144,7 +1157,7 @@ mod tests {
     use super::{in_bot_folder, owner_task};
 
     fn bot(name: &str, machine: Option<&str>) -> BotInfo {
-        BotInfo { name: name.into(), agent: Agent::Claude, machine: machine.map(Into::into), avatar: None }
+        BotInfo { name: name.into(), agent: Agent::Claude, machine: machine.map(Into::into), avatar: None, subtitle: None }
     }
 
     #[test]
