@@ -532,7 +532,7 @@ pub struct SharedSettings {
     pub fonts: Fonts,
 }
 
-/// The font families clients draw with, and the code and terminal sizes in px at 100% zoom
+/// The font families clients draw with, and the code and terminal sizes in whole px at 100% zoom
 /// (`ui_font`, `code_font`, `code_font_size`, `terminal_font`, `terminal_font_size` in
 /// `settings.json`). A family a client lacks falls back to its default font.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -552,7 +552,7 @@ impl Default for Fonts {
             code: "MonaspiceNe Nerd Font Mono".into(),
             code_size: 13.,
             terminal: "MonaspiceNe Nerd Font Mono".into(),
-            terminal_size: 14.5,
+            terminal_size: 14.,
         }
     }
 }
@@ -560,11 +560,12 @@ impl Default for Fonts {
 impl Fonts {
     pub const SIZES: std::ops::RangeInclusive<f32> = 8.0..=32.0;
 
-    /// Blank families back to their defaults and sizes into `SIZES`.
+    /// Blank families back to their defaults and sizes to the nearest whole px (a half rounds down)
+    /// within `SIZES`.
     pub fn clean(self) -> Fonts {
         let d = Fonts::default();
         let family = |f: String, or: String| if f.trim().is_empty() { or } else { f.trim().to_string() };
-        let size = |s: f32, or: f32| if s.is_finite() { s.clamp(*Self::SIZES.start(), *Self::SIZES.end()) } else { or };
+        let size = |s: f32, or: f32| if s.is_finite() { (s - 0.5).ceil().clamp(*Self::SIZES.start(), *Self::SIZES.end()) } else { or };
         Fonts {
             ui: family(self.ui, d.ui),
             code: family(self.code, d.code),
@@ -654,7 +655,18 @@ pub fn notify_event(old: Status, new: Status, looking: bool) -> Option<&'static 
 
 #[cfg(test)]
 mod tests {
-    use super::TerminalInfo;
+    use super::{Fonts, TerminalInfo};
+
+    #[test]
+    fn font_sizes_clean_to_whole_px_within_range() {
+        let clean = |terminal_size: f32, code_size: f32| {
+            let f = Fonts { terminal_size, code_size, ..Fonts::default() }.clean();
+            (f.terminal_size, f.code_size)
+        };
+        assert_eq!(clean(14.5, 13.6), (14., 14.));
+        assert_eq!(clean(4., 40.), (8., 32.));
+        assert_eq!(clean(f32::NAN, 13.), (14., 13.));
+    }
 
     #[test]
     fn a_terminal_is_called_by_its_title_else_its_name_else_its_command() {

@@ -18,7 +18,7 @@ static MONO_FONT: LazyLock<RwLock<String>> = LazyLock::new(|| RwLock::new("Monas
 static TERM_FONT: LazyLock<RwLock<String>> =
     LazyLock::new(|| RwLock::new("MonaspiceNe Nerd Font Mono".into()));
 static CODE_SIZE: AtomicU32 = AtomicU32::new(13.0_f32.to_bits());
-static TERM_SIZE: AtomicU32 = AtomicU32::new(14.5_f32.to_bits());
+static TERM_SIZE: AtomicU32 = AtomicU32::new(14.0_f32.to_bits());
 
 /// The families to draw with; `reapply` shows them.
 pub fn set_fonts(ui: String, mono: String, term: String) {

@@ -174,7 +174,7 @@ impl Waddle {
 
     /// A font size between − and + buttons, a px at a time.
     fn size_stepper(&self, id: &'static str, size: f32, field: fn(&mut Fonts) -> &mut f32, cx: &mut Context<Self>) -> Div {
-        stepper(id, format!("{size}"),
+        stepper(id, format!("{size:.0}"),
             cx.listener(move |this, _, _, _| this.save_fonts(|f| *field(f) -= 1.)),
             cx.listener(move |this, _, _, _| this.save_fonts(|f| *field(f) += 1.)))
     }

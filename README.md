@@ -392,8 +392,8 @@ terminal included). Menus and the palette show each action's key on the right.
 - **Fonts**: the terminal font and size, the code font and size (code in chats and diffs, and the
   other monospaced labels) and the interface font, set in Settings with a preview below them, are
   kept as `terminal_font`, `terminal_font_size`, `code_font`, `code_font_size` and `ui_font` in
-  `settings.json` (defaults MonaspiceNe Nerd Font Mono at 14.5 and 13 px, and Inter; sizes are at
-  100% zoom, 8–32 px). A font field lists the families the window's system has and also takes a
+  `settings.json` (defaults MonaspiceNe Nerd Font Mono at 14 and 13 px, and Inter; sizes are whole
+  px at 100% zoom, 8–32 px). A font field lists the families the window's system has and also takes a
   typed name. Every window draws with the families by name and falls back to its default font for
   one it lacks; the browser fetches the server's files for them from `/api/fonts` (falling back to
   sans-serif, monospace, and the code font for the terminal) and fetches again when they change.
