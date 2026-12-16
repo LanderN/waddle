@@ -94,7 +94,16 @@ pub struct Picker {
     kind: PickerKind,
     query: Entity<InputState>,
     selected: usize,
+    scroll: ScrollHandle,
     _sub: Subscription,
+}
+
+impl Picker {
+    /// Selects row `i` and scrolls the list to keep it in view: every child of the list is a row.
+    fn select(&mut self, i: usize) {
+        self.selected = i;
+        self.scroll.scroll_to_item(i);
+    }
 }
 
 #[derive(Clone)]
@@ -288,7 +297,7 @@ impl Waddle {
         });
         let sub = cx.subscribe_in(&query, window, |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::Change => {
-                if let Some(p) = &mut this.picker { p.selected = 0 }
+                if let Some(p) = &mut this.picker { p.select(0) }
                 cx.notify();
             }
             InputEvent::PressEnter { .. } => this.pick(None, window, cx),
@@ -300,7 +309,9 @@ impl Waddle {
         } else {
             0
         };
-        self.picker = Some(Picker { kind, query, selected, _sub: sub });
+        let mut picker = Picker { kind, query, selected, scroll: ScrollHandle::new(), _sub: sub };
+        picker.select(selected);
+        self.picker = Some(picker);
         cx.notify();
     }
 
@@ -401,8 +412,8 @@ impl Waddle {
         let Some(p) = &mut self.picker else { return };
         match ev.keystroke.key.as_str() {
             "escape" => { self.picker = None; self.sync_views(window, cx) }
-            "down" => p.selected = (p.selected + 1).min(count.saturating_sub(1)),
-            "up" => p.selected = p.selected.saturating_sub(1),
+            "down" => p.select((p.selected + 1).min(count.saturating_sub(1))),
+            "up" => p.select(p.selected.saturating_sub(1)),
             _ => return,
         }
         cx.stop_propagation();
@@ -628,6 +639,7 @@ impl Waddle {
             .min_h_0()
             .max_h(theme::LIST)
             .overflow_y_scroll()
+            .track_scroll(&p.scroll)
             .flex()
             .flex_col()
             .gap(theme::ROW_GAP)
@@ -688,7 +700,7 @@ impl Waddle {
                             .prefix(Icon::new(IconName::Search).size(theme::ICON).text_color(theme::faint())),
                     ),
             )
-            .child(list);
+            .child(div().relative().min_h_0().flex().flex_col().child(list).child(theme::scrollbar(&p.scroll)));
         Some(
             div()
                 .id("picker-scrim")

@@ -278,6 +278,15 @@ pub fn separator() -> gpui_kit::Div {
     gpui_kit::div().flex_none().w(px(1.)).h(ICON_SM).bg(divider())
 }
 
+/// A vertical scrollbar for a scroll area that tracks `handle`, for areas that scroll from code
+/// (`scroll_to_item`), which `overflow_y_scrollbar` can't since it owns its handle. Place it as a
+/// sibling of the area in a `relative()` parent the area's size. It shows whenever the content
+/// overflows, and not at all when it fits.
+pub fn scrollbar(handle: &gpui_kit::ScrollHandle) -> gpui_kit::Div {
+    use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
+    gpui_kit::div().absolute().inset_0().child(Scrollbar::vertical(handle).mode(ScrollbarMode::Always).viewport_from_layout())
+}
+
 pub fn text_width(text: &str, size: Rems, window: &gpui_kit::Window) -> f32 {
     let run = gpui_kit::TextRun {
         len: text.len(),
