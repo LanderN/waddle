@@ -97,7 +97,7 @@ pub enum Item {
     /// sessions), or a subagent's report whose Agent call isn't in the chat.
     Message { from: String, text: String },
     /// Something shown collapsed under a label, opening to `body`: a content block or line type
-    /// Waddle doesn't render, a hidden message.
+    /// Waddle doesn't render, a hidden message, a note's details.
     Folded { label: String, body: String },
 }
 
@@ -322,7 +322,8 @@ impl Transcript {
             Some("control_response") => {
                 let r = &v["response"];
                 let ours = r["request_id"].as_str().is_some_and(|id| self.permissions.contains_key(id));
-                if r["subtype"] != "error" && !ours { return self.fold("control_response", v) }
+                // claude's acknowledgement of a control request Waddle sent (interrupt, set_model, …).
+                if r["subtype"] != "error" && !ours { return }
                 if r["subtype"] == "error" && !r["request_id"].as_str().is_some_and(|id| self.permissions.contains_key(id)) {
                     self.items.push(Item::Notice(r["error"].as_str().unwrap_or("claude refused the change").to_string()));
                     return;
@@ -377,6 +378,7 @@ impl Transcript {
                     }
                 }
             }
+            Some("system") if v["subtype"] == "model_refusal_fallback" => self.add_refusal_fallback(v),
             Some("system") if v["subtype"] == "api_retry" => {
                 let text = match (v["attempt"].as_u64(), v["max_retries"].as_u64()) {
                     (Some(n), Some(m)) => format!("{RETRYING} (attempt {n}/{m})…"),
@@ -572,6 +574,23 @@ impl Transcript {
                 _ => {}
             }
         }
+    }
+
+    /// claude retried a message on another model after the first one's safeguards flagged it.
+    fn add_refusal_fallback(&mut self, v: &Value) {
+        let content = v["content"].as_str().unwrap_or("").trim();
+        let label = match v["fallback_model"].as_str() {
+            Some(model) if v["direction"] == "retry" => {
+                let why = v["api_refusal_category"].as_str().map(|c| format!(" ({c})")).unwrap_or_default();
+                format!("Switched to {} after a safeguard flag{why}", model_label(model))
+            }
+            _ if !content.is_empty() => content.lines().next().unwrap_or("").to_string(),
+            _ => return self.fold("model_refusal_fallback", v),
+        };
+        let body = [v["api_refusal_explanation"].as_str().map(String::from), Some(content.to_string()),
+            v["request_id"].as_str().map(|id| format!("Request {id}"))]
+            .into_iter().flatten().filter(|s| !s.is_empty() && *s != label).collect::<Vec<_>>().join("\n\n");
+        if body.is_empty() { self.items.push(Item::Note(label)) } else { self.items.push(Item::Folded { label, body }) }
     }
 
     fn fold(&mut self, label: &str, v: &Value) {
@@ -1244,6 +1263,18 @@ mod tests {
         assert!(matches!(&t.items[4], Item::Message { from, text } if from == "Testing session" && text == "Please apply the patch."));
         assert!(matches!(&t.items[5], Item::Message { from, text } if from == "general-purpose subagent" && text == "Done.\n\nTests pass."));
         assert_eq!(model_label("claude-opus-5-5[1m]"), "Opus 5.5");
+        t.add(&json!({"type": "control_response", "response": {"subtype": "success", "request_id": "interrupt1", "response": {}}}));
+        t.add(&json!({"type": "control_response", "response": {"subtype": "error", "request_id": "model1", "error": "Unknown model"}}));
+        t.add(&json!({"type": "system", "subtype": "model_refusal_fallback", "trigger": "refusal", "direction": "retry",
+            "original_model": "claude-fable-5-2", "fallback_model": "claude-opus-4-8", "request_id": "req_1",
+            "api_refusal_category": "cyber", "api_refusal_explanation": "Flagged as cyber.",
+            "content": "Fable 5.2's safeguards flagged this message. Switched to Opus 4.8."}));
+        t.add(&json!({"type": "system", "subtype": "model_refusal_fallback", "direction": "stay", "content": "Kept Fable 5.2."}));
+        assert!(matches!(&t.items[6], Item::Notice(text) if text == "Unknown model"));
+        assert!(matches!(&t.items[7], Item::Folded { label, body } if label == "Switched to Opus 4.8 after a safeguard flag (cyber)"
+            && body == "Flagged as cyber.\n\nFable 5.2's safeguards flagged this message. Switched to Opus 4.8.\n\nRequest req_1"));
+        assert!(matches!(&t.items[8], Item::Note(text) if text == "Kept Fable 5.2."));
+        assert_eq!(t.items.len(), 9);
     }
 
     #[test]
