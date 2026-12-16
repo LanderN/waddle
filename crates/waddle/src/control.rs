@@ -2,7 +2,7 @@
 // (https://github.com/herdrdev/herdr-app), Copyright the herdr-app authors, licensed under the
 // Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0). Changed for Waddle:
 // splits and todo list changes (no reply), read-only session listing, remote session patches
-// (`ok`), new and removed tasks, and images to show. See THIRD-PARTY-NOTICES.
+// (`ok`), new and removed tasks, new chats, and images to show. See THIRD-PARTY-NOTICES.
 
 //! `waddle.sock`: `$XDG_RUNTIME_DIR/waddle/waddle.sock`, else `waddle/run/waddle.sock` in
 //! the state folder (both dirs mode 0700); `WADDLE_SOCKET` overrides both. One JSON line per request:
@@ -14,6 +14,9 @@
 //! - `waddle task new` (`{"op":"new_task","task":NewTask}`): starts a task as the New task
 //!   dialog does and replies, once its chat is made, with one JSON line: `Created`, or
 //!   `{"error":"…"}`.
+//! - `waddle chat new` (`{"op":"new_chat","session":…,"chat":NewChat}`): adds a chat to the
+//!   session's task as "+ agent" does, opens it beside the session's pane and replies with one
+//!   JSON line: `Opened`, or `{"error":"…"}`.
 //! - `waddle task remove` (`{"op":"remove_task","task":…,"session":…,"trash_leftovers":bool}`):
 //!   removes the task (its folder, else the session's task) as Remove task does and replies with
 //!   one JSON line, `{"task":"…"}` or `{"error":"…"}`; the task's sessions end once the caller
@@ -93,6 +96,33 @@ pub struct Created {
     pub session: String,
 }
 
+/// A chat for `waddle serve` to add to the caller's task and open beside the caller's pane.
+/// `None` takes the default of "+ agent" on a task card.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewChat {
+    #[serde(default)]
+    pub agent: Option<Agent>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub mode: Option<String>,
+    /// The first message.
+    #[serde(default)]
+    pub prompt: Option<String>,
+    /// Under the caller's pane rather than right of it, as `Split::down`.
+    #[serde(default)]
+    pub down: bool,
+}
+
+/// The chat session `waddle chat new` made and its hc address.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Opened {
+    pub session: String,
+    pub address: String,
+}
+
 /// The answer to `waddle task remove`: the removed folder or the error. The server ends the task's
 /// sessions once `closed` closes, after the caller has read the answer and hung up.
 pub struct Removal {
@@ -124,6 +154,12 @@ pub enum Request {
     NewTask {
         task: NewTask,
         reply: mpsc::SyncSender<Result<Created, String>>,
+    },
+    /// Adds `chat` to the task of `session` and opens it beside that session's pane.
+    NewChat {
+        session: String,
+        chat: NewChat,
+        reply: mpsc::SyncSender<Result<Opened, String>>,
     },
     /// No `task` means the task of `session`.
     RemoveTask {
@@ -272,6 +308,22 @@ fn handle_client(mut stream: UnixStream, tx: &async_channel::Sender<Request>) {
         };
         let _ = writeln!(stream, "{reply}");
         let _ = stream.flush();
+    } else if v["op"].as_str() == Some("new_chat") {
+        let reply = match (v["session"].as_str(), serde_json::from_value::<NewChat>(v["chat"].clone())) {
+            (None, _) => serde_json::json!({ "error": "no session given" }),
+            (_, Err(e)) => serde_json::json!({ "error": format!("invalid chat: {e}") }),
+            (Some(session), Ok(chat)) => {
+                let (reply, rx) = mpsc::sync_channel(1);
+                if tx.send_blocking(Request::NewChat { session: session.to_string(), chat, reply }).is_err() { return }
+                match rx.recv_timeout(Duration::from_secs(5)) {
+                    Ok(Ok(opened)) => serde_json::to_value(opened).unwrap(),
+                    Ok(Err(e)) => serde_json::json!({ "error": e }),
+                    Err(_) => serde_json::json!({ "error": "timed out" }),
+                }
+            }
+        };
+        let _ = writeln!(stream, "{reply}");
+        let _ = stream.flush();
     } else if v["op"].as_str() == Some("remove_task") {
         let (result, rx) = mpsc::sync_channel(1);
         let (hung_up, closed) = async_channel::bounded(1);
@@ -347,6 +399,7 @@ const SHOW_USAGE: &str = "usage: waddle show <file>…";
 const TASK_USAGE: &str = "usage: waddle task new [--project <dir>]… [--agent claude|antigravity|codex] [--model <m>] [--effort <e>] [--mode <mode>] --prompt <text>|-
        waddle task remove [--trash-leftovers] [<folder>]
        waddle task issue <key>|clear";
+const CHAT_USAGE: &str = "usage: waddle chat new [--place right|down] [--agent claude|antigravity|codex] [--model <m>] [--effort <e>] [--mode <mode>] [--prompt <text>|-]";
 
 /// The `waddle split` command: prints the terminal's hc address.
 pub fn split(args: &[String]) -> i32 {
@@ -474,6 +527,108 @@ pub fn task(args: &[String]) -> i32 {
             1
         }
     }
+}
+
+/// The `waddle chat new` command: adds an agent chat to the caller's task (`WADDLE_SESSION`)
+/// beside the caller's pane through the running `waddle serve` and prints the `Opened` JSON.
+pub fn chat(args: &[String]) -> i32 {
+    let mut chat = match parse_chat(args) {
+        Ok(Some(chat)) => chat,
+        Ok(None) => {
+            println!("{CHAT_USAGE}");
+            return 0;
+        }
+        Err(e) => {
+            eprintln!("waddle chat: {e}\n{CHAT_USAGE}");
+            return 2;
+        }
+    };
+    if let Some(prompt) = &mut chat.prompt {
+        if prompt == "-" {
+            prompt.clear();
+            if let Err(e) = std::io::stdin().read_to_string(prompt) {
+                eprintln!("waddle chat: stdin: {e}");
+                return 1;
+            }
+        }
+        *prompt = prompt.trim().to_string();
+        if prompt.is_empty() {
+            eprintln!("waddle chat: the prompt is empty");
+            return 2;
+        }
+    }
+    let Ok(session) = std::env::var("WADDLE_SESSION") else {
+        eprintln!("waddle chat: not in a Waddle chat (WADDLE_SESSION is not set)");
+        return 2;
+    };
+    if std::env::var_os(RELAY).is_some() && std::env::var_os("WADDLE_SOCKET").is_none() {
+        eprintln!("waddle chat: not available on a relayed machine");
+        return 1;
+    }
+    match send_new_chat(&socket(), &session, &chat) {
+        Ok(opened) => {
+            println!("{}", serde_json::to_string(&opened).unwrap());
+            0
+        }
+        Err(e) => {
+            eprintln!("waddle chat: {e}");
+            1
+        }
+    }
+}
+
+/// `None` for `--help`.
+fn parse_chat(args: &[String]) -> Result<Option<NewChat>, String> {
+    match args.first().map(String::as_str) {
+        Some("new") => {}
+        Some("-h" | "--help") => return Ok(None),
+        Some(other) => return Err(format!("unknown subcommand {other}")),
+        None => return Err("missing subcommand".into()),
+    }
+    let mut chat = NewChat::default();
+    let mut it = args[1..].iter();
+    while let Some(arg) = it.next() {
+        let mut value = || it.next().cloned().ok_or_else(|| format!("{arg} needs a value"));
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(None),
+            "--place" => match value()?.as_str() {
+                "right" => chat.down = false,
+                "down" => chat.down = true,
+                other => return Err(format!("unknown place {other}")),
+            },
+            "--agent" => {
+                let name = value()?;
+                chat.agent = Some(Agent::parse(&name).ok_or_else(|| format!("unknown agent {name}"))?);
+            }
+            "--model" => chat.model = Some(value()?),
+            "--effort" => chat.effort = Some(value()?),
+            "--mode" => chat.mode = Some(value()?),
+            "--prompt" => chat.prompt = Some(value()?),
+            other => return Err(format!("unknown option {other}")),
+        }
+    }
+    Ok(Some(chat))
+}
+
+fn send_new_chat(path: &Path, session: &str, chat: &NewChat) -> Result<Opened, String> {
+    let mut stream = UnixStream::connect(path)
+        .map_err(|e| format!("cannot connect to {}: {e} (is waddle serve running?)", path.display()))?;
+    stream.set_write_timeout(Some(Duration::from_secs(2))).ok();
+    stream.set_read_timeout(Some(Duration::from_secs(10))).ok();
+    writeln!(stream, "{}", serde_json::json!({"op": "new_chat", "session": session, "chat": chat}))
+        .map_err(|e| format!("write failed: {e}"))?;
+    let mut line = String::new();
+    BufReader::new((&stream).take(64 * 1024))
+        .read_line(&mut line)
+        .map_err(|e| format!("read failed: {e}"))?;
+    if line.is_empty() {
+        return Err("empty response from Waddle (server may need restart)".into());
+    }
+    let v: serde_json::Value = serde_json::from_str(&line).map_err(|e| format!("invalid response: {e}"))?;
+    if let Some(e) = v["error"].as_str() {
+        return Err(e.to_string());
+    }
+    serde_json::from_value(v).map_err(|e| format!("invalid response: {e}"))
 }
 
 /// The `waddle task remove` command: removes a task through the running `waddle serve`, by
@@ -1041,12 +1196,32 @@ mod tests {
     }
 
     #[test]
-    fn task_issue_round_trips_over_control_socket() {
+    fn task_issue_and_new_chat_round_trip_over_control_socket() {
         let dir = std::env::temp_dir().join(format!("waddle-ctrl-taskissue-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let sock = dir.join("waddle.sock");
         let (tx, rx) = async_channel::unbounded();
         listen_at(sock.clone(), tx).unwrap();
+        let chat = parse_chat(&args(&["new", "--place", "down", "--agent", "codex", "--model", "m", "--effort", "high",
+            "--mode", "plan", "--prompt", "say hi"]))
+        .unwrap()
+        .unwrap();
+        let want = NewChat {
+            agent: Some(Agent::Codex),
+            model: Some("m".into()),
+            effort: Some("high".into()),
+            mode: Some("plan".into()),
+            prompt: Some("say hi".into()),
+            down: true,
+        };
+        assert_eq!(chat, want);
+        assert_eq!(parse_chat(&args(&["new"])), Ok(Some(NewChat::default())));
+        assert_eq!(parse_chat(&args(&["--help"])), Ok(None));
+        for bad in [&[][..], &["old"], &["new", "--place", "left"], &["new", "--prompt"], &["new", "--agent", "gpt"]] {
+            assert!(parse_chat(&args(bad)).is_err(), "{bad:?}");
+        }
+        let opened = Opened { session: "s2".into(), address: "waddle-s2".into() };
+        let made = opened.clone();
         let server = std::thread::spawn(move || {
             for answer in [Ok(PathBuf::from("/t/fix-it")), Err("not in a task".to_string())] {
                 let Request::TaskIssue { session, dir, issue, reply } = rx.recv_blocking().unwrap() else {
@@ -1056,9 +1231,18 @@ mod tests {
                 assert_eq!(issue.as_deref(), answer.is_ok().then_some("COR-1"));
                 reply.send(answer).unwrap();
             }
+            for answer in [Ok(made), Err("this chat is not in a task".to_string())] {
+                let Request::NewChat { session, chat, reply } = rx.recv_blocking().unwrap() else {
+                    panic!("expected new chat request");
+                };
+                assert_eq!((session.as_str(), chat), ("s1", want.clone()));
+                reply.send(answer).unwrap();
+            }
         });
         assert_eq!(send_task_issue(&sock, Some("s1"), Path::new("/w"), Some("COR-1")), Ok("/t/fix-it".into()));
         assert_eq!(send_task_issue(&sock, Some("s1"), Path::new("/w"), None), Err("not in a task".into()));
+        assert_eq!(send_new_chat(&sock, "s1", &chat), Ok(opened));
+        assert_eq!(send_new_chat(&sock, "s1", &chat), Err("this chat is not in a task".into()));
         server.join().unwrap();
         std::fs::remove_dir_all(&dir).ok();
     }

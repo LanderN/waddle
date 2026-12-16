@@ -1,5 +1,5 @@
 //! Waddle: desktop GUI, `waddle serve` daemon, `waddle bridge`, `waddle split`, `waddle ls`,
-//! `waddle show`, `waddle task`, `waddle todo` and `waddle remote`.
+//! `waddle show`, `waddle task`, `waddle chat`, `waddle todo` and `waddle remote`.
 
 mod agent;
 mod attach;
@@ -38,6 +38,8 @@ Commands:
   ls [--all] [--json]               list active tasks and sessions
   split [--place right|down] [--folder <dir>] [--name <name>] -- <cmd> [args…]
                                     run a command in a split pane beside this chat
+  chat new [--place right|down] [--agent <a>] [--model <m>] [--effort <e>] [--mode <mode>]
+           [--prompt <text>|-]      open another agent chat in this chat's task beside it
   task new [--project <dir>]… [--agent <a>] [--model <m>] [--effort <e>] [--mode <mode>]
            --prompt <text>|-        start a local task with a chat, as the New task dialog does
   task remove [--trash-leftovers] [<folder>]
@@ -80,6 +82,7 @@ fn main() {
         Some("split") => std::process::exit(control::split(&rest[1..])),
         Some("ls") => std::process::exit(control::ls(&rest[1..])),
         Some("task") => std::process::exit(control::task(&rest[1..])),
+        Some("chat") => std::process::exit(control::chat(&rest[1..])),
         Some("show") => std::process::exit(control::show(&rest[1..])),
         Some("todo") => std::process::exit(todos::cli(&rest[1..])),
         Some("serve") => std::process::exit(server::run(&rest[1..])),

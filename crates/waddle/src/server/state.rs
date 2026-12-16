@@ -937,23 +937,23 @@ impl ServerState {
         }
     }
 
-    fn place_split(&mut self, split: Split) {
-        let session = split.session.as_deref().and_then(|id| self.session(id)).cloned();
-        let shown = session.as_ref().and_then(|s| {
-            self.layout
-                .all()
-                .into_iter()
-                .find(|p| p.2 == Content::Chat(s.id.clone()))
-                .map(|p| p.1)
-        });
-        let pane = match (shown, &session) {
+    /// The pane showing `session`'s chat; else its task's tab comes up and that tab's focused pane,
+    /// or with no session the focused pane.
+    fn pane_beside(&mut self, session: Option<&Session>) -> u64 {
+        let shown = session.and_then(|s| self.layout.showing(&Content::Chat(s.id.clone())));
+        match (shown, session) {
             (Some(pane), _) => pane,
             (None, Some(s)) => {
                 self.layout.show_task(s.folder());
                 self.layout.tab().focus
             }
             (None, None) => self.layout.tab().focus,
-        };
+        }
+    }
+
+    fn place_split(&mut self, split: Split) {
+        let session = split.session.as_deref().and_then(|id| self.session(id)).cloned();
+        let pane = self.pane_beside(session.as_ref());
         if let Some(task) = session.as_ref().and_then(|s| s.task.clone()) {
             self.layout.split_tasks.insert(split.address.clone(), task);
         }
@@ -1949,9 +1949,8 @@ impl ServerState {
         area: Option<(f32, f32)>,
         reply: Option<std::sync::mpsc::SyncSender<Result<control::Created, String>>>,
     ) {
-        let clean = |v: Option<String>| v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && s != "default");
-        let model = clean(model);
-        let effort = clean(effort);
+        let model = chosen(model);
+        let effort = chosen(effort);
         let mode = agent.normalize_mode(mode.as_deref());
         let projects = clean_projects(projects);
         let taken: Vec<String> = on
@@ -2035,6 +2034,28 @@ impl ServerState {
                 }
             }
         });
+    }
+
+    /// Adds a chat to session `caller`'s task as "+ agent" on a task card does, in the task folder,
+    /// and shows it beside the caller's pane as `place_split` does. With a prompt it starts with
+    /// that as its first message.
+    fn open_chat(&mut self, shared: &SharedState, caller: &str, chat: control::NewChat) -> Result<control::Opened, String> {
+        let caller = self.session(caller).cloned().ok_or("this session is not one of Waddle's")?;
+        let task = caller.task.clone().ok_or("this chat is not in a task")?;
+        let agent = chat.agent.unwrap_or_else(|| self.default_agent_on(machine::split(&task).0));
+        let mode = chosen(chat.mode).or_else(|| self.settings.mode.clone());
+        let id = self.new_chat(task.clone(), Some(task), agent, chosen(chat.model), chosen(chat.effort), mode.as_deref());
+        let pane = self.pane_beside(Some(&caller));
+        let dir = if chat.down { Dir::Down } else { Dir::Right };
+        self.layout.split_beside(pane, dir, Content::Chat(id.clone()));
+        self.emit_layout();
+        match chat.prompt {
+            Some(text) => self.send_message(shared, &id, text, false)?,
+            None if self.settings.agent_cli => self.start_session(shared, &id, None, false)?,
+            None => {}
+        }
+        let address = hc::session_address(self.session(&id).expect("made above"));
+        Ok(control::Opened { session: id, address })
     }
 
     /// Removes the task's folder and worktrees (`machine::remove_task`), then ends its sessions and
@@ -2196,6 +2217,11 @@ impl ServerState {
     }
 }
 
+/// A model, effort or mode as picked; none for blank or "default".
+fn chosen(v: Option<String>) -> Option<String> {
+    v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && s != "default")
+}
+
 fn spawn_hc_bg(
     shared: &SharedState,
     rt: &tokio::runtime::Handle,
@@ -2257,6 +2283,10 @@ fn spawn_background_loops(
                     let mode = task.mode.or_else(|| st.settings.mode.clone());
                     let (text, model, effort, projects) = (task.prompt, task.model, task.effort, task.projects);
                     st.create_task(&st_ctrl, text, vec![], agent, model, effort, mode, None, projects, None, Some(reply));
+                }
+                control::Request::NewChat { session, chat, reply } => {
+                    let mut st = st_ctrl.lock().await;
+                    let _ = reply.send(st.open_chat(&st_ctrl, &session, chat));
                 }
                 control::Request::RemoveTask { task, session, trash_leftovers, reply } => {
                     let mut st = st_ctrl.lock().await;
