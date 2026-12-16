@@ -965,9 +965,15 @@ fn chat_line(entry: &Value) -> Option<Value> {
 /// that has one, given claude's config folder and the `cwd` it started in. None when `transcript`
 /// names no claude session id, or the folder is gone.
 pub(crate) fn claude_cwd(config: &Path, cwd: &Path, transcript: &Path) -> Option<PathBuf> {
-    let id = last_session_id_in(&std::fs::read_to_string(transcript).ok()?)?;
-    let log = std::fs::read_to_string(claude_transcripts(config, cwd, &id).pop()?).ok()?;
+    let log = std::fs::read_to_string(latest_claude_transcript(config, cwd, &std::fs::read_to_string(transcript).ok()?)?).ok()?;
     last_cwd_in(&log).filter(|dir| dir.is_dir())
+}
+
+/// The latest of `claude_transcripts` of the claude that Waddle's transcript `text` (or its tail)
+/// records, given claude's config folder and the `cwd` it started in. None when `text` names no
+/// claude session id.
+pub(crate) fn latest_claude_transcript(config: &Path, cwd: &Path, text: &str) -> Option<PathBuf> {
+    claude_transcripts(config, cwd, &last_session_id_in(text)?).pop()
 }
 
 /// The `cwd` of the last line of a claude transcript that has one.

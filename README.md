@@ -337,7 +337,9 @@ on any tab (by its title), which it shows.
   row drops how long claude has run, then the cache, then the context bar (the percentage stays),
   before the folder truncates. A chat's title is its first message's first line until its first
   turn ends; then Antigravity chats use their ACP `session_info_update` title and Codex chats use `thread/name/updated`, falling back to `claude -p` (`claude-haiku-5-5`), `agy -p`, or `codex exec` once from the first exchange, in a few words, leaving out the task's name. A chat in claude's own CLI takes its first exchange (its first message claude answered with text) from claude's transcript (`~/.claude/projects/<cwd>/<claude session id>.jsonl` on the machine it runs on, followed on this machine by the files a `/clear` moved it to) once a turn ends with one; a chat in Codex's or Antigravity's CLI keeps its first message's first line. A bot
-  keeps its name. The pane header shows
+  keeps its name. A claude chat on this machine follows a title given in claude (`/rename`): when a
+  turn ends, the last `custom-title` entry in the last 64 KiB of claude's newest transcript of it
+  (see above) becomes its title, and Waddle stops titling it. The pane header shows
   the chat's title as the sidebar does (a bot's name); its menu holds End (kills the terminal), Resume, and Open
   MEMORY.md for a bot. Closing a chat's pane (its × button, `ctrl+b x`, Close pane, or closing the
   task's view) ends its claude and archives the chat; while claude is mid-turn it asks first, once
@@ -502,7 +504,7 @@ Four crates in one Cargo workspace (ADR-0004):
 | `projects.rs` | The task folders under `~/.waddle/tasks` and the checkouts they link to, making a task's empty folder and removing a task. |
 | `planner.rs` | Names a new task from its description with a one-shot `claude -p`, `agy -p`, or `codex exec` (falling back to the other CLIs), the call `titles.rs` makes too. |
 | `claude_env.rs` | The environment of every `claude` Waddle runs without a terminal (the stream-json bridge and the planner's `claude -p`): `CLAUDE_CODE_ENTRYPOINT=waddle`, or the value `env.CLAUDE_CODE_ENTRYPOINT` has in Claude's managed settings or user `settings.json` (in `$CLAUDE_CONFIG_DIR`, a relative one taken from claude's folder, else `~/.claude`), since Claude Code ignores that setting; without the variables a launching Claude Code session exports (`CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, its messaging socket and token, …). A chat in claude's own CLI keeps its terminal's environment. |
-| `titles.rs` | Titles a chat from an agent-reported title (`session_info_update`, `thread/name/updated`) or from its first exchange once the first turn ends. |
+| `titles.rs` | Titles a chat from an agent-reported title (`session_info_update`, `thread/name/updated`) or from its first exchange once the first turn ends; reads the title claude keeps for a conversation (`custom-title`). |
 | `forge.rs` | A task's repos' merge requests and pipelines, from `glab` or `gh`. |
 | `timer.rs` | `timer_command` from `settings.json`: runs it with `start <target>`, `stop` or `current` and parses `current`'s JSON line (see ADR-0007). |
 | `todos.rs`, `links.rs` | `waddle todo` and `todos.json`: every change is a read-modify-write under a `flock` on `todos.json.lock`, written through a temp file and a rename, so the CLI and the server don't drop each other's change. `links.rs` fetches the state of the todos' GitLab merge requests (`glab api graphql`) and Linear issues (the key goes to `curl` on stdin). |

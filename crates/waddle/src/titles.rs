@@ -1,7 +1,12 @@
 //! Names a chat once its first turn has ended: uses an agent-provided title (such as Antigravity's
 //! `session_info_update` or Codex's `thread/name/updated`) when the transcript carries one, else
 //! asks `claude -p`, `agy -p`, or `codex exec` (see `planner::ask_with_fallback`) from the first
-//! exchange. A chat in claude's own CLI is titled from claude's transcript of it.
+//! exchange. A chat in claude's own CLI is titled from claude's transcript of it. A title the
+//! owner gives a conversation in claude (`/rename`) lives in claude's transcript as a
+//! `custom-title` entry (see `claude_rename`).
+
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
 
 use serde_json::{Value, json};
 
@@ -50,6 +55,28 @@ fn agent_title(transcript: &[u8]) -> Option<String> {
         .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
         .find(|v| v["type"] == "waddle" && v["event"] == "title")
         .and_then(|v| v["title"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(String::from))
+}
+
+/// The end of a claude transcript `claude_rename` reads: claude keeps appending a conversation's
+/// custom title again as the transcript grows, so it stays in the end its own session list reads.
+const CLAUDE_TAIL: u64 = 64 * 1024;
+
+/// The title last given the conversation in claude's transcript at `path`: its last
+/// `custom-title` entry in the file's last `CLAUDE_TAIL` bytes.
+pub fn claude_rename(path: &Path) -> Option<String> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(CLAUDE_TAIL))).ok()?;
+    let mut tail = Vec::new();
+    file.read_to_end(&mut tail).ok()?;
+    custom_title(&tail)
+}
+
+fn custom_title(log: &[u8]) -> Option<String> {
+    log.split(|&b| b == b'\n').rev()
+        .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+        .find(|v| v["type"] == "custom-title")
+        .and_then(|v| v["customTitle"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(String::from))
 }
 
 /// The first message's text and the first turn's result, each trimmed and cut to `CAP`
@@ -151,5 +178,20 @@ mod tests {
     fn prefers_agent_reported_title_from_transcript() {
         let transcript = format!("{}\n", json!({"type": "waddle", "event": "title", "title": "Fix login timeout"}));
         assert_eq!(generate(Agent::Antigravity, transcript.as_bytes(), true).unwrap(), "Fix login timeout");
+    }
+
+    #[test]
+    fn claude_rename_is_the_last_custom_title_near_the_end() {
+        let dir = std::env::temp_dir().join(format!("waddle-claude-rename-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("s1.jsonl");
+        let line = |v: Value| format!("{v}\n");
+        let filler = line(json!({"type": "assistant", "message": {"content": "x".repeat(CLAUDE_TAIL as usize)}}));
+        std::fs::write(&path, line(json!({"type": "custom-title", "customTitle": "Gone", "sessionId": "s1"})) + &filler).unwrap();
+        assert_eq!(claude_rename(&path), None);
+        let renamed = line(json!({"type": "custom-title", "customTitle": " From rename ", "sessionId": "s1"}));
+        std::fs::write(&path, filler + &renamed + &line(json!({"type": "user", "message": {"content": "Hi"}}))).unwrap();
+        assert_eq!(claude_rename(&path).as_deref(), Some("From rename"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

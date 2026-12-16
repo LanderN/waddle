@@ -78,6 +78,8 @@ pub struct ServerState {
     listed: bool,
     starting: HashMap<String, Instant>,
     last_status: HashMap<String, Status>,
+    /// The terminal and turn each session was last seen done in (see `name_chats`).
+    done_turns: HashMap<String, (String, u64)>,
     layout: Layout,
     layout_rev: u64,
     /// A split's empty pane: the folder it starts in, and the transcript of the local Claude chat
@@ -165,6 +167,7 @@ impl ServerState {
             listed: false,
             starting: HashMap::new(),
             last_status: HashMap::new(),
+            done_turns: HashMap::new(),
             layout: layout::load(),
             layout_rev: 1,
             split_from: HashMap::new(),
@@ -1016,25 +1019,28 @@ impl ServerState {
     }
 
     fn name_chats(&mut self, shared: &SharedState) {
-        let ended: Vec<String> = self
-            .sessions
-            .iter()
-            // Only claude keeps a transcript of a CLI chat to title it from.
-            .filter(|s| !s.titled && (!s.cli || s.agent == Agent::Claude) && s.bot.is_none() && (s.cli || !s.title.is_empty()) && !self.naming.contains(&s.id))
-            .filter(|s| {
-                self.last_status.get(&s.id).is_some_and(|old| *old != Status::Done)
-                    && Status::of(self.word(&s.id)) == Status::Done
-            })
-            .map(|s| s.id.clone())
-            .collect();
+        let mut ended = vec![];
+        for s in &self.sessions {
+            let Some(t) = self.session_terms.get(&s.id).filter(|_| Status::of(self.word(&s.id)) == Status::Done) else { continue };
+            let now = (t.address.clone(), t.turn);
+            // A turn that starts and ends between two polls (a `/rename`) leaves the status done
+            // with a later turn.
+            let turn_ended = match self.done_turns.insert(s.id.clone(), now.clone()) {
+                Some(before) => before != now,
+                None => self.last_status.get(&s.id).is_some_and(|old| *old != Status::Done),
+            };
+            if turn_ended && (auto_titles(s) || follows_rename(s)) && !self.naming.contains(&s.id) {
+                ended.push(s.id.clone());
+            }
+        }
         for id in ended {
             let Some(path) = self.transcript_of(&id) else { continue };
             let s = self.sessions.iter().find(|s| s.id == id).expect("listed");
             let before_title = s.title.clone();
             let in_task = s.task.is_some();
-            let agent = s.agent;
+            let (agent, cli, auto, renames) = (s.agent, s.cli, auto_titles(s), follows_rename(s));
             let cwd = machine::split(&s.cwd).1.to_path_buf();
-            let claude = match s.cli {
+            let claude = match cli || renames {
                 true => match self.claude_config_of(s) {
                     Some(config) => Some(config),
                     None => continue,
@@ -1044,13 +1050,23 @@ impl ServerState {
             self.naming.insert(id.clone());
             let shared = shared.clone();
             self.rt.spawn(async move {
+                // Whether the title is one the owner gave the conversation in claude, else Waddle's own.
                 let res = tokio::task::spawn_blocking(move || {
+                    if renames
+                        && let Some((_, tail)) = super::transcripts::history(&path, u64::MAX)
+                        && let Some(title) = claude.as_deref()
+                            .and_then(|config| bridge::latest_claude_transcript(config, &cwd, &tail))
+                            .and_then(|log| titles::claude_rename(&log))
+                    {
+                        return Ok((title, true));
+                    }
+                    if !auto { return Err("no title to follow".to_string()) }
                     let read = |path: &Path| match machine::split(path) {
                         (Some(m), p) => crate::chat::fetch(m, p, 0),
                         (None, p) => std::fs::read(p).unwrap_or_default(),
                     };
                     let transcript = read(&path);
-                    let Some(config) = claude else { return titles::generate(agent, &transcript, in_task) };
+                    let config = match claude { Some(config) if cli => config, _ => return titles::generate(agent, &transcript, in_task).map(|t| (t, false)) };
                     // The CLI starts in the session's cwd (see `hc::start`) with the id of its `started` line.
                     let claude_id = bridge::last_session_id_in(&String::from_utf8_lossy(&transcript))
                         .ok_or("the transcript has no claude session id")?;
@@ -1060,14 +1076,17 @@ impl ServerState {
                         None => bridge::claude_transcripts(&config, &cwd, &claude_id),
                     };
                     let claude_log: Vec<u8> = paths.iter().flat_map(|p| [read(p), b"\n".to_vec()].concat()).collect();
-                    titles::generate_from_claude(&claude_log, in_task)
+                    titles::generate_from_claude(&claude_log, in_task).map(|t| (t, false))
                 })
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()));
                 let mut st = shared.lock().await;
                 st.naming.remove(&id);
-                if let Ok(title) = res
-                    && let Some(s) = st.sessions.iter_mut().find(|s| s.id == id && !s.titled && s.title == before_title)
+                if let Ok((title, renamed)) = res
+                    && let Some(s) = st.sessions.iter_mut().find(|s| s.id == id && match renamed {
+                        true => s.title != title || !s.titled,
+                        false => !s.titled && s.title == before_title,
+                    })
                 {
                     s.title = title.clone();
                     s.titled = true;
@@ -1076,7 +1095,7 @@ impl ServerState {
                     st.emit_sessions();
                     st.sync_remote_session(
                         &session,
-                        machine::SessionPatch::SetTitle { id, title, titled: true, only_if_untitled: true },
+                        machine::SessionPatch::SetTitle { id, title, titled: true, only_if_untitled: !renamed },
                     );
                 }
             });
@@ -3022,6 +3041,19 @@ fn modified_ms(path: &Path) -> u64 {
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// Whether Waddle titles the chat itself once its first turn ends: only claude keeps a transcript
+/// of a CLI chat to title it from, and a bot keeps its name.
+fn auto_titles(s: &Session) -> bool {
+    !s.titled && (!s.cli || s.agent == Agent::Claude) && s.bot.is_none() && (s.cli || !s.title.is_empty())
+}
+
+/// Whether a turn's end takes the chat's title from claude's transcript when the owner renamed the
+/// conversation there (`/rename`): on this machine, whose claude folder is listed (see
+/// `bridge::claude_transcripts`).
+fn follows_rename(s: &Session) -> bool {
+    s.agent == Agent::Claude && s.machine().is_none()
 }
 
 fn title_of(line: &str) -> String {
