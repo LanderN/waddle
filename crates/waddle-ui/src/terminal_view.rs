@@ -64,8 +64,9 @@ pub struct TerminalView {
     cursor: Option<(u16, u16)>,
     /// The focused cursor is in the visible half of its blink.
     blink_on: bool,
-    /// The pane had focus at the last render.
+    /// The pane had focus in the active window at the last render.
     focused: bool,
+    /// Runs only while `focused`.
     _blink: Task<()>,
     /// Last size sent to the server.
     size: (u16, u16),
@@ -114,7 +115,7 @@ impl TerminalView {
             cursor: None,
             blink_on: true,
             focused: false,
-            _blink: blink(cx),
+            _blink: Task::ready(()),
             size: (80, 24),
             grid: (80, 24),
             cell: size(px(8.), px(16.)),
@@ -187,7 +188,7 @@ impl TerminalView {
     /// Shows the cursor and starts a new blink period, so it stays visible while it moves.
     fn restart_blink(&mut self, cx: &mut Context<Self>) {
         self.blink_on = true;
-        self._blink = blink(cx);
+        if self.focused { self._blink = blink(cx) }
     }
 
     pub fn handle_clipboard(&self, text: String, cx: &mut Context<Self>) {
@@ -749,8 +750,13 @@ impl Render for TerminalView {
         let images: Vec<(TermImagePlacement, Arc<RenderImage>)> = self.placements.iter()
             .filter_map(|p| Some((p.clone(), self.images.get(&p.image)?.clone())))
             .collect();
-        let focused = self.focus.is_focused(window);
-        self.focused = focused;
+        // Focus stays on the pane while another window is active, so check the window too.
+        // GPUI redraws the window when its activation changes, which brings this here.
+        let focused = self.focus.is_focused(window) && window.is_window_active();
+        if focused != self.focused {
+            self.focused = focused;
+            if focused { self.restart_blink(cx) } else { self._blink = Task::ready(()) }
+        }
         let cursor = self.cursor.filter(|_| !focused || self.blink_on).map(|(x, y)| (x, y, focused));
         let selection = self.selection.clone();
         let link = self.link.as_ref().map(|l| l.cells.clone()).unwrap_or_default();
@@ -828,14 +834,14 @@ impl Render for TerminalView {
     }
 }
 
-/// Toggles the cursor every half period; repaints only while the pane has focus,
-/// since the unfocused outline does not blink.
+/// Toggles the cursor every half period. The unfocused outline does not blink, so the
+/// task is dropped while the pane or its window lacks focus.
 fn blink(cx: &mut Context<TerminalView>) -> Task<()> {
     cx.spawn(async move |this, cx| loop {
         cx.background_executor().timer(Duration::from_millis(530)).await;
         let alive = this.update(cx, |this, cx| {
             this.blink_on = !this.blink_on;
-            if this.focused { cx.notify() }
+            cx.notify();
         });
         if alive.is_err() { break }
     })
