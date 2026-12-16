@@ -155,8 +155,24 @@ impl Waddle {
                 cx.stop_propagation();
                 this.stop_timer();
             }))
-            .child(div().flex().group_hover(group.clone(), |s| s.hidden()).child(Icon::new(IconName::Timer).size(theme::ICON_XS)))
-            .child(div().hidden().group_hover(group, |s| s.flex()).child(Icon::new(IconName::Square).size(theme::ICON_XS)))
+            // Swaps the icons with visibility, not display: gpui sees a group hover only while
+            // painting, so a child that `group_hover` turns from hidden to shown is painted
+            // without having been prepainted, and gpui panics.
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .child(div().flex().group_hover(group.clone(), |s| s.invisible()).child(Icon::new(IconName::Timer).size(theme::ICON_XS)))
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .invisible()
+                            .group_hover(group, |s| s.visible())
+                            .child(Icon::new(IconName::Square).size(theme::ICON_XS)),
+                    ),
+            )
             .when(label, |d| d.child(r.target.clone()))
             .child(div().text_color(theme::text()).child(elapsed(r)))
             .into_any_element()
