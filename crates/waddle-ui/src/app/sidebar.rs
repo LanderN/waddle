@@ -783,9 +783,9 @@ impl Waddle {
                 .children(machine_tag)
         });
         let start = bot.timer.clone().filter(|_| self.timer.is_some() && !touch && !on_timer);
-        let actions = if touch {
-            more_button(format!("bot-{}-menu", group), theme::TOUCH_SM, menu).into_any_element()
-        } else {
+        // On touch the tile has no menu button: a long press opens its context menu, which leaves
+        // the name and subtitle the room.
+        let actions = (!touch).then(|| {
             div()
                 .absolute()
                 .top_0()
@@ -799,8 +799,7 @@ impl Waddle {
                 .bg(theme::selected())
                 .when_some(start, |d, t| d.child(self.start_button(format!("{group}-timer-start"), t, cx)))
                 .child(more(&group, format!("bot-{}-menu", group), menu, false))
-                .into_any_element()
-        };
+        });
         div()
             .id(group.clone())
             .group(group.clone())
@@ -838,7 +837,7 @@ impl Waddle {
                         d.child(div().flex().pt(theme::ROW_GAP).child(self.timer_pill(format!("{group}-timer"), &r, false, cx)))
                     }),
             )
-            .child(actions)
+            .children(actions)
             .context_menu(menu2)
             .into_any_element()
     }
