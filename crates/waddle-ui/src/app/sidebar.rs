@@ -890,6 +890,8 @@ impl Waddle {
                 (None, _) => time::tilde(&t.cwd, &self.home),
             }),
         };
+        // A shell's title often ends with its directory already ("~", "user@host:~").
+        let place = place.filter(|p| !p.is_empty() && !name.ends_with(p.as_str()));
         let in_card = task.is_some();
         let target = Target::Terminal(t.address.clone(), task.map(|t| t.0));
         let open = target.clone();
@@ -901,7 +903,7 @@ impl Waddle {
             title(None, name),
             badge,
             None,
-            place.filter(|p| !p.is_empty()),
+            place,
             vec![Some((Act::Open, target))],
             cx,
             move |this, window, cx| this.run(Act::Open, open.clone(), window, cx),
@@ -932,8 +934,8 @@ impl Waddle {
         } else {
             list_row(id, on).py(theme::ROW_PAD_Y)
         };
-        row.when(touch, |d| d.min_h(theme::TOUCH).items_center())
-            .when(!touch, |d| d.items_start())
+        row.items_center()
+            .when(touch, |d| d.min_h(theme::TOUCH))
             .on_click(cx.listener(move |this, _, window, cx| click(this, window, cx)))
             .child(
                 div()
