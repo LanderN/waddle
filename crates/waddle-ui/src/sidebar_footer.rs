@@ -1,4 +1,4 @@
-//! The sidebar's footer: a status strip (urgent sessions, heavy builds, the MetroGnome timer), a
+//! The sidebar's footer: a status strip (urgent sessions, heavy builds), a
 //! meter grid (Claude plan usage and the server machine's resources) and, below it in
 //! `app::sidebar`, the icon row. Probe data arrives from `waddle serve`. Every row keeps its
 //! height whatever the data, and each part opens its details in a popover on click.
@@ -11,7 +11,7 @@ use gpui_kit::component::popover::{Popover, PopoverState};
 use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use waddle_protocol::model::{Heavy, Limit, Power, Resources, Status, Timer, Usage};
+use waddle_protocol::model::{Heavy, Limit, Power, Resources, Status, Usage};
 use waddle_protocol::time;
 
 use crate::app::Waddle;
@@ -38,7 +38,7 @@ const WARN_SHARE: f64 = 0.9;
 const LOW_DISK: f64 = 0.1;
 const HOT_CPU: f64 = 90.;
 
-/// Starts the 20 s UI tick that refreshes the local clock and timer elapsed minutes.
+/// Starts the 20 s UI tick that refreshes the local clock and the timer's elapsed minutes.
 pub fn start_clock(cx: &mut Context<Waddle>) -> Task<()> {
     cx.spawn(async move |this, cx| loop {
         cx.background_executor().timer(Duration::from_secs(20)).await;
@@ -63,15 +63,12 @@ impl Waddle {
     pub fn sidebar_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let touch = platform::is_touch(cx);
         let p = &self.probes;
-        let now = platform::now_secs();
         let cell_h = if touch { theme::LINE } else { theme::META_LINE };
         div().flex().flex_col().gap(theme::ROW_GAP).text_size(theme::TEXT_NOTE).text_color(theme::secondary())
             .child(div().h(if touch { theme::TOUCH_SM } else { theme::CHIP }).px(EDGE).flex().items_center().gap(COLUMN_GAP).whitespace_nowrap()
                 .child(div().flex_1().min_w_0().overflow_hidden().flex().child(self.sessions_slot(touch, cx)))
-                // No `min_w_0`: the right half keeps room for both slots and takes it from the sessions.
-                .child(div().flex_1().flex().items_center().justify_between().gap(theme::ICON_GAP)
-                    .child(builds_slot(&p.heavy, touch))
-                    .child(timer_slot(&p.timer, now, touch))))
+                // No `min_w_0`: the right half keeps room for its slot and takes it from the sessions.
+                .child(div().flex_1().flex().items_center().child(builds_slot(&p.heavy, touch))))
             .child(div().h(px(1.)).mx(theme::ROW_PAD_X).my(theme::TIGHT_GAP).bg(theme::divider()))
             .child(div().px(EDGE).flex().flex_col()
                 .child(usage_meters(p.usage.as_ref(), cell_h))
@@ -188,43 +185,6 @@ fn builds_slot(h: &Heavy, touch: bool) -> impl IntoElement + use<> {
             .children(lines.iter().map(|l| div().truncate().child(l.clone())))
             .into_any_element()
     })
-}
-
-/// The timer's elapsed time, or a dim `–:––` while none runs or the tracker is not known yet;
-/// opens the timer's details.
-fn timer_slot(timer: &Option<Option<Timer>>, now: i64, touch: bool) -> impl IntoElement + use<> {
-    let running = timer.clone().flatten();
-    let button = slot("timer-slot", touch, row()
-        .child(Icon::new(IconName::Timer).size(theme::ICON_SM).text_color(if running.is_some() { theme::faint() } else { dim() }))
-        .child(match &running {
-            Some(t) => div().child(time::hm(now - t.since)),
-            None => div().text_color(dim()).child("–:––"),
-        }));
-    popover("timer-popover", Anchor::BottomRight, button, move |_, _| timer_details(running.as_ref(), touch).into_any_element())
-}
-
-fn timer_details(t: Option<&Timer>, touch: bool) -> impl IntoElement + use<> {
-    let link = |id: &'static str, text: &'static str, url: String| div().id(id).cursor_pointer().text_color(theme::primary())
-        .when(touch, |d| d.h(theme::TOUCH_SM).flex().items_center())
-        .on_click(move |_, _, cx| cx.open_url(&url)).child(text);
-    let issue = t.and_then(|t| t.issue.as_ref());
-    let heading = match (t, issue) {
-        (Some(t), Some(i)) => format!("{} {}", t.label, i.title),
-        (Some(t), None) => t.label.clone(),
-        (None, _) => "No timer running".into(),
-    };
-    let linear = t.map(|t| t.label.clone()).filter(|l| time::is_issue_key(l));
-    div().w(theme::POPOVER).flex().flex_col().gap(theme::TIGHT_GAP).text_size(theme::TEXT_ROW)
-        .child(div().truncate().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(heading))
-        .when_some(issue.and_then(|i| i.project.clone()), |d, p| d.child(div().truncate().text_color(theme::faint()).child(p)))
-        .when(issue.is_some_and(|i| !i.labels.is_empty()), |d| d.child(div().flex().flex_wrap().gap(theme::TIGHT_GAP)
-            .children(issue.iter().flat_map(|i| &i.labels).map(|l| {
-                let colour = l.colour.map_or_else(theme::secondary, theme::c);
-                div().px(theme::ICON_GAP).rounded_full().text_size(theme::TEXT_TINY).text_color(colour).bg(colour.opacity(0.15)).child(l.name.clone())
-            }))))
-        .when_some(t, |d, t| d.child(div().text_color(theme::secondary()).child(time::hm(platform::now_secs() - t.since))))
-        .when_some(linear, |d, key| d.child(link("open-linear", "Open in Linear ↗", format!("https://linear.app/basalte/issue/{key}"))))
-        .child(link("open-metrognome", "Open MetroGnome ↗", "https://metrognome.basalte.zone".into()))
 }
 
 /// A grid cell's reading: share used, short value and the warning colour it shows in.

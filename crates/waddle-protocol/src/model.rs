@@ -400,28 +400,6 @@ pub struct CodexUsage {
     pub secondary: Option<CodexLimit>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct IssueLabel {
-    pub name: String,
-    /// 0xrrggbb, None when Linear's `#rrggbb` does not parse.
-    pub colour: Option<u32>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Issue {
-    pub title: String,
-    pub project: Option<String>,
-    pub labels: Vec<IssueLabel>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Timer {
-    pub label: String,
-    /// Seconds since the epoch.
-    pub since: i64,
-    pub issue: Option<Issue>,
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Heavy {
     pub slots: usize,
@@ -447,8 +425,6 @@ pub struct ProbesSnapshot {
     pub agy_usage: Option<AgyUsage>,
     #[serde(default)]
     pub codex_usage: Option<CodexUsage>,
-    /// None: not known yet; Some(None): no timer running.
-    pub timer: Option<Option<Timer>>,
     pub heavy: Heavy,
     #[serde(default)]
     pub resources: Resources,

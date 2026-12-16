@@ -2615,7 +2615,7 @@ fn spawn_background_loops(
         }
     });
 
-    // 6. Sidebar footer and composer probes (Claude usage, Agy usage, MetroGnome timer, heavy builds,
+    // 6. Sidebar footer and composer probes (Claude usage, Agy usage, heavy builds,
     //    resources)
     let st_u = shared.clone();
     rt.spawn(async move {
@@ -2670,36 +2670,6 @@ fn spawn_background_loops(
                 }
             }
             tokio::time::sleep(Duration::from_secs(180)).await;
-        }
-    });
-
-    let st_t = shared.clone();
-    rt.spawn(async move {
-        let mut issues: Option<(String, Option<probes::Issue>)> = None;
-        loop {
-            let mut r = tokio::task::spawn_blocking(probes::timer).await.unwrap_or(Err(()));
-            if let Ok(Some(t)) = &mut r && probes::is_issue_key(&t.label) {
-                if issues.as_ref().is_none_or(|(k, _)| *k != t.label) {
-                    let key = t.label.clone();
-                    let key_bg = key.clone();
-                    let issue = tokio::task::spawn_blocking(move || probes::issue(&key_bg))
-                        .await
-                        .ok()
-                        .flatten();
-                    issues = Some((key, issue));
-                }
-                t.issue = issues.as_ref().and_then(|(_, i)| i.clone());
-            }
-            {
-                let mut st = st_t.lock().await;
-                let next = r.ok();
-                if st.probes.timer != next {
-                    st.probes.timer = next;
-                    let probes = Box::new(st.probes.clone());
-                    st.broadcast(ServerMsg::ProbesChanged { probes });
-                }
-            }
-            tokio::time::sleep(Duration::from_secs(30)).await;
         }
     });
 

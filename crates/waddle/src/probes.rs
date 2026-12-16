@@ -1,5 +1,5 @@
-//! The sidebar footer's probes, each a blocking call run off the UI thread: Claude plan usage, the
-//! MetroGnome timer, local heavy builds and the machine's resources.
+//! The sidebar footer's probes, each a blocking call run off the UI thread: Claude plan usage, local
+//! heavy builds and the machine's resources.
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-pub use waddle_protocol::model::{AgyUsage, CodexLimit, CodexUsage, Disk, Heavy, Issue, IssueLabel as Label, Limit, Power, Resources, Timer, Usage};
-pub use waddle_protocol::time::{is_issue_key, parse_utc};
+pub use waddle_protocol::model::{AgyUsage, CodexLimit, CodexUsage, Disk, Heavy, Limit, Power, Resources, Usage};
+pub use waddle_protocol::time::parse_utc;
 
 use crate::store::home;
 
@@ -154,39 +154,6 @@ fn parse_codex_usage(v: &Value) -> Option<CodexUsage> {
     let primary = parse_window(&snap["primary"], "5H", false);
     let secondary = parse_window(&snap["secondary"], "WK", true);
     (primary.is_some() || secondary.is_some()).then_some(CodexUsage { primary, secondary })
-}
-
-/// The running MetroGnome timer from the fill-timesheet skill's `tracker.ts status`:
-/// Ok(None) when no timer runs, Err when the tracker could not be asked.
-pub fn timer() -> Result<Option<Timer>, ()> {
-    let out = Command::new(home().join(".claude/skills/fill-timesheet/tracker.ts")).arg("status")
-        .stdin(Stdio::null()).stderr(Stdio::null()).output().map_err(|_| ())?;
-    let v: Value = serde_json::from_slice(&out.stdout).map_err(|_| ())?;
-    if v["active"].is_null() { return Ok(None) }
-    Ok(Some(Timer {
-        label: v["label"].as_str().unwrap_or("?").to_string(),
-        since: v["active"]["startTime"].as_str().and_then(parse_utc).ok_or(())?,
-        issue: None,
-    }))
-}
-
-/// The issue from the fill-timesheet skill's `metrognome.ts search` (Linear through MetroGnome),
-/// None when it finds no such issue or cannot be asked. Run through deno, as the file is not
-/// executable.
-pub fn issue(key: &str) -> Option<Issue> {
-    let out = Command::new("deno").args(["run", "--allow-net", "--allow-read", "--allow-write", "--allow-env"])
-        .arg(home().join(".claude/skills/fill-timesheet/metrognome.ts")).args(["search", key])
-        .stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
-    parse_issue(&serde_json::from_slice(&out.stdout).ok()?, key)
-}
-
-fn parse_issue(hits: &Value, key: &str) -> Option<Issue> {
-    let hit = hits.as_array()?.iter().find(|i| i["type"] == "issue" && i["identifier"] == key)?;
-    let labels = hit["labels"].as_array().into_iter().flatten().filter_map(|l| Some(Label {
-        name: l["name"].as_str()?.to_string(),
-        colour: l["color"].as_str().and_then(|c| u32::from_str_radix(c.strip_prefix('#')?, 16).ok()).filter(|c| *c <= 0xffffff),
-    })).collect();
-    Some(Issue { title: hit["title"].as_str()?.to_string(), project: hit["projectName"].as_str().map(String::from), labels })
 }
 
 /// Local heavy builds. Each `heavy-build` runs its command in a memory-capped systemd --user scope
@@ -448,25 +415,9 @@ mod tests {
     }
 
     #[test]
-    fn formats_timer_and_heavy_builds() {
-        assert_eq!(waddle_protocol::time::hm(3600 + 5 * 60 + 59), "1:05");
-        assert!(is_issue_key("COR-623") && !is_issue_key("Support") && !is_issue_key("COR-") && !is_issue_key("cor-1"));
+    fn formats_heavy_builds() {
         let h = Heavy { slots: 2, waiting: 1, builds: vec![("cargo build".into(), 3 << 30)] };
         assert_eq!(h.lines(), vec!["cargo build · 3.0G", "1 waiting for a slot"]);
-    }
-
-    #[test]
-    fn parses_an_issue_with_its_labels() {
-        let hits: Value = serde_json::from_str(r##"[
-            {"type":"project","name":"COR-1"},
-            {"type":"issue","identifier":"COR-1","title":"t","projectName":"P",
-             "labels":[{"name":"CLogics","color":"#4cb782"},{"name":"odd","color":"red"}]},
-            {"type":"issue","identifier":"COR-2","title":"other"}]"##).unwrap();
-        let issue = parse_issue(&hits, "COR-1").unwrap();
-        assert_eq!(issue.project.as_deref(), Some("P"));
-        assert_eq!(issue.labels, vec![Label { name: "CLogics".into(), colour: Some(0x4cb782) }, Label { name: "odd".into(), colour: None }]);
-        assert!(parse_issue(&hits, "COR-2").unwrap().labels.is_empty());
-        assert!(parse_issue(&hits, "COR-3").is_none());
     }
 
     #[test]

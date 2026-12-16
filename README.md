@@ -374,14 +374,12 @@ included). Menus and the palette show each action's key on the right.
   with the changed files, repo switcher tabs, and MR link.
 - **Sidebar footer**, top to bottom, every row at a fixed height: a status strip with how many
   chats need you, are done and are working (as their sidebar dots, zero counts left out; "No
-  agents" when none), heavy builds (running of their slots, `+N` queued) and the MetroGnome timer's
-  elapsed time (`–:––` when none runs); a meter grid of Claude plan usage of the 5-hour window and
+  agents" when none), heavy builds (running of their slots, `+N` queued); a meter grid of Claude plan usage of the 5-hour window and
   the week (no reading after 15 minutes without a successful usage API reading), the server
   machine's CPU and power, and its RAM and fullest disk, sampled every 3 s; then the automations
   button, the clock and the settings menu. A reading the machine lacks shows `—`. Each part opens
   a popover on click (click again, click outside or Esc closes it): the counts list their chats
-  to open one; builds list each build with its RAM; the timer shows the issue's title, project and
-  labels, elapsed time and links to Linear and MetroGnome; usage shows each limit's percent and
+  to open one; builds list each build with its RAM; usage shows each limit's percent and
   local reset time; the resource meters show CPU with its temperature, power with the limit capping
   it, the dGPU's draw while it is awake, RAM, swap and every local disk. Meters stay grey; amber
   marks usage or RAM at 90% or more, red a CPU at 90 °C or more, power held at its PL1/PL2 or power
