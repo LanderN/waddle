@@ -415,10 +415,11 @@ fn fit_chips(row_w: f32, texts: &[String; 3], glass: bool, touch: bool, has_ring
 fn chip_layout_for(row_w: f32, text_w: [f32; 3], glass: bool, touch: bool, has_ring: bool) -> ChipLayout {
     let gap = theme::TIGHT_GAP.0;
     let pad = if glass && !touch { theme::ICON_GAP.0 } else { theme::TIGHT_GAP.0 };
+    let label_pad = theme::CHIP_PAD_X.0;
     let icon = if touch { theme::ICON_LG.0 } else { theme::ICON.0 };
     let button = if touch { theme::TOUCH_SM.0 } else { theme::BAR.0 };
     // Effort has no icon beside its label; Model and Mode do.
-    let full = [text_w[0] + icon + gap, text_w[1], text_w[2] + icon + gap].map(|w| w + 2. * pad + gap);
+    let full = [text_w[0] + icon + gap, text_w[1], text_w[2] + icon + gap].map(|w| w + 2. * label_pad + gap);
     let icon_only = if touch { button } else { icon + 2. * pad } + gap;
     let ring = if has_ring { button + gap + theme::ICON_GAP.0 } else { 0. };
     // `+`, action button, the spacer's minimum and a margin for the estimate.
@@ -468,8 +469,9 @@ fn options(
                 .ghost()
                 .xsmall()
                 .when(touch && icons_only, |b| b.size(theme::TOUCH_SM))
-                .when(touch && !icons_only, |b| b.h(theme::TOUCH_SM).px(theme::TIGHT_GAP))
-                .when_some(glass, |b, glass| b.rounded(px(999.)).bg(glass).when(!icons_only && !touch, |b| b.px(theme::ICON_GAP)));
+                .when(touch && !icons_only, |b| b.h(theme::TOUCH_SM))
+                .when(!icons_only, |b| b.px(theme::CHIP_PAD_X))
+                .when_some(glass, |b, glass| b.rounded(px(999.)).bg(glass));
             if let Some(icon) = icon {
                 button = button.icon(icon);
             }

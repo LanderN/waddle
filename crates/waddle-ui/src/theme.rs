@@ -525,6 +525,8 @@ pub const PANE_GAP: Rems = SP_2;
 pub const HINT_GAP: Rems = SP_6;
 pub const ICON_GAP: Rems = SP_2;
 pub const TIGHT_GAP: Rems = SP_1;
+/// Horizontal padding inside a labelled composer chip.
+pub const CHIP_PAD_X: Rems = SP_3;
 
 pub const LINE: Rems = r(23.);
 pub const META_LINE: Rems = r(20.);
