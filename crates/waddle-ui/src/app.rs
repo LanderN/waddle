@@ -419,11 +419,13 @@ impl Waddle {
         }
     }
 
-    /// A session's chat and its subagent views, which all read the same transcript.
-    fn chat_views(&self, session: &str) -> Vec<Entity<ChatView>> {
-        self.chats.get(session).cloned().into_iter()
-            .chain(self.agents.iter().filter(|((sid, _), _)| sid == session).map(|(_, v)| v.clone()))
-            .collect()
+    /// The view of `session`'s main chat, or with `agent` of that subagent: the subscription a
+    /// transcript message answers.
+    fn chat_view(&self, session: String, agent: Option<String>) -> Option<Entity<ChatView>> {
+        match agent {
+            None => self.chats.get(&session),
+            Some(tool) => self.agents.get(&(session, tool)),
+        }.cloned()
     }
 
     fn on_server_msg(&mut self, msg: ServerMsg, window: &mut Window, cx: &mut Context<Self>) {
@@ -557,13 +559,13 @@ impl Waddle {
                 self.bot_error = Some(message);
                 cx.notify();
             }
-            ServerMsg::TranscriptChunk { session, next_offset, reset, data, start } => {
-                for view in self.chat_views(&session) {
+            ServerMsg::TranscriptChunk { session, next_offset, reset, data, start, agent } => {
+                if let Some(view) = self.chat_view(session, agent) {
                     view.update(cx, |c, cx| c.apply_transcript_chunk(next_offset, reset, start, &data, &mut self.context_windows, cx));
                 }
             }
-            ServerMsg::TranscriptHistory { session, start, before, data } => {
-                for view in self.chat_views(&session) {
+            ServerMsg::TranscriptHistory { session, start, before, data, agent } => {
+                if let Some(view) = self.chat_view(session, agent) {
                     view.update(cx, |c, cx| c.apply_transcript_history(start, before, &data, &mut self.context_windows, cx));
                 }
             }

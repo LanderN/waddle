@@ -130,6 +130,9 @@ pub enum ServerMsg {
         /// The offset `data` starts at; after a reset, everything before it is unsent history.
         #[serde(default)]
         start: u64,
+        /// The `agent` of the subscription this answers.
+        #[serde(default)]
+        agent: Option<String>,
     },
     /// Reply to `LoadTranscriptHistory`: the complete lines from `start` up to `before`.
     TranscriptHistory {
@@ -137,6 +140,9 @@ pub enum ServerMsg {
         start: u64,
         before: u64,
         data: String,
+        /// The `agent` of the request this answers.
+        #[serde(default)]
+        agent: Option<String>,
     },
     BackgroundOutput {
         session: String,
@@ -329,14 +335,22 @@ pub enum ClientMsg {
     SubscribeTranscript {
         session: String,
         from_offset: u64,
+        /// The subagent whose view sent the request; each view of a session keeps its own
+        /// subscription and offset.
+        #[serde(default)]
+        agent: Option<String>,
     },
     UnsubscribeTranscript {
         session: String,
+        #[serde(default)]
+        agent: Option<String>,
     },
     /// Asks for the page of a local transcript that ends at `before` (see `TranscriptHistory`).
     LoadTranscriptHistory {
         session: String,
         before: u64,
+        #[serde(default)]
+        agent: Option<String>,
     },
     ReadBackgroundOutput {
         session: String,

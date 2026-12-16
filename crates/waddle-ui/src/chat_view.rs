@@ -137,7 +137,7 @@ impl ChatView {
                 _ => {}
             }
         });
-        client.send(ClientMsg::SubscribeTranscript { session: session.clone(), from_offset: 0 });
+        client.send(ClientMsg::SubscribeTranscript { session: session.clone(), from_offset: 0, agent: agent.clone() });
         let mut second = 0;
         let tick = cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_millis(500)).await;
@@ -164,6 +164,7 @@ impl ChatView {
         self.client.send(ClientMsg::SubscribeTranscript {
             session: self.session.clone(),
             from_offset: self.transcript_offset,
+            agent: self.agent.clone(),
         });
     }
 
@@ -209,7 +210,7 @@ impl ChatView {
                 if reset {
                     s.reset(after + 1, cx);
                 } else {
-                    if after > before { s.append(after - before, cx); }
+                    fit_rows(s, after + 1, false, cx);
                     s.remeasure_items(from..after + 1, cx);
                 }
             });
@@ -228,7 +229,7 @@ impl ChatView {
     fn request_history(&mut self) {
         if self.history_start == 0 || self.history_pending { return }
         self.history_pending = true;
-        self.client.send(ClientMsg::LoadTranscriptHistory { session: self.session.clone(), before: self.history_start });
+        self.client.send(ClientMsg::LoadTranscriptHistory { session: self.session.clone(), before: self.history_start, agent: self.agent.clone() });
     }
 
     /// Parses an older page in front of the loaded lines, keeping the rows on screen in place.
@@ -259,8 +260,9 @@ impl ChatView {
         self.question_at = self.question_at.drain().map(|(ix, q)| (ix + added, q)).collect();
         self.markdown.clear();
         self.images.clear();
+        let rows = self.transcript.view(self.agent.as_deref()).len() + 1;
         self.scroller.update(cx, |s, cx| {
-            s.prepend(added, cx);
+            fit_rows(s, rows, true, cx);
             s.remeasure(cx);
         });
         cx.notify();
@@ -1470,11 +1472,23 @@ impl ChatView {
     }
 }
 
+/// Adds or removes rows at the list's front or end until it has `rows`: one per item of the view
+/// plus the partial row, which `item_row` draws for every index past the items. A view can shrink:
+/// an older page can hold the Agent call that subagent messages from the tail fold into.
+fn fit_rows(s: &mut MessageScrollerState, rows: usize, front: bool, cx: &mut Context<MessageScrollerState>) {
+    let count = s.item_count();
+    match (rows.cmp(&count), front) {
+        (std::cmp::Ordering::Greater, true) => { s.prepend(rows - count, cx); }
+        (std::cmp::Ordering::Greater, false) => { s.append(rows - count, cx); }
+        (std::cmp::Ordering::Less, true) => { s.splice(0..count - rows, 0, cx); }
+        (std::cmp::Ordering::Less, false) => { s.splice(rows..count, 0, cx); }
+        (std::cmp::Ordering::Equal, _) => {}
+    }
+}
+
 impl Drop for ChatView {
     fn drop(&mut self) {
-        if self.agent.is_none() {
-            self.client.send(ClientMsg::UnsubscribeTranscript { session: self.session.clone() });
-        }
+        self.client.send(ClientMsg::UnsubscribeTranscript { session: self.session.clone(), agent: self.agent.clone() });
     }
 }
 

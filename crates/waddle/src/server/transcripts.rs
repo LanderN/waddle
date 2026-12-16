@@ -16,9 +16,12 @@ struct Subscription {
     offset: u64,
 }
 
+/// A client's view of a session: the main chat (`None`) or a subagent's.
+type Viewer = (ClientId, Option<String>);
+
 pub struct TranscriptHub {
-    /// `session_id -> (client_id -> Subscription)`.
-    subs: HashMap<String, HashMap<ClientId, Subscription>>,
+    /// `session_id -> (viewer -> Subscription)`.
+    subs: HashMap<String, HashMap<Viewer, Subscription>>,
 }
 
 impl TranscriptHub {
@@ -26,20 +29,20 @@ impl TranscriptHub {
         Self { subs: HashMap::new() }
     }
 
-    pub fn subscribe(&mut self, session: String, client: ClientId, sink: ClientSink, from_offset: u64) {
-        self.subs.entry(session).or_default().insert(client, Subscription { sink, offset: from_offset });
+    pub fn subscribe(&mut self, session: String, viewer: Viewer, sink: ClientSink, from_offset: u64) {
+        self.subs.entry(session).or_default().insert(viewer, Subscription { sink, offset: from_offset });
     }
 
-    pub fn unsubscribe(&mut self, session: &str, client: ClientId) {
+    pub fn unsubscribe(&mut self, session: &str, viewer: &Viewer) {
         if let Some(map) = self.subs.get_mut(session) {
-            map.remove(&client);
+            map.remove(viewer);
             if map.is_empty() { self.subs.remove(session); }
         }
     }
 
     pub fn disconnect(&mut self, client: ClientId) {
         self.subs.retain(|_, map| {
-            map.remove(&client);
+            map.retain(|(c, _), _| *c != client);
             !map.is_empty()
         });
     }
@@ -68,11 +71,11 @@ impl TranscriptHub {
 /// rest (see `history`). Rounded to whole lines.
 const TAIL_BYTES: u64 = 2 << 20;
 
-fn poll_local(session: &str, path: &Path, map: &mut HashMap<ClientId, Subscription>) {
+fn poll_local(session: &str, path: &Path, map: &mut HashMap<Viewer, Subscription>) {
     let Ok(mut file) = std::fs::File::open(path) else { return };
     let Ok(len) = file.metadata().map(|m| m.len()) else { return };
     let mut drop_clients = Vec::new();
-    for (&cid, sub) in map.iter_mut() {
+    for (viewer, sub) in map.iter_mut() {
         let mut reset = len < sub.offset;
         if reset { sub.offset = 0 }
         if sub.offset == 0 && len > TAIL_BYTES {
@@ -95,17 +98,18 @@ fn poll_local(session: &str, path: &Path, map: &mut HashMap<ClientId, Subscripti
             reset,
             data,
             start,
+            agent: viewer.1.clone(),
         };
-        if sub.sink.send(msg).is_err() { drop_clients.push(cid) }
+        if sub.sink.send(msg).is_err() { drop_clients.push(viewer.clone()) }
     }
     for cid in drop_clients { map.remove(&cid); }
 }
 
-fn poll_remote(session: &str, machine_name: &str, path: &Path, map: &mut HashMap<ClientId, Subscription>) {
+fn poll_remote(session: &str, machine_name: &str, path: &Path, map: &mut HashMap<Viewer, Subscription>) {
     let mut drop_clients = Vec::new();
     // Group identical offsets so multiple clients on the same remote transcript share one hc call.
     let mut cache: HashMap<u64, Vec<u8>> = HashMap::new();
-    for (&cid, sub) in map.iter_mut() {
+    for (viewer, sub) in map.iter_mut() {
         let bytes = cache
             .entry(sub.offset)
             .or_insert_with(|| crate::chat::fetch(machine_name, path, sub.offset));
@@ -119,8 +123,9 @@ fn poll_remote(session: &str, machine_name: &str, path: &Path, map: &mut HashMap
             reset: false,
             data,
             start: 0,
+            agent: viewer.1.clone(),
         };
-        if sub.sink.send(msg).is_err() { drop_clients.push(cid) }
+        if sub.sink.send(msg).is_err() { drop_clients.push(viewer.clone()) }
     }
     for cid in drop_clients { map.remove(&cid); }
 }
@@ -174,6 +179,29 @@ pub fn transcript_path(state_dir: &Path, session_id: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_subagent_view_subscribes_without_resending_to_the_main_view() {
+        let dir = std::env::temp_dir().join(format!("waddle-transcript-viewers-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.jsonl");
+        std::fs::write(&path, "{\"a\":1}\n{\"b\":2}\n").unwrap();
+        let mut hub = TranscriptHub::new();
+        let (sink, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        hub.subscribe("s".into(), (1, None), sink.clone(), 0);
+        hub.poll_one("s", &path);
+        assert!(matches!(rx.try_recv(), Ok(ServerMsg::TranscriptChunk { start: 0, agent: None, .. })));
+
+        hub.subscribe("s".into(), (1, Some("agent1".into())), sink, 0);
+        hub.poll_one("s", &path);
+        let Ok(ServerMsg::TranscriptChunk { start: 0, agent, .. }) = rx.try_recv() else { panic!("no chunk for the subagent view") };
+        assert_eq!(agent.as_deref(), Some("agent1"));
+        assert!(rx.try_recv().is_err(), "the main view got the transcript again");
+
+        hub.unsubscribe("s", &(1, Some("agent1".into())));
+        assert_eq!(hub.active(), vec![("s".to_string(), 16)]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn history_pages_whole_lines_back_to_the_start() {

@@ -1360,9 +1360,9 @@ impl ServerState {
                     self.send_to(client, ServerMsg::Error { message: format!("no theme {name}") });
                 }
             }
-            ClientMsg::SubscribeTranscript { session, from_offset } => {
+            ClientMsg::SubscribeTranscript { session, from_offset, agent } => {
                 if let Some(sink) = self.clients.get(&client).cloned() {
-                    self.transcripts.subscribe(session.clone(), client, sink, from_offset);
+                    self.transcripts.subscribe(session.clone(), (client, agent), sink, from_offset);
                     if let Some(path) = self.transcript_of(&session)
                         && machine::split(&path).0.is_none()
                     {
@@ -1370,15 +1370,15 @@ impl ServerState {
                     }
                 }
             }
-            ClientMsg::UnsubscribeTranscript { session } => {
-                self.transcripts.unsubscribe(&session, client);
+            ClientMsg::UnsubscribeTranscript { session, agent } => {
+                self.transcripts.unsubscribe(&session, &(client, agent));
             }
-            ClientMsg::LoadTranscriptHistory { session, before } => {
+            ClientMsg::LoadTranscriptHistory { session, before, agent } => {
                 if let Some(path) = self.transcript_of(&session)
                     && machine::split(&path).0.is_none()
                     && let Some((start, data)) = crate::server::transcripts::history(&path, before)
                 {
-                    self.send_to(client, ServerMsg::TranscriptHistory { session, start, before, data });
+                    self.send_to(client, ServerMsg::TranscriptHistory { session, start, before, data, agent });
                 }
             }
             ClientMsg::ReadBackgroundOutput { session, task_id, path, lines } => {
