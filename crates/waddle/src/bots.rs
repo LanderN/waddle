@@ -4,7 +4,8 @@
 //! - `MEMORY.md`: what it keeps across context restarts (the bot writes this),
 //! - `CLAUDE.md`: loads both into every new context,
 //! - `avatar.png` (or `avatar.jpg`), optional: the picture on its sidebar tile,
-//! - `subtitle`, optional: its first line shows under the name on the tile.
+//! - `subtitle`, optional: its first line shows under the name on the tile,
+//! - `timer`, optional: its first line is the bot's timer target (see `timer`).
 //!
 //! The bot's bridge restarts claude when the context fills (see `bridge`).
 
@@ -40,7 +41,7 @@ pub fn list_info() -> Vec<BotInfo> {
         .map(|name| {
             let agent = agent(&name);
             let folder = dir().join(&name);
-            BotInfo { name, agent, machine: None, avatar: avatar(&folder), subtitle: subtitle(&folder) }
+            BotInfo { name, agent, machine: None, avatar: avatar(&folder), subtitle: subtitle(&folder), timer: timer(&folder) }
         })
         .collect()
 }
@@ -67,6 +68,11 @@ const LINE_MAX: usize = 40;
 /// The first line of the bot's `subtitle` file (see `first_line`).
 fn subtitle(folder: &Path) -> Option<String> {
     first_line(&folder.join("subtitle"))
+}
+
+/// The first line of the bot's `timer` file (see `first_line`): its fixed timer target.
+fn timer(folder: &Path) -> Option<String> {
+    first_line(&folder.join("timer"))
 }
 
 /// The first line of the file at `path`, trimmed and cut to `LINE_MAX` characters, when it is not
@@ -166,7 +172,7 @@ mod tests {
     }
 
     #[test]
-    fn subtitle_is_the_trimmed_first_line_cut_short() {
+    fn subtitle_and_timer_are_the_trimmed_first_line_cut_short() {
         let dir = std::env::temp_dir().join(format!("waddle-bot-subtitle-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("subtitle");
@@ -180,6 +186,8 @@ mod tests {
         ] {
             std::fs::write(&file, text).unwrap();
             assert_eq!(subtitle(&dir).as_deref(), want, "{text:?}");
+            std::fs::write(dir.join("timer"), text).unwrap();
+            assert_eq!(timer(&dir).as_deref(), want, "{text:?}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }

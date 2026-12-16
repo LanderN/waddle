@@ -18,6 +18,9 @@
 //!   removes the task (its folder, else the session's task) as Remove task does and replies with
 //!   one JSON line, `{"task":"…"}` or `{"error":"…"}`; the task's sessions end once the caller
 //!   has hung up.
+//! - `waddle task issue` (`{"op":"task_issue","session":…,"dir":…,"issue":…}`): sets the timer
+//!   target of the session's task, else of the task holding `dir`, or clears it when `issue` is
+//!   null; replies `{"task":"…"}` or `{"error":"…"}`.
 //! - `waddle show` (`{"op":"show","paths":[…],"session":…}`): reads the images and opens them in
 //!   the windows viewing that session (all windows when none is); replies `{"shown":N}` or
 //!   `{"error":"…"}`.
@@ -128,6 +131,14 @@ pub enum Request {
         session: Option<String>,
         trash_leftovers: bool,
         reply: Removal,
+    },
+    /// Sets (or with no `issue` clears) the timer target of `session`'s task, else of the task
+    /// holding `dir`; replies with the task folder.
+    TaskIssue {
+        session: Option<String>,
+        dir: PathBuf,
+        issue: Option<String>,
+        reply: mpsc::SyncSender<Result<PathBuf, String>>,
     },
     /// Images (PNG, JPEG, GIF or WebP bytes) to open in the image viewer; replies how many
     /// windows got them.
@@ -282,6 +293,22 @@ fn handle_client(mut stream: UnixStream, tx: &async_channel::Sender<Request>) {
         // ends when `hung_up` drops.
         let _ = stream.read(&mut [0u8; 1]);
         drop(hung_up);
+    } else if v["op"].as_str() == Some("task_issue") {
+        let (reply, rx) = mpsc::sync_channel(1);
+        let req = Request::TaskIssue {
+            session: v["session"].as_str().map(String::from),
+            dir: v["dir"].as_str().map(PathBuf::from).unwrap_or_default(),
+            issue: v["issue"].as_str().map(String::from),
+            reply,
+        };
+        if tx.send_blocking(req).is_err() { return }
+        let reply = match rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(Ok(task)) => serde_json::json!({ "task": task }),
+            Ok(Err(e)) => serde_json::json!({ "error": e }),
+            Err(_) => serde_json::json!({ "error": "timed out" }),
+        };
+        let _ = writeln!(stream, "{reply}");
+        let _ = stream.flush();
     } else if v["op"].as_str() == Some("show") {
         let paths: Vec<PathBuf> = serde_json::from_value(v["paths"].clone()).unwrap_or_default();
         let session = v["session"].as_str().map(String::from);
@@ -318,7 +345,8 @@ const USAGE: &str = "usage: waddle split [--place right|down] [--folder <dir>] [
 const LS_USAGE: &str = "usage: waddle ls [--all] [--json]";
 const SHOW_USAGE: &str = "usage: waddle show <file>…";
 const TASK_USAGE: &str = "usage: waddle task new [--project <dir>]… [--agent claude|antigravity|codex] [--model <m>] [--effort <e>] [--mode <mode>] --prompt <text>|-
-       waddle task remove [--trash-leftovers] [<folder>]";
+       waddle task remove [--trash-leftovers] [<folder>]
+       waddle task issue <key>|clear";
 
 /// The `waddle split` command: prints the terminal's hc address.
 pub fn split(args: &[String]) -> i32 {
@@ -406,6 +434,9 @@ pub fn task(args: &[String]) -> i32 {
     if args.first().map(String::as_str) == Some("remove") {
         return task_remove(&args[1..], &here);
     }
+    if args.first().map(String::as_str) == Some("issue") {
+        return task_issue(&args[1..], &here);
+    }
     let mut task = match parse_task(args, &here) {
         Ok(Some(task)) => task,
         Ok(None) => {
@@ -478,6 +509,57 @@ fn task_remove(args: &[String], here: &Path) -> i32 {
             1
         }
     }
+}
+
+/// The `waddle task issue` command: sets or clears the timer target of the caller's task
+/// (`WADDLE_SESSION`, else the task holding this folder) and prints `{"task":"<folder>"}`.
+fn task_issue(args: &[String], here: &Path) -> i32 {
+    let issue = match args {
+        [a] if a == "-h" || a == "--help" => {
+            println!("{TASK_USAGE}");
+            return 0;
+        }
+        [a] if a == "clear" => None,
+        [a] if !a.starts_with('-') && !a.trim().is_empty() => Some(a.trim().to_string()),
+        _ => {
+            eprintln!("waddle task: give one issue key, or clear\n{TASK_USAGE}");
+            return 2;
+        }
+    };
+    if std::env::var_os(RELAY).is_some() && std::env::var_os("WADDLE_SOCKET").is_none() {
+        eprintln!("waddle task: not available on a relayed machine");
+        return 1;
+    }
+    let session = std::env::var("WADDLE_SESSION").ok();
+    match send_task_issue(&socket(), session.as_deref(), here, issue.as_deref()) {
+        Ok(task) => {
+            println!("{}", serde_json::json!({ "task": task }));
+            0
+        }
+        Err(e) => {
+            eprintln!("waddle task: {e}");
+            1
+        }
+    }
+}
+
+fn send_task_issue(path: &Path, session: Option<&str>, dir: &Path, issue: Option<&str>) -> Result<PathBuf, String> {
+    let mut stream = UnixStream::connect(path)
+        .map_err(|e| format!("cannot connect to {}: {e} (is waddle serve running?)", path.display()))?;
+    stream.set_write_timeout(Some(Duration::from_secs(2))).ok();
+    stream.set_read_timeout(Some(Duration::from_secs(10))).ok();
+    let request = serde_json::json!({"op": "task_issue", "session": session, "dir": dir, "issue": issue});
+    writeln!(stream, "{request}").map_err(|e| format!("write failed: {e}"))?;
+    let mut line = String::new();
+    BufReader::new((&stream).take(64 * 1024)).read_line(&mut line).map_err(|e| format!("read failed: {e}"))?;
+    if line.is_empty() {
+        return Err("empty response from Waddle (server may need restart)".into());
+    }
+    let v: serde_json::Value = serde_json::from_str(&line).map_err(|e| format!("invalid response: {e}"))?;
+    if let Some(e) = v["error"].as_str() {
+        return Err(e.to_string());
+    }
+    v["task"].as_str().map(PathBuf::from).ok_or_else(|| "invalid response: no task".into())
 }
 
 /// `None` for `--help`; else the folder (relative to `here`), if given, and `--trash-leftovers`.
@@ -954,6 +1036,29 @@ mod tests {
         });
         assert_eq!(send_new_task(&sock, &task), Ok(created));
         assert_eq!(send_new_task(&sock, &task), Err("no slug".into()));
+        server.join().unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn task_issue_round_trips_over_control_socket() {
+        let dir = std::env::temp_dir().join(format!("waddle-ctrl-taskissue-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let sock = dir.join("waddle.sock");
+        let (tx, rx) = async_channel::unbounded();
+        listen_at(sock.clone(), tx).unwrap();
+        let server = std::thread::spawn(move || {
+            for answer in [Ok(PathBuf::from("/t/fix-it")), Err("not in a task".to_string())] {
+                let Request::TaskIssue { session, dir, issue, reply } = rx.recv_blocking().unwrap() else {
+                    panic!("expected task issue request");
+                };
+                assert_eq!((session.as_deref(), dir.as_path()), (Some("s1"), Path::new("/w")));
+                assert_eq!(issue.as_deref(), answer.is_ok().then_some("COR-1"));
+                reply.send(answer).unwrap();
+            }
+        });
+        assert_eq!(send_task_issue(&sock, Some("s1"), Path::new("/w"), Some("COR-1")), Ok("/t/fix-it".into()));
+        assert_eq!(send_task_issue(&sock, Some("s1"), Path::new("/w"), None), Err("not in a task".into()));
         server.join().unwrap();
         std::fs::remove_dir_all(&dir).ok();
     }

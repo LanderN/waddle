@@ -156,6 +156,33 @@ pub struct TaskInfo {
     pub worktrees: usize,
     #[serde(default)]
     pub modified_ms: u64,
+    /// The timer target set by hand (`waddle task issue`, the card's popup), which wins over the
+    /// one the task's branches and name give.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<String>,
+}
+
+/// The external time tracker's state, from `timer_command` in `settings.json` (see `timer` in the
+/// server).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerState {
+    /// None when the tracker runs no timer.
+    pub running: Option<RunningTimer>,
+}
+
+/// The timer the tracker runs: an opaque target label (`COR-1631`, `Support`) and its start.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunningTimer {
+    pub target: String,
+    /// Seconds since the epoch.
+    pub since: i64,
+}
+
+impl TimerState {
+    /// The running timer when its target is `target`, ignoring case.
+    pub fn running_on(&self, target: &str) -> Option<&RunningTimer> {
+        self.running.as_ref().filter(|r| r.target.eq_ignore_ascii_case(target))
+    }
 }
 
 /// A scanned folder or git repo available as task context on a machine.
@@ -198,6 +225,10 @@ pub struct BotInfo {
     /// The first line of the bot's `subtitle` file (see `bots::subtitle` in the server).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subtitle: Option<String>,
+    /// The bot's fixed timer target: the first line of its `timer` file (see `bots::timer` in the
+    /// server).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timer: Option<String>,
 }
 
 /// A bot's scheduled prompt (`schedule.toml` in its folder), as the Automations pane shows it.

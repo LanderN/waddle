@@ -13,7 +13,7 @@ use waddle_protocol::chat::{ImageBytes, ImageKind};
 use waddle_protocol::layout::{Content, Dir, Layout};
 use waddle_protocol::model::{
     Automation, BotInfo, Closing, MachineStatus, PendingTask, ProbesSnapshot, ProjectInfo, RepoStatus, Session,
-    SessionOption, SessionView, SharedSettings, Status, TaskInfo, TerminalInfo, ThemeDef,
+    SessionOption, SessionView, SharedSettings, Status, TaskInfo, TerminalInfo, ThemeDef, TimerState,
 };
 use waddle_protocol::terminal::{TermKeyEvent, TermMods};
 use waddle_protocol::todo::{LinkState, Todo};
@@ -79,6 +79,8 @@ pub struct Waddle {
     show_closed: bool,
     automations: Vec<Automation>,
     /// Context window per model, learned from any session's transcript. See `Transcript::share_window`.
+    /// The time tracker's state; none when the server has no `timer_command`.
+    timer: Option<TimerState>,
     context_windows: HashMap<String, u64>,
     /// The task the remove dialog is for, and what its folder holds besides links (see
     /// `ServerMsg::TaskLeftovers`), empty until the server reports some.
@@ -303,6 +305,7 @@ impl Waddle {
             focus: cx.focus_handle(),
             bot_name,
             bot_agent: Agent::Claude,
+            timer: None,
             bot_machine: None,
             bot_open: false,
             bot_error: None,
@@ -490,6 +493,10 @@ impl Waddle {
                 self.error = Some(message);
                 cx.notify();
             }
+            ServerMsg::TimerChanged { timer } => {
+                self.timer = timer;
+                cx.notify();
+            }
             ServerMsg::TaskLeftovers { task, leftovers } => {
                 self.removing = Some((task, leftovers));
                 window.focus(&self.focus, cx);
@@ -581,6 +588,7 @@ impl Waddle {
         self.sync_badge();
         if let Some(id) = self.pending_open_session.take()
             && self.session(&id).is_some()
+        self.timer = snap.timer;
         {
             self.select(&id, window, cx);
         }

@@ -9,7 +9,7 @@ use crate::agent::Agent;
 use crate::layout::{Content, Dir, Drop, Layout};
 use crate::model::{
     Automation, BotInfo, Closing, MachineStatus, PendingTask, ProbesSnapshot, ProjectInfo, RepoStatus,
-    SessionOption, SessionView, SharedSettings, TaskInfo, TerminalInfo, ThemeDef,
+    SessionOption, SessionView, SharedSettings, TaskInfo, TerminalInfo, ThemeDef, TimerState,
 };
 use crate::terminal::{
     TermFrame, TermKeyEvent, TermMods, TermMouseAction, TermMouseButton, TermPointer, TermSelect,
@@ -50,6 +50,9 @@ pub struct Snapshot {
     /// Every bot's scheduled prompts, soonest first.
     #[serde(default)]
     pub automations: Vec<Automation>,
+    /// The time tracker's state; none when `timer_command` is not set.
+    #[serde(default)]
+    pub timer: Option<TimerState>,
 }
 
 /// Server-to-client WebSocket messages.
@@ -103,6 +106,9 @@ pub enum ServerMsg {
     },
     AutomationsChanged {
         automations: Vec<Automation>,
+    },
+    TimerChanged {
+        timer: Option<TimerState>,
     },
     /// Status transition worth notifying if the client isn't actively viewing `session`.
     Notify {
@@ -252,6 +258,11 @@ pub enum ClientMsg {
         #[serde(default)]
         trash_leftovers: bool,
     },
+    /// Sets a task's timer target by hand, or clears it with no `issue`.
+    SetTaskIssue {
+        task: PathBuf,
+        issue: Option<String>,
+    },
     CreateBot {
         name: String,
         agent: Agent,
@@ -273,6 +284,12 @@ pub enum ClientMsg {
     SetAutoResume {
         on: bool,
     },
+    /// Starts the time tracker's timer on `target`, through `timer_command`.
+    StartTimer {
+        target: String,
+    },
+    /// Stops the time tracker's timer, through `timer_command`.
+    StopTimer,
     /// Moves a todo to another column, or closes it as done.
     SetTodoStatus {
         id: String,

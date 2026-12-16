@@ -12,7 +12,7 @@ use waddle_protocol::chat::image_message;
 use waddle_protocol::layout::{Content, Dir, Layout};
 use waddle_protocol::model::{
     Automation, BotInfo, Closing, MachineStatus, PendingTask, ProbesSnapshot, ProjectInfo, RepoStatus, Session,
-    SessionOption, SessionView, SharedSettings, Split, Status, TaskInfo, TerminalInfo, ThemeDef,
+    SessionOption, SessionView, SharedSettings, Split, Status, TaskInfo, TerminalInfo, ThemeDef, TimerState,
     notify_event,
 };
 use waddle_protocol::wire::{ClientMsg, LayoutOp, ServerMsg, Snapshot};
@@ -22,7 +22,7 @@ use tokio::sync::{Mutex, mpsc};
 use crate::push::PushHub;
 use crate::server::terminals::{ClientId, ClientSink, TerminalHub, TerminalTheme};
 use crate::server::transcripts::{TranscriptHub, read_background_tail, transcript_path};
-use crate::{bots, bridge, control, forge, hc, layout, links, machine, planner, probes, projects, schedules, store, titles, todos};
+use crate::{bots, bridge, control, forge, hc, layout, links, machine, planner, probes, projects, schedules, store, timer, titles, todos};
 use waddle_protocol::todo::{LinkState, Todo};
 
 const SHIPPED_THEMES: [(&str, &str); 2] = [
@@ -101,6 +101,8 @@ pub struct ServerState {
     todos: Vec<Todo>,
     link_states: HashMap<String, LinkState>,
     automations: Vec<Automation>,
+    /// None while `timer_command` is not set (see `timer`).
+    timer: Option<TimerState>,
     _dirty: Arc<AtomicBool>,
     transcripts: TranscriptHub,
     term_hub: TerminalHub,
@@ -182,6 +184,7 @@ impl ServerState {
             }),
             link_states: HashMap::new(),
             automations: vec![],
+            timer: None,
             _dirty: dirty.clone(),
             transcripts: TranscriptHub::new(),
             term_hub,
@@ -261,6 +264,7 @@ impl ServerState {
             todos: self.todos.clone(),
             link_states: self.link_states.clone(),
             automations: self.automations.clone(),
+            timer: self.timer.clone(),
         }
     }
 
@@ -281,16 +285,13 @@ impl ServerState {
             .iter()
             .map(|path| {
                 let repos = self.repo_names(path).unwrap_or_default();
-                let worktrees = if machine::split(path).0.is_some() {
-                    0
-                } else {
-                    projects::own_worktrees(path).len()
-                };
+                let local = machine::split(path).0.is_none();
                 TaskInfo {
                     path: path.clone(),
                     repos,
-                    worktrees,
+                    worktrees: if local { projects::own_worktrees(path).len() } else { 0 },
                     modified_ms: modified_ms(path),
+                    issue: if local { projects::task_issue(path) } else { None },
                 }
             })
             .collect()
@@ -1221,6 +1222,11 @@ impl ServerState {
             ClientMsg::RemoveTask { task, trash_leftovers } => {
                 self.remove_task(shared, Remover::Client(client), task, trash_leftovers);
             }
+            ClientMsg::SetTaskIssue { task, issue } => {
+                if let Err(message) = self.set_task_issue(&task, issue.as_deref()) {
+                    self.send_to(client, ServerMsg::Error { message });
+                }
+            }
             ClientMsg::CreateBot { name, agent, machine, area } => {
                 self.create_bot(shared, client, name, agent, machine, area);
             }
@@ -1243,6 +1249,8 @@ impl ServerState {
                     st.reload_todos();
                 });
             }
+            ClientMsg::StartTimer { target } => self.run_timer(shared, client, vec!["start".into(), target]),
+            ClientMsg::StopTimer => self.run_timer(shared, client, vec!["stop".into()]),
             ClientMsg::SetAgentCli { on } => {
                 if self.settings.agent_cli != on {
                     self.settings.agent_cli = on;
@@ -1331,6 +1339,50 @@ impl ServerState {
             }
             ClientMsg::Ping => self.send_to(client, ServerMsg::Pong),
         }
+    }
+
+    /// Sets or clears a task's timer target (see `projects::task_issue`); kept for this machine's
+    /// tasks only.
+    fn set_task_issue(&mut self, task: &Path, issue: Option<&str>) -> Result<(), String> {
+        if machine::split(task).0.is_some() {
+            return Err("Issues are kept for this machine's tasks only".into());
+        }
+        if !projects::is_task_folder(task) {
+            return Err(format!("Not a task folder: {}", task.display()));
+        }
+        projects::set_task_issue(task, issue)?;
+        self.emit_tasks();
+        Ok(())
+    }
+
+    /// The local task of session `id` when it has one, else the deepest local task folder holding
+    /// `dir`, seen through the task links.
+    fn task_of(&self, session: Option<&str>, dir: &Path) -> Option<PathBuf> {
+        let local = |f: &&PathBuf| machine::split(f).0.is_none();
+        if let Some(folder) = session.and_then(|id| self.session(id)).map(|s| s.folder().to_path_buf())
+            && self.folders.iter().filter(local).any(|f| *f == folder)
+        {
+            return Some(folder);
+        }
+        let dir = projects::through_links(dir, &self.links);
+        self.folders.iter().filter(local).filter(|f| dir.starts_with(f)).max_by_key(|f| f.components().count()).cloned()
+    }
+
+    /// Runs `timer_command` with `args` off the state lock, then asks the tracker for its timer.
+    fn run_timer(&self, shared: &SharedState, client: ClientId, args: Vec<String>) {
+        let shared = shared.clone();
+        self.rt.spawn(async move {
+            let res = tokio::task::spawn_blocking(move || {
+                let argv = timer::command().ok_or("timer_command is not set")?;
+                timer::run(&argv, &args.iter().map(String::as_str).collect::<Vec<_>>())
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()));
+            if let Err(e) = res {
+                shared.lock().await.send_to(client, ServerMsg::Error { message: format!("Timer: {e}") });
+            }
+            refresh_timer(&shared).await;
+        });
     }
 
     fn set_preferred_agent(&mut self, agent: Agent) {
@@ -1471,7 +1523,7 @@ impl ServerState {
                     if let Some(Ok(listing)) = st.listings.get_mut(&m)
                         && !listing.bots.iter().any(|b| b.name == name)
                     {
-                        listing.bots.push(BotInfo { name: name.clone(), agent, machine: Some(m.clone()), avatar: None, subtitle: None });
+                        listing.bots.push(BotInfo { name: name.clone(), agent, machine: Some(m.clone()), avatar: None, subtitle: None, timer: None });
                     }
                     st.emit_bots();
                     st.layout.area = area;
@@ -2218,6 +2270,14 @@ fn spawn_background_loops(
                         }
                     }
                 }
+                control::Request::TaskIssue { session, dir, issue, reply } => {
+                    let mut st = st_ctrl.lock().await;
+                    let res = match st.task_of(session.as_deref(), &dir) {
+                        Some(task) => st.set_task_issue(&task, issue.as_deref()).map(|()| task),
+                        None => Err("not in a task; run it from a task's chat or folder".into()),
+                    };
+                    let _ = reply.send(res);
+                }
                 control::Request::Show { session, images, reply } => {
                     let _ = reply.send(st_ctrl.lock().await.show_images(session.as_deref(), &images));
                 }
@@ -2643,6 +2703,14 @@ fn spawn_background_loops(
         }
     });
 
+    let st_tc = shared.clone();
+    rt.spawn(async move {
+        loop {
+            refresh_timer(&st_tc).await;
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        }
+    });
+
     let st_h = shared.clone();
     rt.spawn(async move {
         loop {
@@ -2685,6 +2753,32 @@ fn spawn_background_loops(
 
 /// Merges fresh local git status with previously fetched forge `Review` info so 4-second git
 /// refreshes keep MR/pipeline badges intact unless a repo switched branches.
+/// Asks the tracker for its timer (`timer_command current`) off the state lock and sends a change
+/// to every client. A failed reading keeps the last one, logged; it still shows the timer once
+/// `timer_command` is set.
+async fn refresh_timer(shared: &SharedState) {
+    let read = tokio::task::spawn_blocking(|| {
+        let argv = timer::command()?;
+        Some(timer::run(&argv, &["current"]).and_then(|out| timer::parse_current(&out)))
+    })
+    .await
+    .ok()
+    .flatten();
+    let mut st = shared.lock().await;
+    let next = match read {
+        None => None,
+        Some(Ok(running)) => Some(TimerState { running }),
+        Some(Err(e)) => {
+            eprintln!("waddle serve: timer: {e}");
+            Some(st.timer.clone().unwrap_or_default())
+        }
+    };
+    if st.timer != next {
+        st.timer = next.clone();
+        st.broadcast(ServerMsg::TimerChanged { timer: next });
+    }
+}
+
 fn merge_git_statuses(existing: Option<&[RepoStatus]>, fresh: Vec<RepoStatus>) -> Vec<RepoStatus> {
     let Some(prev) = existing else { return fresh };
     fresh
@@ -2889,22 +2983,22 @@ mod tests {
 
     #[test]
     fn merge_bots_keeps_local_over_remote_and_reports_duplicates() {
-        let local = vec![BotInfo { name: "helper".into(), agent: Agent::Claude, machine: None, avatar: None, subtitle: None }];
+        let local = vec![BotInfo { name: "helper".into(), agent: Agent::Claude, machine: None, avatar: None, subtitle: None, timer: None }];
         let box_a = vec![
-            BotInfo { name: "helper".into(), agent: Agent::Codex, machine: Some("alpha".into()), avatar: None, subtitle: None },
-            BotInfo { name: "ops".into(), agent: Agent::Antigravity, machine: Some("alpha".into()), avatar: None, subtitle: None },
+            BotInfo { name: "helper".into(), agent: Agent::Codex, machine: Some("alpha".into()), avatar: None, subtitle: None, timer: None },
+            BotInfo { name: "ops".into(), agent: Agent::Antigravity, machine: Some("alpha".into()), avatar: None, subtitle: None, timer: None },
         ];
         let box_b = vec![
-            BotInfo { name: "ops".into(), agent: Agent::Claude, machine: Some("beta".into()), avatar: None, subtitle: None },
-            BotInfo { name: "zeta".into(), agent: Agent::Codex, machine: Some("beta".into()), avatar: None, subtitle: None },
+            BotInfo { name: "ops".into(), agent: Agent::Claude, machine: Some("beta".into()), avatar: None, subtitle: None, timer: None },
+            BotInfo { name: "zeta".into(), agent: Agent::Codex, machine: Some("beta".into()), avatar: None, subtitle: None, timer: None },
         ];
         let (merged, conflicts) = merge_bots(local, vec![("beta", &box_b), ("alpha", &box_a)]);
         assert_eq!(
             merged,
             vec![
-                BotInfo { name: "helper".into(), agent: Agent::Claude, machine: None, avatar: None, subtitle: None },
-                BotInfo { name: "ops".into(), agent: Agent::Antigravity, machine: Some("alpha".into()), avatar: None, subtitle: None },
-                BotInfo { name: "zeta".into(), agent: Agent::Codex, machine: Some("beta".into()), avatar: None, subtitle: None },
+                BotInfo { name: "helper".into(), agent: Agent::Claude, machine: None, avatar: None, subtitle: None, timer: None },
+                BotInfo { name: "ops".into(), agent: Agent::Antigravity, machine: Some("alpha".into()), avatar: None, subtitle: None, timer: None },
+                BotInfo { name: "zeta".into(), agent: Agent::Codex, machine: Some("beta".into()), avatar: None, subtitle: None, timer: None },
             ]
         );
         assert_eq!(
@@ -2937,8 +3031,8 @@ mod tests {
             mk("bot_dup", "localbot", "box:/home/b/.config/waddle/bots/localbot", Some("localbot"), false),
         ];
         let bots = vec![
-            BotInfo { name: "localbot".into(), agent: Agent::Claude, machine: None, avatar: None, subtitle: None },
-            BotInfo { name: "pat".into(), agent: Agent::Claude, machine: Some("box".into()), avatar: None, subtitle: None },
+            BotInfo { name: "localbot".into(), agent: Agent::Claude, machine: None, avatar: None, subtitle: None, timer: None },
+            BotInfo { name: "pat".into(), agent: Agent::Claude, machine: Some("box".into()), avatar: None, subtitle: None, timer: None },
         ];
         let protected: HashSet<String> = ["s2".to_string()].into_iter().collect();
 

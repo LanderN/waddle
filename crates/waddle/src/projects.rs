@@ -9,6 +9,10 @@ use std::process::Command;
 use waddle_protocol::model::ProjectInfo;
 
 const PROJECTS_FILE: &str = ".projects";
+/// The task's hand-set timer target (`waddle task issue`), one line.
+const ISSUE_FILE: &str = ".issue";
+/// What a task folder holds besides its links.
+const META_FILES: [&str; 2] = [PROJECTS_FILE, ISSUE_FILE];
 
 pub fn name(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
@@ -159,6 +163,32 @@ pub(crate) fn task_projects_in(task: &Path, home: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// The timer target set by hand for `task`, which wins over the one its branches and name give.
+pub fn task_issue(task: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(task.join(ISSUE_FILE)).ok()?;
+    text.lines().next().map(str::trim).filter(|l| !l.is_empty()).map(String::from)
+}
+
+/// Sets `task`'s timer target (see `task_issue`), or clears it. An issue key comes uppercased
+/// (`cor-1640` → `COR-1640`). The folder keeps its modification time, which orders the sidebar.
+pub fn set_task_issue(task: &Path, issue: Option<&str>) -> Result<(), String> {
+    let path = task.join(ISSUE_FILE);
+    let modified = std::fs::metadata(task).and_then(|m| m.modified()).map_err(|e| e.to_string())?;
+    match issue.map(str::trim).filter(|i| !i.is_empty()) {
+        Some(issue) if issue.contains(['\n', '\r']) => return Err("an issue is one line".into()),
+        Some(issue) => {
+            let upper = issue.to_ascii_uppercase();
+            let issue = if waddle_protocol::time::is_issue_key(&upper) { upper } else { issue.to_string() };
+            std::fs::write(&path, format!("{issue}\n")).map_err(|e| format!("{ISSUE_FILE}: {e}"))?;
+        }
+        None => match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("{ISSUE_FILE}: {e}")),
+            _ => {}
+        },
+    }
+    std::fs::File::open(task).and_then(|f| f.set_modified(modified)).map_err(|e| e.to_string())
+}
+
 /// Every task folder: the folders directly under `~/.waddle/tasks`.
 pub fn task_folders() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = std::fs::read_dir(tasks_dir()).into_iter().flatten().flatten()
@@ -199,10 +229,10 @@ pub fn own_worktrees(task: &Path) -> Vec<PathBuf> {
         .filter_map(|p| std::fs::canonicalize(p).ok()).filter(|t| t.starts_with(&root)).collect()
 }
 
-/// What in a task folder `remove` would leave behind: everything but its links and projects file.
+/// What in a task folder `remove` would leave behind: everything but its links and `META_FILES`.
 pub fn leftovers(task: &Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(task).into_iter().flatten().flatten()
-        .filter(|e| !e.path().is_symlink() && e.file_name() != PROJECTS_FILE)
+        .filter(|e| !e.path().is_symlink() && !META_FILES.iter().any(|m| e.file_name() == *m))
         .map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     names.sort();
     names
@@ -268,9 +298,11 @@ fn remove(task: &Path, worktrees: &Path, trash: Option<Trash>) -> Result<(), Str
     for link in entries.iter().filter(|p| p.is_symlink()) {
         std::fs::remove_file(link).map_err(|e| format!("{}: {e}", self::name(link)))?;
     }
-    let meta = task.join(PROJECTS_FILE);
-    if meta.is_file() {
-        std::fs::remove_file(&meta).map_err(|e| format!("{PROJECTS_FILE}: {e}"))?;
+    for file in META_FILES {
+        let meta = task.join(file);
+        if meta.is_file() {
+            std::fs::remove_file(&meta).map_err(|e| format!("{file}: {e}"))?;
+        }
     }
     if let Some(trash) = trash {
         for name in leftovers(task) {
@@ -380,6 +412,15 @@ mod tests {
         std::fs::write(task.join("notes.txt"), "x").unwrap();
         std::os::unix::fs::symlink(&main, task.join("alpha")).unwrap();
         super::write_projects_in(&task, &[main.to_string_lossy().into_owned()], &root).unwrap();
+        assert_eq!(super::task_issue(&task), None);
+        let modified = std::fs::metadata(&task).unwrap().modified().unwrap();
+        super::set_task_issue(&task, Some(" cor-1631 ")).unwrap();
+        assert_eq!(super::task_issue(&task).as_deref(), Some("COR-1631"));
+        assert_eq!(std::fs::metadata(&task).unwrap().modified().unwrap(), modified);
+        super::set_task_issue(&task, None).unwrap();
+        super::set_task_issue(&task, None).unwrap();
+        assert_eq!(super::task_issue(&task), None);
+        super::set_task_issue(&task, Some("Support")).unwrap();
         assert_eq!(super::leftovers(&task), ["notes.txt", "scratchpad"]);
         let err = super::remove(&task, &root.join("worktrees/t"), None).unwrap_err();
         assert!(err.ends_with("still holds notes.txt, scratchpad") || err.ends_with("still holds scratchpad, notes.txt"), "{err}");

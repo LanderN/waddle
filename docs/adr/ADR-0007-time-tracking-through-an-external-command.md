@@ -1,0 +1,34 @@
+# ADR-0007: Time tracking through an external command
+
+Status: accepted.
+
+## Context
+
+The owner books time on issues and fixed tasks in a time tracker. The sidebar shows the tasks and
+bots the time belongs to, so starting and stopping the tracker's timer from there saves a trip to
+the tracker. Trackers differ, and Waddle should not carry one tracker's API, login or issue
+lookup.
+
+## Decision
+
+- Waddle talks to the tracker through one command, `timer_command` in `settings.json`: an argv
+  prefix (an argument's leading `~/` is the home folder) to which Waddle appends `start <target>`,
+  `stop` or `current`. `current` prints one line of JSON, `{"target":"COR-1631","since":"<RFC 3339
+  time>"}` or `{"target":null}`. A non-zero exit is an error whose message is the last line of
+  stderr. A target is an opaque label (an issue key, or a name like `Support`); Waddle compares
+  targets ignoring case and never interprets them otherwise. A small script adapts any tracker to
+  this contract.
+- Without `timer_command`, no timer appears anywhere. The server reads the setting on every run,
+  so adding or changing it needs no restart.
+- `waddle serve` owns the timer state: it runs `current` every 60 s and right after each `start`
+  or `stop` it ran, off the state lock, and sends the result to every client (`timer` in the
+  snapshot, `TimerChanged`). Clients ask with `StartTimer` and `StopTimer` and never run the
+  command themselves, so the web client works the same and every window agrees. A failed
+  `current` keeps the last state and is only logged; a failed `start` or `stop` shows its message
+  as an error in the window that asked.
+- A task's target is its hand-set issue (`.issue` in the task folder, set by `waddle task issue`
+  or the card's popup), else the issue key one of its branches starts with after the type prefix
+  (`feature/cor-1616-…` → `COR-1616`), else the key its slug starts with. Clients work this out
+  from what they already have (branches from the review lines, the slug), so only the hand-set
+  issue travels in `TaskInfo`. Hand-set issues are kept for tasks on this machine only.
+- A bot's target is the first line of a `timer` file in its folder, read like its `subtitle`.

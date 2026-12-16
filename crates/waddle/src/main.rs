@@ -25,6 +25,7 @@ mod push;
 mod schedules;
 mod server;
 mod store;
+mod timer;
 mod titles;
 mod todos;
 mod transport;
@@ -41,6 +42,7 @@ Commands:
            --prompt <text>|-        start a local task with a chat, as the New task dialog does
   task remove [--trash-leftovers] [<folder>]
                                     remove a task (default: this chat's) and end its sessions
+  task issue <key>|clear            set or clear the timer target of this chat's task
   show <file>…                      open images in Waddle's image viewer
   todo list|add|update|close […]    read and change the owner's todo list
   serve [--bind <ip>] [--port <port>] [--web-dir <dir>]

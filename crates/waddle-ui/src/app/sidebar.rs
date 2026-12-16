@@ -1157,7 +1157,7 @@ mod tests {
     use super::{in_bot_folder, owner_task};
 
     fn bot(name: &str, machine: Option<&str>) -> BotInfo {
-        BotInfo { name: name.into(), agent: Agent::Claude, machine: machine.map(Into::into), avatar: None, subtitle: None }
+        BotInfo { name: name.into(), agent: Agent::Claude, machine: machine.map(Into::into), avatar: None, subtitle: None, timer: None }
     }
 
     #[test]
