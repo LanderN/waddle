@@ -130,7 +130,21 @@ impl Picker {
 struct Pick {
     label: String,
     hint: Option<String>,
+    /// What a task or pane is ("Task", "Terminal"…), shown on the right on touch too.
+    kind: Option<&'static str>,
+    /// More text the query matches besides `label`, lowercased (a task's repos, branches, issue).
+    keys: String,
     run: PickRun,
+}
+
+impl Pick {
+    fn new(label: String, hint: Option<String>, run: PickRun) -> Self {
+        Pick { label, hint, kind: None, keys: String::new(), run }
+    }
+
+    fn matches(&self, query: &str) -> bool {
+        self.label.to_lowercase().contains(query) || self.keys.contains(query)
+    }
 }
 
 #[derive(Clone)]
@@ -138,6 +152,8 @@ enum PickRun {
     Act(Act),
     ShellTab(Option<String>),
     Theme(String),
+    Task(PathBuf),
+    Pane(u64),
 }
 
 impl Waddle {
@@ -330,7 +346,7 @@ impl Waddle {
         }
         let query = cx.new(|cx| {
             InputState::new(window, cx).placeholder(if kind == PickerKind::Palette {
-                "Search actions"
+                "Search actions, tasks and panes"
             } else {
                 "Search themes"
             })
@@ -406,15 +422,45 @@ impl Waddle {
                 } else {
                     a.key.map(actions::hint)
                 };
-                Pick { label: a.label.into(), hint, run: PickRun::Act(act) }
+                Pick::new(a.label.into(), hint, PickRun::Act(act))
             })
             .collect();
         for m in &self.machines {
-            picks.push(Pick {
-                label: format!("New shell tab · {}", m.name),
-                hint: None,
-                run: PickRun::ShellTab(Some(m.name.clone())),
-            });
+            picks.push(Pick::new(format!("New shell tab · {}", m.name), None, PickRun::ShellTab(Some(m.name.clone()))));
+        }
+        picks
+    }
+
+    /// Every task, then every pane on any tab, for the palette to find by name.
+    fn search_items(&self, cx: &App) -> Vec<Pick> {
+        let mut picks: Vec<Pick> = self
+            .tasks()
+            .into_iter()
+            .map(|task| {
+                let repos = self.task_repos(&task);
+                let name = self.heading_name(&task, &repos);
+                let label = match &name.key {
+                    Some(k) => format!("{k} {}", name.name),
+                    None => name.name,
+                };
+                let mut keys: Vec<String> = repos;
+                keys.extend(self.reviews.get(&task).into_iter().flatten().filter_map(|r| r.branch.clone()));
+                keys.extend(self.task_target(&task));
+                keys.extend(super::sidebar::task_slug(&task, &self.home));
+                keys.extend(time::split_machine(&task).0.map(String::from));
+                let keys = keys.join(" ").to_lowercase();
+                Pick { label, hint: None, kind: Some("Task"), keys, run: PickRun::Task(task) }
+            })
+            .collect();
+        for (_, pane, content) in self.layout.all() {
+            let kind = match &content {
+                Content::Empty => continue,
+                Content::Chat(_) => "Chat",
+                Content::Terminal { .. } => "Terminal",
+                Content::Subagent { .. } => "Subagent",
+                Content::Todos | Content::Automations | Content::Settings => "Pane",
+            };
+            picks.push(Pick { kind: Some(kind), ..Pick::new(self.header_text(&content, cx), None, PickRun::Pane(pane)) });
         }
         picks
     }
@@ -422,15 +468,19 @@ impl Waddle {
     fn picks(&self, cx: &App) -> Vec<Pick> {
         let Some(p) = &self.picker else { return vec![] };
         let query = p.query.read(cx).value().to_lowercase();
-        let all = match p.kind {
+        let mut all = match p.kind {
             PickerKind::Palette => self.palette_items(),
             PickerKind::Themes => self
                 .theme_names()
                 .into_iter()
-                .map(|n| Pick { label: n.clone(), hint: None, run: PickRun::Theme(n) })
+                .map(|n| Pick::new(n.clone(), None, PickRun::Theme(n)))
                 .collect(),
         };
-        all.into_iter().filter(|i| i.label.to_lowercase().contains(&query)).collect()
+        // Tasks and panes show only once something is typed, below the actions.
+        if p.kind == PickerKind::Palette && !query.is_empty() {
+            all.extend(self.search_items(cx));
+        }
+        all.into_iter().filter(|i| i.matches(&query)).collect()
     }
 
     fn pick(&mut self, index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
@@ -444,6 +494,8 @@ impl Waddle {
             PickRun::Theme(name) => {
                 self.client.send(ClientMsg::SetTheme { name });
             }
+            PickRun::Task(task) => self.run(Act::Open, Target::Task(task), window, cx),
+            PickRun::Pane(pane) => self.show_pane(pane, window, cx),
         }
         cx.notify();
     }
@@ -703,7 +755,8 @@ impl Waddle {
                         )
                     })
                     .child(div().flex_1().min_w_0().truncate().text_color(theme::text()).child(pick.label))
-                    .when(!touch, |d| d.when_some(pick.hint, |d, h| d.child(hint(h)))),
+                    .when(!touch, |d| d.when_some(pick.hint, |d, h| d.child(hint(h))))
+                    .when_some(pick.kind, |d, k| d.child(hint(k))),
             );
         }
         let card = div()

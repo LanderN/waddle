@@ -328,7 +328,7 @@ impl Waddle {
         }.into_any_element()
     }
 
-    fn header_text(&self, content: &Content, cx: &App) -> String {
+    pub(super) fn header_text(&self, content: &Content, cx: &App) -> String {
         match content {
             Content::Chat(id) => match self.session(id) {
                 Some(s) => match (&s.bot, s.machine()) {

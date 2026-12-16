@@ -267,7 +267,7 @@ impl Waddle {
         bots_dir.is_some_and(|d| in_bot_folder(&t.cwd, bot, d))
     }
 
-    fn task_repos(&self, task: &Path) -> Vec<String> {
+    pub(super) fn task_repos(&self, task: &Path) -> Vec<String> {
         self.links
             .iter()
             .filter(|(_, link)| link.parent() == Some(task))
@@ -329,15 +329,20 @@ impl Waddle {
             })
     }
 
+    /// The name a task's heading shows; `repos` are the task's (see `task_repos`).
+    pub(super) fn heading_name(&self, task: &Path, repos: &[String]) -> names::TaskName {
+        match task_slug(task, &self.home) {
+            Some(slug) => names::task_name(&slug, repos),
+            None => names::TaskName { key: None, name: task_name(task, &self.home) },
+        }
+    }
+
     /// `under` is the card's colour while the heading is hovered, which its hover actions sit on.
     fn task_heading(&self, task: &Path, repos: &[String], status: Status, under: Hsla, cx: &mut Context<Self>) -> impl IntoElement {
         let touch = platform::is_touch(cx);
         let key = task.to_string_lossy().to_string();
         let slug = task_name(task, &self.home);
-        let name = match task_slug(task, &self.home) {
-            Some(slug) => names::task_name(&slug, repos),
-            None => names::TaskName { key: None, name: slug.clone() },
-        };
+        let name = self.heading_name(task, repos);
         let machine = time::split_machine(task).0;
         let mut acts = vec![Act::Open, Act::NewPane];
         let target = self.task_target(task);

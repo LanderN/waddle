@@ -852,6 +852,16 @@ impl Waddle {
             false => self.history.forward(current, open),
         };
         let Some(pane) = to else { return };
+        self.focus_on(pane, window, cx);
+    }
+
+    /// Shows `pane`, on whichever tab holds it, recording where the window was in `history`.
+    pub(super) fn show_pane(&mut self, pane: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.history.leave(self.layout.focused().0);
+        self.focus_on(pane, window, cx);
+    }
+
+    fn focus_on(&mut self, pane: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.layout.focus(pane);
         self.client.send(ClientMsg::Layout(LayoutOp::Focus { pane }));
         self.sync_views(window, cx);
