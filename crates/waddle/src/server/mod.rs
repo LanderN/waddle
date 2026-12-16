@@ -21,6 +21,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
 use gpui_kit::AssetSource;
+use waddle_protocol::model::Fonts;
 use waddle_protocol::wire::ClientMsg;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
@@ -68,77 +69,90 @@ pub struct FontManifest {
     pub files: Vec<FontEntry>,
 }
 
+/// The host's font files the web client may fetch, by id. Ids come from the file's path, so a
+/// cached file stays right when the settings name other fonts.
+#[derive(Default)]
 struct FontCatalog {
-    manifest: FontManifest,
-    paths: Vec<(String, PathBuf)>,
+    paths: std::sync::RwLock<std::collections::HashMap<String, PathBuf>>,
 }
 
 impl FontCatalog {
-    /// Resolves regular/bold/italic font files from the host via `fc-match` so `waddle-web`
-    /// renders with the host's installed fonts (Inter / Noto Sans Mono / MonaspiceNe) or clean
-    /// system fallbacks without checking binary font files into the repo.
-    fn discover() -> Self {
-        let mut seen_paths: Vec<PathBuf> = Vec::new();
-        let mut files = Vec::new();
-        let mut paths = Vec::new();
-
-        let mut add = |pattern: &str, expect_prefix: Option<&str>| -> Option<String> {
-            let out = Command::new("fc-match")
-                .args(["-f", "%{file}\n%{family}\n", pattern])
-                .stdin(Stdio::null())
-                .stderr(Stdio::null())
-                .output()
-                .ok()?;
-            if !out.status.success() { return None }
-            let text = String::from_utf8_lossy(&out.stdout);
-            let mut lines = text.lines();
-            let file = PathBuf::from(lines.next()?.trim());
-            let family = lines.next()?.split(',').next()?.trim().to_string();
-            if let Some(prefix) = expect_prefix
-                && !family.to_ascii_lowercase().starts_with(&prefix.to_ascii_lowercase())
-            {
-                return None;
-            }
-            if !file.is_file() { return None }
-            // GPUI's cosmic-text / swash loader supports TTF and OTF directly.
-            let ext = file.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-            if ext != "ttf" && ext != "otf" { return None }
-            if !seen_paths.contains(&file) {
-                let id = format!("f{}.{ext}", seen_paths.len());
-                seen_paths.push(file.clone());
-                files.push(FontEntry { id: id.clone(), url: format!("/api/fonts/{id}") });
-                paths.push((id, file));
-            }
-            Some(family)
-        };
-
-        let ui_family = add("Inter:style=Regular", Some("Inter"))
-            .or_else(|| add("sans-serif:style=Regular", None))
-            .unwrap_or_else(|| "Inter".into());
-        for style in ["Medium", "SemiBold", "Bold"] {
-            let _ = add(&format!("{ui_family}:style={style}"), Some(&ui_family));
-        }
-
-        let mono_family = add("Noto Sans Mono:style=Regular", Some("Noto Sans Mono"))
-            .or_else(|| add("monospace:style=Regular", None))
-            .unwrap_or_else(|| "Noto Sans Mono".into());
-        let _ = add(&format!("{mono_family}:style=Bold"), Some(&mono_family));
-
-        let term_family = add("MonaspiceNe Nerd Font Mono:style=Regular", Some("Monaspice"))
-            .unwrap_or_else(|| mono_family.clone());
-        for style in ["Bold", "Italic"] {
-            let _ = add(&format!("{term_family}:style={style}"), Some(&term_family));
-        }
-
-        // Include a symbol fallback font for UI glyphs (`⇧`, `⋯`, `↻`) absent from Noto Sans.
-        let _ = add(":charset=21e7", None);
-        let _ = add(":charset=22ef", None);
-
-        Self {
-            manifest: FontManifest { ui_family, mono_family, term_family, files },
-            paths,
-        }
+    /// The files and resolved families for `fonts`, found again on every call so a font
+    /// setting applies without a restart.
+    fn manifest(&self, fonts: &Fonts) -> FontManifest {
+        let (manifest, paths) = discover_fonts(fonts);
+        self.paths.write().unwrap().extend(paths);
+        manifest
     }
+
+    fn path(&self, id: &str) -> Option<PathBuf> {
+        self.paths.read().unwrap().get(id).cloned()
+    }
+}
+
+/// Resolves regular/bold/italic font files for `fonts` from the host via `fc-match` so
+/// `waddle-web` renders with the host's installed fonts, or clean system fallbacks (sans-serif,
+/// monospace, the code font for the terminal) for a family the host lacks, without checking
+/// binary font files into the repo.
+fn discover_fonts(fonts: &Fonts) -> (FontManifest, Vec<(String, PathBuf)>) {
+    let mut files = Vec::new();
+    let mut paths: Vec<(String, PathBuf)> = Vec::new();
+
+    let mut add = |pattern: &str, expect_prefix: Option<&str>| -> Option<String> {
+        let out = Command::new("fc-match")
+            .args(["-f", "%{file}\n%{family}\n", pattern])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        if !out.status.success() { return None }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut lines = text.lines();
+        let file = PathBuf::from(lines.next()?.trim());
+        let family = lines.next()?.split(',').next()?.trim().to_string();
+        if let Some(prefix) = expect_prefix
+            && !family.to_ascii_lowercase().starts_with(&prefix.to_ascii_lowercase())
+        {
+            return None;
+        }
+        if !file.is_file() { return None }
+        // GPUI's cosmic-text / swash loader supports TTF and OTF directly.
+        let ext = file.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        if ext != "ttf" && ext != "otf" { return None }
+        if !paths.iter().any(|(_, p)| *p == file) {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            file.hash(&mut h);
+            let id = format!("f{:016x}.{ext}", h.finish());
+            files.push(FontEntry { id: id.clone(), url: format!("/api/fonts/{id}") });
+            paths.push((id, file));
+        }
+        Some(family)
+    };
+
+    let ui_family = add(&format!("{}:style=Regular", fonts.ui), Some(&fonts.ui))
+        .or_else(|| add("sans-serif:style=Regular", None))
+        .unwrap_or_else(|| fonts.ui.clone());
+    for style in ["Medium", "SemiBold", "Bold"] {
+        let _ = add(&format!("{ui_family}:style={style}"), Some(&ui_family));
+    }
+
+    let mono_family = add(&format!("{}:style=Regular", fonts.code), Some(&fonts.code))
+        .or_else(|| add("monospace:style=Regular", None))
+        .unwrap_or_else(|| fonts.code.clone());
+    let _ = add(&format!("{mono_family}:style=Bold"), Some(&mono_family));
+
+    let term_family = add(&format!("{}:style=Regular", fonts.terminal), Some(&fonts.terminal))
+        .unwrap_or_else(|| mono_family.clone());
+    for style in ["Bold", "Italic"] {
+        let _ = add(&format!("{term_family}:style={style}"), Some(&term_family));
+    }
+
+    // Include a symbol fallback font for UI glyphs (`⇧`, `⋯`, `↻`) absent from Noto Sans.
+    let _ = add(":charset=21e7", None);
+    let _ = add(":charset=22ef", None);
+
+    (FontManifest { ui_family, mono_family, term_family, files }, paths)
 }
 
 pub fn server_info_path() -> PathBuf {
@@ -246,7 +260,7 @@ pub fn run(args: &[String]) -> i32 {
 
         let push = PushHub::load();
         let hub = ServerState::new(tokio::runtime::Handle::current(), push.clone());
-        let fonts = Arc::new(FontCatalog::discover());
+        let fonts = Arc::new(FontCatalog::default());
         let resolved_web_dir = web_dir.or_else(default_web_dir);
         let app_state = AppState { hub, fonts, push, web_dir: resolved_web_dir.clone() };
 
@@ -293,14 +307,16 @@ async fn health() -> impl IntoResponse {
 }
 
 async fn font_manifest(State(st): State<AppState>) -> impl IntoResponse {
-    Json(st.fonts.manifest.clone())
+    let fonts = st.hub.lock().await.fonts();
+    let catalog = st.fonts.clone();
+    Json(tokio::task::spawn_blocking(move || catalog.manifest(&fonts)).await.ok())
 }
 
 async fn font_file(State(st): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
-    let Some((_, path)) = st.fonts.paths.iter().find(|(fid, _)| fid == &id) else {
+    let Some(path) = st.fonts.path(&id) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let Ok(bytes) = tokio::fs::read(path).await else {
+    let Ok(bytes) = tokio::fs::read(&path).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let mime = if path.extension().and_then(|e| e.to_str()) == Some("otf") {
@@ -553,15 +569,20 @@ mod tests {
 
     #[test]
     fn font_catalog_discovers_system_fonts() {
-        let cat = FontCatalog::discover();
-        assert!(!cat.manifest.ui_family.is_empty());
-        assert!(!cat.manifest.mono_family.is_empty());
+        let cat = FontCatalog::default();
+        let manifest = cat.manifest(&Fonts::default());
+        assert!(!manifest.ui_family.is_empty());
+        assert!(!manifest.mono_family.is_empty());
         assert!(
-            cat.manifest.term_family == cat.manifest.mono_family
-                || cat.manifest.term_family.to_ascii_lowercase().starts_with("monaspice"),
+            manifest.term_family == manifest.mono_family
+                || manifest.term_family.to_ascii_lowercase().starts_with("monaspice"),
             "unexpected term_family: {}",
-            cat.manifest.term_family
+            manifest.term_family
         );
-        assert!(!cat.manifest.files.is_empty());
+        assert!(!manifest.files.is_empty());
+        assert!(manifest.files.iter().all(|f| cat.path(&f.id).is_some()));
+        // A family the host lacks falls back instead of naming a font nobody can load.
+        let missing = cat.manifest(&Fonts { ui: "No Such Font Family".into(), ..Fonts::default() });
+        assert_ne!(missing.ui_family, "No Such Font Family");
     }
 }

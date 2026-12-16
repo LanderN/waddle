@@ -14,14 +14,23 @@ use serde_json::Value;
 const SHIPPED_DEFAULT: &str = include_str!("../../../themes/paseo-dark.json");
 
 static UI_FONT: LazyLock<RwLock<String>> = LazyLock::new(|| RwLock::new("Inter".into()));
-static MONO_FONT: LazyLock<RwLock<String>> = LazyLock::new(|| RwLock::new("Noto Sans Mono".into()));
+static MONO_FONT: LazyLock<RwLock<String>> = LazyLock::new(|| RwLock::new("MonaspiceNe Nerd Font Mono".into()));
 static TERM_FONT: LazyLock<RwLock<String>> =
     LazyLock::new(|| RwLock::new("MonaspiceNe Nerd Font Mono".into()));
+static CODE_SIZE: AtomicU32 = AtomicU32::new(13.0_f32.to_bits());
+static TERM_SIZE: AtomicU32 = AtomicU32::new(14.5_f32.to_bits());
 
+/// The families to draw with; `reapply` shows them.
 pub fn set_fonts(ui: String, mono: String, term: String) {
     *UI_FONT.write().unwrap() = ui;
     *MONO_FONT.write().unwrap() = mono;
     *TERM_FONT.write().unwrap() = term;
+}
+
+/// The code and terminal font sizes in px at 100% zoom; `reapply` shows them.
+pub fn set_font_sizes(code: f32, term: f32) {
+    CODE_SIZE.store(code.to_bits(), Ordering::Relaxed);
+    TERM_SIZE.store(term.to_bits(), Ordering::Relaxed);
 }
 
 pub fn font_ui() -> String {
@@ -34,6 +43,11 @@ pub fn font_mono() -> String {
 
 pub fn font_term() -> String {
     TERM_FONT.read().unwrap().clone()
+}
+
+/// The code font's size: code in chats and diffs.
+pub fn code_size() -> Rems {
+    Rems(f32::from_bits(CODE_SIZE.load(Ordering::Relaxed)) / REM)
 }
 
 macro_rules! roles {
@@ -300,6 +314,12 @@ fn clamp_scale(scale: f32) -> f32 {
     scale.clamp(0.7, 2.0)
 }
 
+/// Applies the active theme again, after a font change.
+pub fn reapply(cx: &mut App) {
+    apply((*active()).clone(), cx);
+    cx.refresh_windows();
+}
+
 /// Sets the client-local UI scale and re-applies the GPUI component theme.
 pub fn set_scale(scale: f32, cx: &mut App) -> f32 {
     let s = (clamp_scale(scale) * 100.).round() / 100.;
@@ -350,7 +370,7 @@ fn apply(theme: Theme, cx: &mut App) {
         t.font_family = font_ui().into();
         t.font_size = px(REM * scale());
         t.mono_font_family = font_mono().into();
-        t.mono_font_size = px(13. * scale());
+        t.mono_font_size = px(code_size().0 * REM * scale());
         t.radius = px(7.);
         t.radius_lg = px(9.);
         // Every scrollbar shows while its content overflows, and draws nothing when it fits.
@@ -469,7 +489,7 @@ const fn r(px: f32) -> Rems {
 }
 
 pub fn terminal_font_size() -> Pixels {
-    px(14.5 * scale())
+    px(f32::from_bits(TERM_SIZE.load(Ordering::Relaxed)) * scale())
 }
 
 pub const TEXT: Rems = r(16.);

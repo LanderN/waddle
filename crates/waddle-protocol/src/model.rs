@@ -528,6 +528,51 @@ pub struct SharedSettings {
     /// when there is no tracker.
     #[serde(default)]
     pub timer_command: Vec<String>,
+    #[serde(default)]
+    pub fonts: Fonts,
+}
+
+/// The font families clients draw with, and the code and terminal sizes in px at 100% zoom
+/// (`ui_font`, `code_font`, `code_font_size`, `terminal_font`, `terminal_font_size` in
+/// `settings.json`). A family a client lacks falls back to its default font.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Fonts {
+    pub ui: String,
+    /// Code in chats and diffs, and the other monospaced labels.
+    pub code: String,
+    pub code_size: f32,
+    pub terminal: String,
+    pub terminal_size: f32,
+}
+
+impl Default for Fonts {
+    fn default() -> Self {
+        Self {
+            ui: "Inter".into(),
+            code: "MonaspiceNe Nerd Font Mono".into(),
+            code_size: 13.,
+            terminal: "MonaspiceNe Nerd Font Mono".into(),
+            terminal_size: 14.5,
+        }
+    }
+}
+
+impl Fonts {
+    pub const SIZES: std::ops::RangeInclusive<f32> = 8.0..=32.0;
+
+    /// Blank families back to their defaults and sizes into `SIZES`.
+    pub fn clean(self) -> Fonts {
+        let d = Fonts::default();
+        let family = |f: String, or: String| if f.trim().is_empty() { or } else { f.trim().to_string() };
+        let size = |s: f32, or: f32| if s.is_finite() { s.clamp(*Self::SIZES.start(), *Self::SIZES.end()) } else { or };
+        Fonts {
+            ui: family(self.ui, d.ui),
+            code: family(self.code, d.code),
+            code_size: size(self.code_size, d.code_size),
+            terminal: family(self.terminal, d.terminal),
+            terminal_size: size(self.terminal_size, d.terminal_size),
+        }
+    }
 }
 
 fn default_true() -> bool {
@@ -538,7 +583,8 @@ impl Default for SharedSettings {
     fn default() -> Self {
         Self { agent: Agent::Claude, mode: None, notifications: true, last_projects: BTreeMap::new(),
             recent_projects: BTreeMap::new(), agent_cli: false, auto_resume: true,
-            terminal_right_click_to_pane: false, project_roots: vec![], timer_command: vec![] }
+            terminal_right_click_to_pane: false, project_roots: vec![], timer_command: vec![],
+            fonts: Fonts::default() }
     }
 }
 

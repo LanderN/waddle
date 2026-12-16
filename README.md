@@ -372,7 +372,7 @@ terminal included). Menus and the palette show each action's key on the right.
   Linear issue's state, using the API key in `~/.config/waddle/linear-api-key` (without it,
   Linear links show no state), refreshed every 2 minutes.
 - **Settings**: the gear button at the bottom of the sidebar, or *Settings* in the palette, opens
-  the Settings pane beside the focused pane: the theme, zoom, default agent and permission mode,
+  the Settings pane beside the focused pane: the theme, zoom, fonts (see Fonts), default agent and permission mode,
   agent CLI, auto-resume, project folders (`project_roots`; *+ Add folder* opens the system's folder
   picker when the server runs on the same machine, else a field), the timer command
   (`timer_command`, split on spaces; empty turns time tracking off) and, in the browser, push
@@ -387,6 +387,14 @@ terminal included). Menus and the palette show each action's key on the right.
 - **Size**: Zoom in (`ctrl+=`), Zoom out (`ctrl+-`) and Reset zoom (`ctrl+0`), in Settings and
   the palette, scale the whole window, terminals included, in steps of 0.1. The scale is kept as
   `ui_scale` in `settings.json` (1.0 by default).
+- **Fonts**: the terminal font and size, the code font and size (code in chats and diffs, and the
+  other monospaced labels) and the interface font, set in Settings with a preview below them, are
+  kept as `terminal_font`, `terminal_font_size`, `code_font`, `code_font_size` and `ui_font` in
+  `settings.json` (defaults MonaspiceNe Nerd Font Mono at 14.5 and 13 px, and Inter; sizes are at
+  100% zoom, 8–32 px). A font field lists the families the window's system has and also takes a
+  typed name. Every window draws with the families by name and falls back to its default font for
+  one it lacks; the browser fetches the server's files for them from `/api/fonts` (falling back to
+  sans-serif, monospace, and the code font for the terminal) and fetches again when they change.
 - **Window**: it first opens at 80% of the display, centred, then where you left it (`window` in
   `settings.json`), moved back onto the display if that changed. Wayland does not let a program
   place its window, so there only the size comes back.

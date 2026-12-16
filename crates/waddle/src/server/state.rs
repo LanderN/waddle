@@ -137,6 +137,7 @@ impl ServerState {
             terminal_right_click_to_pane: raw_settings["terminal_right_click_to_pane"].as_bool() == Some(true),
             project_roots: strings(&raw_settings["project_roots"]),
             timer_command: strings(&raw_settings["timer_command"]),
+            fonts: store::fonts(&raw_settings),
         };
         let term_theme = resolve_terminal_theme(&themes, &active_theme);
         let ended_flag = dirty.clone();
@@ -1309,6 +1310,17 @@ impl ServerState {
                     self.rt.spawn(async move { refresh_timer(&shared).await });
                 }
             }
+            ClientMsg::SetFonts { fonts } => {
+                let fonts = fonts.clean();
+                if self.settings.fonts != fonts {
+                    if let Err(e) = store::save_fonts(&fonts) {
+                        self.send_to(client, ServerMsg::Error { message: format!("settings: {e}") });
+                    }
+                    self.settings.fonts = fonts;
+                    let settings = self.settings.clone();
+                    self.broadcast(ServerMsg::SettingsChanged { settings });
+                }
+            }
             ClientMsg::SetTheme { name } => {
                 self.themes = load_themes();
                 if self.themes.iter().any(|t| t.name == name) {
@@ -1425,6 +1437,10 @@ impl ServerState {
             }
             refresh_timer(&shared).await;
         });
+    }
+
+    pub fn fonts(&self) -> waddle_protocol::model::Fonts {
+        self.settings.fonts.clone()
     }
 
     fn set_preferred_agent(&mut self, agent: Agent) {

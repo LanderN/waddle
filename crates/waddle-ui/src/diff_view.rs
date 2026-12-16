@@ -32,7 +32,7 @@ pub fn diff(path: &str, hunks: &[Hunk], max_lines: usize, cx: &App) -> Div {
     }).collect();
     let width = lines.iter().filter_map(|l| l.numbers).map(|(o, n)| o.max(n)).max().map(|m| m.to_string().len());
     let more = lines.len().saturating_sub(max_lines);
-    div().flex().flex_col().font_family(theme::font_mono()).text_xs()
+    div().flex().flex_col().font_family(theme::font_mono()).text_size(theme::code_size())
         .children(lines.into_iter().take(max_lines).map(|l| line(l, width)))
         .when(more > 0, |d| d.child(div().pt(theme::TIGHT_GAP).text_color(theme::faint()).child(format!("… {more} more lines"))))
 }

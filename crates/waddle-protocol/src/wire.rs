@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::agent::Agent;
 use crate::layout::{Content, Dir, Drop, Layout};
 use crate::model::{
-    Automation, BotInfo, Closing, MachineStatus, PendingTask, ProbesSnapshot, ProjectInfo, RepoStatus,
+    Automation, BotInfo, Closing, Fonts, MachineStatus, PendingTask, ProbesSnapshot, ProjectInfo, RepoStatus,
     SessionOption, SessionView, SharedSettings, TaskInfo, TerminalInfo, ThemeDef, TimerState,
 };
 use crate::terminal::{
@@ -303,6 +303,10 @@ pub enum ClientMsg {
     /// Sets `SharedSettings::timer_command`; empty turns time tracking off.
     SetTimerCommand {
         argv: Vec<String>,
+    },
+    /// Sets `SharedSettings::fonts`.
+    SetFonts {
+        fonts: Fonts,
     },
     /// Starts the time tracker's timer on `target`, through `timer_command`.
     StartTimer {

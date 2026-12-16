@@ -3,7 +3,7 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, Sizable};
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement;
@@ -12,6 +12,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use waddle_protocol::agent::Agent;
 use waddle_protocol::layout::Content;
+use waddle_protocol::model::Fonts;
 use waddle_protocol::wire::ClientMsg;
 
 use super::{Target, Waddle};
@@ -32,18 +33,25 @@ const THEME_CARD: Rems = r(110.);
 const THEME_SWATCH: Rems = r(56.);
 const FIELD_WIDE: Rems = r(320.);
 
+/// The most font names a font field's list shows.
+const FONT_LIST_MAX: usize = 200;
+const FONT_LIST_H: f32 = 320.;
+
 /// The Settings pane's text fields, kept while a pane shows Settings.
 pub(super) struct Form {
     timer: Entity<InputState>,
     folder: Entity<InputState>,
+    fonts: [Entity<InputState>; 3],
+    /// The font families the system has, for the font fields' lists.
+    font_names: Vec<String>,
     /// The folder field shows in place of "+ Add folder".
     adding_folder: bool,
     _subs: Vec<Subscription>,
 }
 
 impl Form {
-    fn fields(&self) -> [&Entity<InputState>; 2] {
-        [&self.timer, &self.folder]
+    fn fields(&self) -> impl Iterator<Item = &Entity<InputState>> {
+        [&self.timer, &self.folder].into_iter().chain(&self.fonts)
     }
 }
 
@@ -52,7 +60,8 @@ impl Waddle {
         let mut column = div().w_full().max_w(COLUMN).px(theme::CARD_PAD).pb(theme::CARD_PAD).flex().flex_col();
         column = column.child(section("Appearance")).child(row("Theme", None, self.theme_cards(cx)));
 
-        column = column.child(section("Size and fonts")).child(row(
+        column = column.child(section("Size and fonts"));
+        column = column.child(row(
             "Zoom",
             Some("Everything: terminals, panels, text."),
             div().flex().items_center().gap(theme::ICON_GAP)
@@ -62,6 +71,18 @@ impl Waddle {
                 .child(Button::new("zoom-reset").outline().h(CONTROL).label("Reset")
                     .on_click(cx.listener(|this, _, window, cx| this.run(Act::ZoomReset, Target::Focused, window, cx)))),
         ));
+        if let Some(form) = &self.settings_form {
+            let f = &self.settings.fonts;
+            column = column
+                .child(row("Terminal font", None, div().flex().items_center().gap(theme::ICON_GAP)
+                    .child(self.font_field(form, FontField::Terminal, cx))
+                    .child(self.size_stepper("terminal-size", f.terminal_size, |f| &mut f.terminal_size, cx))))
+                .child(row("Code font", Some("Code in chats and diffs."), div().flex().items_center().gap(theme::ICON_GAP)
+                    .child(self.font_field(form, FontField::Code, cx))
+                    .child(self.size_stepper("code-size", f.code_size, |f| &mut f.code_size, cx))))
+                .child(row("Interface font", None, self.font_field(form, FontField::Ui, cx)))
+                .child(font_preview());
+        }
 
         let agents: Vec<Agent> = if self.available_agents.is_empty() { Agent::ALL.to_vec() } else { self.available_agents.clone() };
         let agent = self.settings.agent;
@@ -120,6 +141,52 @@ impl Waddle {
                     .text_xs().text_color(theme::text()).truncate().child(def.name.clone()))
                 .on_click(cx.listener(move |this, _, _, _| this.client.send(ClientMsg::SetTheme { name: name.clone() })))
         }))
+    }
+
+    /// A font family field with a list of the system's families matching what it holds.
+    fn font_field(&self, form: &Form, which: FontField, cx: &mut Context<Self>) -> impl IntoElement {
+        let state = form.fonts[which as usize].clone();
+        let query = state.read(cx).value().to_lowercase();
+        let current = self.settings.fonts.clone();
+        let names: Vec<String> = form.font_names.iter().filter(|n| n.to_lowercase().contains(&query)).take(FONT_LIST_MAX).cloned().collect();
+        // A field holding a whole name lists every family, to pick another.
+        let names = if names.len() <= 1 { form.font_names.iter().take(FONT_LIST_MAX).cloned().collect() } else { names };
+        let weak = cx.entity().downgrade();
+        let list = Button::new(("font-list", which as usize)).ghost().h(CONTROL)
+            .child(Icon::new(IconName::ChevronDown).size(theme::ICON_SM).text_color(theme::faint()))
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+                menu = menu.scrollable(true).max_h(px(FONT_LIST_H));
+                for name in &names {
+                    let (weak, name) = (weak.clone(), name.clone());
+                    let checked = which.get(&current) == name;
+                    menu = menu.item(PopupMenuItem::new(name.clone()).checked(checked).on_click(move |_, _, cx| {
+                        let name = name.clone();
+                        weak.update(cx, |this, _| this.save_fonts(|f| *which.get_mut(f) = name)).ok();
+                    }));
+                }
+                menu
+            });
+        div().w(FIELD_WIDE).flex().items_center().rounded(theme::RADIUS).border_1().border_color(theme::divider()).bg(theme::surface())
+            .when(which != FontField::Ui, |d| d.font_family(theme::font_mono()))
+            .child(div().flex_1().min_w_0().child(Input::new(&state).appearance(false).h(CONTROL)))
+            .child(list)
+    }
+
+    /// A font size between − and + buttons, a px at a time.
+    fn size_stepper(&self, id: &'static str, size: f32, field: fn(&mut Fonts) -> &mut f32, cx: &mut Context<Self>) -> Div {
+        stepper(id, format!("{size}"),
+            cx.listener(move |this, _, _, _| this.save_fonts(|f| *field(f) -= 1.)),
+            cx.listener(move |this, _, _, _| this.save_fonts(|f| *field(f) += 1.)))
+    }
+
+    /// Sends the fonts with `change` made, when it changes them.
+    fn save_fonts(&self, change: impl FnOnce(&mut Fonts)) {
+        let mut fonts = self.settings.fonts.clone();
+        change(&mut fonts);
+        let fonts = fonts.clean();
+        if fonts != self.settings.fonts {
+            self.client.send(ClientMsg::SetFonts { fonts });
+        }
     }
 
     /// A chip per project folder with a remove button, then "+ Add folder".
@@ -196,8 +263,22 @@ impl Waddle {
             (false, true) => self.settings_form = None,
             (true, false) => {
                 let timer = cx.new(|cx| InputState::new(window, cx).placeholder("~/bin/tracker"));
+                let fonts = [FontField::Terminal, FontField::Code, FontField::Ui]
+                    .map(|_| cx.new(|cx| InputState::new(window, cx).placeholder("Font family")));
                 let folder = cx.new(|cx| InputState::new(window, cx).placeholder("~/dev"));
-                let subs = vec![
+                let mut subs: Vec<Subscription> = fonts.iter().enumerate().map(|(i, field)| {
+                    let which = FontField::ALL[i];
+                    cx.subscribe_in(field, window, move |this: &mut Self, field, ev: &InputEvent, _, cx| match ev {
+                        InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                            let name = field.read(cx).value().trim().to_string();
+                            this.save_fonts(|f| *which.get_mut(f) = name);
+                        }
+                        // The list follows what the field holds.
+                        InputEvent::Change => cx.notify(),
+                        InputEvent::Focus => {}
+                    })
+                }).collect();
+                subs.extend([
                     cx.subscribe_in(&timer, window, |this: &mut Self, field, ev: &InputEvent, _, cx| {
                         if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                             let argv: Vec<String> = field.read(cx).value().split_whitespace().map(String::from).collect();
@@ -215,8 +296,9 @@ impl Waddle {
                         if let Some(form) = &mut this.settings_form { form.adding_folder = false }
                         cx.notify();
                     }),
-                ];
-                self.settings_form = Some(Form { timer, folder, adding_folder: false, _subs: subs });
+                ]);
+                let font_names = cx.text_system().all_font_names();
+                self.settings_form = Some(Form { timer, folder, fonts, font_names, adding_folder: false, _subs: subs });
                 self.refresh_settings_form(window, cx);
             }
             _ => {}
@@ -226,14 +308,22 @@ impl Waddle {
     /// Shows the shared settings in the fields the owner is not typing in.
     pub(super) fn refresh_settings_form(&self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = &self.settings_form else { return };
-        if form.timer.read(cx).focus_handle(cx).is_focused(window) { return }
-        let timer = self.settings.timer_command.join(" ");
-        form.timer.update(cx, |s, cx| if s.value() != timer { s.set_value(timer, window, cx) });
+        let fonts = &self.settings.fonts;
+        let values = [
+            (&form.timer, self.settings.timer_command.join(" ")),
+            (&form.fonts[FontField::Terminal as usize], fonts.terminal.clone()),
+            (&form.fonts[FontField::Code as usize], fonts.code.clone()),
+            (&form.fonts[FontField::Ui as usize], fonts.ui.clone()),
+        ];
+        for (field, value) in values {
+            if field.read(cx).focus_handle(cx).is_focused(window) { continue }
+            field.update(cx, |s, cx| if s.value() != value { s.set_value(value, window, cx) });
+        }
     }
 
     /// One of the Settings fields has the keyboard, so the pane keeps it (see `focus_pane`).
     pub(super) fn settings_field_focused(&self, window: &Window, cx: &App) -> bool {
-        self.settings_form.as_ref().is_some_and(|f| f.fields().iter().any(|s| s.read(cx).focus_handle(cx).is_focused(window)))
+        self.settings_form.as_ref().is_some_and(|f| f.fields().any(|s| s.read(cx).focus_handle(cx).is_focused(window)))
     }
 
     /// The default agent's permission modes; picking one makes it the default.
@@ -254,6 +344,57 @@ impl Waddle {
             menu
         })
     }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum FontField {
+    Terminal,
+    Code,
+    Ui,
+}
+
+impl FontField {
+    const ALL: [FontField; 3] = [FontField::Terminal, FontField::Code, FontField::Ui];
+
+    fn get(self, f: &Fonts) -> String {
+        match self {
+            FontField::Terminal => f.terminal.clone(),
+            FontField::Code => f.code.clone(),
+            FontField::Ui => f.ui.clone(),
+        }
+    }
+
+    fn get_mut(self, f: &mut Fonts) -> &mut String {
+        match self {
+            FontField::Terminal => &mut f.terminal,
+            FontField::Code => &mut f.code,
+            FontField::Ui => &mut f.ui,
+        }
+    }
+}
+
+/// A terminal line and a chat line with inline code, in the fonts and sizes they get.
+fn font_preview() -> Div {
+    let t = theme::active();
+    let (bg, fg, green, yellow) = match &t.terminal {
+        Some(term) => (theme::c(term.background), theme::c(term.foreground), theme::c(term.ansi[2]), theme::c(term.ansi[3])),
+        None => (theme::pane(), theme::text(), theme::success(), theme::warning()),
+    };
+    let line = || div().flex().whitespace_nowrap();
+    let terminal = div().px(theme::PANEL_PAD).py(theme::PANEL_PAD).flex().flex_col().bg(bg).text_color(fg)
+        .font_family(theme::font_term()).text_size(theme::terminal_font_size()).line_height(relative(1.4))
+        .child(line().child(div().text_color(green).child("~/dev/waddle")).child(" ")
+            .child(div().text_color(yellow).child("feature/settings")).child(" $ cargo test"))
+        .child(line().child("test settings::fonts ... ").child(div().text_color(green).child("ok")));
+    let chat = div().px(theme::PANEL_PAD).py(theme::PANEL_PAD).flex().flex_wrap().items_baseline().border_t_1().border_color(theme::divider())
+        .font_family(theme::font_ui()).text_sm().text_color(theme::text())
+        .child("Pagination now uses an opaque cursor; the API caps\u{a0}")
+        .child(div().px(theme::TIGHT_GAP).rounded(theme::RADIUS_SM).bg(theme::surface()).font_family(theme::font_mono())
+            .text_size(theme::code_size()).child("limit"))
+        .child("\u{a0}at 200.");
+    div().my(theme::PANEL_PAD).flex().flex_col().overflow_hidden().rounded(theme::RADIUS).border_1().border_color(theme::divider())
+        .child(terminal)
+        .child(chat)
 }
 
 /// A section's heading: faint, small capitals.

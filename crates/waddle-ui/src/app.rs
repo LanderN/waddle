@@ -118,6 +118,8 @@ pub struct Waddle {
     issue_task: Option<PathBuf>,
     issue_field: Entity<InputState>,
     settings_form: Option<settings::Form>,
+    /// The families last asked of `HostHooks::fonts`.
+    fonts_requested: Option<[String; 3]>,
     clicked: async_channel::Sender<String>,
     pending_open_session: Option<String>,
     reported_viewing: Option<Option<String>>,
@@ -227,6 +229,22 @@ impl Waddle {
             }));
         }
 
+        if let Some(fonts) = hooks.fonts.clone() {
+            let loaded = fonts.loaded;
+            tasks.push(cx.spawn_in(window, async move |this, cx| {
+                while let Ok(f) = loaded.recv().await {
+                    let alive = this.update(cx, |_, cx| {
+                        if !f.files.is_empty() {
+                            let _ = cx.text_system().add_fonts(f.files);
+                        }
+                        theme::set_fonts(f.ui, f.code, f.term);
+                        theme::reapply(cx);
+                    });
+                    if alive.is_err() { break }
+                }
+            }));
+        }
+
         #[cfg(target_family = "wasm")]
         let accepts_paste_images = std::rc::Rc::new(std::cell::Cell::new(false));
         #[cfg(target_family = "wasm")]
@@ -324,6 +342,7 @@ impl Waddle {
             issue_task: None,
             issue_field,
             settings_form: None,
+            fonts_requested: None,
             clicked,
             pending_open_session: None,
             reported_viewing: None,
@@ -483,6 +502,7 @@ impl Waddle {
             }
             ServerMsg::SettingsChanged { settings } => {
                 self.settings = settings;
+                self.apply_fonts(cx);
                 self.refresh_settings_form(window, cx);
                 cx.notify();
             }
@@ -594,6 +614,7 @@ impl Waddle {
         self.link_states = snap.link_states;
         self.automations = snap.automations;
         self.timer = snap.timer;
+        self.apply_fonts(cx);
         self.reconcile_new_task();
         self.reconcile_bot_form();
         theme::apply_server_theme(&self.active_theme, &self.themes, cx);
@@ -1352,6 +1373,26 @@ impl Waddle {
 
     fn task_worktrees(&self, task: &Path) -> usize {
         self.tasks.iter().find(|t| t.path == task).map_or(0, |t| t.worktrees)
+    }
+
+    /// Draws with the settings' fonts: by name from the system's, or, with `HostHooks::fonts`,
+    /// fetched again when the families change (the page loaded the first ones before connecting).
+    fn apply_fonts(&mut self, cx: &mut Context<Self>) {
+        let f = &self.settings.fonts;
+        theme::set_font_sizes(f.code_size, f.terminal_size);
+        let families = [f.ui.clone(), f.code.clone(), f.terminal.clone()];
+        match &self.hooks.fonts {
+            None => {
+                let [ui, code, term] = families;
+                theme::set_fonts(ui, code, term);
+            }
+            Some(hooks) => {
+                if self.fonts_requested.replace(families.clone()).is_some_and(|had| had != families) {
+                    (hooks.reload)();
+                }
+            }
+        }
+        theme::reapply(cx);
     }
 
     fn theme_names(&self) -> Vec<String> {

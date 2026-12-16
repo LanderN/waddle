@@ -22,6 +22,22 @@ pub struct PushHooks {
     pub events: async_channel::Receiver<Result<bool, String>>,
 }
 
+/// For a client without the server's fonts installed (the browser): fetches them from the server.
+#[derive(Clone)]
+pub struct FontHooks {
+    /// Fetches the files for the fonts the settings name now; they arrive on `loaded`.
+    pub reload: Arc<dyn Fn() + Send + Sync>,
+    pub loaded: async_channel::Receiver<LoadedFonts>,
+}
+
+/// Font files to add to the text system, and the families the server resolved them to.
+pub struct LoadedFonts {
+    pub files: Vec<std::borrow::Cow<'static, [u8]>>,
+    pub ui: String,
+    pub code: String,
+    pub term: String,
+}
+
 #[derive(Clone)]
 pub struct HostHooks {
     pub notify: NotifyHook,
@@ -35,6 +51,8 @@ pub struct HostHooks {
     pub open_session: Option<async_channel::Receiver<String>>,
     /// The server runs on this machine, so a path picked here means the same there.
     pub local_server: bool,
+    /// None where the fonts are drawn by name from the system's own.
+    pub fonts: Option<FontHooks>,
 }
 
 impl Default for HostHooks {
@@ -49,6 +67,7 @@ impl Default for HostHooks {
             push: None,
             open_session: None,
             local_server: false,
+            fonts: None,
         }
     }
 }

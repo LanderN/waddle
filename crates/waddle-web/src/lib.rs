@@ -11,7 +11,7 @@ use std::sync::Arc;
 use gpui_kit::*;
 use waddle_ui::AppAssets;
 use waddle_ui::app::Waddle;
-use waddle_ui::platform::{HostHooks, PushHooks};
+use waddle_ui::platform::{FontHooks, HostHooks, LoadedFonts, PushHooks};
 use serde::Deserialize;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
@@ -180,6 +180,7 @@ fn web_hooks(
     push_events: async_channel::Receiver<Result<bool, String>>,
     open_session: async_channel::Receiver<String>,
 ) -> HostHooks {
+    let fonts = Some(font_hooks(base.clone()));
     HostHooks {
         notify: Arc::new(|title, body, _clicked| {
             // Skip foreground Notification API when Web Push is active so desktop browsers do not
@@ -223,5 +224,22 @@ fn web_hooks(
         }),
         open_session: Some(open_session),
         local_server: false,
+        fonts,
+    }
+}
+
+/// Fetches the fonts the settings name from the server again when they change.
+fn font_hooks(base: String) -> FontHooks {
+    let (tx, loaded) = async_channel::unbounded::<LoadedFonts>();
+    FontHooks {
+        reload: Arc::new(move || {
+            let (base, tx) = (base.clone(), tx.clone());
+            spawn_local(async move {
+                if let (files, Some(m)) = load_fonts(&base).await {
+                    let _ = tx.try_send(LoadedFonts { files, ui: m.ui_family, code: m.mono_family, term: m.term_family });
+                }
+            });
+        }),
+        loaded,
     }
 }

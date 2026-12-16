@@ -9,6 +9,7 @@
 use std::path::{Path, PathBuf};
 
 pub use waddle_protocol::model::Session;
+use waddle_protocol::model::Fonts;
 
 pub fn home() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".into()))
@@ -31,6 +32,29 @@ pub fn save_setting(key: &str, value: serde_json::Value) -> Result<(), String> {
     s[key] = value;
     std::fs::create_dir_all(config_dir()).map_err(|e| e.to_string())?;
     std::fs::write(config_dir().join("settings.json"), serde_json::to_string_pretty(&s).unwrap()).map_err(|e| e.to_string())
+}
+
+/// `Fonts` from the font keys of `settings` (see `Fonts`); a missing key keeps its default.
+pub fn fonts(settings: &serde_json::Value) -> Fonts {
+    let d = Fonts::default();
+    let family = |k: &str, or: String| settings[k].as_str().map_or(or, String::from);
+    let size = |k: &str, or: f32| settings[k].as_f64().map_or(or, |n| n as f32);
+    Fonts {
+        ui: family("ui_font", d.ui),
+        code: family("code_font", d.code),
+        code_size: size("code_font_size", d.code_size),
+        terminal: family("terminal_font", d.terminal),
+        terminal_size: size("terminal_font_size", d.terminal_size),
+    }
+    .clean()
+}
+
+pub fn save_fonts(f: &Fonts) -> Result<(), String> {
+    save_setting("ui_font", f.ui.clone().into())?;
+    save_setting("code_font", f.code.clone().into())?;
+    save_setting("code_font_size", f.code_size.into())?;
+    save_setting("terminal_font", f.terminal.clone().into())?;
+    save_setting("terminal_font_size", f.terminal_size.into())
 }
 
 pub fn state_dir() -> PathBuf {

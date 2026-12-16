@@ -1408,7 +1408,7 @@ fn divider(text: String) -> Div {
 }
 
 fn mono(text: String, color: Hsla) -> Div {
-    div().font_family(theme::font_mono()).text_xs().text_color(color).whitespace_normal().child(text)
+    div().font_family(theme::font_mono()).text_size(theme::code_size()).text_color(color).whitespace_normal().child(text)
 }
 
 fn todo_list(todos: &[Todo]) -> Div {
