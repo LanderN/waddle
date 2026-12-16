@@ -120,7 +120,7 @@ pub fn touch_keyboard_open(window: &Window, cx: &App) -> bool {
 /// True CSS `env(safe-area-inset-bottom)` on wasm, or GPUI's `safe_area.bottom` on native.
 ///
 /// On iOS standalone PWAs with `height: 100vh`, WebKit reports `documentElement.clientHeight`
-/// shorter than `100vh` by `safe-area-inset-top`, which causes `gpui-pre-web` to add that
+/// shorter than `100vh` by `safe-area-inset-top`, which causes `gpui_platform_web` to add that
 /// shortfall onto `window.insets().safe_area.bottom`.
 pub fn safe_area_bottom(window: &Window) -> gpui_kit::Pixels {
     #[cfg(target_family = "wasm")]
@@ -135,7 +135,7 @@ pub fn safe_area_bottom(window: &Window) -> gpui_kit::Pixels {
     window.insets().safe_area.bottom.max(gpui_kit::px(0.))
 }
 
-/// Synchronously mirrors a [`gpui_kit::TextInputConfiguration`] onto `gpui-pre-web`'s hidden IME
+/// Synchronously mirrors a [`gpui_kit::TextInputConfiguration`] onto `gpui_platform_web`'s hidden IME
 /// `<textarea>` before `window.request_virtual_keyboard()` focuses it.
 ///
 /// `InputBaseState::on_mouse_down` calls `request_virtual_keyboard()` before GPUI paints the focus
@@ -186,7 +186,7 @@ pub fn dismiss_keyboard_for_other_traits(
     }
 }
 
-/// `gpui-pre-web`'s hidden IME `<textarea>`.
+/// `gpui_platform_web`'s hidden IME `<textarea>`.
 #[cfg(target_family = "wasm")]
 fn ime_textarea() -> Option<web_sys::Element> {
     web_sys::window()
@@ -194,7 +194,7 @@ fn ime_textarea() -> Option<web_sys::Element> {
         .and_then(|d| d.query_selector("body > textarea").ok().flatten())
 }
 
-/// The keyboard-trait attributes `gpui-pre-web` gives its IME `<textarea>` for `config`; `None`
+/// The keyboard-trait attributes `gpui_platform_web` gives its IME `<textarea>` for `config`; `None`
 /// removes the attribute.
 #[cfg(target_family = "wasm")]
 fn web_text_input_attributes(config: &gpui_kit::TextInputConfiguration) -> [(&'static str, Option<&'static str>); 4] {
@@ -366,7 +366,7 @@ pub fn take_dropped_files() -> Vec<web_sys::File> {
 }
 
 /// Listens for the browser dragging files over the page and dropping them (see `WebDrag`), keeping
-/// the dropped files for `take_dropped_files`. `gpui-pre-web` only stops the browser from opening a
+/// the dropped files for `take_dropped_files`. `gpui_platform_web` only stops the browser from opening a
 /// dropped file.
 #[cfg(target_family = "wasm")]
 pub fn listen_web_file_drag(on_drag: impl Fn(WebDrag) + 'static) {
@@ -376,7 +376,7 @@ pub fn listen_web_file_drag(on_drag: impl Fn(WebDrag) + 'static) {
 
     let Some(window) = web_sys::window() else { return };
     let on_drag = Rc::new(on_drag);
-    // Positions relative to GPUI's canvas, as `gpui-pre-web` reports pointer events.
+    // Positions relative to GPUI's canvas, as `gpui_platform_web` reports pointer events.
     let position = |ev: &web_sys::DragEvent| {
         let rect = web_sys::window()
             .and_then(|w| w.document())
@@ -457,7 +457,7 @@ pub fn pick_images_web(on_done: impl FnOnce(Vec<(String, Vec<u8>)>) + 'static) {
 /// Edit -> Paste, iOS pinch-out) and delivers `(mime, bytes)` pairs while `accepts_images` is true.
 ///
 /// `gpui-base`'s `InputBaseState` does not override `EntityInputHandler::paste`, so images pasted
-/// through `gpui-pre-web`'s DOM paste handler are otherwise dropped.
+/// through `gpui_platform_web`'s DOM paste handler are otherwise dropped.
 #[cfg(target_family = "wasm")]
 pub fn listen_web_paste_images(
     accepts_images: std::rc::Rc<std::cell::Cell<bool>>,

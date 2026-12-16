@@ -4,7 +4,7 @@ Status: accepted.
 
 ## Context
 
-ADR-0002 anticipated web and iOS clients talking to a server on top of herdr-core (`hc`). Waddle's GPUI UI (`gpui-kit`) can compile to `wasm32-unknown-unknown` via `gpui-pre-web`, while its host integrations (`hc`, `waddle.sock`, filesystem state, `forge`, `probes`, and `ghostty-vt`) are native-only.
+ADR-0002 anticipated web and iOS clients talking to a server on top of herdr-core (`hc`). Waddle's GPUI UI (`gpui-kit`) can compile to `wasm32-unknown-unknown` via `gpui_platform_web`, while its host integrations (`hc`, `waddle.sock`, filesystem state, `forge`, `probes`, and `ghostty-vt`) are native-only.
 
 ## Decision
 

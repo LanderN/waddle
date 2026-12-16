@@ -596,6 +596,6 @@ Mods and automations other than bots' scheduled prompts are not built yet. Both 
 `hc.rs` to start and message sessions, `store.rs` for sessions, and the probe/render split of
 `sidebar_footer.rs` for panels. gpui-kit's `gpui-shell` is a candidate JS runtime for mods.
 
-The UI uses [gpui-kit](https://crates.io/crates/gpui-kit) (gpui-component on Zed's GPUI, published
-as `gpui-pre`) for text input, menus, the message list and markdown. `control.rs` adapts code from
+The UI uses [gpui-kit](https://crates.io/crates/gpui-kit) (gpui-component on Zed's official `gpui`
+crates) for text input, menus, the message list and markdown. `control.rs` adapts code from
 herdr-app (Apache-2.0); see `THIRD-PARTY-NOTICES`.
