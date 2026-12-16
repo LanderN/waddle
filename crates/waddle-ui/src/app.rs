@@ -848,22 +848,32 @@ impl Waddle {
     }
 
     fn focus_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.layout.focused().1 {
+        let terminal = TextInputConfiguration::default();
+        let keyboard = match self.layout.focused().1 {
             Content::Chat(id) if let Some(t) = self.cli_terminal(&id).and_then(|a| self.terms.get(&a)) => {
                 let handle = t.read(cx).focus.clone();
-                window.focus(&handle, cx)
+                window.focus(&handle, cx);
+                Some(terminal)
             }
             // Its chat view has no composer (see `ChatView::cli`).
-            Content::Chat(id) if self.session(&id).is_some_and(|s| s.cli) => window.focus(&self.focus, cx),
-            Content::Chat(id) => if let Some(chat) = self.chats.get(&id).cloned() {
-                chat.update(cx, |c, cx| c.focus(window, cx))
-            },
-            Content::Terminal { address, .. } => if let Some(t) = self.terms.get(&address) {
+            Content::Chat(id) if self.session(&id).is_some_and(|s| s.cli) => { window.focus(&self.focus, cx); None }
+            Content::Chat(id) => self.chats.get(&id).cloned().map(|chat| {
+                chat.update(cx, |c, cx| c.focus(window, cx));
+                chat.read(cx).input_config(cx)
+            }),
+            Content::Terminal { address, .. } => self.terms.get(&address).map(|t| {
                 let handle = t.read(cx).focus.clone();
-                window.focus(&handle, cx)
-            },
-            Content::Settings if self.settings_field_focused(window, cx) => {}
-            Content::Subagent { .. } | Content::Empty | Content::Todos | Content::Automations | Content::Settings => window.focus(&self.focus, cx),
+                window.focus(&handle, cx);
+                terminal
+            }),
+            Content::Settings if self.settings_field_focused(window, cx) => None,
+            Content::Subagent { .. } | Content::Empty | Content::Todos | Content::Automations | Content::Settings => {
+                window.focus(&self.focus, cx);
+                None
+            }
+        };
+        if let Some(config) = keyboard {
+            crate::platform::dismiss_keyboard_for_other_traits(&config, window, cx);
         }
     }
 

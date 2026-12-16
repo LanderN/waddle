@@ -144,45 +144,85 @@ pub fn safe_area_bottom(window: &Window) -> gpui_kit::Pixels {
 pub fn apply_web_text_input_config(#[allow(unused)] config: &gpui_kit::TextInputConfiguration) {
     #[cfg(target_family = "wasm")]
     {
-        use gpui_kit::{Autocapitalize, TextInputAction};
         use wasm_bindgen::JsCast;
 
-        let Some(el) = web_sys::window()
-            .and_then(|w| w.document())
-            .and_then(|d| d.query_selector("body > textarea").ok().flatten())
-        else {
-            return;
-        };
+        let Some(el) = ime_textarea() else { return };
         if let Ok(html) = el.clone().dyn_into::<web_sys::HtmlElement>() {
             html.set_spellcheck(config.suggestions);
         }
-        let on_off = |enabled: bool| if enabled { "on" } else { "off" };
-        let _ = el.set_attribute("autocomplete", on_off(config.suggestions));
-        let _ = el.set_attribute("autocorrect", on_off(config.autocorrect));
-        let _ = el.set_attribute(
-            "autocapitalize",
-            match config.autocapitalize {
-                Autocapitalize::None => "off",
-                Autocapitalize::Words => "words",
-                Autocapitalize::Sentences => "sentences",
-                Autocapitalize::Characters => "characters",
-            },
-        );
-        let enter_key_hint = match config.input_action {
-            TextInputAction::Unspecified => None,
-            TextInputAction::Enter => Some("enter"),
-            TextInputAction::Done => Some("done"),
-            TextInputAction::Go => Some("go"),
-            TextInputAction::Next => Some("next"),
-            TextInputAction::Previous => Some("previous"),
-            TextInputAction::Search => Some("search"),
-            TextInputAction::Send => Some("send"),
-        };
-        match enter_key_hint {
-            Some(hint) => { let _ = el.set_attribute("enterkeyhint", hint); }
-            None => { let _ = el.remove_attribute("enterkeyhint"); }
+        for (name, value) in web_text_input_attributes(config) {
+            let _ = match value {
+                Some(value) => el.set_attribute(name, value),
+                None => el.remove_attribute(name),
+            };
         }
     }
+}
+
+/// Dismisses the touch keyboard when focus moves without a tap (a task switch, a palette pick) to
+/// an input that wants other keyboard traits than the open keyboard has. iOS WebKit reads the traits
+/// only when a keyboard session starts and keeps them while the keyboard stays open, so the composer
+/// would otherwise get the palette's or a terminal's keyboard, without autocorrect. The tap that
+/// then focuses the input starts a new session with its own traits.
+pub fn dismiss_keyboard_for_other_traits(
+    #[allow(unused)] config: &gpui_kit::TextInputConfiguration,
+    #[allow(unused)] window: &Window,
+    #[allow(unused)] cx: &App,
+) {
+    #[cfg(target_family = "wasm")]
+    {
+        let Some(el) = ime_textarea() else { return };
+        let focused = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.active_element())
+            .is_some_and(|active| active == el);
+        let keyboard_armed = el.get_attribute("inputmode").as_deref() != Some("none");
+        let other_traits = web_text_input_attributes(config)
+            .into_iter()
+            .any(|(name, value)| el.get_attribute(name).as_deref() != value);
+        if is_touch(cx) && focused && keyboard_armed && other_traits {
+            window.dismiss_virtual_keyboard();
+        }
+    }
+}
+
+/// `gpui-pre-web`'s hidden IME `<textarea>`.
+#[cfg(target_family = "wasm")]
+fn ime_textarea() -> Option<web_sys::Element> {
+    web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.query_selector("body > textarea").ok().flatten())
+}
+
+/// The keyboard-trait attributes `gpui-pre-web` gives its IME `<textarea>` for `config`; `None`
+/// removes the attribute.
+#[cfg(target_family = "wasm")]
+fn web_text_input_attributes(config: &gpui_kit::TextInputConfiguration) -> [(&'static str, Option<&'static str>); 4] {
+    use gpui_kit::{Autocapitalize, TextInputAction};
+
+    let on_off = |enabled: bool| if enabled { "on" } else { "off" };
+    let autocapitalize = match config.autocapitalize {
+        Autocapitalize::None => "off",
+        Autocapitalize::Words => "words",
+        Autocapitalize::Sentences => "sentences",
+        Autocapitalize::Characters => "characters",
+    };
+    let enter_key_hint = match config.input_action {
+        TextInputAction::Unspecified => None,
+        TextInputAction::Enter => Some("enter"),
+        TextInputAction::Done => Some("done"),
+        TextInputAction::Go => Some("go"),
+        TextInputAction::Next => Some("next"),
+        TextInputAction::Previous => Some("previous"),
+        TextInputAction::Search => Some("search"),
+        TextInputAction::Send => Some("send"),
+    };
+    [
+        ("autocomplete", Some(on_off(config.suggestions))),
+        ("autocorrect", Some(on_off(config.autocorrect))),
+        ("autocapitalize", Some(autocapitalize)),
+        ("enterkeyhint", enter_key_hint),
+    ]
 }
 
 pub fn new_uuid() -> String {

@@ -305,6 +305,11 @@ impl ChatView {
         self.input.update(cx, |s, cx| s.focus(window, cx));
     }
 
+    /// The keyboard traits the composer asks for.
+    pub fn input_config(&self, cx: &App) -> TextInputConfiguration {
+        self.input.read(cx).text_input_configuration()
+    }
+
     /// The request claude waits on, if any, by item index.
     fn pending(&self) -> Option<usize> {
         self.transcript.items.iter().rposition(|i| matches!(i,
