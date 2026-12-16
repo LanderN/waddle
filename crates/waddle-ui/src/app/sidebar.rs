@@ -319,7 +319,7 @@ impl Waddle {
             .items_center()
             .text_sm()
             .text_color(theme::secondary())
-            .when_some(style.glass, |d, glass| d.bg(glass))
+            .when_some(style.glass, |d, glass| d.bg(glass).border_1().border_color(style.edge.unwrap_or_else(theme::divider)))
             .children(theme::highlight(theme::capsule(theme::RADIUS)))
             .on_click(cx.listener(|this, _, window, cx| this.run(Act::Palette, Target::Focused, window, cx)))
             .child(Icon::new(IconName::Search).size(theme::ICON))
@@ -1082,7 +1082,10 @@ fn top_button(id: &'static str, icon: IconName, tooltip: &'static str, touch: bo
         .icon(Icon::new(icon).size(theme::ICON))
         .size(if touch { theme::TOUCH } else { theme::ROW })
         .when(style.capsules, |b| b.rounded(px(999.)))
-        .when_some(style.glass, |b, glass| b.bg(glass))
+        .when_some(style.glass, |b, glass| {
+            b.relative().bg(glass).border_1().border_color(style.edge.unwrap_or_else(theme::divider))
+                .children(theme::highlight(theme::capsule(theme::RADIUS)))
+        })
         .text_color(theme::secondary())
         .tooltip(tooltip)
 }
