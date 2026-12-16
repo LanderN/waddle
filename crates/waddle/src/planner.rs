@@ -81,7 +81,9 @@ fn fallback_order(preferred: Agent, installed: &[Agent]) -> Vec<Agent> {
 /// A one-shot `claude -p` with `model`: its answer to `prompt`, a JSON value matching `schema`.
 fn ask_claude(model: &str, system: &str, prompt: &str, schema: &Value) -> Result<Value, String> {
     // No tools, MCP servers or settings: the prompt is all it needs, and it stays a cent or so.
-    let out = Command::new("claude")
+    let mut cmd = Command::new("claude");
+    crate::claude_env::apply(&mut cmd, &std::env::temp_dir());
+    let out = cmd
         .args(["-p", "--model", model, "--output-format", "json", "--no-session-persistence", "--tools", "",
             "--strict-mcp-config", "--setting-sources", "", "--system-prompt", system, "--json-schema"])
         .arg(schema.to_string()).arg(prompt)

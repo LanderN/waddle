@@ -9,6 +9,7 @@ mod bridge_agy;
 mod bridge_cli;
 mod bridge_codex;
 mod chat;
+mod claude_env;
 mod control;
 mod desktop;
 mod forge;

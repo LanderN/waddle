@@ -491,6 +491,8 @@ struct Claude {
 impl Claude {
     fn start(args: &Args, resume: Option<&str>, session_id: Option<&str>, generation: u32, tx: mpsc::Sender<Event>) -> Claude {
         let mut cmd = Command::new("claude");
+        // claude inherits this process's folder.
+        crate::claude_env::apply(&mut cmd, Path::new("."));
         for (flag, val) in [("--model", &args.model), ("--effort", &args.effort)] {
             if let Some(v) = val { cmd.args([flag, v.as_str()]); }
         }
