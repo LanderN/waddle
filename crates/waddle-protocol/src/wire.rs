@@ -296,6 +296,14 @@ pub enum ClientMsg {
     SetMode {
         mode: Option<String>,
     },
+    /// Sets `SharedSettings::project_roots`.
+    SetProjectRoots {
+        roots: Vec<String>,
+    },
+    /// Sets `SharedSettings::timer_command`; empty turns time tracking off.
+    SetTimerCommand {
+        argv: Vec<String>,
+    },
     /// Starts the time tracker's timer on `target`, through `timer_command`.
     StartTimer {
         target: String,

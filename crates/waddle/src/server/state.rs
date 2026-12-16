@@ -135,6 +135,8 @@ impl ServerState {
             agent_cli: raw_settings["agent_cli"].as_bool() == Some(true),
             auto_resume: raw_settings["auto_resume"].as_bool() != Some(false),
             terminal_right_click_to_pane: raw_settings["terminal_right_click_to_pane"].as_bool() == Some(true),
+            project_roots: strings(&raw_settings["project_roots"]),
+            timer_command: strings(&raw_settings["timer_command"]),
         };
         let term_theme = resolve_terminal_theme(&themes, &active_theme);
         let ended_flag = dirty.clone();
@@ -1288,6 +1290,25 @@ impl ServerState {
                 self.set_preferred_mode(self.settings.agent.normalize_mode(self.settings.mode.as_deref()));
             }
             ClientMsg::SetMode { mode } => self.set_preferred_mode(self.settings.agent.normalize_mode(mode.as_deref())),
+            ClientMsg::SetProjectRoots { roots } => {
+                if self.settings.project_roots != roots {
+                    let _ = store::save_setting("project_roots", roots.clone().into());
+                    self.settings.project_roots = roots;
+                    let settings = self.settings.clone();
+                    self.broadcast(ServerMsg::SettingsChanged { settings });
+                }
+            }
+            ClientMsg::SetTimerCommand { argv } => {
+                if self.settings.timer_command != argv {
+                    let value = if argv.is_empty() { Value::Null } else { argv.clone().into() };
+                    let _ = store::save_setting("timer_command", value);
+                    self.settings.timer_command = argv;
+                    let settings = self.settings.clone();
+                    self.broadcast(ServerMsg::SettingsChanged { settings });
+                    let shared = shared.clone();
+                    self.rt.spawn(async move { refresh_timer(&shared).await });
+                }
+            }
             ClientMsg::SetTheme { name } => {
                 self.themes = load_themes();
                 if self.themes.iter().any(|t| t.name == name) {
@@ -2886,6 +2907,11 @@ fn merge_bots(local: Vec<BotInfo>, mut remote: Vec<(&str, &[BotInfo])>) -> (Vec<
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     (out, conflicts)
+}
+
+/// The strings in a `settings.json` array; none for anything else.
+fn strings(v: &Value) -> Vec<String> {
+    v.as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect()
 }
 
 fn load_themes() -> Vec<ThemeDef> {

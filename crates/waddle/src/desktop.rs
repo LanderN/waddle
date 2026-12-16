@@ -60,6 +60,7 @@ pub fn run(explicit_url: Option<&str>) {
             store::save_setting(key, val)
         }),
         save_window_bounds: Some(Arc::new(placement::save)),
+        local_server: is_local,
         ..Default::default()
     };
 

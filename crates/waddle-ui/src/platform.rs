@@ -33,6 +33,8 @@ pub struct HostHooks {
     pub push: Option<PushHooks>,
     /// External session deep links (e.g. `?session=<id>` or Service Worker notification click).
     pub open_session: Option<async_channel::Receiver<String>>,
+    /// The server runs on this machine, so a path picked here means the same there.
+    pub local_server: bool,
 }
 
 impl Default for HostHooks {
@@ -46,6 +48,7 @@ impl Default for HostHooks {
             set_badge: None,
             push: None,
             open_session: None,
+            local_server: false,
         }
     }
 }

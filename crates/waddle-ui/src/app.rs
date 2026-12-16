@@ -117,6 +117,7 @@ pub struct Waddle {
     /// The task whose issue popup is open, and its field.
     issue_task: Option<PathBuf>,
     issue_field: Entity<InputState>,
+    settings_form: Option<settings::Form>,
     clicked: async_channel::Sender<String>,
     pending_open_session: Option<String>,
     reported_viewing: Option<Option<String>>,
@@ -322,6 +323,7 @@ impl Waddle {
             bot_error: None,
             issue_task: None,
             issue_field,
+            settings_form: None,
             clicked,
             pending_open_session: None,
             reported_viewing: None,
@@ -481,6 +483,7 @@ impl Waddle {
             }
             ServerMsg::SettingsChanged { settings } => {
                 self.settings = settings;
+                self.refresh_settings_form(window, cx);
                 cx.notify();
             }
             ServerMsg::TodosChanged { todos } => {
@@ -600,6 +603,7 @@ impl Waddle {
         self.layout_rev = snap.layout_rev;
         self.set_terminals(snap.terminals);
         self.sync_views(window, cx);
+        self.refresh_settings_form(window, cx);
         self.sync_badge();
         if let Some(id) = self.pending_open_session.take()
             && self.session(&id).is_some()
@@ -710,6 +714,7 @@ impl Waddle {
             panes.iter().any(|p| matches!(&p.2, Content::Subagent { session: s, tool: t } if s == session && t == tool))
         });
         self.sync_cli_terms(cx);
+        self.sync_settings_form(window, cx);
         if !self.overlay() { self.focus_pane(window, cx) }
         self.sidebar_over = false;
         let active = window.is_window_active();
@@ -795,6 +800,7 @@ impl Waddle {
                 let handle = t.read(cx).focus.clone();
                 window.focus(&handle, cx)
             },
+            Content::Settings if self.settings_field_focused(window, cx) => {}
             Content::Subagent { .. } | Content::Empty | Content::Todos | Content::Automations | Content::Settings => window.focus(&self.focus, cx),
         }
     }

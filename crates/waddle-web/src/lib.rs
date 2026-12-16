@@ -222,5 +222,6 @@ fn web_hooks(
             events: push_events,
         }),
         open_session: Some(open_session),
+        local_server: false,
     }
 }

@@ -521,6 +521,13 @@ pub struct SharedSettings {
     /// pane's menu (`terminal_right_click_to_pane` in `settings.json`).
     #[serde(default)]
     pub terminal_right_click_to_pane: bool,
+    /// The folders whose subfolders New task lists as projects (`project_roots` in `settings.json`).
+    #[serde(default)]
+    pub project_roots: Vec<String>,
+    /// The time tracker's argv prefix (`timer_command` in `settings.json`, see `TimerState`); empty
+    /// when there is no tracker.
+    #[serde(default)]
+    pub timer_command: Vec<String>,
 }
 
 fn default_true() -> bool {
@@ -531,7 +538,7 @@ impl Default for SharedSettings {
     fn default() -> Self {
         Self { agent: Agent::Claude, mode: None, notifications: true, last_projects: BTreeMap::new(),
             recent_projects: BTreeMap::new(), agent_cli: false, auto_resume: true,
-            terminal_right_click_to_pane: false }
+            terminal_right_click_to_pane: false, project_roots: vec![], timer_command: vec![] }
     }
 }
 

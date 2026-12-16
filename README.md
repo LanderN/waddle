@@ -67,7 +67,8 @@ terminal included). Menus and the palette show each action's key on the right.
   button creates it; `+` or `Ctrl+V` attaches images, sent with the text, as in a chat), pick
   Claude, Antigravity, or Codex (remembered as the default for `+ agent` and new tasks in `settings.json`),
   and pick the model, effort and permission mode (or `Shift+Tab` to step through modes), plus any
-  context projects (multi-select from the folders `"project_roots"` in `settings.json` lists,
+  context projects (multi-select from the folders `"project_roots"` in `settings.json` lists, set
+  under Project folders in Settings,
   or typed `~/…`/`/…` paths; the last picked set is remembered per machine in `last_projects`).
   The picker lists the last 10 projects picked in the dialog under Recently used, newest first
   (`recent_projects` per machine), then every other project under All projects; the filter
@@ -107,7 +108,7 @@ terminal included). Menus and the palette show each action's key on the right.
   with `agent_cli` the agent's CLI starts at once. `--prompt` sends its first message (`-` reads
   it from stdin). It prints `{"session":"<id>","address":"<hc address>"}`, or the error and exit
   code 1; outside a Waddle chat, or in a chat that is not in a task, it fails.
-- **Time tracking**: with `timer_command` in `settings.json` (an argv prefix, e.g.
+- **Time tracking**: with `timer_command` in `settings.json` (Timer command in Settings; an argv prefix, e.g.
   `["~/bin/tracker"]`; see ADR-0007 for the `start <target>`, `stop` and `current` contract), a
   strip on top of the sidebar shows the running timer's target and title, its elapsed time and a
   stop button, or "Not tracking". A click on the target opens a popover with the title, project,
@@ -372,8 +373,10 @@ terminal included). Menus and the palette show each action's key on the right.
   Linear links show no state), refreshed every 2 minutes.
 - **Settings**: the gear button at the bottom of the sidebar, or *Settings* in the palette, opens
   the Settings pane beside the focused pane: the theme, zoom, default agent and permission mode,
-  agent CLI, auto-resume and, in the browser, push notifications. A change applies at once and is
-  kept in `settings.json` (zoom per window, see Size).
+  agent CLI, auto-resume, project folders (`project_roots`; *+ Add folder* opens the system's folder
+  picker when the server runs on the same machine, else a field), the timer command
+  (`timer_command`, split on spaces; empty turns time tracking off) and, in the browser, push
+  notifications. A change applies at once and is kept in `settings.json` (zoom per window, see Size).
 - **Themes**: a theme's card in Settings, or *Theme…* in the palette (or `ctrl+b t`), picks one; it
   applies at once and is kept as `theme` in `~/.config/waddle/settings.json`. Paseo Dark (the default),
   Catppuccin Mocha and Liquid are built in; a JSON file in `~/.config/waddle/themes/<name>.json` adds one
