@@ -748,11 +748,13 @@ impl Waddle {
         });
         let start = bot.timer.clone().filter(|_| self.timer.is_some() && !touch && !on_timer);
         let actions = start.map(|t| {
+            // Inset by the tile's padding: a backdrop reaching the tile's edges pokes out past a
+            // capsule tile's rounded end.
             div()
                 .absolute()
-                .top_0()
-                .bottom_0()
-                .right(theme::TIGHT_GAP)
+                .top(theme::CARD_ROW_PAD_Y)
+                .bottom(theme::CARD_ROW_PAD_Y)
+                .right(theme::CARD_ROW_PAD_X)
                 .flex()
                 .items_center()
                 .invisible()
