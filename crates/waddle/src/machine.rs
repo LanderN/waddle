@@ -180,7 +180,7 @@ impl SessionPatch {
                 }
             }
             Self::SetTitle { id, title, titled, only_if_untitled } => {
-                let Some(s) = sessions.iter_mut().find(|s| s.id == *id && s.bot.is_none() && is_local_session(s)) else {
+                let Some(s) = sessions.iter_mut().find(|s| s.id == *id && is_local_session(s)) else {
                     return false;
                 };
                 if *only_if_untitled && s.titled && !s.title.is_empty() {
@@ -523,5 +523,9 @@ mod tests {
         let bot_b = Session { id: "b2".into(), ..bot_a.clone() };
         assert!(super::SessionPatch::Upsert { session: bot_a }.apply(&mut sessions));
         assert!(!super::SessionPatch::Upsert { session: bot_b }.apply(&mut sessions));
+        // The owner renames a bot's chat too.
+        assert!(super::SessionPatch::SetTitle { id: "b1".into(), title: "Inbox".into(), titled: true, only_if_untitled: false }
+            .apply(&mut sessions));
+        assert_eq!(sessions.iter().find(|s| s.id == "b1").unwrap().title, "Inbox");
     }
 }

@@ -227,6 +227,11 @@ pub enum ClientMsg {
         session: String,
         title: String,
     },
+    /// The owner's own title for a chat, a bot's included; auto-titling stops for it.
+    Rename {
+        session: String,
+        title: String,
+    },
     Interrupt {
         session: String,
     },

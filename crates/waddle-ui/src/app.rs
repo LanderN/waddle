@@ -118,6 +118,9 @@ pub struct Waddle {
     /// The task whose issue popup is open, and its field.
     issue_task: Option<PathBuf>,
     issue_field: Entity<InputState>,
+    /// The chat the rename dialog is for, and its field.
+    renaming: Option<String>,
+    rename_field: Entity<InputState>,
     settings_form: Option<settings::Form>,
     /// The families last asked of `HostHooks::fonts`.
     fonts_requested: Option<[String; 3]>,
@@ -156,7 +159,12 @@ impl Waddle {
             if let InputEvent::PressEnter { .. } = ev { this.save_issue(false, window, cx) }
         });
 
-        let mut subs = vec![sub, issue_sub];
+        let rename_field = cx.new(|cx| InputState::new(window, cx).placeholder("Title"));
+        let rename_sub = cx.subscribe_in(&rename_field, window, |this: &mut Self, _, ev: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { .. } = ev { this.save_rename(window, cx) }
+        });
+
+        let mut subs = vec![sub, issue_sub, rename_sub];
         subs.push(cx.observe_window_activation(window, |this, window, cx| {
             let active = window.is_window_active();
             this.mark_seen(active);
@@ -343,6 +351,8 @@ impl Waddle {
             bot_error: None,
             issue_task: None,
             issue_field,
+            renaming: None,
+            rename_field,
             settings_form: None,
             fonts_requested: None,
             clicked,
@@ -377,6 +387,7 @@ impl Waddle {
             && self.closing.is_none()
             && !self.bot_open
             && self.issue_task.is_none()
+            && self.renaming.is_none()
             && self.images.is_empty()
             && matches!(self.layout.focused().1, Content::Chat(_))
     }
@@ -701,6 +712,7 @@ impl Waddle {
             || self.picker.is_some()
             || self.removing.is_some()
             || self.removing_bot.is_some()
+            || self.renaming.is_some()
     }
 
     /// Reconciles GPUI child views (`ChatView`, `TerminalView`) with `self.layout`.
@@ -950,6 +962,9 @@ impl Waddle {
             self.adding_bot(false, window, cx);
         } else if self.issue_task.is_some() && k.key == "escape" {
             self.editing_issue(None, window, cx);
+        } else if self.renaming.is_some() {
+            if k.key != "escape" { return }
+            self.renaming(None, window, cx);
         } else if !self.images.is_empty() {
             if k.key == "escape" {
                 self.close_image(window, cx)

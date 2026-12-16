@@ -74,6 +74,7 @@ impl Render for Waddle {
             .or_else(|| self.picker_overlay(cx))
             .or_else(|| self.removing_overlay(cx))
             .or_else(|| self.removing_bot_overlay(cx))
+            .or_else(|| self.renaming_overlay(cx))
             .or_else(|| self.closing_overlay(cx))
             .or_else(|| self.image_overlay(cx));
         let over_w = rems(self.sidebar_width.clamp(theme::SIDEBAR_MIN.0, theme::SIDEBAR_MAX.0));
@@ -331,10 +332,11 @@ impl Waddle {
     pub(super) fn header_text(&self, content: &Content, cx: &App) -> String {
         match content {
             Content::Chat(id) => match self.session(id) {
-                Some(s) => match (&s.bot, s.machine()) {
-                    (Some(bot), Some(m)) => format!("{bot}  ·  {m}"),
-                    (Some(bot), None) => bot.clone(),
-                    (None, _) => if s.title.is_empty() { "New chat".into() } else { s.title.clone() },
+                Some(s) => match &s.bot {
+                    // A renamed bot chat shows its title after the bot's name.
+                    Some(bot) => [Some(bot.as_str()), s.titled.then_some(s.title.as_str()), s.machine()]
+                        .into_iter().flatten().collect::<Vec<_>>().join("  ·  "),
+                    None => if s.title.is_empty() { "New chat".into() } else { s.title.clone() },
                 },
                 None => String::new(),
             },

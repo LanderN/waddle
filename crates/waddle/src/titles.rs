@@ -2,10 +2,10 @@
 //! `session_info_update` or Codex's `thread/name/updated`) when the transcript carries one, else
 //! asks `claude -p`, `agy -p`, or `codex exec` (see `planner::ask_with_fallback`) from the first
 //! exchange. A chat in claude's own CLI is titled from claude's transcript of it. A title the
-//! owner gives a conversation in claude (`/rename`) lives in claude's transcript as a
+//! owner gives a conversation in claude (`/rename`) or in Waddle lives in claude's transcript as a
 //! `custom-title` entry (see `claude_rename`).
 
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use serde_json::{Value, json};
@@ -77,6 +77,14 @@ fn custom_title(log: &[u8]) -> Option<String> {
         .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
         .find(|v| v["type"] == "custom-title")
         .and_then(|v| v["customTitle"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(String::from))
+}
+
+/// Gives the conversation in claude's transcript at `path` the title `title` as the Agent SDK's
+/// `renameSession` does: a `custom-title` entry at its end, which a claude running it reads.
+pub fn write_claude_title(path: &Path, title: &str) -> std::io::Result<()> {
+    let id = path.file_stem().unwrap_or_default().to_string_lossy();
+    let line = json!({"type": "custom-title", "customTitle": title, "sessionId": id});
+    std::fs::OpenOptions::new().append(true).open(path)?.write_all(format!("{line}\n").as_bytes())
 }
 
 /// The first message's text and the first turn's result, each trimmed and cut to `CAP`
@@ -181,7 +189,7 @@ mod tests {
     }
 
     #[test]
-    fn claude_rename_is_the_last_custom_title_near_the_end() {
+    fn claude_rename_is_the_last_custom_title_near_the_end_and_reads_back_a_written_one() {
         let dir = std::env::temp_dir().join(format!("waddle-claude-rename-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("s1.jsonl");
@@ -192,6 +200,10 @@ mod tests {
         let renamed = line(json!({"type": "custom-title", "customTitle": " From rename ", "sessionId": "s1"}));
         std::fs::write(&path, filler + &renamed + &line(json!({"type": "user", "message": {"content": "Hi"}}))).unwrap();
         assert_eq!(claude_rename(&path).as_deref(), Some("From rename"));
+        write_claude_title(&path, "Mine").unwrap();
+        assert_eq!(claude_rename(&path).as_deref(), Some("Mine"));
+        let last = std::fs::read_to_string(&path).unwrap().lines().last().map(String::from).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&last).unwrap()["sessionId"], "s1");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

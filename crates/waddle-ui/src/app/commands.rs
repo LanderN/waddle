@@ -164,6 +164,7 @@ impl Waddle {
         if self.live_or_starting(id) { acts.push(Act::End) }
         else if self.has_transcript(id) { acts.push(Act::Resume) }
         if s.can_switch_mode() { acts.push(if s.cli { Act::SwitchToChat } else { Act::SwitchToCli }) }
+        acts.push(Act::Rename);
         if s.bot.is_some() {
             acts.push(Act::OpenMemory);
         } else {
@@ -335,6 +336,7 @@ impl Waddle {
             Act::SwitchToCli | Act::SwitchToChat => if let Some(id) = session {
                 self.client.send(ClientMsg::SwitchMode { session: id, cli: act == Act::SwitchToCli });
             },
+            Act::Rename => if let Some(id) = session { self.renaming(Some(id), window, cx) },
             Act::Archive => if let Some(id) = session { self.archive(&id, cx) },
         }
         cx.notify();
@@ -520,8 +522,8 @@ impl Waddle {
         if !leftovers.is_empty() {
             return Some(dialog(
                 format!("{name} still holds {}", leftovers.join(", ")),
-                String::new(),
-                "Move to trash",
+                None,
+                ("Move to trash", theme::error()),
                 "Keep",
                 crate::platform::is_touch(cx),
                 cx.listener(move |this, _, window, cx| this.remove_task(task.clone(), true, window, cx)),
@@ -556,8 +558,8 @@ impl Waddle {
         let confirm = task.clone();
         Some(dialog(
             format!("Remove task {name}?"),
-            what,
-            "Remove task",
+            Some(note(what)),
+            ("Remove task", theme::error()),
             "Cancel",
             crate::platform::is_touch(cx),
             cx.listener(move |this, _, window, cx| this.remove_task(confirm.clone(), false, window, cx)),
@@ -577,8 +579,8 @@ impl Waddle {
         let confirm = name.clone();
         Some(dialog(
             format!("Remove bot {name}?"),
-            format!("Its folder{on} with SOUL.md and MEMORY.md moves to the trash and its chat ends."),
-            "Remove",
+            Some(note(format!("Its folder{on} with SOUL.md and MEMORY.md moves to the trash and its chat ends."))),
+            ("Remove", theme::error()),
             "Cancel",
             crate::platform::is_touch(cx),
             cx.listener(move |this, _, window, cx| this.remove_bot(confirm.clone(), window, cx)),
@@ -586,12 +588,54 @@ impl Waddle {
         ))
     }
 
+    /// Opens the rename dialog for chat `id` with its title in the field, or closes it.
+    pub(super) fn renaming(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(title) = id.as_deref().and_then(|id| self.session(id)).map(|s| s.title.clone()) {
+            self.rename_field.update(cx, |f, cx| { f.set_value(title, window, cx); f.focus(window, cx) });
+        }
+        self.renaming = id;
+        if self.renaming.is_none() { self.sync_views(window, cx) }
+        cx.notify();
+    }
+
+    /// Sends the dialog's field as its chat's title, unless empty, and closes the dialog.
+    pub(super) fn save_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.renaming.take() else { return };
+        let title = self.rename_field.read(cx).value().trim().to_string();
+        if !title.is_empty() { self.client.send(ClientMsg::Rename { session, title }) }
+        self.sync_views(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn renaming_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.renaming.as_ref()?;
+        let touch = crate::platform::is_touch(cx);
+        let field = self.rename_field.clone();
+        let input = div()
+            .capture_any_mouse_down(move |ev, _, cx| {
+                if ev.button == MouseButton::Left {
+                    crate::platform::apply_web_text_input_config(&field.read(cx).text_input_configuration());
+                }
+            })
+            .child(Input::new(&self.rename_field))
+            .into_any_element();
+        Some(dialog(
+            "Rename chat".into(),
+            Some(input),
+            ("Rename", theme::primary()),
+            "Cancel",
+            touch,
+            cx.listener(|this, _, window, cx| this.save_rename(window, cx)),
+            cx.listener(|this, _: &(), window, cx| this.renaming(None, window, cx)),
+        ))
+    }
+
     pub(super) fn closing_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let what = self.closing?;
         Some(dialog(
             "An agent is still working. Close and stop it?".into(),
-            String::new(),
-            "Close",
+            None,
+            ("Close", theme::error()),
             "Cancel",
             crate::platform::is_touch(cx),
             cx.listener(move |this, _, window, cx| this.close(what, true, window, cx)),
@@ -815,10 +859,16 @@ impl Waddle {
     }
 }
 
+/// A dialog's line of text under its title.
+fn note(text: String) -> AnyElement {
+    div().text_sm().text_color(theme::secondary()).child(text).into_any_element()
+}
+
+/// A modal card: `title`, then `body`, then Cancel and the confirm button in its colour.
 fn dialog(
     title: String,
-    text: String,
-    confirm: &'static str,
+    body: Option<AnyElement>,
+    (confirm, confirm_bg): (&'static str, Hsla),
     cancel_label: &'static str,
     touch: bool,
     on_confirm: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -855,7 +905,7 @@ fn dialog(
         .bg(theme::surface())
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(title))
-        .when(!text.is_empty(), |d| d.child(div().text_sm().text_color(theme::secondary()).child(text)))
+        .children(body)
         .child(
             div()
                 .pt(theme::ICON_GAP)
@@ -863,7 +913,7 @@ fn dialog(
                 .justify_end()
                 .gap(theme::ICON_GAP)
                 .child(button("dialog-cancel", cancel_label, theme::selected(), theme::text()).on_click(move |_, window, cx| cancel2(&(), window, cx)))
-                .child(button("dialog-confirm", confirm, theme::error(), theme::pane()).on_click(on_confirm)),
+                .child(button("dialog-confirm", confirm, confirm_bg, theme::pane()).on_click(on_confirm)),
         );
     div()
         .id("dialog-scrim")

@@ -1129,10 +1129,10 @@ impl ServerState {
             let new = Status::of(self.word(&s.id));
             let Some(old) = self.last_status.insert(s.id.clone(), new) else { continue };
             if let Some(body) = notify_event(old, new, false).filter(|_| enabled) {
-                let title = if s.title.is_empty() {
-                    s.bot.clone().unwrap_or_else(|| "Waddle".to_string())
-                } else {
-                    s.title.clone()
+                let title = match (&s.bot, s.title.is_empty()) {
+                    (Some(bot), _) => bot.clone(),
+                    (None, true) => "Waddle".to_string(),
+                    (None, false) => s.title.clone(),
                 };
                 notifications.push((s.id.clone(), title, body.to_string()));
             }
@@ -1215,6 +1215,7 @@ impl ServerState {
                     );
                 }
             }
+            ClientMsg::Rename { session: id, title } => self.rename(shared, &id, title.trim()),
             ClientMsg::Interrupt { session: id } => {
                 if let Some(t) = self.session_terms.get(&id).filter(|t| t.live()) {
                     let addr = t.address.clone();
@@ -1981,6 +1982,52 @@ impl ServerState {
             let resume = self.has_transcript(&session);
             self.start_session(shared, id, Some(line), resume)
         }
+    }
+
+    /// Gives a chat the owner's title and records it where the agent would otherwise bring back
+    /// its own: claude keeps a conversation's title in its transcript (see `follows_rename`), set
+    /// through `rename_session` while Waddle's chat runs claude, else written there on this
+    /// machine; a Codex or Antigravity chat's transcript holds the title its agent reported, which
+    /// an open chat view sends back (`SetAutoTitle`).
+    fn rename(&mut self, shared: &SharedState, id: &str, title: &str) {
+        let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) else { return };
+        if title.is_empty() || (s.titled && s.title == title) { return }
+        s.title = title.to_string();
+        s.titled = true;
+        let session = s.clone();
+        store::save(&self.sessions);
+        self.emit_sessions();
+        self.sync_remote_session(
+            &session,
+            machine::SessionPatch::SetTitle { id: id.into(), title: title.into(), titled: true, only_if_untitled: false },
+        );
+        let claude = session.agent == Agent::Claude;
+        if claude && !session.cli && self.live_or_starting(id) {
+            let line = serde_json::json!({
+                "type": "control_request",
+                "request_id": bridge::new_uuid(),
+                "request": {"subtype": "rename_session", "title": title, "source": "host"},
+            });
+            let _ = self.send_message(shared, id, line.to_string(), true);
+            return;
+        }
+        if session.machine().is_some() || (!claude && session.cli) { return }
+        let Some(path) = self.transcript_of(id) else { return };
+        let (title, cwd) = (title.to_string(), session.cwd.clone());
+        self.rt.spawn_blocking(move || {
+            let written = match claude {
+                true => super::transcripts::history(&path, u64::MAX)
+                    .and_then(|(_, tail)| bridge::latest_claude_transcript(&bridge::claude_config_dir(), &cwd, &tail))
+                    .map(|log| titles::write_claude_title(&log, &title)),
+                false => Some(std::fs::OpenOptions::new().append(true).open(&path).and_then(|mut f| {
+                    let line = serde_json::json!({"type": "waddle", "event": "title", "title": title});
+                    std::io::Write::write_all(&mut f, format!("{line}\n").as_bytes())
+                })),
+            };
+            if let Some(Err(e)) = written {
+                eprintln!("waddle serve: rename {}: {e}", path.display());
+            }
+        });
     }
 
     fn set_option(&mut self, shared: &SharedState, id: &str, option: SessionOption, value: Option<String>) {
