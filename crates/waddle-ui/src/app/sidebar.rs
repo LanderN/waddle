@@ -94,8 +94,12 @@ impl Waddle {
                 .when_some(style.card_hover.filter(|_| on.is_none()), |d, hover| d.hover(|s| s.bg(hover)))
                 .child(self.task_heading(task, &repos, status, on.or(style.card_hover).unwrap_or(card_bg), cx));
             let mut lines = self.review_lines(task, &repos, platform::is_touch(cx), width.0 < theme::SIDEBAR_NARROW.0);
-            if let Some(r) = self.running_on(self.task_target(task).as_deref()) {
-                let pill = self.timer_pill(format!("timer-{}", task.display()), r, true, cx);
+            if let Some(target) = self.task_target(task).filter(|_| self.timer.is_some()) {
+                let id = format!("timer-{}", task.display());
+                let pill = match self.running_on(Some(&target)) {
+                    Some(r) => self.timer_pill(id, r, true, cx),
+                    None => self.idle_pill(id, target, cx),
+                };
                 lines.insert(0, div().flex_none().h(theme::META_LINE).flex().items_center().child(pill).into_any_element());
             }
             if !lines.is_empty() {
@@ -467,7 +471,6 @@ impl Waddle {
                         .bg(under)
                         .when(!editing, |d| d.invisible().group_hover(group.clone(), |s| s.visible()))
                         .when(self.timer.is_some(), |d| match target.clone() {
-                            Some(t) if !running && !editing => d.child(self.start_button(format!("timer-start-{key}"), t, cx)),
                             Some(_) if editing => d.child(self.issue_popover(task, "issue", cx)),
                             None if local => d.child(self.issue_popover(task, "+ issue", cx)),
                             _ => d,

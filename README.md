@@ -115,11 +115,12 @@ terminal included). Menus and the palette show each action's key on the right.
   them. The server asks `current` every 60 s and after each start or stop.
   A task's target is its hand-set issue, else the issue key one of its branches starts with after
   the type prefix (`feature/cor-1616-…` → `COR-1616`), else the key its name starts with; a bot's
-  is the first line of a `timer` file in its folder. The running task shows a green pill with the
-  target and elapsed time under its heading, a running bot one with the elapsed time under its
-  subtitle; a click on the pill stops the timer. Hovering a task with a target shows ⏱, which
-  starts the timer on it; one without shows "+ issue", whose popup sets the issue (Enter; an empty
-  field or Clear removes it). Hovering a bot with a target shows ⏱ on its tile. The task and bot
+  is the first line of a `timer` file in its folder. A task with a target shows a faint outlined
+  pill with the target under its heading; a click (or tap) starts the timer on it. While it runs,
+  the pill turns green and adds the elapsed time, and a running bot shows a green pill with the
+  elapsed time under its subtitle; a click on a green pill stops the timer. Hovering a task
+  without a target shows "+ issue", whose popup sets the issue (Enter; an empty field or Clear
+  removes it). Hovering a bot with a target shows ⏱ on its tile. The task and bot
   menus also start and stop the timer, and the task menu opens the issue popup ("Set issue…").
   Without `timer_command` none of this shows.
 - **Images from agents**: `waddle show <file>…` opens PNG, JPEG, GIF or WebP files (up to 20 MB

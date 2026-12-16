@@ -1,5 +1,5 @@
-//! The time tracker in the sidebar (see `timer` in the server): the strip on top, the running pill
-//! on a task card or bot tile, the hover button that starts a timer, and the popup that sets a
+//! The time tracker in the sidebar (see `timer` in the server): the strip on top, the pill on a
+//! task card or bot tile, the hover button that starts a bot's timer, and the popup that sets a
 //! task's issue by hand.
 
 use std::path::{Path, PathBuf};
@@ -167,13 +167,11 @@ impl Waddle {
         )
     }
 
-    /// The green pill of a running timer: its target when `label`, and its elapsed time. A click
-    /// stops it.
-    pub(super) fn timer_pill(&self, id: String, r: &RunningTimer, label: bool, cx: &mut Context<Self>) -> AnyElement {
-        let group = SharedString::from(id);
+    /// The base of a timer pill: an outlined capsule that stops the click from reaching the row.
+    fn pill_base(id: SharedString, on_click: impl Fn(&mut Waddle) + 'static, cx: &mut Context<Self>) -> Stateful<Div> {
         div()
-            .id(group.clone())
-            .group(group.clone())
+            .id(id.clone())
+            .group(id)
             .flex_none()
             .h(theme::PILL)
             .pl(theme::TIGHT_GAP)
@@ -183,17 +181,24 @@ impl Waddle {
             .gap(theme::TIGHT_GAP)
             .rounded_full()
             .border_1()
-            .border_color(run())
-            .bg(run_bg(0.14))
             .text_size(theme::TEXT_TINY)
             .font_weight(FontWeight::MEDIUM)
-            .text_color(run())
             .cursor_pointer()
-            .hover(|s| s.bg(run_bg(0.22)))
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
-                this.stop_timer();
+                on_click(this);
             }))
+    }
+
+    /// The green pill of a running timer: its target when `label`, and its elapsed time. A click
+    /// stops it.
+    pub(super) fn timer_pill(&self, id: String, r: &RunningTimer, label: bool, cx: &mut Context<Self>) -> AnyElement {
+        let group = SharedString::from(id);
+        Self::pill_base(group.clone(), |this| this.stop_timer(), cx)
+            .border_color(run())
+            .bg(run_bg(0.14))
+            .text_color(run())
+            .hover(|s| s.bg(run_bg(0.22)))
             // Swaps the icons with visibility, not display: gpui sees a group hover only while
             // painting, so a child that `group_hover` turns from hidden to shown is painted
             // without having been prepainted, and gpui panics.
@@ -214,6 +219,19 @@ impl Waddle {
             )
             .when(label, |d| d.child(r.target.clone()))
             .child(div().text_color(theme::text()).child(elapsed(r)))
+            .into_any_element()
+    }
+
+    /// The quiet pill of a task's timer target while its timer isn't running. A click starts it.
+    pub(super) fn idle_pill(&self, id: String, target: String, cx: &mut Context<Self>) -> AnyElement {
+        let start = target.clone();
+        Self::pill_base(SharedString::from(id), move |this| this.start_timer(start.clone()), cx)
+            // `divider` would vanish on a card as light as it (Liquid).
+            .border_color(theme::faint().opacity(0.4))
+            .text_color(theme::faint())
+            .hover(|s| s.border_color(theme::faint()).text_color(theme::secondary()))
+            .child(Icon::new(IconName::Timer).size(theme::ICON_XS))
+            .child(target)
             .into_any_element()
     }
 
