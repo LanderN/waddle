@@ -861,22 +861,22 @@ fn send_show(path: &Path, paths: &[PathBuf], session: Option<&str>) -> Result<()
 /// Reads each file for the image viewer, refusing what it cannot show.
 fn load_images(paths: &[PathBuf]) -> Result<Vec<Vec<u8>>, String> {
     if paths.is_empty() { return Err("no files given".into()) }
-    paths
-        .iter()
-        .map(|p| {
-            let mut file = std::fs::File::open(p).map_err(|e| format!("{}: {e}", p.display()))?;
-            let len = file.metadata().map_err(|e| format!("{}: {e}", p.display()))?.len();
-            if len > MAX_IMAGE {
-                return Err(format!("{}: larger than {} MB", p.display(), MAX_IMAGE >> 20));
-            }
-            let mut bytes = Vec::with_capacity(len as usize);
-            file.read_to_end(&mut bytes).map_err(|e| format!("{}: {e}", p.display()))?;
-            if ImageKind::sniff(&bytes).is_none() {
-                return Err(format!("{}: not a PNG, JPEG, GIF or WebP image", p.display()));
-            }
-            Ok(bytes)
-        })
-        .collect()
+    paths.iter().map(|p| load_image(p)).collect()
+}
+
+/// Reads one image file the image viewer can show, refusing any other file.
+pub(crate) fn load_image(p: &Path) -> Result<Vec<u8>, String> {
+    let mut file = std::fs::File::open(p).map_err(|e| format!("{}: {e}", p.display()))?;
+    let len = file.metadata().map_err(|e| format!("{}: {e}", p.display()))?.len();
+    if len > MAX_IMAGE {
+        return Err(format!("{}: larger than {} MB", p.display(), MAX_IMAGE >> 20));
+    }
+    let mut bytes = Vec::with_capacity(len as usize);
+    file.read_to_end(&mut bytes).map_err(|e| format!("{}: {e}", p.display()))?;
+    if ImageKind::sniff(&bytes).is_none() {
+        return Err(format!("{}: not a PNG, JPEG, GIF or WebP image", p.display()));
+    }
+    Ok(bytes)
 }
 
 fn query_list(path: &Path, all: bool) -> Result<Vec<ListedSession>, String> {

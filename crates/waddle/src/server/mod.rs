@@ -32,7 +32,7 @@ use tower_http::set_header::SetResponseHeader;
 
 use crate::push::{self, PushHub};
 use crate::server::state::{ServerState, SharedState};
-use crate::{bots, hc, machine, store};
+use crate::{bots, control, hc, machine, store};
 
 pub const DEFAULT_HOST: &str = "127.0.0.1";
 pub const DEFAULT_PORT: u16 = 7420;
@@ -281,6 +281,7 @@ pub fn run(args: &[String]) -> i32 {
             .route("/api/fonts/{id}", get(font_file))
             .route("/api/bots/{name}/memory", get(bot_memory))
             .route("/api/sessions/{id}/upload", post(upload).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
+            .route("/api/image", get(image_file))
             .route("/api/push/key", get(push_key))
             .route("/api/push/subscribe", post(push_subscribe))
             .route("/api/push/unsubscribe", post(push_unsubscribe))
@@ -359,6 +360,29 @@ async fn asset_file(AxumPath(path): AxumPath<String>) -> Response {
             res
         }
         _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct ImageQuery {
+    path: PathBuf,
+}
+
+/// Any image file this user can read, for markdown images in the web UI; never another file.
+async fn image_file(Query(q): Query<ImageQuery>) -> Response {
+    tokio::task::spawn_blocking(move || image_response(&q.path)).await.unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+fn image_response(path: &Path) -> Response {
+    if !path.is_absolute() {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    match control::load_image(path) {
+        Ok(bytes) => {
+            let mime = waddle_protocol::chat::sniff_image_mime(&bytes, "application/octet-stream").to_string();
+            ([(header::CONTENT_TYPE, mime)], bytes).into_response()
+        }
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
     }
 }
 
@@ -620,6 +644,22 @@ mod tests {
         assert_eq!(upload_path(dir, "u", "../../etc/passwd"), Path::new("/state/uploads/s1/u/passwd"));
         assert_eq!(upload_path(dir, "u", ".."), Path::new("/state/uploads/s1/u/file"));
         assert_eq!(upload_path(dir, "u", ""), Path::new("/state/uploads/s1/u/file"));
+    }
+
+    #[test]
+    fn image_endpoint_serves_only_images() {
+        let dir = std::env::temp_dir().join(format!("waddle-image-endpoint-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // The content decides, not the name.
+        let (png, text) = (dir.join("image.txt"), dir.join("text.png"));
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\nrest").unwrap();
+        std::fs::write(&text, b"not an image").unwrap();
+        let res = image_response(&png);
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.headers()[header::CONTENT_TYPE], "image/png");
+        assert_eq!(image_response(&text).status(), StatusCode::NOT_FOUND);
+        assert_eq!(image_response(Path::new("a.png")).status(), StatusCode::BAD_REQUEST);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
