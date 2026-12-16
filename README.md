@@ -388,7 +388,7 @@ terminal included). Menus and the palette show each action's key on the right.
   Catppuccin Mocha and Liquid are built in; a JSON file in `~/.config/waddle/themes/<name>.json` adds one
   (see `theme.rs` for the roles; a role it leaves out comes from Paseo Dark), or replaces a built-in
   one of the same name. Its optional `style` object sets shapes and effects: corner radii, capsule
-  controls, panel rims, highlights and shadows, glass controls and a floating sidebar (see `Style`
+  controls, panel rims, highlights and shadows, glass controls, a floating sidebar and a glass chat view (see `Style`
   in `theme.rs`); without one a theme keeps Paseo Dark's shapes.
 - **Size**: Zoom in (`ctrl+=`), Zoom out (`ctrl+-`) and Reset zoom (`ctrl+0`), in Settings and
   the palette, scale the whole window, terminals included, in steps of 0.1. The scale is kept as

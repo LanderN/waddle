@@ -355,7 +355,7 @@ pub fn git_footer(
                     .flex_none()
                     .px(px(5.))
                     .h(rems(1.1))
-                    .rounded(theme::RADIUS_SM)
+                    .rounded(theme::capsule(theme::RADIUS_SM))
                     .border_1()
                     .border_color(theme::divider())
                     .bg(theme::surface())
@@ -376,7 +376,7 @@ pub fn git_footer(
                     .min_w_0()
                     .px(px(5.))
                     .py(px(1.))
-                    .rounded(theme::RADIUS_SM)
+                    .rounded(theme::capsule(theme::RADIUS_SM))
                     .when(i == idx, |d| d.bg(theme::surface()).border_1().border_color(theme::divider()))
                     .flex()
                     .items_center()
@@ -444,7 +444,7 @@ fn git_counts(repo: &RepoStatus, compact: bool) -> Div {
         row = row.child(
             div()
                 .px(px(5.))
-                .rounded(theme::RADIUS_SM)
+                .rounded(theme::capsule(theme::RADIUS_SM))
                 .bg(theme::error().opacity(0.16))
                 .text_color(theme::error())
                 .child(format!("{n} conflict{}", if n == 1 { "" } else { "s" })),

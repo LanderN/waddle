@@ -761,9 +761,10 @@ impl ChatView {
                 let imgs: Vec<_> = images.iter().map(|i| image_el(i, &mut self.images, self.app.clone(), bubble_room, rem)).collect();
                 let body = (!text.is_empty()).then(|| cached_markdown(&mut self.markdown, ix, text, cx));
                 div().group("message").px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).flex().flex_col().items_end().child(
-                    div().max_w(relative(BUBBLE)).px(theme::PANEL_PAD).py(theme::ICON_GAP).rounded(theme::RADIUS).bg(theme::bubble()).flex().flex_col().gap(theme::ICON_GAP)
+                    bubble()
                         .children(imgs)
-                        .children(body))
+                        .children(body)
+                        .children(glass_highlight(theme::card_radius())))
                     .when(!text.is_empty(), |d| d.child(message_actions(touch)
                         .child(action(("copy", ix), IconName::Copy, "Copy", touch, move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))))
                         .when(self.agent.is_none(), |d| d.child(action(("edit", ix), IconName::Pencil, "Edit", touch, move |window, cx| {
@@ -802,12 +803,19 @@ impl ChatView {
                         .when(touch, |b| b.h(theme::TOUCH_SM).px(theme::ROW_PAD_X))
                         .label("Background")
                         .on_click(move |_, _, cx| { app.update(cx, |app, cx| app.background(&session, Some(&tool_id), cx)).ok(); })));
-                div().px(theme::CONTENT_PAD).py(theme::ROW_GAP).flex().flex_col()
+                let call = div().flex().flex_col()
                     .child(header)
                     .when_some(tool.run.as_ref().and_then(|r| r.activity.clone()), |d, p| d.child(div().ml(theme::NEST).text_xs().text_color(theme::faint()).truncate().child(p)))
                     .when_some(tool.denied.clone(), |d, why| d.child(div().ml(theme::NEST).text_xs().text_color(theme::error()).truncate().child(format!("Denied: {why}"))))
                     .when(open, |d| d.child(tool_body(tool, ix, cx)))
-                    .children(tool.images.iter().map(|i| div().pl(theme::NEST).pt(theme::TIGHT_GAP).child(image_el(i, &mut self.images, self.app.clone(), tool_room, rem))))
+                    .children(tool.images.iter().map(|i| div().pl(theme::NEST).pt(theme::TIGHT_GAP).child(image_el(i, &mut self.images, self.app.clone(), tool_room, rem))));
+                let glass = theme::style().glass;
+                div().px(theme::CONTENT_PAD).py(if glass.is_some() { theme::TIGHT_GAP } else { theme::ROW_GAP })
+                    .child(match glass {
+                        None => call,
+                        Some(glass) => call.relative().px(theme::TIGHT_GAP).py(theme::ICON_GAP).rounded(TOOL_CARD).bg(glass).border_1().border_color(edge())
+                            .children(theme::highlight(TOOL_CARD)),
+                    })
                     .into_any_element()
             }
             // A request claude withdrew needs nothing from the owner any more.
@@ -882,7 +890,8 @@ impl ChatView {
             }
             Item::Restarted => div().px(theme::CONTENT_PAD).py(theme::PANEL_PAD).text_sm().text_color(theme::faint()).flex().justify_center()
                 .child("── context restarted with MEMORY.md ──").into_any_element(),
-            Item::Info(text) => div().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).text_sm().text_color(theme::faint()).child(text.clone()).into_any_element(),
+            Item::Info(text) => div().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).flex().text_sm().text_color(theme::faint())
+                .child(info_capsule(text.clone())).into_any_element(),
             Item::Notice(text) => div().px(theme::CONTENT_PAD).py(theme::TIGHT_GAP).text_sm().text_color(theme::error()).child(text.clone()).into_any_element(),
             Item::Limit { resets } => {
                 let now = platform::now_secs();
@@ -909,8 +918,8 @@ impl ChatView {
                 divider(text).into_any_element()
             }
             Item::Cleared => divider("Conversation cleared".into()).into_any_element(),
-            Item::Note(text) => div().px(theme::CONTENT_PAD).py(theme::ROW_GAP).text_xs().text_color(theme::faint())
-                .child(text.clone()).into_any_element(),
+            Item::Note(text) => div().px(theme::CONTENT_PAD).py(theme::ROW_GAP).flex().text_xs().text_color(theme::faint())
+                .child(info_capsule(text.clone())).into_any_element(),
             Item::Message { from, text } => {
                 // A long message opens on a click, like a thought.
                 let long = text.lines().count() > 4 || text.chars().count() > 400;
@@ -928,6 +937,7 @@ impl ChatView {
                     .child(div().id(("folded", ix)).flex().gap(theme::ICON_GAP).items_center().text_xs().text_color(theme::faint())
                         .when(touch, |d| d.min_h(theme::TOUCH_SM).py(theme::TIGHT_GAP))
                         .cursor_pointer().rounded(theme::RADIUS_SM).px(theme::TIGHT_GAP).hover(|s| s.bg(theme::surface()))
+                        .when_some(theme::style().glass, |d, glass| d.self_start().max_w_full().rounded(px(999.)).px(theme::ICON_GAP).bg(glass))
                         .on_click(move |_, window, cx| { entity.update(cx, |this, cx| this.toggle(ix, window, cx)).ok(); })
                         .child(div().child(if open { "▾" } else { "▸" }))
                         .child(div().min_w_0().truncate().child(label.clone())))
@@ -1351,10 +1361,10 @@ fn outgoing(
         div().text_xs().text_color(theme::faint()).child(if o.queued { "Queued" } else { "Pending" })
     };
     div().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).flex().flex_col().items_end().gap(theme::TIGHT_GAP)
-        .child(div().max_w(relative(BUBBLE)).px(theme::PANEL_PAD).py(theme::ICON_GAP).rounded(theme::RADIUS).bg(theme::bubble()).opacity(0.6)
-            .flex().flex_col().gap(theme::ICON_GAP)
+        .child(bubble().opacity(0.6)
             .children(imgs)
-            .when(!o.text.is_empty(), |d| d.child(TextView::markdown(("outgoing", i), o.text.clone()).selectable(true))))
+            .when(!o.text.is_empty(), |d| d.child(TextView::markdown(("outgoing", i), o.text.clone()).selectable(true)))
+            .children(glass_highlight(theme::card_radius())))
         .child(footer)
 }
 
@@ -1479,7 +1489,10 @@ fn header_row(id: (&'static str, usize), entity: WeakEntity<ChatView>, ix: usize
         .rounded(theme::RADIUS_SM).px(theme::TIGHT_GAP).hover(|s| s.bg(theme::surface()))
         .on_click(move |_, window, cx| { entity.update(cx, |this, cx| this.toggle(ix, window, cx)).ok(); })
         .child(div().flex_none().w(theme::ICON).flex().justify_center().child(glyph))
-        .child(div().flex_none().text_color(theme::secondary()).font_weight(FontWeight::MEDIUM).child(verb))
+        .child(div().flex_none().text_color(theme::secondary()).font_weight(FontWeight::MEDIUM)
+            .when_some(theme::style().glass, |d, glass| d.relative().px(theme::ICON_GAP).rounded(px(999.)).bg(glass)
+                .children(theme::highlight(rems(999.))))
+            .child(verb))
         .when_some(subject, |d, s| d.child(div().flex_none().text_color(theme::secondary()).child(s)))
         .when_some(argument.filter(|a| !a.is_empty()), |d, a| d.child(div().min_w_0().truncate().text_color(theme::faint())
             .when(mono, |d| d.font_family(theme::font_mono()).text_xs()).child(a)))
@@ -1535,12 +1548,20 @@ fn mark(tool: &Tool) -> Hsla {
 /// An expanded tool call: its input and its output. A subagent's work shows in its own view
 /// (see `ChatView::toggle`).
 fn tool_body(tool: &Tool, ix: usize, cx: &App) -> impl IntoElement {
-    let mut body = div().ml(theme::NEST).my(theme::TIGHT_GAP).p(theme::ICON_GAP).rounded(theme::RADIUS_SM).bg(theme::sidebar()).flex().flex_col().gap(theme::TIGHT_GAP)
+    // Inside a glass theme's tool card (see `ChatView::item_row`) a line sets the body apart instead.
+    let glass = theme::style().glass.is_some();
+    let line = if glass { edge() } else { theme::divider() };
+    let mut body = div().flex().flex_col().gap(theme::TIGHT_GAP)
+        .map(|d| if glass {
+            d.mt(theme::TIGHT_GAP).p(theme::ICON_GAP).pb_0().border_t_1().border_color(line)
+        } else {
+            d.ml(theme::NEST).my(theme::TIGHT_GAP).p(theme::ICON_GAP).rounded(theme::RADIUS_SM).bg(theme::sidebar())
+        })
         .child(div().max_h(theme::LIST_SM).overflow_y_scrollbar().id(("tool-input", ix))
             .child(tool_input(&tool.name, &tool.input, &tool_view::hunks(tool), cx)));
     let is_todo = !parse_todos(&tool.name, &tool.input).is_empty();
     if let Some(out) = tool.result.as_ref().filter(|o| !o.is_empty() && (!is_todo || tool.is_error)) {
-        body = body.child(div().h(px(1.)).bg(theme::divider()))
+        body = body.child(div().h(px(1.)).bg(line))
             .child(mono(clip(out, 40), if tool.is_error { theme::error() } else { theme::faint() }));
     }
     body
@@ -1613,6 +1634,34 @@ fn clip(text: &str, lines: usize) -> String {
 
 /// A user bubble's share of the message column (see `item_row`).
 const BUBBLE: f32 = 0.85;
+/// A tool card's corner radius in a glass theme.
+const TOOL_CARD: Rems = theme::RADIUS_XL;
+
+/// The owner's message bubble. A glass theme tints it with the accent, rims it and gives it a tail
+/// at the bottom right; end it with `glass_highlight(theme::card_radius())`.
+fn bubble() -> Div {
+    let d = div().max_w(relative(BUBBLE)).px(theme::PANEL_PAD).py(theme::ICON_GAP).flex().flex_col().gap(theme::ICON_GAP);
+    match theme::style().glass {
+        None => d.rounded(theme::RADIUS).bg(theme::bubble()),
+        Some(_) => d.relative().rounded(theme::card_radius()).rounded_br(theme::RADIUS)
+            .bg(theme::primary().opacity(0.16)).border_1().border_color(theme::primary().opacity(0.3)),
+    }
+}
+
+/// The theme's top highlight, only in a glass theme.
+fn glass_highlight(r: Rems) -> Option<Div> {
+    theme::style().glass.and_then(|_| theme::highlight(r))
+}
+
+/// An informational line's text, on a faint capsule in a glass theme.
+fn info_capsule(text: String) -> Div {
+    div().when_some(theme::style().glass, |d, glass| d.max_w_full().px(theme::ICON_GAP).rounded(px(999.)).bg(glass)).child(text)
+}
+
+/// A glass card's rim.
+fn edge() -> Hsla {
+    theme::style().edge.unwrap_or_else(theme::divider)
+}
 
 /// An image at its own size, scaled down to fit `room` and the caps, keeping its aspect ratio
 /// (an `img` keeps its own height when only its width is capped); a click opens it large (see

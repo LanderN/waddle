@@ -118,6 +118,7 @@ pub fn card(
         let on_remove = on_remove_image.clone();
         thumbnail(mime, bytes, id_prefix, i, touch, move |_, _, cx| on_remove(i, cx))
     });
+    let style_glass = theme::style().glass;
     let attach = {
         let pick_cb = on_images.clone();
         let paste_cb = on_images.clone();
@@ -126,6 +127,7 @@ pub fn card(
             .ghost()
             .when(!touch, |b| b.xsmall())
             .when(touch, |b| b.size(theme::TOUCH_SM))
+            .when_some(style_glass, |b, glass| b.rounded(px(999.)).bg(glass))
             .icon(
                 Icon::new(IconName::Plus)
                     .size(if touch { theme::ICON_LG } else { theme::ICON })
@@ -150,16 +152,18 @@ pub fn card(
         .map(|c| options(id_prefix, c, icons_only, compact, touch, on_option))
         .unwrap_or_default();
     let paste_cb = on_images.clone();
+    let style = theme::style();
     let composer_box = div()
         .flex()
         .flex_col()
         .gap(theme::TIGHT_GAP)
         .px(theme::PANEL_PAD)
         .py(theme::ICON_GAP)
-        .rounded(theme::RADIUS_XL)
         .border_1()
-        .border_color(theme::divider())
-        .bg(theme::surface())
+        .map(|d| match style.glass {
+            None => d.rounded(theme::RADIUS_XL).border_color(theme::divider()).bg(theme::surface()),
+            Some(glass) => d.relative().rounded(theme::panel_radius()).border_color(style.edge.unwrap_or_else(theme::divider)).bg(glass),
+        })
         .when(!images.is_empty(), |d| d.child(div().flex().flex_wrap().gap(theme::ICON_GAP).children(thumbs)))
         .child(
             div()
@@ -193,7 +197,8 @@ pub fn card(
                 .child(div().flex_1().min_w(theme::TIGHT_GAP))
                 .when_some(extra_right, |d, el| d.child(div().flex_none().mr(theme::ICON_GAP).child(el)))
                 .child(action),
-        );
+        )
+        .children(style.glass.and_then(|_| theme::highlight(theme::panel_radius())));
     #[cfg(target_family = "wasm")]
     let composer_box = {
         let input = input.clone();
@@ -260,6 +265,7 @@ fn options(
         (SessionOption::Effort, "effort", icons_only.then(|| Icon::new(IconName::Brain)), effort, choices.efforts, choices.effort, true, false, false),
         (SessionOption::Mode, "mode", Some(mode_icon), mode, choices.modes, choices.mode, !bypass, bypass, false),
     ];
+    let glass = theme::style().glass;
     items
         .into_iter()
         .map(|(option, kind, icon, text, list, current, muted, warn, can_shrink)| {
@@ -268,7 +274,8 @@ fn options(
                 .ghost()
                 .xsmall()
                 .when(touch && icons_only, |b| b.size(theme::TOUCH_SM))
-                .when(touch && !icons_only, |b| b.h(theme::TOUCH_SM).px(theme::TIGHT_GAP));
+                .when(touch && !icons_only, |b| b.h(theme::TOUCH_SM).px(theme::TIGHT_GAP))
+                .when_some(glass, |b, glass| b.rounded(px(999.)).bg(glass).when(!icons_only && !touch, |b| b.px(theme::ICON_GAP)));
             if let Some(icon) = icon {
                 button = button.icon(icon);
             }

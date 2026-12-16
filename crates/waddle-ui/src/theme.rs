@@ -122,8 +122,9 @@ pub struct Style {
     pub shadow: bool,
     /// The fill of glass controls. Setting it also floats the sidebar as a panel inset from the
     /// window edges, drops the dividers between its sections, sets the timer strip and footer
-    /// in their own inset panels, and groups each pane header's buttons in one capsule with no
-    /// line under the header.
+    /// in their own inset panels, groups each pane header's buttons in one capsule with no
+    /// line under the header, and gives a chat an accent-tinted bubble, tool calls in frosted
+    /// cards, informational lines on capsules and a frosted composer with capsule controls.
     pub glass: Option<Hsla>,
     /// A glass control under the pointer.
     pub glass_hover: Option<Hsla>,
