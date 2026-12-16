@@ -6,6 +6,7 @@ use gpui_kit::component::Icon;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState, OutdentInline, TextareaState};
 use gpui_kit::component::popover::Popover;
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -581,7 +582,7 @@ impl Waddle {
                     .id("new-task-body")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .overflow_y_scrollbar()
                     .flex()
                     .flex_col()
                     .gap(theme::SECTION_GAP)
@@ -996,7 +997,7 @@ impl Waddle {
                                     .prefix(Icon::new(IconName::Search).size(theme::ICON_SM).text_color(theme::faint())),
                             ),
                     )
-                    .child(list)
+                    .child(div().relative().flex().flex_col().child(list).vertical_scrollbar(&picker_scroll))
                     .child(
                         div()
                             .pt(theme::ICON_GAP)
