@@ -414,7 +414,6 @@ impl Waddle {
             None => StyledText::new(name.name),
         };
         let weak = cx.entity().downgrade();
-        let (weak2, items2) = (weak.clone(), items.clone());
         div()
             .id(group.clone())
             .group(group.clone())
@@ -422,7 +421,7 @@ impl Waddle {
             .h(if touch { theme::TOUCH } else { theme::ROW })
             .flex_none()
             .pl(theme::ROW_PAD_X)
-            .pr(if touch { theme::TIGHT_GAP } else { theme::ROW_PAD_X })
+            .pr(theme::ROW_PAD_X)
             .flex()
             .items_center()
             .gap(theme::ICON_GAP)
@@ -455,10 +454,6 @@ impl Waddle {
             .when_some(time::split_machine(task).0, |d, m| d.child(tag(m.to_string())))
             .child(theme::status_dot(status))
             .when(touch && editing, |d| d.child(self.issue_popover(task, "issue", cx)))
-            .when(touch, {
-                let (weak, items, key) = (weak.clone(), items.clone(), key.clone());
-                move |d| d.child(more_button(format!("task-menu-{key}"), theme::TOUCH_SM, menu_of(weak, items)))
-            })
             .when(!touch, |d| {
                 d.child(
                     div()
@@ -494,11 +489,10 @@ impl Waddle {
                                 cx.stop_propagation();
                                 this.add_terminal(terminal.clone(), window, cx);
                             }),
-                        ))
-                        .child(more(&group, format!("task-menu-{key}"), menu_of(weak, items), false)),
+                        )),
                 )
             })
-            .context_menu(move |menu, _, _| fill_menu(menu, &weak2, &items2))
+            .context_menu(move |menu, _, _| fill_menu(menu, &weak, &items))
     }
 
     /// One line per repo: its name, the merge request's pill (or why there is none), the pipeline,
@@ -754,7 +748,6 @@ impl Waddle {
                 fill_menu(menu, &weak, &remove)
             }
         };
-        let menu2 = menu.clone();
         let n = name.clone();
         let subtitle = bot.subtitle.clone().map(|s| {
             div().flex_1().min_w_0().truncate().child(s)
@@ -783,9 +776,7 @@ impl Waddle {
                 .children(machine_tag)
         });
         let start = bot.timer.clone().filter(|_| self.timer.is_some() && !touch && !on_timer);
-        // On touch the tile has no menu button: a long press opens its context menu, which leaves
-        // the name and subtitle the room.
-        let actions = (!touch).then(|| {
+        let actions = start.map(|t| {
             div()
                 .absolute()
                 .top_0()
@@ -797,8 +788,7 @@ impl Waddle {
                 .group_hover(group.clone(), |s| s.visible())
                 .rounded(theme::capsule(theme::RADIUS))
                 .bg(theme::selected())
-                .when_some(start, |d, t| d.child(self.start_button(format!("{group}-timer-start"), t, cx)))
-                .child(more(&group, format!("bot-{}-menu", group), menu, false))
+                .child(self.start_button(format!("{group}-timer-start"), t, cx))
         });
         div()
             .id(group.clone())
@@ -838,7 +828,7 @@ impl Waddle {
                     }),
             )
             .children(actions)
-            .context_menu(menu2)
+            .context_menu(menu)
             .into_any_element()
     }
 
@@ -935,16 +925,14 @@ impl Waddle {
     ) -> AnyElement {
         let touch = platform::is_touch(cx);
         let waiting = theme::status_wants_owner(status);
-        let group = SharedString::from(id.clone());
+        let id = SharedString::from(id);
         let weak = cx.entity().downgrade();
-        let (weak2, items2) = (weak.clone(), items.clone());
         let row = if in_card {
-            card_row(group.clone(), on).py(if touch { theme::ROW_PAD_Y } else { theme::CARD_ROW_PAD_Y })
+            card_row(id, on).py(if touch { theme::ROW_PAD_Y } else { theme::CARD_ROW_PAD_Y })
         } else {
-            list_row(group.clone(), on).py(theme::ROW_PAD_Y)
+            list_row(id, on).py(theme::ROW_PAD_Y)
         };
-        row.group(group.clone())
-            .when(touch, |d| d.min_h(theme::TOUCH).items_center().pr(theme::TIGHT_GAP))
+        row.when(touch, |d| d.min_h(theme::TOUCH).items_center())
             .when(!touch, |d| d.items_start())
             .on_click(cx.listener(move |this, _, window, cx| click(this, window, cx)))
             .child(
@@ -985,8 +973,7 @@ impl Waddle {
                     )
                     .when_some(note, |d, n| d.child(div().truncate().text_xs().text_color(theme::faint()).child(n))),
             )
-            .child(more(&group, format!("{id}-menu"), menu_of(weak, items), touch))
-            .context_menu(move |menu, _, _| fill_menu(menu, &weak2, &items2))
+            .context_menu(move |menu, _, _| fill_menu(menu, &weak, &items))
             .into_any_element()
     }
 }
@@ -996,41 +983,6 @@ const BOT_SUBTITLE: Rems = Rems(11. / theme::REM);
 
 fn card_row(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
     lit_row(id, on, theme::style().glass_hover.unwrap_or_else(theme::surface)).px(theme::CARD_ROW_PAD_X)
-}
-
-fn more(group: &SharedString, id: String, menu: impl MenuBuilder, touch: bool) -> impl IntoElement {
-    if touch {
-        return more_button(id, theme::TOUCH_SM, menu).into_any_element();
-    }
-    div()
-        .flex_none()
-        .invisible()
-        .group_hover(group.clone(), |s| s.visible())
-        .child(
-            Button::new(SharedString::from(id))
-                .ghost()
-                .xsmall()
-                .icon(IconName::Ellipsis)
-                .dropdown_menu(menu),
-        )
-        .into_any_element()
-}
-
-fn more_button(id: String, size: Rems, menu: impl MenuBuilder) -> impl IntoElement {
-    div().flex_none().child(
-        Button::new(SharedString::from(id))
-            .ghost()
-            .size(size)
-            .icon(Icon::new(IconName::Ellipsis).size(theme::ICON).text_color(theme::faint()))
-            .dropdown_menu(menu),
-    )
-}
-
-trait MenuBuilder: Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {}
-impl<F: Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static> MenuBuilder for F {}
-
-fn menu_of(app: WeakEntity<Waddle>, items: MenuItems) -> impl MenuBuilder {
-    move |menu, _, _| fill_menu(menu, &app, &items)
 }
 
 /// The count of a bot's extra terminals on its avatar: a click opens the only one, or lists them.

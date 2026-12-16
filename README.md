@@ -35,9 +35,9 @@ the reload, but a chat's bridge keeps its old code until the chat is ended and r
 ## Use
 
 Every action is reachable with the mouse: the "⋯" menu of each pane header (or a right-click on
-it), the right-click menu and hover "⋯" of each sidebar row, the buttons at the top of the sidebar,
-and the command palette (Search, or `ctrl+shift+p` from anywhere, a text field or terminal
-included). Menus and the palette show each action's key on the right.
+it), the right-click menu of each sidebar row (a long press on touch), the buttons at the top of
+the sidebar, and the command palette (Search, or `ctrl+shift+p` from anywhere, a text field or
+terminal included). Menus and the palette show each action's key on the right.
 
 - **Tasks**: a task is one piece of work, often across several repos: the folder
   `~/.waddle/tasks/<task-slug>/` holding one link per repo it works on, named after the repo, to
