@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use gpui_kit::component::input::{IndentInline, Input, InputEvent, InputState, MoveRight, OutdentInline, TextareaState};
 use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
-use gpui_kit::component::text::{TextView, TextViewState};
+use gpui_kit::base::{TextView, TextViewState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use waddle_protocol::agent::Agent;
@@ -36,6 +36,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable};
 
 use crate::diff_view;
+use crate::markdown;
 use crate::platform;
 use crate::theme;
 use crate::tool_view::{self, Hunk};
@@ -829,7 +830,7 @@ impl ChatView {
     /// row of the call it waits on shows that (see `live_row`).
     fn streaming(&self, ix: usize, working: bool, links: Links) -> AnyElement {
         let text = self.streamed_text().map(|t| div().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y)
-            .child(TextView::markdown(("partial", ix), t.to_string()).selectable(true)));
+            .child(markdown::dress(TextView::markdown(("partial", ix), t.to_string()).selectable(true))));
         let links = Links { up: links.up && text.is_none(), down: false };
         let indicator = (self.turn_running(working) && self.live_row(working).is_none()).then(|| rail_row(links, Some(dot_breathing()), false, shimmer_line(self.phase(), self.turn_started())));
         div().flex().flex_col().children(text).children(indicator).into_any_element()
@@ -881,7 +882,7 @@ impl ChatView {
             Item::User { text, images } => {
                 let (copy, edit) = (text.clone(), text.clone());
                 let imgs: Vec<_> = images.iter().map(|i| image_el(i, &mut self.images, self.app.clone(), bubble_room, rem)).collect();
-                let body = (!text.is_empty()).then(|| cached_markdown(&mut self.markdown, ix, text, cx));
+                let body = (!text.is_empty()).then(|| markdown::dress(cached_markdown(&mut self.markdown, ix, text, cx)));
                 div().group("message").relative().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).flex().flex_col().items_end().child(
                     bubble()
                         .children(imgs)
@@ -896,7 +897,7 @@ impl ChatView {
             }
             Item::Assistant { text } => {
                 let copy = text.clone();
-                let body = cached_markdown(&mut self.markdown, ix, text, cx);
+                let body = markdown::dress(cached_markdown(&mut self.markdown, ix, text, cx));
                 div().group("message").relative().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).flex().flex_col()
                     .child(body)
                     .child(message_actions(touch)
@@ -1109,12 +1110,13 @@ impl ChatView {
                 let long = text.lines().count() > 4 || text.chars().count() > 400;
                 let open = !long || self.open.contains(&ix);
                 let preview = (!open).then(|| text.lines().next().unwrap_or("").to_string());
+                let body = open.then(|| markdown::dress(cached_markdown(&mut self.markdown, ix, text, cx)));
                 let head = rail_head(("message", ix), entity, ix, None, touch)
                     .child(verb_el("Message from", theme::text()))
                     .child(div().flex_none().text_color(theme::secondary()).child(from.clone()))
                     .children(preview.map(|p| arg_el(p, false)));
                 rail_row(links, Some(dot_icon(IconName::Inbox, None)), false, div().flex().flex_col().child(head)
-                    .when(open, |d| d.child(div().my(theme::TIGHT_GAP).child(cached_markdown(&mut self.markdown, ix, text, cx)))))
+                    .children(body.map(|b| div().my(theme::TIGHT_GAP).child(b))))
                     .into_any_element()
             }
             Item::Folded { label, body } => {
@@ -1572,7 +1574,7 @@ fn outgoing(
     div().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).flex().flex_col().items_end().gap(theme::TIGHT_GAP)
         .child(bubble().opacity(0.6)
             .children(imgs)
-            .when(!o.text.is_empty(), |d| d.child(TextView::markdown(("outgoing", i), o.text.clone()).selectable(true)))
+            .when(!o.text.is_empty(), |d| d.child(markdown::dress(TextView::markdown(("outgoing", i), o.text.clone()).selectable(true))))
             .children(glass_highlight(theme::card_radius())))
         .child(footer)
 }
