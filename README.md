@@ -175,7 +175,9 @@ included). Menus and the palette show each action's key on the right.
   a word, a triple click a line, and shift+click moves the selection's end. The selection stays on
   its text while output scrolls, and typing clears it. ctrl+shift+c or ctrl+insert copies,
   ctrl+shift+v or shift+insert pastes, cmd+c, cmd+v and cmd+a copy, paste and select all; a middle
-  click pastes the primary selection (Linux). Ctrl+click (cmd+click on macOS) opens a URL or an
+  click pastes the primary selection (Linux). Files dropped on the pane from the file manager
+  are pasted as their paths, shell-quoted, separated and followed by a space (desktop only; the
+  browser does not expose file paths). Ctrl+click (cmd+click on macOS) opens a URL or an
   OSC 8 link; holding ctrl underlines the one under the pointer. A program that asks for the mouse gets
   its clicks, drags and wheel (shift keeps them for selecting); on the alternate screen the wheel
   sends arrow keys, elsewhere it scrolls back. Kitty graphics images show, placed directly or

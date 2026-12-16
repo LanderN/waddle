@@ -380,8 +380,21 @@ impl TerminalView {
         // Pastes the primary selection, which only Linux has.
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         if !_taken && let Some(text) = _cx.read_from_primary().and_then(|item| item.text()).filter(|t| !t.is_empty()) {
-            self.client.send(ClientMsg::TermPaste { address: self.address.clone(), text });
+            self.send_paste(text);
         }
+    }
+
+    fn send_paste(&self, text: String) {
+        self.client.send(ClientMsg::TermPaste { address: self.address.clone(), text });
+    }
+
+    /// Types the dropped paths like ghostty does: quoted, space-separated, with a trailing space
+    /// and no Enter. Sent as a paste so the claude CLI attaches image paths.
+    fn drop_paths(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
+        if paths.paths().is_empty() { return }
+        window.focus(&self.focus, cx);
+        self.send_paste(quote_paths(paths.paths()));
+        cx.notify();
     }
 
     fn scroll(&mut self, ev: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -627,7 +640,7 @@ impl EntityInputHandler for TerminalView {
 
     fn paste(&mut self, item: ClipboardItem, _window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = item.text() {
-            self.client.send(ClientMsg::TermPaste { address: self.address.clone(), text });
+            self.send_paste(text);
             cx.notify();
         }
     }
@@ -735,8 +748,9 @@ impl Render for TerminalView {
         let focus = self.focus.clone();
         let current = self.size;
 
-        div().id("terminal").key_context(KEY_CONTEXT).size_full().flex().flex_col().bg(theme::pane()).track_focus(&self.focus)
+        div().id("terminal").key_context(KEY_CONTEXT).relative().size_full().flex().flex_col().bg(theme::pane()).track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
+            .on_drop(cx.listener(Self::drop_paths))
             .on_modifiers_changed(cx.listener(|this, ev: &ModifiersChangedEvent, _, cx| this.update_link(&ev.modifiers, cx)))
             .child(
                 div().id("terminal-grid").flex_1().min_h_0().w_full()
@@ -767,21 +781,34 @@ impl Render for TerminalView {
                         move |b, _, window, cx| {
                             window.handle_input(&focus, ElementInputHandler::new(b, input_entity.clone()), cx);
                             paint(b, &rows, &images, cursor, &selection, &link, cell, font, font_size, window, cx);
-                            // Captured window-wide, so a drag keeps going outside the pane.
+                            // Captured window-wide, so a drag keeps going outside the pane. While
+                            // something is being dragged (a file, a pane), the pointer is not the program's.
                             let view = pointer_view.clone();
-                            window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
-                                if phase == DispatchPhase::Capture {
+                            window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
+                                if phase != DispatchPhase::Capture { return }
+                                if !cx.has_active_drag() {
                                     view.update(cx, |this, _| this.window_mouse_move(ev)).ok();
+                                } else if window.last_input_was_keyboard() {
+                                    // GPUI keeps keyboard input mode through a file drag, and in it no
+                                    // hitbox counts as hovered, so a drop after typing would land
+                                    // nowhere. Replaying the move as a real one switches to mouse mode.
+                                    let ev = ev.clone();
+                                    window.defer(cx, move |window, cx| { window.dispatch_event(PlatformInput::MouseMove(ev), cx); });
                                 }
                             });
                             let view = pointer_view.clone();
                             window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
-                                if phase == DispatchPhase::Capture {
+                                if phase == DispatchPhase::Capture && !cx.has_active_drag() {
                                     view.update(cx, |this, _| this.window_mouse_up(ev)).ok();
                                 }
                             });
                         },
                     ).size_full()),
+            )
+            // Browsers never deliver `ExternalPaths`, so this stays hidden in the web client.
+            .child(
+                div().absolute().inset_0().invisible().bg(theme::primary().opacity(0.08)).border_1().border_color(theme::primary())
+                    .drag_over::<ExternalPaths>(|s, _, _, _| s.visible()),
             )
     }
 }
@@ -929,12 +956,47 @@ fn paint(
     }
 }
 
+/// Shell-quotes each path (ghostty's backslash escapes), joined by spaces, with a trailing space.
+/// A path holding a control character such as a newline is single-quoted instead, since a
+/// backslash before a newline would join the lines.
+fn quote_paths(paths: &[std::path::PathBuf]) -> String {
+    let mut out = String::new();
+    for path in paths {
+        let path = path.to_string_lossy();
+        if path.chars().any(char::is_control) {
+            out.push('\'');
+            out.push_str(&path.replace('\'', "'\\''"));
+            out.push('\'');
+        } else {
+            for ch in path.chars() {
+                if matches!(ch, '\\' | '"' | '\'' | '$' | '`' | '*' | '?' | ' ' | '|' | '(' | ')') {
+                    out.push('\\');
+                }
+                out.push(ch);
+            }
+        }
+        out.push(' ');
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use gpui_kit::{KeyBinding, KeyContext, Keymap, Keystroke};
     use waddle_protocol::terminal::TermMods;
 
-    use super::{KEY_CONTEXT, char_to_key_event, terminal_key_bindings};
+    use super::{KEY_CONTEXT, char_to_key_event, quote_paths, terminal_key_bindings};
+
+    #[test]
+    fn dropped_paths_are_shell_quoted() {
+        let quote = |paths: &[&str]| quote_paths(&paths.iter().map(std::path::PathBuf::from).collect::<Vec<_>>());
+        assert_eq!(quote(&["/tmp/a.png"]), "/tmp/a.png ");
+        assert_eq!(quote(&["/tmp/my file.png", "/b"]), "/tmp/my\\ file.png /b ");
+        assert_eq!(quote(&[r#"/it's "x".txt"#]), r#"/it\'s\ \"x\".txt "#);
+        assert_eq!(quote(&["/$HOME/`a`/*?|()\\"]), r"/\$HOME/\`a\`/\*\?\|\(\)\\ ");
+        assert_eq!(quote(&["/tmp/héllo 日本.png"]), "/tmp/héllo\\ 日本.png ");
+        assert_eq!(quote(&["/a\nb's"]), "'/a\nb'\\''s' ");
+    }
 
     #[test]
     fn sticky_ctrl_lowercases_key_and_drops_key_char() {
