@@ -186,13 +186,18 @@ impl Waddle {
 
         let top = div()
             .flex()
-            .flex_col()
+            .items_center()
             .p(theme::LIST_PAD)
             .gap(theme::ROW_GAP)
             .when(style.glass.is_none(), |d| d.border_b_1().border_color(theme::divider()))
-            .when(self.has_any_agent_anywhere(), |d| d.child(self.top_row("new-task", IconName::Plus, Act::NewTask, cx)))
-            .child(self.top_row("search", IconName::Search, Act::Palette, cx))
-            .child(self.shell_row(cx));
+            .child(self.search_row(width.0 < theme::SIDEBAR_NARROW.0, cx))
+            .when(self.has_any_agent_anywhere(), |d| {
+                d.child(
+                    top_button("new-task", IconName::Plus, "New task", platform::is_touch(cx))
+                        .on_click(cx.listener(|this, _, window, cx| this.run(Act::NewTask, Target::Focused, window, cx))),
+                )
+            })
+            .child(self.shell_button(cx));
         let touch = platform::is_touch(cx);
         let icons = div()
             .flex()
@@ -270,36 +275,18 @@ impl Waddle {
             .collect()
     }
 
-    fn shell_row(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn shell_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let button = top_button("shell", IconName::SquareTerminal, "Shell", platform::is_touch(cx));
         if self.machines.is_empty() {
-            return self
-                .top_row("shell", IconName::SquareTerminal, Act::ShellTab, cx)
+            return button
+                .on_click(cx.listener(|this, _, window, cx| this.run(Act::ShellTab, Target::Focused, window, cx)))
                 .into_any_element();
         }
-        let touch = platform::is_touch(cx);
         let machines: Vec<Option<String>> = std::iter::once(None)
             .chain(self.machines.iter().map(|m| Some(m.name.clone())))
             .collect();
         let weak = cx.entity().downgrade();
-        Button::new("shell")
-            .ghost()
-            .w_full()
-            .h(if touch { theme::TOUCH } else { theme::ROW })
-            .when(theme::style().capsules, |b| b.rounded(px(999.)))
-            .when_some(theme::style().glass, |b, glass| b.bg(glass))
-            .px(theme::ROW_PAD_X)
-            .text_sm()
-            .text_color(theme::secondary())
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .gap(theme::ICON_GAP)
-                    .child(Icon::new(IconName::SquareTerminal).size(theme::ICON))
-                    .child(div().flex_1().min_w_0().truncate().child("Shell"))
-                    .child(Icon::new(IconName::ChevronDown).size(theme::ICON_XS).text_color(theme::faint())),
-            )
+        button
             .dropdown_menu(move |mut menu, _, _| {
                 for machine in &machines {
                     let label = machine.clone().unwrap_or_else(|| "This machine".into());
@@ -319,29 +306,27 @@ impl Waddle {
             .into_any_element()
     }
 
-    fn top_row(&self, id: &'static str, icon: IconName, act: Act, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The Search button, which looks like a field and opens the palette; a narrow sidebar drops
+    /// its key hint first.
+    fn search_row(&self, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let touch = platform::is_touch(cx);
-        let a = actions::action(act);
-        let label = if act == Act::ShellTab {
-            "Shell"
-        } else if act == Act::Palette {
-            "Search"
-        } else {
-            a.label
-        };
         let style = theme::style();
-        lit_row(id, false, style.glass_hover.unwrap_or_else(theme::selected))
+        lit_row("search", false, style.glass_hover.unwrap_or_else(theme::selected))
             .relative()
+            .flex_1()
+            .min_w_0()
             .h(if touch { theme::TOUCH } else { theme::ROW })
             .items_center()
             .text_sm()
             .text_color(theme::secondary())
             .when_some(style.glass, |d, glass| d.bg(glass))
             .children(theme::highlight(theme::capsule(theme::RADIUS)))
-            .on_click(cx.listener(move |this, _, window, cx| this.run(act, Target::Focused, window, cx)))
-            .child(Icon::new(icon).size(theme::ICON))
-            .child(div().flex_1().min_w_0().truncate().child(label))
-            .when(!touch, |d| d.when_some(a.key.map(actions::hint), |d, h| d.child(hint(h))))
+            .on_click(cx.listener(|this, _, window, cx| this.run(Act::Palette, Target::Focused, window, cx)))
+            .child(Icon::new(IconName::Search).size(theme::ICON))
+            .child(div().flex_1().min_w_0().truncate().child("Search"))
+            .when(!touch && !narrow, |d| {
+                d.when_some(actions::action(Act::Palette).key.map(actions::hint), |d, h| d.child(hint(h)))
+            })
     }
 
     /// `under` is the card's colour while the heading is hovered, which its hover actions sit on.
@@ -1097,6 +1082,20 @@ fn title(repo: Option<&str>, rest: String) -> StyledText {
         }
         None => StyledText::new(rest),
     }
+}
+
+/// A square icon button in the sidebar's top row, round in a theme with capsules.
+fn top_button(id: &'static str, icon: IconName, tooltip: &'static str, touch: bool) -> Button {
+    let style = theme::style();
+    Button::new(id)
+        .ghost()
+        .flex_none()
+        .icon(Icon::new(icon).size(theme::ICON))
+        .size(if touch { theme::TOUCH } else { theme::ROW })
+        .when(style.capsules, |b| b.rounded(px(999.)))
+        .when_some(style.glass, |b, glass| b.bg(glass))
+        .text_color(theme::secondary())
+        .tooltip(tooltip)
 }
 
 fn section(title: &'static str) -> impl IntoElement {
