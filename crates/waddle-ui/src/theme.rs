@@ -214,6 +214,11 @@ fn read(name: &str, v: &Value, base: &Theme) -> Theme {
     Theme { name: name.to_string(), colors: Colors::read(v, &base.colors), terminal, style: Style::read(&v["style"]) }
 }
 
+/// `def` read as `apply_server_theme` would, without applying it: for a theme's preview.
+pub fn preview(def: &ThemeDef) -> Theme {
+    read(&def.name, &def.json, &DEFAULT)
+}
+
 pub fn active() -> Arc<Theme> {
     ACTIVE.read().unwrap().clone()
 }

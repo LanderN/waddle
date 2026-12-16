@@ -31,6 +31,7 @@ mod commands;
 mod names;
 mod new_task;
 mod panes;
+mod settings;
 mod sidebar;
 mod timer;
 mod todos;
@@ -794,7 +795,7 @@ impl Waddle {
                 let handle = t.read(cx).focus.clone();
                 window.focus(&handle, cx)
             },
-            Content::Subagent { .. } | Content::Empty | Content::Todos | Content::Automations => window.focus(&self.focus, cx),
+            Content::Subagent { .. } | Content::Empty | Content::Todos | Content::Automations | Content::Settings => window.focus(&self.focus, cx),
         }
     }
 
@@ -1166,7 +1167,7 @@ impl Waddle {
                             app.session(id).map(|s| s.machine())
                         }
                         Content::Terminal { address, .. } => Some(address.split_once('/').map(|(m, _)| m)),
-                        Content::Empty | Content::Todos | Content::Automations => None,
+                        Content::Empty | Content::Todos | Content::Automations | Content::Settings => None,
                     };
                     let Some(m) = machine else { return true };
                     match *found {

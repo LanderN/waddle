@@ -11,7 +11,7 @@ them. The owner wants to pick between the two.
 
 ## Decision
 
-- One setting, `agent_cli` in `settings.json` (the gear menu's *Agent CLI instead of chat*), covers
+- One setting, `agent_cli` in `settings.json` (*Run agents in their own CLI* in Settings), covers
   every agent. A session records the choice in `cli` when it is made, so changing the setting
   leaves existing chats as they are. A bot takes the setting each time it starts, and starts with
   a fresh context when that flips how it runs.

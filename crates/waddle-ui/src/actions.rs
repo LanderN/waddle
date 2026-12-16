@@ -52,6 +52,7 @@ pub enum Act {
     Archive,
     Todos,
     Automations,
+    Settings,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,6 +127,7 @@ pub const ACTIONS: &[Action] = &[
     a(Act::Archive, "Archive chat", None),
     a(Act::Todos, "Todos", None),
     a(Act::Automations, "Automations", None),
+    a(Act::Settings, "Settings", None),
 ];
 
 pub fn action(act: Act) -> &'static Action {

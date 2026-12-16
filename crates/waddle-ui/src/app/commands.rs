@@ -223,6 +223,7 @@ impl Waddle {
             // The tab's own folder, a bot's included, so the pane opens beside its chat.
             Act::Todos => self.open(self.layout.tab().task.clone().as_deref(), Content::Todos, window, cx),
             Act::Automations => self.open(task.as_deref(), Content::Automations, window, cx),
+            Act::Settings => { self.sidebar_over = false; self.open(task.as_deref(), Content::Settings, window, cx) }
             Act::SplitDown => self.split(Dir::Down, window, cx),
             Act::ChooseChat | Act::ChooseAntigravity | Act::ChooseCodex | Act::ChooseTerminal => {
                 if let (pane, Content::Empty) = self.layout.focused() {
@@ -360,7 +361,7 @@ impl Waddle {
         }
         acts.extend([Act::ToggleAgentCli, Act::ToggleAutoResume]);
         acts.extend([
-            Act::Todos, Act::Automations, Act::Themes, Act::ZoomIn, Act::ZoomOut, Act::ZoomReset,
+            Act::Settings, Act::Todos, Act::Automations, Act::Themes, Act::ZoomIn, Act::ZoomOut, Act::ZoomReset,
             Act::ShellTab, Act::SplitRight, Act::SplitDown, Act::ClosePane, Act::ZoomPane,
             Act::FocusLeft, Act::FocusRight, Act::FocusUp, Act::FocusDown, Act::ResizeMode,
             Act::NextTab, Act::PrevTab, Act::CloseTab,

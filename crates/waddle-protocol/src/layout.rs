@@ -26,6 +26,8 @@ pub enum Content {
     Todos,
     /// Every bot's scheduled prompts.
     Automations,
+    /// Waddle's settings.
+    Settings,
 }
 
 impl Content {

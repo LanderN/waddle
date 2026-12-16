@@ -194,9 +194,6 @@ impl Waddle {
             .child(self.top_row("search", IconName::Search, Act::Palette, cx))
             .child(self.shell_row(cx));
         let touch = platform::is_touch(cx);
-        let weak = cx.entity().downgrade();
-        let push_hooks = self.hooks.push.clone();
-        let (agent_cli, auto_resume) = (self.settings.agent_cli, self.settings.auto_resume);
         let icons = div()
             .flex()
             .items_center()
@@ -219,23 +216,8 @@ impl Waddle {
                     .when(!touch, |b| b.small())
                     .when(touch, |b| b.size(theme::TOUCH_SM))
                     .icon(IconName::Settings)
-                    .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _, _| {
-                        let themes: MenuItems = vec![Some((Act::Themes, Target::Focused))];
-                        let mut menu = fill_menu(menu, &weak, &themes);
-                        if let Some(push) = &push_hooks {
-                            let status = if (push.is_subscribed)() { "On" } else { "Off" };
-                            menu = menu.item(toggle_item(&weak, Act::TogglePush, status));
-                        }
-                        menu = menu.item(toggle_item(&weak, Act::ToggleAgentCli, if agent_cli { "On" } else { "Off" }));
-                        menu = menu.item(toggle_item(&weak, Act::ToggleAutoResume, if auto_resume { "On" } else { "Off" }));
-                        let rest: MenuItems = vec![
-                            None,
-                            Some((Act::ZoomIn, Target::Focused)),
-                            Some((Act::ZoomOut, Target::Focused)),
-                            Some((Act::ZoomReset, Target::Focused)),
-                        ];
-                        fill_menu(menu, &weak, &rest)
-                    }),
+                    .tooltip(actions::action(Act::Settings).label)
+                    .on_click(cx.listener(|this, _, window, cx| this.run(Act::Settings, Target::Focused, window, cx))),
             );
         let bottom = div()
             .flex_none()
@@ -1156,27 +1138,6 @@ fn link(
         .hover(|s| s.bg(theme::surface()).text_color(theme::text()))
         .on_click(on_click)
         .child(text)
-}
-
-/// A gear menu row for an on/off setting: the action's label, its state on the right.
-fn toggle_item(weak: &WeakEntity<Waddle>, act: Act, status: &'static str) -> PopupMenuItem {
-    let weak = weak.clone();
-    PopupMenuItem::element(move |_, cx| {
-        let touch = platform::is_touch(cx);
-        div()
-            .w_full()
-            .h(if touch { theme::TOUCH } else { theme::ROW })
-            .px(theme::MENU_ROW_PAD_X)
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(theme::HINT_GAP)
-            .child(div().min_w_0().truncate().text_color(theme::text()).child(actions::action(act).label))
-            .child(hint(status))
-    })
-    .on_click(move |_, window, cx| {
-        weak.update(cx, |this, cx| this.run(act, Target::Focused, window, cx)).ok();
-    })
 }
 
 #[cfg(test)]

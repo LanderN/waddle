@@ -288,6 +288,14 @@ pub enum ClientMsg {
     SetTerminalRightClick {
         on: bool,
     },
+    /// Picks the agent New task and new chats start with.
+    SetAgent {
+        agent: Agent,
+    },
+    /// Picks the permission mode new chats start in; none for the agent's default.
+    SetMode {
+        mode: Option<String>,
+    },
     /// Starts the time tracker's timer on `target`, through `timer_command`.
     StartTimer {
         target: String,

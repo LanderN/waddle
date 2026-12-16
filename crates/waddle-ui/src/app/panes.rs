@@ -361,6 +361,7 @@ impl Waddle {
             Content::Empty => "Empty".into(),
             Content::Todos => "Todos".into(),
             Content::Automations => "Automations".into(),
+            Content::Settings => "Settings".into(),
         }
     }
 
@@ -381,6 +382,7 @@ impl Waddle {
             Content::Empty => self.chooser(id, cx),
             Content::Todos => self.todos_pane(id, cx),
             Content::Automations => self.automations_pane(id, cx),
+            Content::Settings => self.settings_pane(id, cx),
         };
         let style = theme::style();
         let items = self.pane_menu(id, content);

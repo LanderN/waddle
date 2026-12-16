@@ -756,7 +756,7 @@ impl ServerState {
                 .chain(self.session_terms.values())
                 .find(|t| t.address == address)
                 .map(|t| t.cwd.clone()),
-            Content::Empty | Content::Todos | Content::Automations => None,
+            Content::Empty | Content::Todos | Content::Automations | Content::Settings => None,
         }
     }
 
@@ -1283,6 +1283,11 @@ impl ServerState {
                     self.broadcast(ServerMsg::SettingsChanged { settings });
                 }
             }
+            ClientMsg::SetAgent { agent } => {
+                self.set_preferred_agent(agent);
+                self.set_preferred_mode(self.settings.agent.normalize_mode(self.settings.mode.as_deref()));
+            }
+            ClientMsg::SetMode { mode } => self.set_preferred_mode(self.settings.agent.normalize_mode(mode.as_deref())),
             ClientMsg::SetTheme { name } => {
                 self.themes = load_themes();
                 if self.themes.iter().any(|t| t.name == name) {

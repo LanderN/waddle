@@ -224,7 +224,7 @@ terminal included). Menus and the palette show each action's key on the right.
   across restarts until its next turn. Merge requests are looked up at
   start, when a task's folder gains or loses a repo, and every 2 minutes, through `glab` for GitLab remotes and `gh` for
   GitHub ones (picked by the remote's host); a detached HEAD has none.
-- **Agent CLI**: *Agent CLI instead of chat* in the gear menu or the palette (`"agent_cli": true` in
+- **Agent CLI**: *Run agents in their own CLI* in Settings, or *Agent CLI instead of chat* in the palette (`"agent_cli": true` in
   `settings.json`) runs each new chat in the agent's own interactive CLI (`claude`, `codex`,
   `agy`) in place of Waddle's chat, and so do bots from their next start (with a fresh context
   when that changes how they run). Existing chats keep the way they started in. The chat's pane
@@ -238,7 +238,7 @@ terminal included). Menus and the palette show each action's key on the right.
   chat, so it has no history view or subagent panes, and a bot in a CLI is not
   restarted at 70% context: the agent compacts it. A machine running CLI chats needs this
   version of `waddle` (ADR-0006).
-- **Auto-resume**: *Auto-resume after usage limit* in the gear menu or the palette (on unless
+- **Auto-resume**: *Resume after usage limits* in Settings, or *Auto-resume after usage limit* in the palette (on unless
   `"auto_resume": false` in `settings.json`, read by the bridge on the machine the chat runs on).
   When a Claude chat's turn ends on the plan's usage limit, its bridge sends "continue" the way a
   queued message goes, 30 s after the reset time on claude's limit message, once. The limit row
@@ -352,7 +352,7 @@ terminal included). Menus and the palette show each action's key on the right.
   window. Its title is the chat's title or the bot's name. One per change; none at start.
   Clicking it shows the chat and asks for the window (on Wayland KDE marks the window as
   wanting attention rather than raising it). In the browser/PWA (over HTTPS, e.g.
-  `tailscale serve`; added to the Home Screen on iOS), *Push notifications* in the gear menu
+  `tailscale serve`; added to the Home Screen on iOS), *Push notifications* in Settings or the palette
   subscribes to Web Push (Declarative Web Push on Safari/iOS 18.4+, Service Worker fallback
   elsewhere) with app badge updates and tap-to-open chat deep links, suppressed when any
   connected client is actively viewing that chat; VAPID keys and subscriptions live in
@@ -370,14 +370,18 @@ terminal included). Menus and the palette show each action's key on the right.
   their reference (`clogics!3447`, `COR-1191`) with the merge request's state from `glab` or the
   Linear issue's state, using the API key in `~/.config/waddle/linear-api-key` (without it,
   Linear links show no state), refreshed every 2 minutes.
-- **Themes**: *Theme…* in the gear menu at the bottom of the sidebar (or `ctrl+b t`) picks one; it
+- **Settings**: the gear button at the bottom of the sidebar, or *Settings* in the palette, opens
+  the Settings pane beside the focused pane: the theme, zoom, default agent and permission mode,
+  agent CLI, auto-resume and, in the browser, push notifications. A change applies at once and is
+  kept in `settings.json` (zoom per window, see Size).
+- **Themes**: a theme's card in Settings, or *Theme…* in the palette (or `ctrl+b t`), picks one; it
   applies at once and is kept as `theme` in `~/.config/waddle/settings.json`. Paseo Dark (the default),
   Catppuccin Mocha and Liquid are built in; a JSON file in `~/.config/waddle/themes/<name>.json` adds one
   (see `theme.rs` for the roles; a role it leaves out comes from Paseo Dark), or replaces a built-in
   one of the same name. Its optional `style` object sets shapes and effects: corner radii, capsule
   controls, panel rims, highlights and shadows, glass controls and a floating sidebar (see `Style`
   in `theme.rs`); without one a theme keeps Paseo Dark's shapes.
-- **Size**: Zoom in (`ctrl+=`), Zoom out (`ctrl+-`) and Reset zoom (`ctrl+0`), in the gear menu and
+- **Size**: Zoom in (`ctrl+=`), Zoom out (`ctrl+-`) and Reset zoom (`ctrl+0`), in Settings and
   the palette, scale the whole window, terminals included, in steps of 0.1. The scale is kept as
   `ui_scale` in `settings.json` (1.0 by default).
 - **Window**: it first opens at 80% of the display, centred, then where you left it (`window` in
@@ -396,7 +400,7 @@ terminal included). Menus and the palette show each action's key on the right.
   agents" when none), heavy builds (running of their slots, `+N` queued); a meter grid of Claude plan usage of the 5-hour window and
   the week (no reading after 15 minutes without a successful usage API reading), the server
   machine's CPU and power, and its RAM and fullest disk, sampled every 3 s; then the automations
-  button, the clock and the settings menu. A reading the machine lacks shows `—`. Each part opens
+  button, the clock and the settings button, which opens Settings. A reading the machine lacks shows `—`. Each part opens
   a popover on click (click again, click outside or Esc closes it): the counts list their chats
   to open one; builds list each build with its RAM; usage shows each limit's percent and
   local reset time; the resource meters show CPU with its temperature, power with the limit capping
