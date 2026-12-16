@@ -47,7 +47,7 @@ impl Waddle {
             .map(|b| self.bot_tile(b, selected.as_deref(), cx))
             .collect();
         if !tiles.is_empty() {
-            list = list.child(div().flex().flex_wrap().gap(theme::ROW_GAP).children(tiles));
+            list = list.child(div().grid().grid_cols(2).gap(theme::ROW_GAP).children(tiles));
         }
 
         let tasks = self.tasks();
@@ -733,78 +733,88 @@ impl Waddle {
         };
         let menu2 = menu.clone();
         let n = name.clone();
+        let subtitle = bot.subtitle.clone().map(|s| {
+            div().flex_1().min_w_0().truncate().child(s)
+        });
+        let machine_tag = machine.map(|m| {
+            div()
+                .flex_none()
+                .max_w_full()
+                .truncate()
+                .px(theme::TIGHT_GAP)
+                .rounded(theme::RADIUS_SM)
+                .border_1()
+                .border_color(theme::divider())
+                .child(m)
+        });
+        let sub_line = (subtitle.is_some() || machine_tag.is_some()).then(|| {
+            div()
+                .flex()
+                .items_center()
+                .gap(theme::TIGHT_GAP)
+                .min_w_0()
+                .opacity(dim)
+                .text_size(BOT_SUBTITLE)
+                .text_color(theme::faint())
+                .children(subtitle)
+                .children(machine_tag)
+        });
+        let start = bot.timer.clone().filter(|_| self.timer.is_some() && !touch && !on_timer);
+        let actions = if touch {
+            more_button(format!("bot-{}-menu", group), theme::TOUCH_SM, menu).into_any_element()
+        } else {
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .right(theme::TIGHT_GAP)
+                .flex()
+                .items_center()
+                .invisible()
+                .group_hover(group.clone(), |s| s.visible())
+                .bg(theme::selected())
+                .when_some(start, |d, t| d.child(self.start_button(format!("{group}-timer-start"), t, cx)))
+                .child(more(&group, format!("bot-{}-menu", group), menu, false))
+                .into_any_element()
+        };
         div()
             .id(group.clone())
             .group(group.clone())
             .relative()
-            .w(if touch { rems(5.) } else { theme::BOT_TILE })
-            .py(theme::ROW_PAD_Y)
-            .px(theme::TIGHT_GAP)
+            .min_w_0()
+            .when(touch, |d| d.min_h(theme::TOUCH))
+            .py(theme::CARD_ROW_PAD_Y)
+            .px(theme::CARD_ROW_PAD_X)
             .rounded(theme::RADIUS)
             .flex()
-            .flex_col()
             .items_center()
-            .gap(theme::TIGHT_GAP)
+            .gap(theme::ICON_GAP)
             .cursor_pointer()
             .when(on, |d| d.bg(theme::selected()))
             .hover(|s| s.bg(theme::selected()))
             .on_click(cx.listener(move |this, _, window, cx| this.open_bot(&n, window, cx)))
-            .child(avatar)
+            .child(avatar.flex_none())
             .child(
                 div()
-                    .w_full()
-                    .text_center()
-                    .truncate()
-                    .text_xs()
-                    .opacity(dim)
-                    .text_color(if on { theme::text() } else { theme::secondary() })
-                    .child(name),
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.))
+                    .child(
+                        div()
+                            .truncate()
+                            .opacity(dim)
+                            .text_size(theme::TEXT_NOTE)
+                            .text_color(if on { theme::text() } else { theme::secondary() })
+                            .child(name),
+                    )
+                    .children(sub_line)
+                    .when_some(running, |d, r| {
+                        d.child(div().flex().pt(theme::ROW_GAP).child(self.timer_pill(format!("{group}-timer"), &r, false, cx)))
+                    }),
             )
-            .when_some(bot.subtitle.clone(), |d, s| {
-                d.child(
-                    div()
-                        .w_full()
-                        .mt(-theme::TIGHT_GAP)
-                        .text_center()
-                        .truncate()
-                        .text_size(theme::TEXT_TINY)
-                        .opacity(dim)
-                        .text_color(theme::faint())
-                        .child(s),
-                )
-            })
-            .when_some(running, |d, r| d.child(self.timer_pill(format!("{group}-timer"), &r, false, cx)))
-            .when_some(machine, |d, m| {
-                d.child(
-                    div()
-                        .max_w_full()
-                        .truncate()
-                        .px(theme::TIGHT_GAP)
-                        .rounded(theme::RADIUS_SM)
-                        .border_1()
-                        .border_color(theme::divider())
-                        .text_size(theme::TEXT_TINY)
-                        .opacity(dim)
-                        .text_color(theme::faint())
-                        .child(m),
-                )
-            })
-            .when_some(bot.timer.clone().filter(|_| self.timer.is_some() && !touch && !on_timer), |d, t| {
-                d.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .invisible()
-                        .group_hover(group.clone(), |s| s.visible())
-                        .child(self.start_button(format!("{group}-timer-start"), t, cx)),
-                )
-            })
-            .child(div().absolute().top_0().right_0().child(if touch {
-                more_button(format!("bot-{}-menu", group), rems(1.875), menu).into_any_element()
-            } else {
-                more(&group, format!("bot-{}-menu", group), menu, false).into_any_element()
-            }))
+            .child(actions)
             .context_menu(menu2)
             .into_any_element()
     }
@@ -957,6 +967,9 @@ impl Waddle {
             .into_any_element()
     }
 }
+
+/// A bot card's subtitle size.
+const BOT_SUBTITLE: Rems = Rems(11. / theme::REM);
 
 fn card_row(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
     lit_row(id, on, theme::surface()).px(theme::CARD_ROW_PAD_X)

@@ -180,8 +180,8 @@ included). Menus and the palette show each action's key on the right.
   hides it. In a window too narrow for it beside a readable chat it is hidden, and opening it
   shows it over the panes until a click outside, Esc, or opening something from it; in a wider
   window, whether it shows is kept as `sidebar` in `settings.json`, and dragging its right border
-  resizes it (double-clicking resets to default), kept as `sidebar_width`. It lists bots pinned at the top as tiles (an avatar: `avatar.png` or `avatar.jpg` from the bot's folder, PNG or JPEG up to 1 MB, picked up on the next bot refresh, else its first letter in a colour from the name; its status dot
-  on it unless idle or ended, its name under it, and under that the first line of a `subtitle` file in the bot's folder when it has one, faint and cut short with an ellipsis (see Time tracking for its `timer` file); all dimmed while the bot's claude isn't running; a count of the other
+  resizes it (double-clicking resets to default), kept as `sidebar_width`. It lists bots pinned at the top as cards, two per row (an avatar on the left: `avatar.png` or `avatar.jpg` from the bot's folder, PNG or JPEG up to 1 MB, picked up on the next bot refresh, else its first letter in a colour from the name; its status dot
+  on it unless idle or ended; beside it its name, and under that the first line of a `subtitle` file in the bot's folder when it has one, faint and cut short with an ellipsis, followed by the machine's name for a bot on another machine (see Time tracking for its `timer` file); all dimmed while the bot's claude isn't running; a count of the other
   terminals in the bot's folder on its bottom corner, which opens the only one or lists them; its menu opens each too), then each task as a card: a heading with a letter badge,
   the task's name and its state dot, under it one line per repo: the repo's name, its merge request
   as an outlined pill in the state's colour (icon and number, the state as its tooltip), the pipeline
