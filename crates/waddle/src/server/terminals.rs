@@ -828,6 +828,9 @@ fn encode_mouse(
     any_pressed: bool,
 ) -> Vec<u8> {
     let Ok(mut event) = mouse::Event::new() else { return vec![] };
+    // The encoder takes whole-pixel cells: the position is scaled to rounded cells, so at a
+    // fractional cell width it stays in the cell it's over.
+    let (cw, ch) = (p.cell_width.round().max(1.), p.cell_height.round().max(1.));
     let mut m = Mods::empty();
     if mods.shift { m |= Mods::SHIFT }
     if mods.ctrl { m |= Mods::CTRL }
@@ -848,8 +851,8 @@ fn encode_mouse(
             TermMouseButton::WheelRight => mouse::Button::Seven,
         }))
         .set_mods(m)
-        .set_position(mouse::Position { x: p.x.max(0.), y: p.y.max(0.) });
-    let (cw, ch) = (p.cell_width.max(1.) as u32, p.cell_height.max(1.) as u32);
+        .set_position(mouse::Position { x: p.x.max(0.) * cw / p.cell_width.max(1.), y: p.y.max(0.) * ch / p.cell_height.max(1.) });
+    let (cw, ch) = (cw as u32, ch as u32);
     encoder
         .set_options_from_terminal(term)
         .set_size(mouse::EncoderSize {
@@ -1035,5 +1038,16 @@ mod tests {
         assert!(press(&mut enc, &t).is_empty(), "no reports before the program asks");
         let t = term("\x1b[?1000h\x1b[?1006h");
         assert_eq!(press(&mut enc, &t), b"\x1b[<0;3;2M");
+    }
+
+    #[test]
+    fn mouse_reports_land_in_the_cell_under_a_fractional_width_pointer() {
+        let t = term("\x1b[?1000h\x1b[?1006h");
+        let mut enc = ghostty_vt::mouse::Encoder::new().unwrap();
+        for col in [0u16, 9, 19] {
+            let p = TermPointer { x: (f32::from(col) + 0.5) * 8.99, y: 30., cell_width: 8.99, cell_height: 20. };
+            let out = encode_mouse(&mut enc, &t, TermMouseAction::Press, Some(TermMouseButton::Left), TermMods::default(), p, SIZE, true);
+            assert_eq!(out, format!("\x1b[<0;{};2M", col + 1).into_bytes(), "column {col}");
+        }
     }
 }
