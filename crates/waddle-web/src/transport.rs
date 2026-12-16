@@ -118,10 +118,13 @@ fn open(inner: Rc<RefCell<Inner>>) {
             st.last_rx_ms = js_sys::Date::now();
             st.tx.clone()
         };
-        if let Some(text) = ev.data().as_string()
-            && let Ok(msg) = serde_json::from_str::<ServerMsg>(&text)
-        {
-            let _ = tx.try_send(TransportEvent::Msg(Box::new(msg)));
+        let Some(text) = ev.data().as_string() else { return };
+        match serde_json::from_str::<ServerMsg>(&text) {
+            Ok(msg) => {
+                let _ = tx.try_send(TransportEvent::Msg(Box::new(msg)));
+            }
+            Err(e) if msg_type(&text).as_deref() == Some("snapshot") => reload_for_server(&tx, &e),
+            Err(_) => {}
         }
     });
     ws.set_onmessage(Some(onmessage.as_ref().unchecked_ref()));
@@ -165,6 +168,35 @@ fn open(inner: Rc<RefCell<Inner>>) {
         CONNECT_TIMEOUT_MS,
     );
     cb.forget();
+}
+
+fn msg_type(text: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    Some(value.get("type")?.as_str()?.to_string())
+}
+
+/// A snapshot this page cannot read comes from a server deployed after the page loaded (a resumed
+/// PWA keeps its old bundle): reload to fetch the server's bundle, at most once a minute so a
+/// bundle that still cannot read it does not reload forever.
+fn reload_for_server(tx: &async_channel::Sender<TransportEvent>, err: &serde_json::Error) {
+    const KEY: &str = "waddle:reloaded-for-server";
+    let Some(window) = web_sys::window() else { return };
+    let now = js_sys::Date::now();
+    let storage = window.session_storage().ok().flatten();
+    let last = storage
+        .as_ref()
+        .and_then(|s| s.get_item(KEY).ok().flatten())
+        .and_then(|v| v.parse::<f64>().ok());
+    if last.is_none_or(|t| now - t > 60_000.0)
+        && let Some(s) = &storage
+        && s.set_item(KEY, &now.to_string()).is_ok()
+    {
+        let _ = window.location().reload();
+        return;
+    }
+    let _ = tx.try_send(TransportEvent::Disconnected(format!(
+        "this page cannot read the server's state ({err}); reload it"
+    )));
 }
 
 fn force_reconnect(inner: &Rc<RefCell<Inner>>, reason: String) {

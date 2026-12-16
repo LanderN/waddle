@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tower_http::compression::CompressionLayer;
 use tower_http::services::ServeDir;
+use tower_http::set_header::SetResponseHeader;
 
 use crate::push::{self, PushHub};
 use crate::server::state::{ServerState, SharedState};
@@ -280,7 +281,13 @@ pub fn run(args: &[String]) -> i32 {
 
         if let Some(dir) = resolved_web_dir {
             eprintln!("waddle serve: listening on {url} (web UI from {})", dir.display());
-            router = router.fallback_service(ServeDir::new(dir));
+            // Revalidate the bundle on every load: a cached one from before a deploy cannot read
+            // the new server's messages.
+            router = router.fallback_service(SetResponseHeader::overriding(
+                ServeDir::new(dir),
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("no-cache"),
+            ));
         } else {
             eprintln!("waddle serve: listening on {url} (no web-dist directory found)");
         }
