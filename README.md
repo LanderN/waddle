@@ -65,6 +65,13 @@ terminal included). Menus and the palette show each action's key on the right.
   before anything is removed: *Move to trash* moves those to the freedesktop trash and removes the
   task, *Keep* leaves the task as it is. A task on another machine is not checked first; its
   removal stops with what its folder still holds.
+- **Back and forward**: the mouse's back and forward buttons (or *Back* / *Forward* in the
+  palette) step through the panes the window showed, as in a browser. Opening a chat, task, bot,
+  terminal, Settings or Todos from the sidebar, the palette, a notification or a todo, a new chat,
+  pane, shell or tab, a new task or bot, and `ctrl+b` `n` / `p` / `1`–`9` add a step; clicking
+  between panes of a tab, and what agents open, do not. Going somewhere new after going back drops
+  the steps ahead, and closed panes are skipped. Each window keeps its own history (the last 50
+  steps), in memory.
 - **New task**: describe the task in the composer (Enter makes a new line; `Ctrl+Enter` or the send
   button creates it; `+` or `Ctrl+V` attaches images, sent with the text, as in a chat), pick
   Claude, Antigravity, or Codex (remembered as the default for `+ agent` and new tasks in `settings.json`),

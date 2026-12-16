@@ -227,6 +227,7 @@ impl Waddle {
         let projects = std::mem::take(&mut form.projects);
         let images = std::mem::take(&mut form.images);
         self.new_task = None;
+        self.history.leave(self.layout.focused().0);
         self.client.send(ClientMsg::CreateTask {
             text,
             images,

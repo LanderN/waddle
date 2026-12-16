@@ -28,6 +28,7 @@ use crate::theme;
 
 mod automations;
 mod commands;
+mod history;
 mod names;
 mod new_task;
 mod panes;
@@ -109,6 +110,7 @@ pub struct Waddle {
     drop_at: Option<(u64, waddle_protocol::layout::Drop)>,
     widths: std::cell::RefCell<HashMap<u64, std::rc::Rc<std::cell::Cell<f32>>>>,
     focus: FocusHandle,
+    history: history::History,
     bot_name: Entity<InputState>,
     bot_agent: Agent,
     bot_machine: Option<String>,
@@ -334,6 +336,7 @@ impl Waddle {
             drop_at: None,
             widths: Default::default(),
             focus: cx.focus_handle(),
+            history: Default::default(),
             bot_name,
             bot_agent: Agent::Claude,
             bot_machine: None,
@@ -826,8 +829,32 @@ impl Waddle {
         }
     }
 
-    fn send_layout(&self, op: LayoutOp) {
+    /// Sends `op`; an op that shows something else (opening a chat, task, bot or pane, a new tab,
+    /// stepping tasks) first records where the window was in `history`.
+    fn send_layout(&mut self, op: LayoutOp) {
+        if matches!(op,
+            LayoutOp::Open { .. } | LayoutOp::OpenTask { .. } | LayoutOp::OpenSubagent { .. } | LayoutOp::OpenBot { .. }
+            | LayoutOp::AddAgent { .. } | LayoutOp::AddTerminal { .. } | LayoutOp::AddPane { .. }
+            | LayoutOp::ShellTab { .. } | LayoutOp::StepTask { .. })
+        {
+            self.history.leave(self.layout.focused().0);
+        }
         self.client.send(ClientMsg::Layout(op));
+    }
+
+    /// Shows the pane one step back (or forward) in `history`.
+    pub(super) fn navigate(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.layout.focused().0;
+        let panes = self.layout.all();
+        let open = |pane| panes.iter().any(|p| p.1 == pane);
+        let to = match back {
+            true => self.history.back(current, open),
+            false => self.history.forward(current, open),
+        };
+        let Some(pane) = to else { return };
+        self.layout.focus(pane);
+        self.client.send(ClientMsg::Layout(LayoutOp::Focus { pane }));
+        self.sync_views(window, cx);
     }
 
     fn open(&mut self, task: Option<&Path>, content: Content, _window: &mut Window, _cx: &mut Context<Self>) {
@@ -1174,6 +1201,7 @@ impl Waddle {
         let name = self.bot_name.read(cx).value().trim().to_string();
         self.bot_error = None;
         self.bot_open = false;
+        self.history.leave(self.layout.focused().0);
         self.client.send(ClientMsg::CreateBot {
             name,
             agent: self.bot_agent,

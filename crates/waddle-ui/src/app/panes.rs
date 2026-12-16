@@ -127,6 +127,12 @@ impl Render for Waddle {
                     cx.notify();
                 }
             }))
+            // Captured here so a terminal pane under the pointer never gets these buttons.
+            .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                let MouseButton::Navigate(dir) = ev.button else { return };
+                cx.stop_propagation();
+                if !this.overlay() { this.navigate(dir == NavigationDirection::Back, window, cx) }
+            }))
             .capture_any_mouse_up(cx.listener(|this, _, _, cx| {
                 if let Some((path, ratio)) = this.dragged.take() {
                     this.send_layout(LayoutOp::SetRatio { path, ratio });

@@ -182,6 +182,7 @@ impl Waddle {
         let Some(i) = pick_chat(chats.iter().map(|(_, _, bot, writable)| (*bot, *writable))) else { return };
         let (pane, session) = (chats[i].0, chats[i].1.clone());
         let text = format!("About todo {id} ({title}): ");
+        self.history.leave(self.layout.focused().0);
         self.layout.focus(pane);
         self.send_layout(waddle_protocol::wire::LayoutOp::Focus { pane });
         if let Some(address) = self.cli_terminal(&session) {

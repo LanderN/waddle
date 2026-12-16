@@ -252,6 +252,8 @@ impl Waddle {
             Act::ResizeMode => self.resizing = true,
             Act::NextTab => self.step_task(1, None, window, cx),
             Act::PrevTab => self.step_task(-1, None, window, cx),
+            Act::Back => self.navigate(true, window, cx),
+            Act::Forward => self.navigate(false, window, cx),
             Act::CloseTab => self.close(Closing::Tab, false, window, cx),
             Act::NewPane => if let Some(t) = task { self.add_pane(t, window, cx) },
             Act::AddAgent => if let Some(t) = task
@@ -369,7 +371,7 @@ impl Waddle {
             Act::Settings, Act::Todos, Act::Automations, Act::Themes, Act::ZoomIn, Act::ZoomOut, Act::ZoomReset,
             Act::ShellTab, Act::SplitRight, Act::SplitDown, Act::ClosePane, Act::ZoomPane,
             Act::FocusLeft, Act::FocusRight, Act::FocusUp, Act::FocusDown, Act::ResizeMode,
-            Act::NextTab, Act::PrevTab, Act::CloseTab,
+            Act::NextTab, Act::PrevTab, Act::Back, Act::Forward, Act::CloseTab,
         ]);
         if let Some(task) = self.tab_task() {
             let machine = waddle_protocol::time::split_machine(&task).0;
