@@ -295,7 +295,8 @@ on any tab (by its title), which it shows.
   click one to open it (an edit shows as a diff, highlighted by the file's language, with line numbers and context when claude reports them). Both stream while claude writes them. While claude's turn runs, the chat ends in a
   breathing dot and a silver label with a soft highlight sweeping across it, then the turn's time:
   "Thinking" while claude starts a thinking block, "Writing" under the text it streams, the call it
-  waits on ("Running cargo test", "Reading main.rs"), else "Working". While a
+  waits on ("Running cargo test", "Reading main.rs"), else "Working". Subagents left running after
+  the turn don't show it. While a
   subagent runs, its Agent call shows its latest progress in a faint line, and a panel above the
   composer, as in Claude Code, lists "main" in the chat's status colour and then each running
   subagent: its type, what it does, its time and its tokens (a subagent counts as ended when

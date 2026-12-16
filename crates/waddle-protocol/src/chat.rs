@@ -199,6 +199,9 @@ pub struct Transcript {
     pub started: Option<i64>,
     /// When claude's latest turn started, from its `init`.
     pub turn_started: Option<i64>,
+    /// Whether claude's latest turn has its `result`; subagents left running in the background
+    /// don't continue it.
+    pub turn_ended: bool,
     awaiting_start: bool,
     pub bridge_queues: bool,
     pub bridge_queue_ops: bool,
@@ -295,6 +298,13 @@ impl Transcript {
         if matches!(v["type"].as_str(), Some("delta" | "user" | "assistant"))
             || v["type"] == "waddle" && matches!(v["event"].as_str(), Some("started" | "exited" | "restarted")) {
             self.suggestion = None
+        }
+        let main = v["parent_tool_use_id"].is_null();
+        match v["type"].as_str() {
+            Some("result") => self.turn_ended = true,
+            Some("delta" | "user" | "assistant") if main => self.turn_ended = false,
+            Some("system") if v["subtype"] == "init" => self.turn_ended = false,
+            _ => {}
         }
         match v["type"].as_str() {
             Some("prompt_suggestion") => self.suggestion = v["suggestion"].as_str().map(String::from),
@@ -1383,7 +1393,10 @@ mod tests {
         t.add(&json!({"type": "system", "subtype": "init", "written_at": "1970-01-01T00:01:50.500Z"}));
         assert_eq!((t.started, t.turn_started), (Some(100), Some(110)));
         t.add(&json!({"type": "assistant", "message": {"content": [], "usage": {"cache_creation": {"ephemeral_1h_input_tokens": 9}}}}));
+        assert!(!t.turn_ended);
         t.add(&json!({"type": "result", "subtype": "success", "written_at": "1970-01-01T00:02:00Z"}));
+        t.add(&json!({"type": "assistant", "parent_tool_use_id": "agent1", "message": {"content": []}}));
+        assert!(t.turn_ended);
         assert_eq!((t.started, t.cache_expires()), (Some(100), Some(3720)));
         t.add(&json!({"type": "waddle", "event": "exited"}));
         t.add(&json!({"type": "conversation_reset"}));

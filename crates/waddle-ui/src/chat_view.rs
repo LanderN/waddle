@@ -740,7 +740,13 @@ impl ChatView {
     /// Whether the last row starts with a rail row: the working indicator, unless text claude is
     /// writing comes first.
     fn partial_on_rail(&self, working: bool) -> bool {
-        working && self.streamed_text().is_none()
+        self.turn_running(working) && self.streamed_text().is_none()
+    }
+
+    /// Whether the working indicator shows: the chat works and, in the main chat, not only for
+    /// subagents left running after its turn (the panel above the composer lists those).
+    fn turn_running(&self, working: bool) -> bool {
+        working && (self.agent.is_some() || !self.transcript.turn_ended)
     }
 
     /// The text claude is writing in the main chat.
@@ -806,7 +812,7 @@ impl ChatView {
         let text = self.streamed_text().map(|t| div().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y)
             .child(TextView::markdown(("partial", ix), t.to_string()).selectable(true)));
         let links = Links { up: links.up && text.is_none(), down: false };
-        let indicator = working.then(|| rail_row(links, Some(dot_breathing()), false, shimmer_line(self.phase(), self.turn_started())));
+        let indicator = self.turn_running(working).then(|| rail_row(links, Some(dot_breathing()), false, shimmer_line(self.phase(), self.turn_started())));
         div().flex().flex_col().children(text).children(indicator).into_any_element()
     }
 
