@@ -254,7 +254,15 @@ fn run_claude(mut args: Args) -> ! {
     print!("\x1b[?2004h");
     spawn_input(tx.clone(), Event::Submit, || Event::Interrupt);
 
-    let resume_id = if args.resume { last_session_id(&transcript) } else { None };
+    // claude's project folder is named after the folder it starts in: this process's.
+    let (config, cwd) = (claude_config_dir(), std::env::current_dir().unwrap_or_default());
+    let resume_id = args.resume.then(|| last_session_id(&transcript)).flatten()
+        .map(|id| latest_claude_id(&config, &cwd, &id));
+    if args.resume {
+        for line in cli_turns(&config, &cwd, &std::fs::read_to_string(&transcript).unwrap_or_default()) {
+            writeln!(log, "{line}").ok();
+        }
+    }
     let fresh_id = (!args.resume || resume_id.is_none()).then(|| fresh_claude_id(&args.session));
     let mut generation = 0;
     let mut claude = Claude::start(&args, resume_id.as_deref(), fresh_id.as_deref(), generation, tx.clone());
@@ -857,6 +865,51 @@ pub(crate) fn latest_claude_id(config: &Path, cwd: &Path, id: &str) -> String {
         .unwrap_or_else(|| id.to_string())
 }
 
+/// The chat's lines for the turns that ran in claude's CLI since the chat last ran in Waddle's
+/// (see `chat_line`), from claude's transcripts of each CLI start after that (see
+/// `claude_transcripts`), oldest first; none when the last start was not in the CLI. The CLI
+/// writes nothing of its turns to Waddle's `transcript`.
+pub(crate) fn cli_turns(config: &Path, cwd: &Path, transcript: &str) -> Vec<Value> {
+    let starts: Vec<Value> = transcript.lines()
+        .filter(|l| l.contains("\"event\":\"started\""))
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    let cli = &starts[starts.iter().rposition(|s| s["cli"] != true).map_or(0, |i| i + 1)..];
+    let Some(since) = cli.first().and_then(|s| waddle_protocol::time::parse_utc(s["written_at"].as_str()?)) else { return vec![] };
+    let mut ids: Vec<&str> = cli.iter().filter_map(|s| s["session_id"].as_str()).collect();
+    ids.dedup();
+    let mut seen = HashSet::new();
+    let mut entries: Vec<Value> = ids.into_iter()
+        .flat_map(|id| claude_transcripts(config, cwd, id))
+        .filter_map(|p| std::fs::read_to_string(p).ok())
+        .flat_map(|text| text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).collect::<Vec<_>>())
+        .filter(|e| e["timestamp"].as_str().and_then(waddle_protocol::time::parse_utc).is_some_and(|t| t >= since))
+        .filter(|e| e["uuid"].as_str().is_none_or(|u| seen.insert(u.to_string())))
+        .collect();
+    // ISO times in UTC with the same precision: their text sorts as the times do.
+    entries.sort_by(|a, b| a["timestamp"].as_str().cmp(&b["timestamp"].as_str()));
+    entries.iter().filter_map(chat_line).collect()
+}
+
+/// A line of claude's own transcript as the line its stream-json prints for it, which the chat
+/// draws: the owner's messages, tool results (with the details an edit's diff comes from) and
+/// claude's replies. A slash command becomes the `command` line the bridge writes for one. Skips
+/// subagents' lines, claude's own notes (`isMeta`), command output and other kinds of line.
+fn chat_line(entry: &Value) -> Option<Value> {
+    if entry["isSidechain"] == true || entry["isMeta"] == true { return None }
+    let kind = entry["type"].as_str().filter(|k| matches!(*k, "user" | "assistant"))?;
+    if let Some(text) = entry["message"]["content"].as_str().filter(|t| t.starts_with('<')) {
+        let tag = |name: &str| text.split_once(&format!("<{name}>"))
+            .and_then(|(_, rest)| rest.split_once(&format!("</{name}>"))).map(|(inner, _)| inner.trim());
+        let command = format!("{} {}", tag("command-name")?, tag("command-args").unwrap_or_default());
+        return Some(json!({"type": "waddle", "event": "command", "text": command.trim()}));
+    }
+    let mut line = json!({"type": kind, "message": entry["message"], "parent_tool_use_id": null,
+        "session_id": entry["sessionId"], "uuid": entry["uuid"]});
+    if !entry["toolUseResult"].is_null() { line["tool_use_result"] = entry["toolUseResult"].clone() }
+    Some(line)
+}
+
 /// The folder the Bash tool of the claude that Waddle's `transcript` records runs in now (a `cd`
 /// moves it): the `cwd` on the last line of claude's latest transcript (see `claude_transcripts`)
 /// that has one, given claude's config folder and the `cwd` it started in. None when `transcript`
@@ -995,6 +1048,67 @@ mod tests {
         let cleared_again = write("s3", r#"{"sessionId":"s3","session_id":"s1"}"#);
         assert_eq!(claude_transcripts(&config, cwd, "s1"), [first, cleared, cleared_again]);
         assert_eq!(latest_claude_id(&config, cwd, "s1"), "s3");
+        std::fs::remove_dir_all(&config).unwrap();
+    }
+
+    #[test]
+    fn cli_turns_become_the_chats_lines() {
+        use waddle_protocol::chat::{Item, Transcript};
+        let config = std::env::temp_dir().join(format!("waddle-cli-turns-{}", std::process::id()));
+        let cwd = Path::new("/t/a");
+        let at = |s: u32| format!("2026-12-16T10:00:{s:02}.500Z");
+        let entry = |s: u32, v: Value| {
+            let mut v = v;
+            v["timestamp"] = at(s).into();
+            v["uuid"] = format!("u{s}").into();
+            v.to_string()
+        };
+        let user = |text: Value| json!({"type": "user", "sessionId": "c1", "message": {"role": "user", "content": text}});
+        let assistant = |blocks: Value| json!({"type": "assistant", "sessionId": "c1", "message": {"role": "assistant", "content": blocks}});
+        let first = [
+            entry(1, user("Ran in the chat".into())),
+            entry(11, json!({"type": "user", "isMeta": true, "message": {"content": "<local-command-caveat>Caveat</local-command-caveat>"}})),
+            entry(12, user("<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args>opus</command-args>".into())),
+            entry(13, user("<local-command-stdout>Set model to opus</local-command-stdout>".into())),
+            entry(14, user("Fix the build".into())),
+            entry(15, assistant(json!([{"type": "text", "text": "Looking."},
+                {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "make"}}]))),
+            entry(16, json!({"type": "user", "sessionId": "c1", "toolUseResult": {"stdout": "ok"},
+                "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}})),
+            entry(17, json!({"type": "assistant", "isSidechain": true, "message": {"content": [{"type": "text", "text": "Subagent."}]}})),
+            entry(18, assistant(json!([{"type": "text", "text": "Fixed."}]))),
+            json!({"type": "summary", "summary": "Build fix"}).to_string(),
+        ];
+        let path = claude_transcript(&config, cwd, "c1");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, first.join("\n")).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let mut cleared = user("Thanks".into());
+        cleared["session_id"] = "c1".into();
+        std::fs::write(claude_transcript(&config, cwd, "c2"), entry(20, cleared)).unwrap();
+
+        let chat = format!("{}\n{}\n",
+            json!({"type": "waddle", "event": "started", "queue": true, "written_at": "2026-12-16T10:00:00Z"}),
+            json!({"type": "system", "subtype": "init", "session_id": "c1"}));
+        assert_eq!(cli_turns(&config, cwd, &chat), Vec::<Value>::new());
+        let chat = format!("{chat}{}\n",
+            json!({"type": "waddle", "event": "started", "cli": true, "session_id": "c1", "written_at": "2026-12-16T10:00:10Z"}));
+        let lines = cli_turns(&config, cwd, &chat);
+        assert_eq!(lines[0], json!({"type": "waddle", "event": "command", "text": "/model opus"}));
+        assert_eq!(lines[1], json!({"type": "user", "message": {"role": "user", "content": "Fix the build"},
+            "parent_tool_use_id": null, "session_id": "c1", "uuid": "u14"}));
+        assert_eq!(lines[3]["tool_use_result"], json!({"stdout": "ok"}));
+        assert_eq!(lines.len(), 6);
+
+        let mut t = Transcript::new();
+        for line in &lines { t.add(line) }
+        let drawn: Vec<String> = t.view(None).iter().map(|item| match item {
+            Item::User { text, .. } => format!("> {text}"),
+            Item::Assistant { text } => text.clone(),
+            Item::Tool(tool) => format!("{} {}", tool.name, tool.result.as_deref().unwrap_or("-")),
+            _ => "other".into(),
+        }).collect();
+        assert_eq!(drawn, ["> /model opus", "> Fix the build", "Looking.", "Bash ok", "Fixed.", "> Thanks"]);
         std::fs::remove_dir_all(&config).unwrap();
     }
 

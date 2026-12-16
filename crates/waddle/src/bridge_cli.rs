@@ -56,15 +56,16 @@ pub fn run(args: Args) -> ! {
     fail(&format!("cannot start {}: {err}", args.agent.binary()))
 }
 
-/// Resumes only what an earlier CLI start of this session left: `args.resume` alone also holds
-/// for a session that ran in Waddle's chat, or on another machine for any session.
+/// Claude resumes the last conversation the transcript names, from its CLI or Waddle's chat, when
+/// claude has it here. The others resume only what an earlier CLI start of this session left:
+/// `args.resume` alone also holds on another machine for any session.
 fn start(args: &Args, transcript: &str) -> Start {
     let ran = transcript.lines().any(|l| l.contains("\"event\":\"started\"") && l.contains("\"cli\":true"));
     match args.agent {
         Agent::Claude => {
             // claude's project folder is named after the folder it starts in: this process's.
             let cwd = std::env::current_dir().unwrap_or_default();
-            let last = last_session_id_in(transcript).filter(|_| ran)
+            let last = last_session_id_in(transcript)
                 .map(|id| latest_claude_id(&claude_config_dir(), &cwd, &id))
                 .filter(|id| claude_has_session(id));
             match last {
