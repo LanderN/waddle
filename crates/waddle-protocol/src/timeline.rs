@@ -61,6 +61,14 @@ pub fn row_start(slots: &[Slot], ix: usize) -> usize {
     match slots.get(ix) { Some(Slot::Member { head }) => *head, _ => ix }
 }
 
+/// The call claude's turn waits on: the latest unanswered call since its last message. A
+/// subagent's call is left out; its row and the subagent panel show it.
+pub fn running_call(items: &[Item]) -> Option<usize> {
+    items.iter().enumerate().rev()
+        .take_while(|(_, i)| !matches!(i, Item::User { .. } | Item::Assistant { .. }))
+        .find_map(|(ix, i)| matches!(i, Item::Tool(t) if t.result.is_none() && !is_agent_name(&t.name)).then_some(ix))
+}
+
 /// Whether an item sits on the activity rail. The owner's messages, claude's prose and the
 /// dividers across the chat break out of it; a withdrawn request shows nothing.
 pub fn on_rail(item: &Item) -> bool {
@@ -282,6 +290,16 @@ mod tests {
         assert!(!on_rail(&Item::Cleared));
         let withdrawn = Item::Question { request_id: "q".into(), input: json!({}), answer: Answer::Withdrawn, answers: json!({}), acp_prompt: false };
         assert!(!on_rail(&withdrawn) && hidden(&withdrawn));
+    }
+
+    #[test]
+    fn the_running_call_is_the_latest_unanswered_one_since_claudes_message() {
+        let bash = |cmd: &str, result: Option<&str>| tool("Bash", json!({"command": cmd}), result);
+        let mut items = vec![bash("make", None), Item::Assistant { text: "next".into() }, bash("ls", Some("")),
+            bash("sleep 9", None), tool("Agent", json!({"description": "look"}), None)];
+        assert_eq!(running_call(&items), Some(3), "a subagent's call is not it, nor one before claude's message");
+        items[3] = bash("sleep 9", Some(""));
+        assert_eq!(running_call(&items), None);
     }
 
     #[test]

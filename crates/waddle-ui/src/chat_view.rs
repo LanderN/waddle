@@ -742,7 +742,19 @@ impl ChatView {
     /// Whether the last row starts with a rail row: the working indicator, unless text claude is
     /// writing comes first.
     fn partial_on_rail(&self, working: bool) -> bool {
-        self.turn_running(working) && self.streamed_text().is_none()
+        self.turn_running(working) && self.streamed_text().is_none() && self.live_row(working).is_none()
+    }
+
+    /// The row of the call claude's turn waits on, which then shows the shimmer and the turn's
+    /// time in place of the working indicator. None while claude writes a block (it has no row
+    /// yet) or waits on a todo update.
+    fn live_row(&self, working: bool) -> Option<usize> {
+        let p = &self.transcript.partial;
+        if !self.turn_running(working) || self.agent.is_none() && !(p.kind == PartialKind::Text && p.text.is_empty()) { return None }
+        let items = self.transcript.view(self.agent.as_deref());
+        let ix = timeline::running_call(items)?;
+        let Item::Tool(t) = &items[ix] else { return None };
+        parse_todos(&t.name, &t.input).is_empty().then(|| timeline::row_start(&self.slots, ix))
     }
 
     /// Whether the working indicator shows: the chat works and, in the main chat, not only for
@@ -769,12 +781,10 @@ impl ChatView {
                 PartialKind::Text => {}
             }
         }
-        let running = self.transcript.view(self.agent.as_deref()).iter().rev()
-            .take_while(|i| !matches!(i, Item::User { .. } | Item::Assistant { .. }))
-            .find_map(|i| match i { Item::Tool(t) if t.result.is_none() && !tool_view::is_agent(t) => Some(t), _ => None });
-        match running {
-            Some(t) => tool_phase(&t.name, &tool_target(&t.name, &t.input)),
-            None => "Working".into(),
+        let items = self.transcript.view(self.agent.as_deref());
+        match timeline::running_call(items).map(|ix| &items[ix]) {
+            Some(Item::Tool(t)) => tool_phase(&t.name, &tool_target(&t.name, &t.input)),
+            _ => "Working".into(),
         }
     }
 
@@ -814,12 +824,13 @@ impl ChatView {
         div().flex().flex_col().pb(theme::PANEL_PAD).child(streaming).children(rows).into_any_element()
     }
 
-    /// The text claude is writing, then while it works the indicator of what it does.
+    /// The text claude is writing, then while it works the indicator of what it does, unless the
+    /// row of the call it waits on shows that (see `live_row`).
     fn streaming(&self, ix: usize, working: bool, links: Links) -> AnyElement {
         let text = self.streamed_text().map(|t| div().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y)
             .child(TextView::markdown(("partial", ix), t.to_string()).selectable(true)));
         let links = Links { up: links.up && text.is_none(), down: false };
-        let indicator = self.turn_running(working).then(|| rail_row(links, Some(dot_breathing()), false, shimmer_line(self.phase(), self.turn_started())));
+        let indicator = (self.turn_running(working) && self.live_row(working).is_none()).then(|| rail_row(links, Some(dot_breathing()), false, shimmer_line(self.phase(), self.turn_started())));
         div().flex().flex_col().children(text).children(indicator).into_any_element()
     }
 
@@ -832,6 +843,7 @@ impl ChatView {
         let entity = cx.entity().downgrade();
         if ix == 0 { self.request_history() }
         let links = self.links(ix, working);
+        let live = (self.live_row(working) == Some(ix)).then(|| self.turn_started());
         let Some(item) = self.transcript.view(self.agent.as_deref()).get(ix) else {
             return self.partial_row(ix, working, links, rem, touch, entity);
         };
@@ -851,14 +863,15 @@ impl ChatView {
                 let head = rail_head(("group", ix), entity, ix, Some(open), touch);
                 let (icon, head) = match group {
                     Group::Explore => (IconName::Search, head
-                        .child(verb_el(if running { "Exploring" } else { "Explored" }, theme::text()))
+                        .child(live_verb(if running { "Exploring" } else { "Explored" }, live.is_some(), theme::text()))
                         .child(arg_el(timeline::explore_label(tools.iter().copied()), false))),
                     Group::Edit => {
                         let (files, added, removed) = timeline::edit_totals(tools.iter().copied());
                         let verb = format!("{} {files} file{}", if running { "Editing" } else { "Edited" }, if files == 1 { "" } else { "s" });
-                        (IconName::FilePen, head.child(verb_el(verb, theme::text())).child(line_counts(added, removed)))
+                        (IconName::FilePen, head.child(live_verb(verb, live.is_some(), theme::text())).child(line_counts(added, removed)))
                     }
                 };
+                let head = head.when_some(live, |d, s| d.child(div().flex_1()).children(s.map(turn_time)));
                 return rail_row(links, Some(dot_icon(icon, None)), false, div().flex().flex_col().child(head).when(open, |d| d.child(call)))
                     .into_any_element();
             }
@@ -961,15 +974,16 @@ impl ChatView {
                 let look = tool_view::look(&tool.name);
                 let command = timeline::is_command(tool);
                 let failed = tool.result.is_some() && tool.is_error;
-                // A running call keeps its icon: the working indicator shows what is running.
+                // A running call keeps its icon: its shimmering verb shows that it runs.
                 let dot = if failed { dot_icon(IconName::Close, Some(theme::error())) }
                     else if command && tool.result.is_some() { dot_icon(IconName::Check, Some(theme::success())) }
                     else { dot_icon(look.icon, None) };
                 let summary = command.then(|| timeline::command_summary(tool)).flatten();
                 let excerpt = (command && failed).then(|| tool.result.as_deref().and_then(timeline::error_excerpt)).flatten();
                 let header = div().flex().items_center().gap(theme::ICON_GAP)
-                    .child(tool_head(tool, ix, entity, open, cwd, &home, touch).flex_1().min_w_0()
+                    .child(tool_head(tool, ix, entity, open, live.is_some(), cwd, &home, touch).flex_1().min_w_0()
                         .when_some(summary, |d, s| d.child(right_el(s, if failed { theme::error() } else { theme::faint() }))))
+                    .children(live.flatten().map(turn_time))
                     .when(foreground, |d| d.child(Button::new(("background-tool", ix)).ghost()
                         .when(!touch, |b| b.xsmall())
                         .when(touch, |b| b.h(theme::TOUCH_SM).px(theme::ROW_PAD_X))
@@ -1719,12 +1733,29 @@ fn rail_line() -> Div {
 /// The working indicator's line: `label` with a soft highlight sweeping across it, then how long
 /// the work has run.
 fn shimmer_line(label: String, started: Option<i64>) -> impl IntoElement {
-    let label = SharedString::from(label);
-    div().min_h(RAIL_DOT).flex().items_center().gap(theme::ICON_GAP).text_sm().with_animation("shimmer",
+    div().min_h(RAIL_DOT).flex().items_center().gap(theme::ICON_GAP).text_sm()
+        .child(shimmer(div().min_w_0().truncate(), label))
+        .children(started.map(turn_time))
+}
+
+/// `label` in `base`, in medium weight with the shimmer's highlight sweeping across it.
+fn shimmer(base: Div, label: impl Into<SharedString>) -> impl IntoElement {
+    let label = label.into();
+    base.font_weight(FontWeight::MEDIUM).with_animation("shimmer",
         Animation::new(Duration::from_secs(3)).repeat().with_easing(ease_in_out),
-        move |d, t| d.child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(shimmer_text(&label, t)))
-            .children(started.map(|s| div().flex_none().font_family(theme::font_mono()).text_xs().text_color(theme::faint())
-                .child(elapsed(platform::now_secs() - s)))))
+        move |d, t| d.child(shimmer_text(&label, t)))
+}
+
+/// How long the work has run since `started`, counting on.
+fn turn_time(started: i64) -> impl IntoElement {
+    div().flex_none().font_family(theme::font_mono()).text_xs().text_color(theme::faint())
+        .with_animation("turn-time", Animation::new(Duration::from_secs(1)).repeat(),
+            move |d, _| d.child(elapsed(platform::now_secs() - started)))
+}
+
+/// A row's verb: shimmering while it is `live`, else in `colour`.
+fn live_verb(text: impl Into<SharedString>, live: bool, colour: Hsla) -> AnyElement {
+    if live { shimmer(div().flex_none(), text).into_any_element() } else { verb_el(text, colour).into_any_element() }
 }
 
 /// The indicator's silver and its highlight.
@@ -1841,8 +1872,9 @@ fn is_mono(name: &str) -> bool {
 }
 
 /// A tool call's first line: its verb and argument, an edit's line counts and, for an edit, a
-/// chevron.
-fn tool_head(tool: &Tool, ix: usize, entity: WeakEntity<ChatView>, open: bool, cwd: Option<&Path>, home: &Path, touch: bool) -> Stateful<Div> {
+/// chevron. `live` makes its verb shimmer, as the call claude's turn waits on.
+#[allow(clippy::too_many_arguments)]
+fn tool_head(tool: &Tool, ix: usize, entity: WeakEntity<ChatView>, open: bool, live: bool, cwd: Option<&Path>, home: &Path, touch: bool) -> Stateful<Div> {
     let look = tool_view::look(&tool.name);
     let path = || waddle_protocol::chat::file_path(&tool.input).map(|p| tool_view::short_path(p, cwd, home));
     let (verb, subject, argument): (String, _, _) = match tool.name.as_str() {
@@ -1861,7 +1893,7 @@ fn tool_head(tool: &Tool, ix: usize, entity: WeakEntity<ChatView>, open: bool, c
     let failed = tool.result.is_some() && tool.is_error;
     let edit = timeline::group_of(tool) == Some(Group::Edit);
     rail_head(("tool", ix), entity, ix, edit.then_some(open), touch)
-        .child(verb_el(verb, if failed { theme::error() } else { theme::text() }))
+        .child(live_verb(verb, live, if failed { theme::error() } else { theme::text() }))
         .when_some(subject, |d, s| d.child(div().flex_none().text_color(theme::secondary()).child(s)))
         .when_some(argument.filter(|a| !a.is_empty()), |d, a| d.child(arg_el(a, is_mono(&tool.name))))
         .when_some(stats, |d, (_, added, removed)| d.child(line_counts(added, removed)))
