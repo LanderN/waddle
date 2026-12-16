@@ -389,8 +389,9 @@ on any tab (by its title), which it shows.
   `~/.config/waddle/settings.json` turns them off.
 - **Todos**: the owner's todo list, kept by agents with `waddle todo list|add|update|close`
   (`waddle todo --help`) in `~/.local/state/waddle/todos.json`. A todo has a title, a status
-  (`needs_you`, `waiting` with what it waits on, `planned`, `done`, `canceled`), an optional
-  markdown description and links. *Todos* in the palette, or the list button on a bot chat's
+  (`needs_you`, `waiting` with what it waits on, `planned`, `parked`: set aside on purpose, open
+  but nobody working on it and not blocked; `done`, `canceled`), an optional markdown description
+  and links. *Todos* in the palette, or the list button on a bot chat's
   header, opens the Todos pane beside the focused pane: a column per open status (stacked when the
   pane is narrower than 720 px) and the last week's closed todos behind a toggle. A card's check
   mark closes it as done; dragging it to another column moves it there; clicking it puts

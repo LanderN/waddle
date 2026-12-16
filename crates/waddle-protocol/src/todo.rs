@@ -14,14 +14,22 @@ pub enum TodoStatus {
     Waiting,
     /// Not started.
     Planned,
+    /// Set aside on purpose: open, nobody working on it, not blocked.
+    Parked,
     Done,
     Canceled,
 }
 
 impl TodoStatus {
-    pub const OPEN: [TodoStatus; 3] = [TodoStatus::NeedsYou, TodoStatus::Waiting, TodoStatus::Planned];
-    pub const ALL: [TodoStatus; 5] =
-        [TodoStatus::NeedsYou, TodoStatus::Waiting, TodoStatus::Planned, TodoStatus::Done, TodoStatus::Canceled];
+    pub const OPEN: [TodoStatus; 4] = [TodoStatus::NeedsYou, TodoStatus::Waiting, TodoStatus::Planned, TodoStatus::Parked];
+    pub const ALL: [TodoStatus; 6] = [
+        TodoStatus::NeedsYou,
+        TodoStatus::Waiting,
+        TodoStatus::Planned,
+        TodoStatus::Parked,
+        TodoStatus::Done,
+        TodoStatus::Canceled,
+    ];
 
     pub fn is_open(self) -> bool {
         Self::OPEN.contains(&self)
@@ -33,6 +41,7 @@ impl TodoStatus {
             TodoStatus::NeedsYou => "needs_you",
             TodoStatus::Waiting => "waiting",
             TodoStatus::Planned => "planned",
+            TodoStatus::Parked => "parked",
             TodoStatus::Done => "done",
             TodoStatus::Canceled => "canceled",
         }
@@ -48,6 +57,7 @@ impl TodoStatus {
             TodoStatus::NeedsYou => "Needs you",
             TodoStatus::Waiting => "Waiting",
             TodoStatus::Planned => "Planned",
+            TodoStatus::Parked => "Parked",
             TodoStatus::Done => "Done",
             TodoStatus::Canceled => "Canceled",
         }
@@ -130,5 +140,9 @@ mod tests {
         assert_eq!(todo.status, TodoStatus::Waiting);
         assert_eq!(todo.waiting_on.as_deref(), Some("review"));
         assert!(serde_json::to_string(&todo).unwrap().contains(r#""waitingOn":"review""#));
+        let parked: Todo = serde_json::from_str(&json.replace(r#""waiting""#, r#""parked""#)).unwrap();
+        assert!(parked.status.is_open());
+        assert!(serde_json::to_string(&parked).unwrap().contains(r#""status":"parked""#));
+        assert_eq!(TodoStatus::parse("parked"), Some(TodoStatus::Parked));
     }
 }

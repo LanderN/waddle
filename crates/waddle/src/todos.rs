@@ -122,7 +122,8 @@ usage: waddle todo list [--status <status>[,<status>…]] [--link <text>]
        waddle todo close <id> done|canceled <note>
 
 The owner's todo list. Statuses: needs_you (the owner has to act), waiting (blocked on someone or
-something: say what in --waiting-on), planned (not started; the default), done, canceled.
+something: say what in --waiting-on), planned (not started; the default), parked (set aside on
+purpose; open, nobody working on it, not blocked), done, canceled.
 list prints the open todos unless --status says otherwise; --link keeps those with a link
 containing the text. --link replaces all links on update. close appends `Done: <note>` or
 `Canceled: <note>` (one short line: what got it done, or why it was dropped) to the description.
@@ -171,7 +172,7 @@ fn run(args: &[String], path: &Path, now: &str) -> Result<Option<String>, String
         }
         ("add", [title]) => {
             if opts.statuses.as_ref().is_some_and(|s| s.len() != 1 || !s[0].is_open()) {
-                return Err("add takes one open --status: needs_you, waiting or planned".into());
+                return Err("add takes one open --status: needs_you, waiting, planned or parked".into());
             }
             let patch = opts.patch()?;
             changed(mutate(path, |todos| add(todos, title.clone(), patch, now))?)
@@ -284,6 +285,12 @@ mod tests {
 
         let updated: Todo = serde_json::from_str(&run(&["update", &added.id, "--status", "needs_you", "--clear", "waiting-on"], "t2").unwrap()).unwrap();
         assert_eq!((updated.status, updated.waiting_on, updated.updated_at.as_str()), (TodoStatus::NeedsYou, None, "t2"));
+
+        let parked: Todo = serde_json::from_str(&run(&["add", "Someday", "--status", "parked"], "t2").unwrap()).unwrap();
+        assert_eq!(parked.status, TodoStatus::Parked);
+        let open: Vec<Todo> = serde_json::from_str(&run(&["list"], "t2").unwrap()).unwrap();
+        assert_eq!(open.len(), 2);
+        run(&["close", &parked.id, "canceled", "dropped"], "t2").unwrap();
 
         let closed: Todo = serde_json::from_str(&run(&["close", &added.id, "done", "merged"], "t3").unwrap()).unwrap();
         assert_eq!((closed.description.as_deref(), closed.closed_at.as_deref()), (Some("Done: merged"), Some("t3")));
