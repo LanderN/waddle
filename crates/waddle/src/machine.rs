@@ -303,11 +303,16 @@ pub fn read(path: &Path) -> Result<String, String> {
     }
 }
 
-/// Writes the file `path`, here or on its machine.
+/// Writes the file `path`, here or on its machine, making missing folders.
 pub fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     match split(path) {
         (Some(machine), path) => hc::write_file(machine, path, bytes),
-        (None, _) => std::fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display())),
+        (None, _) => {
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            }
+            std::fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
+        }
     }
 }
 

@@ -175,12 +175,39 @@ async fn load_fonts(base: &str) -> (Vec<Cow<'static, [u8]>>, Option<FontManifest
     (bytes_list, Some(manifest))
 }
 
+/// Posts a file dropped on a chat's composer to the server (`/api/sessions/<id>/upload`) and gives
+/// back the path it was saved at.
+async fn upload(base: String, session: String, name: String, bytes: Vec<u8>) -> Result<String, String> {
+    let window = web_sys::window().ok_or("no window")?;
+    let url = join_base(
+        &base,
+        &format!("api/sessions/{}/upload?name={}", js_sys::encode_uri_component(&session), js_sys::encode_uri_component(&name)),
+    );
+    let init = web_sys::RequestInit::new();
+    init.set_method("POST");
+    init.set_body(&js_sys::Uint8Array::from(bytes.as_slice()));
+    let resp = JsFuture::from(window.fetch_with_str_and_init(&url, &init)).await.map_err(|_| "server not reachable".to_string())?;
+    let resp: web_sys::Response = resp.dyn_into().map_err(|_| "no response".to_string())?;
+    let text = match resp.text() {
+        Ok(promise) => JsFuture::from(promise).await.ok().and_then(|t| t.as_string()).unwrap_or_default(),
+        Err(_) => String::new(),
+    };
+    if !resp.ok() {
+        return Err(if text.is_empty() { format!("HTTP {}", resp.status()) } else { text });
+    }
+    serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|v| v["path"].as_str().map(String::from))
+        .ok_or_else(|| "unexpected reply".to_string())
+}
+
 fn web_hooks(
     base: String,
     push_events: async_channel::Receiver<Result<bool, String>>,
     open_session: async_channel::Receiver<String>,
 ) -> HostHooks {
     let fonts = Some(font_hooks(base.clone()));
+    let upload_base = base.clone();
     HostHooks {
         notify: Arc::new(|title, body, _clicked| {
             // Skip foreground Notification API when Web Push is active so desktop browsers do not
@@ -225,6 +252,7 @@ fn web_hooks(
         open_session: Some(open_session),
         local_server: false,
         fonts,
+        upload: Some(Arc::new(move |session, name, bytes| Box::pin(upload(upload_base.clone(), session.to_string(), name, bytes)))),
     }
 }
 

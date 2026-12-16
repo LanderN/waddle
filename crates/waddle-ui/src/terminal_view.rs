@@ -808,12 +808,8 @@ impl Render for TerminalView {
                                 if phase != DispatchPhase::Capture { return }
                                 if !cx.has_active_drag() {
                                     view.update(cx, |this, _| this.window_mouse_move(ev)).ok();
-                                } else if window.last_input_was_keyboard() {
-                                    // GPUI keeps keyboard input mode through a file drag, and in it no
-                                    // hitbox counts as hovered, so a drop after typing would land
-                                    // nowhere. Replaying the move as a real one switches to mouse mode.
-                                    let ev = ev.clone();
-                                    window.defer(cx, move |window, cx| { window.dispatch_event(PlatformInput::MouseMove(ev), cx); });
+                                } else {
+                                    crate::platform::hover_while_dragging(ev, window, cx);
                                 }
                             });
                             let view = pointer_view.clone();
@@ -980,7 +976,7 @@ fn paint(
 /// Shell-quotes each path (ghostty's backslash escapes), joined by spaces, with a trailing space.
 /// A path holding a control character such as a newline is single-quoted instead, since a
 /// backslash before a newline would join the lines.
-fn quote_paths(paths: &[std::path::PathBuf]) -> String {
+pub(crate) fn quote_paths(paths: &[std::path::PathBuf]) -> String {
     let mut out = String::new();
     for path in paths {
         let path = path.to_string_lossy();

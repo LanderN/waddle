@@ -74,7 +74,8 @@ on any tab (by its title), which it shows.
   the steps ahead, and closed panes are skipped. Each window keeps its own history (the last 50
   steps), in memory.
 - **New task**: describe the task in the composer (Enter makes a new line; `Ctrl+Enter` or the send
-  button creates it; `+` or `Ctrl+V` attaches images, sent with the text, as in a chat), pick
+  button creates it; `+`, `Ctrl+V` or a drop attaches images, sent with the text, as in a chat; a
+  dropped file that is not an image types its path, and in the browser is refused), pick
   Claude, Antigravity, or Codex (remembered as the default for *New chat* and new tasks in `settings.json`),
   and pick the model, effort and permission mode (or `Shift+Tab` to step through modes), plus any
   context projects (multi-select from the folders `"project_roots"` in `settings.json` lists, set
@@ -275,7 +276,11 @@ on any tab (by its title), which it shows.
   or the right arrow puts it in the composer, and it goes when the next turn starts. While a chat's
   claude isn't running, the chat ends in a faint "Session ended" line with a Resume button and
   the composer's placeholder is "Send to resume" (a subagent's view shows neither). Pasting an
-  image, or picking one with "+", attaches it. The composer's dropdowns pick the model
+  image, picking one with "+", or dropping one on the composer attaches it. Another file dropped
+  on the composer types its path at the cursor, quoted as in a terminal pane; the browser has no
+  paths, so it uploads the file (`POST /api/sessions/<id>/upload?name=<name>`, up to 64 MiB) and
+  the server saves it as `uploads/<id>/<random>/<name>` in the state folder of the chat's machine
+  and types that path. The composer is outlined while files are dragged over it. The composer's dropdowns pick the model
   (Claude Code's aliases, Antigravity's live ACP `configOptions`, or Codex's live `model/list`), effort and permission mode (including bypass permissions / full access, highlighted in the warning colour), and Shift+Tab steps through the active agent's modes; a change reaches the running agent at once (`set_model`,
   `apply_flag_settings` with `effortLevel`, `set_permission_mode` for Claude; `session/set_config_option` and bridge auto-approval for Antigravity; `turn/start` overrides for Codex) and is kept for its next start. In a narrow pane their labels truncate,
   then only their icons show, with the label in a tooltip. In a narrow pane a subagent's
@@ -506,7 +511,7 @@ Four crates in one Cargo workspace (ADR-0004):
 | `server/` | Authoritative HTTP/WebSocket daemon (`waddle serve`): owns `sessions.json`, `layout.json`, `waddle.sock`, `hc` polling, server-side `ghostty-vt` terminal actors (`terminals.rs`), JSONL transcript tailing from the last 2 MiB, with older pages on request (`transcripts.rs`), host font/icon serving, and desktop discovery/auto-start. |
 | `terminal_view.rs` | A terminal pane in `waddle-ui`: draws server-streamed `TermFrame` cell rows in GPUI and sends key, paste, scroll, resize, and selection requests over WebSocket. |
 | `layout.rs` | Tabs (one per task, by folder) of panes split right or down, focus by direction, resize, close, move (swap, or beside another pane); saved as `layout.json`. A pane shows a chat, a subagent's conversation (session and Agent call id), an hc terminal (by address, and whether it is an agent's split), the todo list or nothing; a terminal shows in one pane, and its pane closes when the program ends. |
-| `store.rs` | `$XDG_STATE_HOME/waddle/` (default `~/.local/state/waddle/`): `sessions.json` (every session, with its agent, title and whether titled, its task folder, the turn last read and its composer choices), `layout.json` (tabs and panes, the turn last read of each terminal that is not a chat, and the task of each terminal a task's chat split open), `sessions/<id>.jsonl` (transcripts), `sessions/<id>.first` (a first message the bridge reads once). |
+| `store.rs` | `$XDG_STATE_HOME/waddle/` (default `~/.local/state/waddle/`): `sessions.json` (every session, with its agent, title and whether titled, its task folder, the turn last read and its composer choices), `layout.json` (tabs and panes, the turn last read of each terminal that is not a chat, and the task of each terminal a task's chat split open), `sessions/<id>.jsonl` (transcripts), `sessions/<id>.first` (a first message the bridge reads once), `uploads/<id>/` (files dropped on a chat's composer in the browser). |
 | `projects.rs` | The task folders under `~/.waddle/tasks` and the checkouts they link to, making a task's empty folder and removing a task. |
 | `planner.rs` | Names a new task from its description with a one-shot `claude -p`, `agy -p`, or `codex exec` (falling back to the other CLIs), the call `titles.rs` makes too. |
 | `claude_env.rs` | The environment of every `claude` Waddle runs without a terminal (the stream-json bridge and the planner's `claude -p`): `CLAUDE_CODE_ENTRYPOINT=waddle`, or the value `env.CLAUDE_CODE_ENTRYPOINT` has in Claude's managed settings or user `settings.json` (in `$CLAUDE_CONFIG_DIR`, a relative one taken from claude's folder, else `~/.claude`), since Claude Code ignores that setting; without the variables a launching Claude Code session exports (`CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, its messaging socket and token, …). A chat in claude's own CLI keeps its terminal's environment. |
@@ -519,7 +524,7 @@ Four crates in one Cargo workspace (ADR-0004):
 | `timeline.rs` | Which items sit on the chat's activity rail, which consecutive calls fold into one row, and a command's short result (test count, commit hash, failing line). |
 | `actions.rs` | Every action with its label and key: the keymap, menus, palette and hints read it. |
 | `app.rs`, `app/` | The GPUI view root in `waddle-ui`: renders tasks, sessions, and terminals from server snapshots and streams, forwarding user actions over WebSocket. `sidebar.rs`, `panes.rs` (panes, headers, border drags), `commands.rs` (running actions, menus, the palette and theme picker), `new_task.rs` (the New task modal and pending rows), `todos.rs` and `automations.rs` (the Todos and Automations panes). |
-| `composer.rs` | Shared composer card for `chat_view.rs` and `new_task.rs`: image thumbnails, paste and `+` attach menu, model/effort/permission-mode dropdowns, and send/stop button. |
+| `composer.rs` | Shared composer card for `chat_view.rs` and `new_task.rs`: image thumbnails, paste, file drop and `+` attach menu, model/effort/permission-mode dropdowns, and send/stop button. |
 | `chat_view.rs` | One chat, or read-only a subagent's: messages (markdown) with Copy and Edit, the activity rail with thinking and tool calls (runs folded by `timeline.rs`), diffs, images (they shrink with the pane; a click opens one large, closed by Esc, a click outside or the close button), permission and question cards, the running subagents and the background commands' pill and panel above the composer, composer with a menu of claude's slash commands and claude's suggested next message as its placeholder. Loads older history a page at a time when its top row comes into view. |
 | `tool_view.rs` | How tool calls read in the chat, after tcode's: a verb and argument per call, and each edit's hunks (claude's `structuredPatch`, else the call's input). |
 | `diff_view.rs` | An edit's hunks as a diff: line-number gutter, removed and added lines tinted, text highlighted with gpui-component's highlighter by the file's extension (`tree-sitter` on native, `syntect` on `wasm32`). |

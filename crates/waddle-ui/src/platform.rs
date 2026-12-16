@@ -12,6 +12,12 @@ pub type LoadPrefHook = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 pub type SavePrefHook = Arc<dyn Fn(&str, &str) -> Result<(), String> + Send + Sync>;
 pub type SaveBoundsHook = Arc<dyn Fn(&Window) -> Result<(), String> + Send + Sync>;
 pub type SetBadgeHook = Arc<dyn Fn(u32) + Send + Sync>;
+/// What an upload gives back: the saved file's path on the chat's machine, or why it failed.
+pub type UploadResult = std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>>>>;
+/// Saves a file (session id, file name, bytes) on the server for that chat.
+pub type UploadHook = Arc<dyn Fn(&str, String, Vec<u8>) -> UploadResult + Send + Sync>;
+/// `UploadHook` for one chat (file name, bytes).
+pub type Upload = std::rc::Rc<dyn Fn(String, Vec<u8>) -> UploadResult>;
 
 #[derive(Clone)]
 pub struct PushHooks {
@@ -53,6 +59,8 @@ pub struct HostHooks {
     pub local_server: bool,
     /// None where the fonts are drawn by name from the system's own.
     pub fonts: Option<FontHooks>,
+    /// Where a dropped file has no path the server can read (the browser): sends it to the server.
+    pub upload: Option<UploadHook>,
 }
 
 impl Default for HostHooks {
@@ -68,7 +76,18 @@ impl Default for HostHooks {
             open_session: None,
             local_server: false,
             fonts: None,
+            upload: None,
         }
+    }
+}
+
+/// GPUI keeps keyboard input mode through a file drag, and in it no hitbox counts as hovered, so a
+/// drop after typing would land nowhere. Replaying the drag's move as a real one switches to mouse
+/// mode. Call it from a window-wide `MouseMoveEvent` handler.
+pub fn hover_while_dragging(ev: &gpui_kit::MouseMoveEvent, window: &mut Window, cx: &mut App) {
+    if cx.has_active_drag() && window.last_input_was_keyboard() {
+        let ev = ev.clone();
+        window.defer(cx, move |window, cx| { window.dispatch_event(gpui_kit::PlatformInput::MouseMove(ev), cx); });
     }
 }
 
@@ -219,34 +238,28 @@ pub fn image_mime(mime: &str, name: &str) -> Option<&'static str> {
     }
 }
 
-/// Reads browser `File` objects into `(mime, bytes)` pairs and passes the collected list to
-/// `on_done` once every reader finishes.
+/// Reads browser `File` objects, each with a tag, and passes the `(tag, bytes)` pairs of those
+/// that read to `on_done` once every reader finishes.
 #[cfg(target_family = "wasm")]
-fn read_image_files(
-    files: Vec<(String, web_sys::File)>,
-    on_done: impl FnOnce(Vec<(String, Vec<u8>)>) + 'static,
-) {
+pub fn read_files<T: 'static>(files: Vec<(T, web_sys::File)>, on_done: impl FnOnce(Vec<(T, Vec<u8>)>) + 'static) {
     use std::cell::RefCell;
     use std::rc::Rc;
     use wasm_bindgen::JsCast;
     use wasm_bindgen::closure::Closure;
 
-    if files.is_empty() { return }
-    type ImageList = Rc<RefCell<Vec<(String, Vec<u8>)>>>;
-    let out: ImageList = Rc::new(RefCell::new(Vec::with_capacity(files.len())));
-    let remaining = Rc::new(RefCell::new(0usize));
-    let on_done = Rc::new(RefCell::new(Some(on_done)));
-
     let mut started = Vec::with_capacity(files.len());
-    for (mime, file) in files {
+    for (tag, file) in files {
         if let Ok(reader) = web_sys::FileReader::new() {
-            started.push((mime, file, reader));
+            started.push((tag, file, reader));
         }
     }
     if started.is_empty() { return }
-    *remaining.borrow_mut() = started.len();
+    type Read<T> = Rc<RefCell<Vec<(T, Vec<u8>)>>>;
+    let out: Read<T> = Rc::new(RefCell::new(Vec::with_capacity(started.len())));
+    let remaining = Rc::new(RefCell::new(started.len()));
+    let on_done = Rc::new(RefCell::new(Some(on_done)));
 
-    for (mime, file, reader) in started {
+    for (tag, file, reader) in started {
         let reader_ref = reader.clone();
         let out_c = out.clone();
         let rem_c = remaining.clone();
@@ -255,11 +268,7 @@ fn read_image_files(
             if let Ok(val) = reader_ref.result()
                 && let Ok(ab) = val.dyn_into::<js_sys::ArrayBuffer>()
             {
-                let bytes = js_sys::Uint8Array::new(&ab).to_vec();
-                if !bytes.is_empty() {
-                    let mime = waddle_protocol::chat::sniff_image_mime(&bytes, &mime).to_string();
-                    out_c.borrow_mut().push((mime, bytes));
-                }
+                out_c.borrow_mut().push((tag, js_sys::Uint8Array::new(&ab).to_vec()));
             }
             let mut rem = rem_c.borrow_mut();
             *rem = rem.saturating_sub(1);
@@ -273,6 +282,100 @@ fn read_image_files(
         reader.set_onloadend(Some(onload.as_ref().unchecked_ref()));
         onload.forget();
         let _ = reader.read_as_array_buffer(&file);
+    }
+}
+
+/// Reads browser image `File` objects (with their MIME type) into `(mime, bytes)` pairs, sniffing
+/// the type from the bytes.
+#[cfg(target_family = "wasm")]
+pub fn read_image_files(
+    files: Vec<(String, web_sys::File)>,
+    on_done: impl FnOnce(Vec<(String, Vec<u8>)>) + 'static,
+) {
+    read_files(files, move |read| {
+        on_done(
+            read.into_iter()
+                .filter(|(_, bytes)| !bytes.is_empty())
+                .map(|(mime, bytes)| (waddle_protocol::chat::sniff_image_mime(&bytes, &mime).to_string(), bytes))
+                .collect(),
+        )
+    });
+}
+
+/// A browser file drag over the page, at a position in the window.
+#[cfg(target_family = "wasm")]
+pub enum WebDrag {
+    Over(gpui_kit::Point<gpui_kit::Pixels>),
+    Leave,
+    Drop(gpui_kit::Point<gpui_kit::Pixels>),
+}
+
+#[cfg(target_family = "wasm")]
+thread_local! {
+    static DROPPED: std::cell::RefCell<Vec<web_sys::File>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The files of the last browser drop, once: an `ExternalPaths` drop in the browser carries no
+/// paths, so its handler takes the files from here.
+#[cfg(target_family = "wasm")]
+pub fn take_dropped_files() -> Vec<web_sys::File> {
+    DROPPED.with(|d| std::mem::take(&mut *d.borrow_mut()))
+}
+
+/// Listens for the browser dragging files over the page and dropping them (see `WebDrag`), keeping
+/// the dropped files for `take_dropped_files`. `gpui-pre-web` only stops the browser from opening a
+/// dropped file.
+#[cfg(target_family = "wasm")]
+pub fn listen_web_file_drag(on_drag: impl Fn(WebDrag) + 'static) {
+    use std::rc::Rc;
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen::closure::Closure;
+
+    let Some(window) = web_sys::window() else { return };
+    let on_drag = Rc::new(on_drag);
+    // Positions relative to GPUI's canvas, as `gpui-pre-web` reports pointer events.
+    let position = |ev: &web_sys::DragEvent| {
+        let rect = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.query_selector("canvas").ok().flatten())
+            .map(|c| c.get_bounding_client_rect());
+        let (left, top) = rect.map(|r| (r.left(), r.top())).unwrap_or_default();
+        gpui_kit::point(gpui_kit::px((ev.client_x() as f64 - left) as f32), gpui_kit::px((ev.client_y() as f64 - top) as f32))
+    };
+    let has_files = |ev: &web_sys::DragEvent| {
+        ev.data_transfer().is_some_and(|dt| dt.types().iter().any(|t| t.as_string().as_deref() == Some("Files")))
+    };
+    for name in ["dragover", "dragleave", "drop"] {
+        let on_drag = on_drag.clone();
+        let cb = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
+            let Ok(ev) = ev.dyn_into::<web_sys::DragEvent>() else { return };
+            if !has_files(&ev) { return }
+            match name {
+                "dragover" => {
+                    ev.prevent_default();
+                    on_drag(WebDrag::Over(position(&ev)));
+                }
+                // Fires on every element the drag crosses; only one without a next target leaves the page.
+                "dragleave" => {
+                    if ev.related_target().is_none() {
+                        on_drag(WebDrag::Leave);
+                    }
+                }
+                _ => {
+                    ev.prevent_default();
+                    let mut files = Vec::new();
+                    if let Some(list) = ev.data_transfer().and_then(|dt| dt.files()) {
+                        for i in 0..list.length() {
+                            files.extend(list.get(i));
+                        }
+                    }
+                    DROPPED.with(|d| *d.borrow_mut() = files);
+                    on_drag(WebDrag::Drop(position(&ev)));
+                }
+            }
+        });
+        let _ = window.add_event_listener_with_callback_and_bool(name, cb.as_ref().unchecked_ref(), true);
+        cb.forget();
     }
 }
 

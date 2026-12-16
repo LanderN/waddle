@@ -270,6 +270,31 @@ impl Waddle {
             }));
         }
 
+        // A browser file drag becomes GPUI's own (`FileDropEvent`), so drop targets and `drag_over`
+        // styles work as on the desktop; the drop's files wait in `platform::take_dropped_files`.
+        #[cfg(target_family = "wasm")]
+        {
+            let (drag_tx, drag_rx) = async_channel::unbounded::<crate::platform::WebDrag>();
+            crate::platform::listen_web_file_drag(move |drag| {
+                let _ = drag_tx.try_send(drag);
+            });
+            tasks.push(cx.spawn_in(window, async move |_, cx| {
+                while let Ok(drag) = drag_rx.recv().await {
+                    let alive = cx.update(|window, cx| {
+                        let event = match drag {
+                            crate::platform::WebDrag::Over(position) if !cx.has_active_drag() =>
+                                FileDropEvent::Entered { position, paths: ExternalPaths::default() },
+                            crate::platform::WebDrag::Over(position) => FileDropEvent::Pending { position },
+                            crate::platform::WebDrag::Leave => FileDropEvent::Exited,
+                            crate::platform::WebDrag::Drop(position) => FileDropEvent::Submit { position },
+                        };
+                        window.dispatch_event(PlatformInput::FileDrop(event), cx);
+                    });
+                    if alive.is_err() { break }
+                }
+            }));
+        }
+
         #[cfg(target_family = "wasm")]
         {
             let (pinch_tx, pinch_rx) = async_channel::unbounded::<(f32, Point<Pixels>, Point<Pixels>)>();
@@ -370,7 +395,6 @@ impl Waddle {
         app
     }
 
-    #[cfg(target_family = "wasm")]
     pub(crate) fn show_error(&mut self, msg: String, cx: &mut Context<Self>) {
         self.error = Some(msg);
         cx.notify();

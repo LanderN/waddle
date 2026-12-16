@@ -1,6 +1,8 @@
 //! Shared composer card used by `ChatView` and the New task modal: attached image thumbnails,
-//! textarea with image paste, "+" attach menu, model/effort/permission-mode dropdowns, and action button.
+//! textarea with image paste and file drop, "+" attach menu, model/effort/permission-mode
+//! dropdowns, and action button.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
@@ -15,6 +17,7 @@ use waddle_protocol::agent::Agent;
 use waddle_protocol::chat::{model_label, sniff_image_mime};
 use waddle_protocol::model::SessionOption;
 
+use crate::platform::{self, Upload};
 use crate::theme;
 
 pub struct OptionChoices {
@@ -97,7 +100,8 @@ impl OptionChoices {
 }
 
 /// Renders the composer card: image thumbnails, textarea with paste support, and the toolbar
-/// (`+` attach menu, model/effort/mode dropdowns, and right-aligned action button).
+/// (`+` attach menu, model/effort/mode dropdowns, and right-aligned action button). Dropped images
+/// are attached and other dropped files' paths typed at the cursor (see `drop_files`).
 #[allow(clippy::too_many_arguments)]
 pub fn card(
     id_prefix: &'static str,
@@ -112,8 +116,9 @@ pub fn card(
     action: AnyElement,
     on_images: impl Fn(Vec<(String, Vec<u8>)>, &mut App) + Clone + 'static,
     on_remove_image: impl Fn(usize, &mut App) + Clone + 'static,
-    on_https_error: impl Fn(&mut App) + Clone + 'static,
+    on_error: impl Fn(String, &mut App) + Clone + 'static,
     on_option: impl Fn(SessionOption, Option<String>, &mut App) + Clone + 'static,
+    upload: Option<Upload>,
 ) -> impl IntoElement {
     let thumbs = images.iter().enumerate().map(|(i, (mime, bytes))| {
         let on_remove = on_remove_image.clone();
@@ -123,7 +128,7 @@ pub fn card(
     let attach = {
         let pick_cb = on_images.clone();
         let paste_cb = on_images.clone();
-        let err_cb = on_https_error.clone();
+        let err_cb = on_error.clone();
         Button::new(SharedString::from(format!("{id_prefix}-attach")))
             .ghost()
             .when(!touch, |b| b.xsmall())
@@ -145,7 +150,7 @@ pub fn card(
                 .item(menu_item("Paste image", touch).icon(IconName::ClipboardPaste).on_click(move |_, _, cx| {
                     let paste_cb = paste_cb.clone();
                     let err_cb = err_cb.clone();
-                    paste_images(cx, move |imgs, cx| paste_cb(imgs, cx), move |cx| err_cb(cx));
+                    paste_images(cx, move |imgs, cx| paste_cb(imgs, cx), move |cx| err_cb(HTTPS_PASTE.into(), cx));
                 }))
             })
     };
@@ -165,6 +170,26 @@ pub fn card(
             None => d.rounded(theme::RADIUS_XL).border_color(theme::divider()).bg(theme::surface()),
             Some(glass) => d.relative().rounded(theme::panel_radius()).border_color(style.edge.unwrap_or_else(theme::divider)).bg(glass),
         })
+        .drag_over::<ExternalPaths>(|s, _, _, _| s.border_color(theme::primary()))
+        .on_drop({
+            let input = input.clone();
+            let on_images = on_images.clone();
+            let on_error = on_error.clone();
+            move |paths: &ExternalPaths, window, cx| {
+                drop_files(paths, &input, upload.clone(), on_images.clone(), on_error.clone(), window, cx);
+            }
+        })
+        .child(
+            canvas(|_, _, _| (), |_, _, window, _| {
+                window.on_mouse_event(|ev: &MouseMoveEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture {
+                        platform::hover_while_dragging(ev, window, cx);
+                    }
+                });
+            })
+            .absolute()
+            .size_0(),
+        )
         .when(!images.is_empty(), |d| d.child(div().flex().flex_wrap().gap(theme::ICON_GAP).children(thumbs)))
         .child(
             div()
@@ -205,19 +230,121 @@ pub fn card(
         let input = input.clone();
         composer_box.capture_action(move |_: &gpui_kit::component::input::Paste, window, cx| {
             let on_images = on_images.clone();
-            let on_https_error = on_https_error.clone();
+            let on_error = on_error.clone();
             crate::platform::paste_textarea_web(
                 input.clone(),
                 window,
                 cx,
                 move |imgs, _, cx| on_images(imgs, cx),
-                move |cx| on_https_error(cx),
+                move |cx| on_error(HTTPS_PASTE.into(), cx),
             );
         })
     };
-    #[cfg(not(target_family = "wasm"))]
-    let _ = on_https_error;
     composer_box
+}
+
+const HTTPS_PASTE: &str = "Clipboard paste requires HTTPS";
+
+/// Attaches dropped images and types the other dropped files' paths at the cursor, quoted as the
+/// terminal pastes them (see `terminal_view::quote_paths`).
+#[cfg(not(target_family = "wasm"))]
+fn drop_files(
+    paths: &ExternalPaths,
+    input: &Entity<TextareaState>,
+    _upload: Option<Upload>,
+    on_images: impl Fn(Vec<(String, Vec<u8>)>, &mut App),
+    _on_error: impl Fn(String, &mut App),
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let (images, others) = split_dropped(paths.paths());
+    if !images.is_empty() {
+        on_images(images, cx);
+    }
+    insert_paths(input, &others, window, cx);
+}
+
+/// In the browser a drop holds files, not paths: images are read and attached, and other files are
+/// uploaded through `upload` (none in the New task modal, so they are refused there), whose
+/// reply's path is typed at the cursor.
+#[cfg(target_family = "wasm")]
+fn drop_files(
+    _paths: &ExternalPaths,
+    input: &Entity<TextareaState>,
+    upload: Option<Upload>,
+    on_images: impl Fn(Vec<(String, Vec<u8>)>, &mut App) + 'static,
+    on_error: impl Fn(String, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let (mut images, mut others) = (Vec::new(), Vec::new());
+    for file in platform::take_dropped_files() {
+        match platform::image_mime(&file.type_(), &file.name()) {
+            Some(mime) => images.push((mime.to_string(), file)),
+            None => others.push((file.name(), file)),
+        }
+    }
+    if !images.is_empty() {
+        let (tx, rx) = async_channel::bounded(1);
+        platform::read_image_files(images, move |read| { let _ = tx.try_send(read); });
+        cx.spawn(async move |cx| {
+            if let Ok(read) = rx.recv().await && !read.is_empty() {
+                cx.update(|cx| on_images(read, cx));
+            }
+        })
+        .detach();
+    }
+    if others.is_empty() { return }
+    let Some(upload) = upload else {
+        on_error("Only images can be dropped here".into(), cx);
+        return;
+    };
+    let (tx, rx) = async_channel::bounded(1);
+    platform::read_files(others, move |read| { let _ = tx.try_send(read); });
+    let input = input.clone();
+    window
+        .spawn(cx, async move |cx| {
+            let Ok(read) = rx.recv().await else { return };
+            for (name, bytes) in read {
+                let saved = upload(name.clone(), bytes).await;
+                cx.update(|window, cx| match saved {
+                    Ok(path) => insert_paths(&input, &[PathBuf::from(path)], window, cx),
+                    Err(e) => on_error(format!("{name} not uploaded: {e}"), cx),
+                })
+                .ok();
+            }
+        })
+        .detach();
+}
+
+/// Dropped files split into images to attach, as `(mime, bytes)`, and the rest. An image that
+/// cannot be read counts as the rest.
+#[cfg(not(target_family = "wasm"))]
+fn split_dropped(paths: &[PathBuf]) -> (Vec<(String, Vec<u8>)>, Vec<PathBuf>) {
+    let mut images = Vec::new();
+    let mut others = Vec::new();
+    for path in paths {
+        match read_image(path) {
+            Some(image) => images.push(image),
+            None => others.push(path.clone()),
+        }
+    }
+    (images, others)
+}
+
+/// An image file's `(mime, bytes)`, picked by its extension; none for other files.
+#[cfg(not(target_family = "wasm"))]
+fn read_image(path: &std::path::Path) -> Option<(String, Vec<u8>)> {
+    let mime = platform::image_mime("", &path.file_name()?.to_string_lossy())?;
+    let bytes = std::fs::read(path).ok()?;
+    Some((sniff_image_mime(&bytes, mime).into(), bytes))
+}
+
+fn insert_paths(input: &Entity<TextareaState>, paths: &[PathBuf], window: &mut Window, cx: &mut App) {
+    if paths.is_empty() { return }
+    let text = crate::terminal_view::quote_paths(paths);
+    input.update(cx, |s, cx| s.insert(text, window, cx));
+    window.focus(&input.read(cx).focus_handle(cx), cx);
 }
 
 fn short_mode_label(label: &str) -> String {
@@ -449,21 +576,7 @@ fn pick_images(cx: &mut App, on_images: impl FnOnce(Vec<(String, Vec<u8>)>, &mut
         });
         cx.spawn(async move |cx| {
             let Ok(Ok(Some(paths))) = picked.await else { return };
-            let mut images = Vec::new();
-            for path in paths {
-                let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-                let mime = match ext.as_str() {
-                    "png" => "image/png",
-                    "jpg" | "jpeg" => "image/jpeg",
-                    "gif" => "image/gif",
-                    "webp" => "image/webp",
-                    _ => continue,
-                };
-                if let Ok(bytes) = std::fs::read(&path) {
-                    let mime = sniff_image_mime(&bytes, mime);
-                    images.push((mime.into(), bytes));
-                }
-            }
+            let images: Vec<_> = paths.iter().filter_map(|path| read_image(path)).collect();
             if !images.is_empty() {
                 cx.update(|cx| on_images(images, cx));
             }
@@ -528,6 +641,23 @@ mod tests {
     use waddle_protocol::agent::Agent;
 
     use super::OptionChoices;
+
+    #[test]
+    fn dropped_images_attach_and_other_files_stay_paths() {
+        let dir = std::env::temp_dir().join(format!("composer-drop-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("shot.PNG");
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\nrest").unwrap();
+        let notes = dir.join("my notes.txt");
+        std::fs::write(&notes, b"hi").unwrap();
+        let missing = dir.join("gone.png");
+
+        let (images, others) = super::split_dropped(&[png, notes.clone(), missing.clone()]);
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0].0, "image/png");
+        assert_eq!(others, vec![notes, missing]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn option_choices_use_static_fallback_and_normalize_live_lists() {

@@ -4,6 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -1463,6 +1464,10 @@ impl ChatView {
         let err_app = self.app.clone();
         let opt_app = self.app.clone();
         let opt_session = self.session.clone();
+        let upload = self.app.upgrade().and_then(|app| app.read(cx).hooks.upload.clone()).map(|hook| {
+            let session = self.session.clone();
+            Rc::new(move |name, bytes| hook(&session, name, bytes)) as platform::Upload
+        });
         let composer_box = composer::card(
             "chat",
             &self.input,
@@ -1487,15 +1492,13 @@ impl ChatView {
                     })
                     .ok();
             },
-            move |cx| {
-                #[cfg(target_family = "wasm")]
-                err_app.update(cx, |app, cx| app.show_error("Clipboard paste requires HTTPS".into(), cx)).ok();
-                #[cfg(not(target_family = "wasm"))]
-                let _ = (&err_app, cx);
+            move |msg, cx| {
+                err_app.update(cx, |app, cx| app.show_error(msg, cx)).ok();
             },
             move |option, value, cx| {
                 opt_app.update(cx, |app, cx| app.set_option(&opt_session, option, value, cx)).ok();
             },
+            upload,
         );
         let keyboard_open = platform::touch_keyboard_open(window, cx);
         div().px(theme::CONTENT_PAD).pb(if keyboard_open { theme::TIGHT_GAP } else { theme::PANEL_PAD }).pt(theme::TIGHT_GAP).flex().flex_col().gap(theme::TIGHT_GAP)

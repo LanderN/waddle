@@ -14,7 +14,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path as AxumPath, State};
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -49,6 +50,14 @@ struct AppState {
     fonts: Arc<FontCatalog>,
     push: PushHub,
     web_dir: Option<PathBuf>,
+}
+
+/// Largest file the browser can drop on a chat's composer, as large as a WebSocket message.
+const UPLOAD_LIMIT: usize = 64 * 1024 * 1024;
+
+#[derive(Deserialize)]
+struct UploadQuery {
+    name: String,
 }
 
 #[derive(Deserialize)]
@@ -271,6 +280,7 @@ pub fn run(args: &[String]) -> i32 {
             .route("/api/fonts", get(font_manifest))
             .route("/api/fonts/{id}", get(font_file))
             .route("/api/bots/{name}/memory", get(bot_memory))
+            .route("/api/sessions/{id}/upload", post(upload).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
             .route("/api/push/key", get(push_key))
             .route("/api/push/subscribe", post(push_subscribe))
             .route("/api/push/unsubscribe", post(push_unsubscribe))
@@ -378,6 +388,35 @@ async fn bot_memory(State(st): State<AppState>, AxumPath(name): AxumPath<String>
         Some(text) => ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
     }
+}
+
+/// Saves a file dropped on a chat's composer in the browser (see `ServerState::uploads_dir`) and
+/// replies `{"path"}`, the path on the chat's machine.
+async fn upload(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Query(q): Query<UploadQuery>,
+    body: Bytes,
+) -> Response {
+    let dir = st.hub.lock().await.uploads_dir(&id);
+    let dir = match dir {
+        Ok(dir) => dir,
+        Err(msg) => return (StatusCode::NOT_FOUND, msg).into_response(),
+    };
+    let path = upload_path(&dir, &crate::bridge::new_uuid()[..8], &q.name);
+    let written = path.clone();
+    match tokio::task::spawn_blocking(move || machine::write(&written, &body)).await {
+        Ok(Ok(())) => Json(serde_json::json!({ "path": machine::split(&path).1 })).into_response(),
+        Ok(Err(msg)) => (StatusCode::INTERNAL_SERVER_ERROR, msg).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+/// `<dir>/<unique>/<name>`: a folder per upload keeps the browser's file name, which claude reads,
+/// without overwriting an earlier file of the same name. Only the name's last component is kept.
+fn upload_path(dir: &Path, unique: &str, name: &str) -> PathBuf {
+    let name = Path::new(name).file_name().and_then(|n| n.to_str()).filter(|n| !n.is_empty()).unwrap_or("file");
+    dir.join(unique).join(name)
 }
 
 async fn push_key(State(st): State<AppState>) -> Response {
@@ -572,6 +611,15 @@ mod tests {
         assert_eq!(ws_url("http://127.0.0.1:7420/"), "ws://127.0.0.1:7420/ws");
         assert_eq!(ws_url("https://eevee.tailnet.ts.net"), "wss://eevee.tailnet.ts.net/ws");
         assert_eq!(ws_url("ws://127.0.0.1:7420/ws"), "ws://127.0.0.1:7420/ws");
+    }
+
+    #[test]
+    fn upload_keeps_only_the_file_name() {
+        let dir = Path::new("/state/uploads/s1");
+        assert_eq!(upload_path(dir, "ab12cd34", "my notes.txt"), Path::new("/state/uploads/s1/ab12cd34/my notes.txt"));
+        assert_eq!(upload_path(dir, "u", "../../etc/passwd"), Path::new("/state/uploads/s1/u/passwd"));
+        assert_eq!(upload_path(dir, "u", ".."), Path::new("/state/uploads/s1/u/file"));
+        assert_eq!(upload_path(dir, "u", ""), Path::new("/state/uploads/s1/u/file"));
     }
 
     #[test]

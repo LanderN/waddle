@@ -514,6 +514,13 @@ impl ServerState {
         self.broadcast(ServerMsg::BotsChanged { bots });
     }
 
+    /// Folder (`<machine>:<path>` on another machine) where files dropped on a chat's composer in
+    /// the browser are saved: `uploads/<id>/` in the state folder of the machine the chat runs on.
+    pub fn uploads_dir(&self, id: &str) -> Result<PathBuf, String> {
+        let session = self.session(id).ok_or("no such chat")?;
+        Ok(self.state_of(session)?.join("uploads").join(id))
+    }
+
     /// Folder (`<machine>:<path>` on another machine) holding a bot's `SOUL.md` and `MEMORY.md`.
     pub fn bot_folder(&self, name: &str) -> Option<PathBuf> {
         if let Some(bot) = self.bots.iter().find(|b| b.name == name) {

@@ -484,11 +484,11 @@ impl Waddle {
                     })
                     .ok();
             },
-            move |cx| {
+            move |msg, cx| {
                 err_entity
                     .update(cx, |this, cx| {
                         if let Some(form) = &mut this.new_task {
-                            form.error = Some("Clipboard paste requires HTTPS".into());
+                            form.error = Some(msg);
                             cx.notify();
                         }
                     })
@@ -508,6 +508,7 @@ impl Waddle {
                     })
                     .ok();
             },
+            None,
         );
         let machine_row = self.machine_choice(form.machine.as_deref(), touch, cx);
         let agent_row = self.agent_choice(form.machine.as_deref(), form.agent, machine_row.is_some(), touch, cx);
