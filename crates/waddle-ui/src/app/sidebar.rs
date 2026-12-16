@@ -708,16 +708,16 @@ impl Waddle {
             .filter(|s| !matches!(s, Status::Idle | Status::Ended));
         let dim = if session.is_some_and(|s| self.live_or_starting(&s.id)) { 1. } else { theme::ENDED_OPACITY };
         let colour = theme::name_colour(&name);
-        let avatar = div().relative().size(theme::AVATAR);
+        let avatar = div().relative().size(theme::BOT_AVATAR);
         let avatar = match self.avatars.get(&name) {
-            Some(image) => avatar.child(img(image.clone()).size_full().rounded(theme::capsule(theme::RADIUS)).object_fit(ObjectFit::Cover)),
+            Some(image) => avatar.child(img(image.clone()).size_full().rounded(theme::capsule(theme::RADIUS_LG)).object_fit(ObjectFit::Cover)),
             None => avatar
-                .rounded(theme::capsule(theme::RADIUS))
+                .rounded(theme::capsule(theme::RADIUS_LG))
                 .bg(colour)
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_sm()
+                .text_size(theme::TEXT)
                 .font_weight(FontWeight::BOLD)
                 .text_color(gpui_kit::white())
                 .child(name.chars().next().unwrap_or('?').to_uppercase().to_string()),
@@ -726,6 +726,7 @@ impl Waddle {
             .when_some(dot, |d, s| {
                 d.child(
                     theme::status_dot(s)
+                        .size(theme::BOT_DOT)
                         .absolute()
                         .top(-theme::ROW_GAP)
                         .right(-theme::ROW_GAP)

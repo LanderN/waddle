@@ -537,6 +537,9 @@ pub const IMAGE: Rems = r(550.);
 pub const THUMB: Rems = r(64.);
 pub const BOT_TILE: Rems = r(64.);
 pub const AVATAR: Rems = r(28.);
+pub const BOT_AVATAR: Rems = r(36.);
+/// A bot avatar's status dot.
+pub const BOT_DOT: Rems = r(10.);
 pub const ENDED_OPACITY: f32 = 0.45;
 pub const POPOVER: Rems = r(240.);
 pub const CHOOSER: Rems = r(320.);
