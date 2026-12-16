@@ -459,6 +459,7 @@ impl Waddle {
             &form.images,
             Some(choices),
             icons_only,
+            form.width.get() < theme::COMPOSER_NARROW.0,
             touch,
             touch,
             None,

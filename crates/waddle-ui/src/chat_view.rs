@@ -1433,6 +1433,7 @@ impl ChatView {
             &self.attachments,
             choices,
             icons_only,
+            pane_w < theme::COMPOSER_NARROW.0,
             compact,
             touch,
             Some(ctx_ring),

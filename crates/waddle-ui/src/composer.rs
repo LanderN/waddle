@@ -105,6 +105,7 @@ pub fn card(
     images: &[(String, Vec<u8>)],
     choices: Option<OptionChoices>,
     icons_only: bool,
+    narrow: bool,
     compact: bool,
     touch: bool,
     extra_right: Option<AnyElement>,
@@ -149,7 +150,7 @@ pub fn card(
             })
     };
     let option_buttons = choices
-        .map(|c| options(id_prefix, c, icons_only, compact, touch, on_option))
+        .map(|c| options(id_prefix, c, icons_only, narrow, compact, touch, on_option))
         .unwrap_or_default();
     let paste_cb = on_images.clone();
     let style = theme::style();
@@ -195,7 +196,7 @@ pub fn card(
                 .child(div().flex_none().child(attach))
                 .children(option_buttons)
                 .child(div().flex_1().min_w(theme::TIGHT_GAP))
-                .when_some(extra_right, |d, el| d.child(div().flex_none().mr(theme::ICON_GAP).child(el)))
+                .when_some(extra_right.filter(|_| !narrow), |d, el| d.child(div().flex_none().mr(theme::ICON_GAP).child(el)))
                 .child(action),
         )
         .children(style.glass.and_then(|_| theme::highlight(theme::panel_radius())));
@@ -232,13 +233,15 @@ fn short_mode_label(label: &str) -> String {
     }
 }
 
-/// Model, effort and permission-mode dropdowns. Model truncates first as space shrinks; Effort and
-/// Mode stay fixed-width (with compact mode labels on narrow/touch screens), and below
-/// `theme::COMPOSER_LABELS` (`icons_only`) only icons show with the label in a tooltip.
+/// Model, effort and permission-mode dropdowns. All three truncate their labels as space shrinks
+/// (the `+`, context ring and action button never do); mode labels are shortened on narrow/touch
+/// screens, and below `theme::COMPOSER_LABELS` (`icons_only`) only icons show with the label in a tooltip.
+/// Below `theme::COMPOSER_NARROW` (`narrow`) only the model dropdown stays and the context ring is dropped.
 fn options(
     id_prefix: &'static str,
     choices: OptionChoices,
     icons_only: bool,
+    narrow: bool,
     compact: bool,
     touch: bool,
     on_pick: impl Fn(SessionOption, Option<String>, &mut App) + Clone + 'static,
@@ -261,14 +264,15 @@ fn options(
         Icon::new(IconName::ShieldCheck)
     };
     let items = [
-        (SessionOption::Model, "model", Some(crate::agent_icon(choices.agent)), model, choices.models, choices.model, false, false, true),
-        (SessionOption::Effort, "effort", icons_only.then(|| Icon::new(IconName::Brain)), effort, choices.efforts, choices.effort, true, false, false),
-        (SessionOption::Mode, "mode", Some(mode_icon), mode, choices.modes, choices.mode, !bypass, bypass, false),
+        (SessionOption::Model, "model", Some(crate::agent_icon(choices.agent)), model, choices.models, choices.model, false, false),
+        (SessionOption::Effort, "effort", icons_only.then(|| Icon::new(IconName::Brain)), effort, choices.efforts, choices.effort, true, false),
+        (SessionOption::Mode, "mode", Some(mode_icon), mode, choices.modes, choices.mode, !bypass, bypass),
     ];
     let glass = theme::style().glass;
     items
         .into_iter()
-        .map(|(option, kind, icon, text, list, current, muted, warn, can_shrink)| {
+        .filter(|(option, ..)| !(narrow && *option != SessionOption::Model))
+        .map(|(option, kind, icon, text, list, current, muted, warn)| {
             let on_pick = on_pick.clone();
             let mut button = Button::new(SharedString::from(format!("{id_prefix}-{kind}")))
                 .ghost()
@@ -281,7 +285,7 @@ fn options(
             }
             let button = if icons_only { button.tooltip(text) } else { button.label(text) };
             let button = button
-                .when(can_shrink, |b| b.max_w(relative(1.)))
+                .max_w(relative(1.))
                 .when(warn, |b| b.text_color(theme::warning()))
                 .when(muted && !icons_only, |b| b.text_color(theme::secondary()))
                 .dropdown_menu(move |mut menu, _, _| {
@@ -296,10 +300,10 @@ fn options(
                     }
                     menu
                 });
-            if can_shrink {
-                div().min_w_0().flex_shrink(1.).child(button).into_any_element()
-            } else {
+            if icons_only {
                 div().flex_none().child(button).into_any_element()
+            } else {
+                div().min_w_0().flex_shrink(1.).truncate().child(button).into_any_element()
             }
         })
         .collect()
