@@ -128,6 +128,8 @@ pub struct Tool {
     pub denied: Option<String>,
     /// A file edit's hunks as claude reports them with its result (`structuredPatch`).
     pub patch: Value,
+    /// How long a subagent's call took, from its result or its task's last usage.
+    pub duration_ms: Option<u64>,
 }
 
 /// One item in an agent's checklist (`TodoWrite` or `update_steps`).
@@ -467,7 +469,10 @@ impl Transcript {
                             },
                             "task_notification" => {
                                 self.shells.retain(|c| v["task_id"] != c.task.as_str());
-                                if let Some(t) = self.tool_mut(tool) { t.run = None }
+                                if let Some(t) = self.tool_mut(tool) {
+                                    t.run = None;
+                                    if let Some(ms) = v["usage"]["duration_ms"].as_u64() { t.duration_ms = Some(ms) }
+                                }
                             }
                             "task_updated" if !matches!(v["patch"]["status"].as_str(), None | Some("pending" | "running")) => {
                                 self.shells.retain(|c| v["task_id"] != c.task.as_str());
@@ -658,7 +663,7 @@ impl Transcript {
                         id: block["id"].as_str().unwrap_or("").into(),
                         name: block["name"].as_str().unwrap_or("?").into(),
                         input: block["input"].clone(),
-                        result: None, is_error: false, images: vec![], children: vec![], run: None, denied: None, patch: Value::Null,
+                        result: None, is_error: false, images: vec![], children: vec![], run: None, denied: None, patch: Value::Null, duration_ms: None,
                     };
                     if is_agent_name(&t.name) && let Some(prompt) = t.input["prompt"].as_str() {
                         t.children.push(Item::User { text: prompt.into(), images: vec![] });
@@ -824,6 +829,7 @@ impl Transcript {
                     tool.result = Some(out);
                     tool.patch = v["tool_use_result"]["structuredPatch"].clone();
                     let details = &v["tool_use_result"];
+                    if let Some(ms) = details["totalDurationMs"].as_u64() { tool.duration_ms = Some(ms) }
                     if let (Some(task), Some(path)) = (details["backgroundTaskId"].as_str(), details["backgroundOutputPath"].as_str())
                         && let Some(shell) = self.shells.iter_mut().find(|c| c.task == task) {
                             shell.output = Some(PathBuf::from(path));
@@ -1249,8 +1255,10 @@ mod tests {
         assert!(matches!(&t.items[2], Item::Question { answer: Answer::Allowed, answers, .. } if answers["Colour?"] == "Blue"));
         assert!(matches!(&t.items[3], Item::Permission { answer: Answer::Withdrawn, .. }));
         assert_eq!(t.items.len(), 4);
-        t.add(&json!({"type": "system", "subtype": "task_notification", "task_id": "task1", "tool_use_id": "agent1", "status": "completed"}));
+        t.add(&json!({"type": "system", "subtype": "task_notification", "task_id": "task1", "tool_use_id": "agent1", "status": "completed",
+            "usage": {"duration_ms": 38000}}));
         assert!(t.running().is_empty());
+        assert!(matches!(&t.items[1], Item::Tool(a) if a.duration_ms == Some(38000)));
         assert_eq!(t.items.len(), 4);
         t.add(&json!({"type": "user", "isReplay": true, "isSynthetic": true, "parent_tool_use_id": null,
             "message": {"role": "user", "content": "<cross-session-message from=\"uds:/run/user/1000/cc-socks/439810.sock\" from-name=\"Testing session\" from-mode=\"prompting\">\nPlease apply the patch.\n</cross-session-message>"},

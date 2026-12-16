@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use gpui_kit::assets::IconName;
-use waddle_protocol::chat::{Tool, file_path, is_agent_name};
+use waddle_protocol::chat::{Tool, is_agent_name};
 use waddle_protocol::time;
 
 pub struct Look {
@@ -41,43 +41,6 @@ pub fn subject(name: &str) -> String {
 
 pub fn is_agent(tool: &Tool) -> bool {
     is_agent_name(&tool.name)
-}
-
-pub fn edit_stats(tool: &Tool) -> Option<(&str, usize, usize)> {
-    let i = &tool.input;
-    let lines = |v: &serde_json::Value| v.as_str().map_or(0, |s| s.lines().count());
-    let (added, removed) = match tool.name.as_str() {
-        "Edit" => (lines(&i["new_string"]), lines(&i["old_string"])),
-        "MultiEdit" => i["edits"].as_array().into_iter().flatten()
-            .fold((0, 0), |(a, r), e| (a + lines(&e["new_string"]), r + lines(&e["old_string"]))),
-        "Write" => (lines(&i["content"]), 0),
-        "NotebookEdit" => (lines(&i["new_source"]), 0),
-        "edit_file" => {
-            if let Some(edits) = i["Edits"].as_array() {
-                edits.iter().fold((0, 0), |(a, r), e| (a + lines(&e["Replacement"]), r + lines(&e["Target"])))
-            } else {
-                (lines(&i["Replacement"]), lines(&i["Target"]))
-            }
-        }
-        "write_file" | "write_to_file" => (lines(&i["Content"]), 0),
-        "apply_patch" => {
-            let mut added = 0;
-            let mut removed = 0;
-            for h in tool.patch.as_array().into_iter().flatten() {
-                for l in h["lines"].as_array().into_iter().flatten().filter_map(|v| v.as_str()) {
-                    if l.starts_with('+') {
-                        added += 1;
-                    } else if l.starts_with('-') {
-                        removed += 1;
-                    }
-                }
-            }
-            (added, removed)
-        }
-        _ => return None,
-    };
-    let path = file_path(i)?;
-    Some((path, added, removed))
 }
 
 #[derive(Clone, PartialEq, Debug)]

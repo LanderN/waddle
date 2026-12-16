@@ -1537,7 +1537,7 @@ fn tool_header(tool: &Tool, ix: usize, entity: WeakEntity<ChatView>, cwd: Option
     };
     let verb = if tool.result.is_none() && !tool_view::is_agent(tool) { look.running.into() } else { verb };
     let steps = tool.children.iter().filter(|c| matches!(c, Item::Tool(_))).count();
-    let stats = tool_view::edit_stats(tool).filter(|_| tool.result.is_some() && !tool.is_error);
+    let stats = waddle_protocol::timeline::edit_stats(tool).filter(|_| tool.result.is_some() && !tool.is_error);
     header_row(("tool", ix), entity, ix, glyph, verb, subject, argument, mono, touch)
         .when_some(stats, |d, (_, added, removed)| d.child(line_counts(added, removed)))
         .when(steps > 0, |d| d.child(div().flex_none().text_xs().text_color(theme::faint())
