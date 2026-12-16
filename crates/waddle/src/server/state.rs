@@ -1776,6 +1776,14 @@ impl ServerState {
                 self.emit_layout();
                 self.start_shell(shared, pane, cwd);
             }
+            LayoutOp::AddPane { task, area } => {
+                self.layout.area = area;
+                let from = self.cwd_in(&task);
+                self.layout.show_task(&task);
+                let pane = self.layout.place(Content::Empty);
+                self.split_from.entry(pane).or_insert((from, None));
+                self.emit_layout();
+            }
             LayoutOp::ShellTab { machine } => {
                 self.layout.new_tab();
                 let pane = self.layout.tab().focus;

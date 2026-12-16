@@ -854,6 +854,10 @@ impl Waddle {
         self.send_layout(LayoutOp::AddTerminal { task, area: self.layout.area });
     }
 
+    fn add_pane(&mut self, task: PathBuf, _window: &mut Window, _cx: &mut Context<Self>) {
+        self.send_layout(LayoutOp::AddPane { task, area: self.layout.area });
+    }
+
     fn open_task(&mut self, task: PathBuf, _window: &mut Window, _cx: &mut Context<Self>) {
         self.send_layout(LayoutOp::OpenTask { task, area: self.layout.area });
     }

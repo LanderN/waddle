@@ -49,6 +49,8 @@ terminal included). Menus and the palette show each action's key on the right.
   `ctrl+b` `n` / `p` step through the tasks in the sidebar's order and `1`–`9` pick one by its
   place there. "+ agent" opens a new chat and
   "+ terminal" a shell, in the task folder, or in one of its repos when the focused pane is there.
+  *New pane* in a task's menu (`ctrl+b` `a` in the task's tab) opens an empty pane there instead,
+  whose choice opens in that same folder.
   The sidebar's *Shell* button opens a tab of its own, with no task, holding a shell in `~` (when
   other machines are connected, it lets you pick this machine or any connected machine, and the
   command palette lists each machine too); it is listed under Terminals, and closing the tab ends
@@ -142,12 +144,12 @@ terminal included). Menus and the palette show each action's key on the right.
   with its machine tag, and *Shell* can open a shell in its home directory. The machine needs
   `waddle` built for it on hc's `PATH` there, as new as this one; Waddle lists its tasks, bots,
   sessions and installed agents every 10 seconds through it (routing metadata edits back to that
-  machine's `sessions.json` or live `waddle serve`), and shows the error when that fails. Empty panes,
-  task menus, and the command palette offer only the agents available on that task's machine. Bot
+  machine's `sessions.json` or live `waddle serve`), and shows the error when that fails. Empty panes
+  and the command palette offer only the agents available on that task's machine. Bot
   names are unique across all connected machines. A `waddle split` there is placed
   when a chat runs it, not from a plain shell.
 - **Panes**: Herdr's keys, behind the `ctrl+b` prefix: `v` / `-` split right / down, `h/j/k/l` (or arrows) move focus, `x` close the pane, `X` close the task's tab, `a` a new
-  chat in the task, `t` the theme picker, `z` zoom (the focused pane fills the task's view until
+  empty pane in the task, `t` the theme picker, `z` zoom (the focused pane fills the task's view until
   `z` again or focus moves; the others keep running; not kept across restarts), `r` resize mode
   (`h/j/k/l` move the pane's borders, any other key ends it), `1`–`9` the task at that place.
   While the prefix waits for its key, a sheet in the window's centre lists every key behind it;
@@ -164,7 +166,7 @@ terminal included). Menus and the palette show each action's key on the right.
   Waddle's chat or its CLI) starts where that chat's Bash commands run now, after any `cd`: the
   `cwd` on the last line of Claude Code's own transcript of the conversation that has one, if that
   folder still exists. A tab with no task offers only Terminal. A new chat belongs to the tab's task and remembers its agent
-  as the default for `+ agent` (the task menu and command palette also offer the other agent). Esc closes it. Dragging the
+  as the default for `+ agent` (the command palette also offers the other agents). Esc closes it. Dragging the
   border between two panes resizes them. To move a pane, drag the grip that shows at the top
   centre of its header on hover: dropped on the centre of another pane the two swap, on an edge it
   goes beside that pane on that side, and a preview shows where it lands. Escape, or dropping

@@ -186,6 +186,8 @@ pub enum LayoutOp {
     OpenBot { name: String, area: (f32, f32) },
     AddAgent { task: PathBuf, agent: Option<Agent>, area: (f32, f32) },
     AddTerminal { task: PathBuf, area: (f32, f32) },
+    /// An empty pane in the task, placed as `AddTerminal` places its shell.
+    AddPane { task: PathBuf, area: (f32, f32) },
     ShellTab {
         #[serde(default)]
         machine: Option<String>,

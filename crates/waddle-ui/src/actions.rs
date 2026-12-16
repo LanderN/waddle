@@ -33,6 +33,7 @@ pub enum Act {
     NextTab,
     PrevTab,
     CloseTab,
+    NewPane,
     AddAgent,
     AddClaude,
     AddAntigravity,
@@ -106,7 +107,8 @@ pub const ACTIONS: &[Action] = &[
     a(Act::NextTab, "Next task", Some(Prefix("n"))),
     a(Act::PrevTab, "Previous task", Some(Prefix("p"))),
     a(Act::CloseTab, "Close task view", Some(Prefix("shift-x"))),
-    a(Act::AddAgent, "New chat", Some(Prefix("a"))),
+    a(Act::NewPane, "New pane", Some(Prefix("a"))),
+    a(Act::AddAgent, "New chat", None),
     a(Act::AddClaude, "New Claude chat", None),
     a(Act::AddAntigravity, "New Antigravity chat", None),
     a(Act::AddCodex, "New Codex chat", None),
@@ -190,6 +192,7 @@ mod tests {
     #[test]
     fn keys_and_hints_come_from_one_table() {
         assert_eq!(after_prefix("right", false, false), Some(Act::FocusRight));
+        assert_eq!(after_prefix("a", false, false), Some(Act::NewPane));
         assert_eq!(after_prefix("x", true, false), Some(Act::CloseTab));
         assert_eq!(after_prefix("h", false, true), Some(Act::FocusLeft));
         assert_eq!(after_prefix("b", false, true), Some(Act::Background));

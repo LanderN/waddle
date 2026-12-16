@@ -354,21 +354,7 @@ impl Waddle {
             None => names::TaskName { key: None, name: slug.clone() },
         };
         let machine = time::split_machine(task).0;
-        let mut acts = vec![Act::Open];
-        if self.has_any_agent_on(machine) {
-            acts.push(Act::AddAgent);
-            let default = self.default_agent_on(machine);
-            for &a in self.agents_on(machine) {
-                if a != default {
-                    acts.push(match a {
-                        Agent::Claude => Act::AddClaude,
-                        Agent::Antigravity => Act::AddAntigravity,
-                        Agent::Codex => Act::AddCodex,
-                    });
-                }
-            }
-        }
-        acts.push(Act::AddTerminal);
+        let mut acts = vec![Act::Open, Act::NewPane];
         let target = self.task_target(task);
         let running = self.running_on(target.as_deref()).is_some();
         let local = machine.is_none() && task_slug(task, &self.home).is_some();

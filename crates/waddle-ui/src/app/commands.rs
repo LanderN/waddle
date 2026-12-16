@@ -252,6 +252,7 @@ impl Waddle {
             Act::NextTab => self.step_task(1, None, window, cx),
             Act::PrevTab => self.step_task(-1, None, window, cx),
             Act::CloseTab => self.close(Closing::Tab, false, window, cx),
+            Act::NewPane => if let Some(t) = task { self.add_pane(t, window, cx) },
             Act::AddAgent => if let Some(t) = task
                 && self.has_any_agent_on(waddle_protocol::time::split_machine(&t).0)
             {
@@ -368,6 +369,7 @@ impl Waddle {
         ]);
         if let Some(task) = self.tab_task() {
             let machine = waddle_protocol::time::split_machine(&task).0;
+            acts.push(Act::NewPane);
             if self.has_any_agent_on(machine) {
                 acts.push(Act::AddAgent);
             }
