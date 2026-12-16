@@ -177,6 +177,8 @@ pub struct Partial {
 pub enum PartialKind {
     #[default]
     Text,
+    /// A thinking block: only its start is streamed, so `text` stays empty.
+    Thinking,
     Tool(String),
 }
 
@@ -195,6 +197,8 @@ pub struct Transcript {
     cache_at: Option<i64>,
     cache_ttl: Option<i64>,
     pub started: Option<i64>,
+    /// When claude's latest turn started, from its `init`.
+    pub turn_started: Option<i64>,
     awaiting_start: bool,
     pub bridge_queues: bool,
     pub bridge_queue_ops: bool,
@@ -395,6 +399,7 @@ impl Transcript {
             Some("system") => {
                 match v["subtype"].as_str() {
                     Some("init") => {
+                        self.turn_started = at;
                         if let Some(a) = v["agent"].as_str().and_then(Agent::parse) {
                             self.agent = a;
                         }
@@ -612,6 +617,8 @@ impl Transcript {
             (PartialKind::Text, t)
         } else if let Some(name) = v["tool"].as_str() {
             (PartialKind::Tool(name.into()), "")
+        } else if v["thinking"] == true {
+            (PartialKind::Thinking, "")
         } else {
             return;
         };
@@ -1341,6 +1348,22 @@ mod tests {
         assert_eq!(t.items.len(), 5);
     }
 
+    /// The partial block follows what claude starts writing, and the whole message replaces it.
+    #[test]
+    fn follows_the_block_claude_is_writing() {
+        let mut t = Transcript::new();
+        t.add(&json!({"type": "delta", "thinking": true}));
+        assert!(t.partial.kind == PartialKind::Thinking && t.partial.text.is_empty());
+        t.add(&json!({"type": "delta", "text": "Let me"}));
+        t.add(&json!({"type": "delta", "text": " look."}));
+        assert!(t.partial.kind == PartialKind::Text && t.partial.text == "Let me look.");
+        t.add(&json!({"type": "delta", "tool": "Read"}));
+        t.add(&json!({"type": "delta", "target": "/w/a.rs"}));
+        assert!(t.partial.kind == PartialKind::Tool("Read".into()) && t.partial.text == "/w/a.rs");
+        t.add(&json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "Let me look."}]}}));
+        assert!(t.partial.kind == PartialKind::Text && t.partial.text.is_empty());
+    }
+
     #[test]
     fn tracks_prompt_cache_and_claude_start() {
         let mut t = Transcript::new();
@@ -1357,6 +1380,8 @@ mod tests {
         assert!(matches!(&t.items[1], Item::Question { answer: Answer::Withdrawn, .. }));
         t.add(&json!({"type": "system", "subtype": "status", "status": "requesting", "written_at": "1970-01-01T00:01:40Z"}));
         assert_eq!((t.started, t.cache_expires()), (Some(100), Some(400)));
+        t.add(&json!({"type": "system", "subtype": "init", "written_at": "1970-01-01T00:01:50.500Z"}));
+        assert_eq!((t.started, t.turn_started), (Some(100), Some(110)));
         t.add(&json!({"type": "assistant", "message": {"content": [], "usage": {"cache_creation": {"ephemeral_1h_input_tokens": 9}}}}));
         t.add(&json!({"type": "result", "subtype": "success", "written_at": "1970-01-01T00:02:00Z"}));
         assert_eq!((t.started, t.cache_expires()), (Some(100), Some(3720)));

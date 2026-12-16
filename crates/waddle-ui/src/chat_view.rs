@@ -16,7 +16,7 @@ use waddle_protocol::agent::Agent;
 use waddle_protocol::chat::{
     Answer, ImageBytes, ImageKind, Item, Outgoing, PartialKind, Todo, TodoStatus, Tool, Transcript,
     image_message, is_file_tool, parse_todos, todo_summary, tokens,
-    tool_summary, user_message,
+    tool_summary, tool_target, user_message,
 };
 use waddle_protocol::model::Status;
 use waddle_protocol::time;
@@ -737,11 +737,45 @@ impl ChatView {
         Links { up, down }
     }
 
-    /// Whether the last row starts with a rail row: a tool call being written, or "Working".
+    /// Whether the last row starts with a rail row: the working indicator, unless text claude is
+    /// writing comes first.
     fn partial_on_rail(&self, working: bool) -> bool {
+        working && self.streamed_text().is_none()
+    }
+
+    /// The text claude is writing in the main chat.
+    fn streamed_text(&self) -> Option<&str> {
         let p = &self.transcript.partial;
-        let tool = matches!(p.kind, PartialKind::Tool(_));
-        if self.agent.is_some() || p.text.is_empty() && !tool { working } else { tool }
+        (self.agent.is_none() && p.kind == PartialKind::Text && !p.text.is_empty()).then_some(p.text.as_str())
+    }
+
+    /// What the working indicator says claude does: the block it is writing, else the latest call
+    /// it waits on since its last message.
+    fn phase(&self) -> String {
+        let p = &self.transcript.partial;
+        if self.agent.is_none() {
+            match &p.kind {
+                PartialKind::Thinking => return "Thinking".into(),
+                PartialKind::Text if !p.text.is_empty() => return "Writing".into(),
+                PartialKind::Tool(name) => return tool_phase(name, &p.text),
+                PartialKind::Text => {}
+            }
+        }
+        let running = self.transcript.view(self.agent.as_deref()).iter().rev()
+            .take_while(|i| !matches!(i, Item::User { .. } | Item::Assistant { .. }))
+            .find_map(|i| match i { Item::Tool(t) if t.result.is_none() && !tool_view::is_agent(t) => Some(t), _ => None });
+        match running {
+            Some(t) => tool_phase(&t.name, &tool_target(&t.name, &t.input)),
+            None => "Working".into(),
+        }
+    }
+
+    /// When the work the indicator times started: claude's turn, or in a subagent's view its run.
+    fn turn_started(&self) -> Option<i64> {
+        match &self.agent {
+            Some(id) => self.transcript.subagent(id).and_then(|t| t.run.as_ref()?.started),
+            None => self.transcript.turn_started,
+        }
     }
 
     /// The room an image has in this pane, in rems: `share` of the message column, less `inset`.
@@ -752,11 +786,11 @@ impl ChatView {
         }
     }
 
-    /// The last row: what claude is writing, then the messages on their way to it. A tool call
-    /// being written shows as its verb.
+    /// The last row: what claude is writing and the working indicator, then the messages on their
+    /// way to it.
     #[allow(clippy::too_many_arguments)]
-    fn partial_row(&mut self, ix: usize, working: bool, links: Links, rem: Pixels, home: &Path, touch: bool, entity: WeakEntity<Self>) -> AnyElement {
-        let streaming = self.streaming(ix, working, links, home);
+    fn partial_row(&mut self, ix: usize, working: bool, links: Links, rem: Pixels, touch: bool, entity: WeakEntity<Self>) -> AnyElement {
+        let streaming = self.streaming(ix, working, links);
         let room = self.image_room(BUBBLE, 2. * theme::PANEL_PAD.0);
         let queue_ops = self.transcript.bridge_queue_ops;
         let outbox = self.agent.is_none().then_some(&self.transcript.outbox).into_iter().flatten();
@@ -767,30 +801,13 @@ impl ChatView {
         div().flex().flex_col().pb(theme::PANEL_PAD).child(streaming).children(rows).into_any_element()
     }
 
-    fn streaming(&self, ix: usize, working: bool, links: Links, home: &Path) -> AnyElement {
-        let p = &self.transcript.partial;
-        let links = Links { down: false, ..links };
-        if self.agent.is_some() || p.text.is_empty() && !matches!(p.kind, PartialKind::Tool(_)) {
-            if !working { return div().into_any_element() }
-            return rail_row(links, Some(dot_spinner()), false, rail_line()
-                .text_color(theme::status_colour(Status::Working))
-                .child(div().font_weight(FontWeight::MEDIUM).child("Working").with_animation("working",
-                    Animation::new(Duration::from_secs(2)).repeat().with_easing(pulsating_between(0.4, 1.)), |d, t| d.opacity(t))))
-                .into_any_element();
-        }
-        match &p.kind {
-            PartialKind::Text => div().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y)
-                .child(TextView::markdown(("partial", ix), p.text.clone()).selectable(true)).into_any_element(),
-            PartialKind::Tool(name) => {
-                let look = tool_view::look(name);
-                let verb = if look.done == "Called" { format!("{} {}", look.running, tool_view::subject(name)) } else { look.running.to_string() };
-                let target = if is_file_tool(name) { tool_view::short_path(&p.text, self.transcript.cwd.as_deref(), home) } else { p.text.clone() };
-                rail_row(links, Some(dot_spinner()), false, rail_line()
-                    .child(verb_el(verb, theme::text()))
-                    .when(!target.is_empty(), |d| d.child(arg_el(target, is_mono(name)))))
-                    .into_any_element()
-            }
-        }
+    /// The text claude is writing, then while it works the indicator of what it does.
+    fn streaming(&self, ix: usize, working: bool, links: Links) -> AnyElement {
+        let text = self.streamed_text().map(|t| div().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y)
+            .child(TextView::markdown(("partial", ix), t.to_string()).selectable(true)));
+        let links = Links { up: links.up && text.is_none(), down: false };
+        let indicator = working.then(|| rail_row(links, Some(dot_breathing()), false, shimmer_line(self.phase(), self.turn_started())));
+        div().flex().flex_col().children(text).children(indicator).into_any_element()
     }
 
     fn item_row(&mut self, ix: usize, working: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -803,7 +820,7 @@ impl ChatView {
         if ix == 0 { self.request_history() }
         let links = self.links(ix, working);
         let Some(item) = self.transcript.view(self.agent.as_deref()).get(ix) else {
-            return self.partial_row(ix, working, links, rem, &home, touch, entity);
+            return self.partial_row(ix, working, links, rem, touch, entity);
         };
         let cwd = self.transcript.cwd.as_deref();
         match self.slots.get(ix).copied().unwrap_or(Slot::Single) {
@@ -829,8 +846,7 @@ impl ChatView {
                         (IconName::FilePen, head.child(verb_el(verb, theme::text())).child(line_counts(added, removed)))
                     }
                 };
-                let dot = if running { dot_spinner() } else { dot_icon(icon, None) };
-                return rail_row(links, Some(dot), false, div().flex().flex_col().child(head).when(open, |d| d.child(call)))
+                return rail_row(links, Some(dot_icon(icon, None)), false, div().flex().flex_col().child(head).when(open, |d| d.child(call)))
                     .into_any_element();
             }
         }
@@ -911,14 +927,13 @@ impl ChatView {
                     .or_else(|| todos.iter().all(|t| matches!(t.status, TodoStatus::Done | TodoStatus::Skipped)).then(|| "all done".to_string()))
                     .or_else(|| todos.iter().find(|t| t.status == TodoStatus::Pending).map(|t| t.title.clone()))
                     .unwrap_or_default();
-                let dot = if tool.result.is_none() { dot_spinner() } else { dot_icon(IconName::ListTodo, None) };
                 let head = rail_head(("tool", ix), entity, ix, None, touch)
                     .child(verb_el("Todos", theme::text()))
                     .child(progress(&todos))
                     .child(arg_el(current, false))
                     .child(div().flex_1())
                     .child(right_el(format!("{done}/{}", todos.len()), theme::faint()));
-                rail_row(links, Some(dot), false, div().flex().flex_col().child(head)
+                rail_row(links, Some(dot_icon(IconName::ListTodo, None)), false, div().flex().flex_col().child(head)
                     .when(open, |d| d.child(card().mt(theme::TIGHT_GAP).child(todo_list(&todos)))))
                     .into_any_element()
             }
@@ -931,9 +946,9 @@ impl ChatView {
                 let look = tool_view::look(&tool.name);
                 let command = timeline::is_command(tool);
                 let failed = tool.result.is_some() && tool.is_error;
-                let dot = if tool.result.is_none() { dot_spinner() }
-                    else if failed { dot_icon(IconName::Close, Some(theme::error())) }
-                    else if command { dot_icon(IconName::Check, Some(theme::success())) }
+                // A running call keeps its icon: the working indicator shows what is running.
+                let dot = if failed { dot_icon(IconName::Close, Some(theme::error())) }
+                    else if command && tool.result.is_some() { dot_icon(IconName::Check, Some(theme::success())) }
                     else { dot_icon(look.icon, None) };
                 let summary = command.then(|| timeline::command_summary(tool)).flatten();
                 let excerpt = (command && failed).then(|| tool.result.as_deref().and_then(timeline::error_excerpt)).flatten();
@@ -1660,9 +1675,65 @@ fn rail_line() -> Div {
     div().min_h(RAIL_DOT).flex().flex_wrap().items_center().gap(theme::ICON_GAP).text_sm()
 }
 
+/// The working indicator's line: `label` with a soft highlight sweeping across it, then how long
+/// the work has run.
+fn shimmer_line(label: String, started: Option<i64>) -> impl IntoElement {
+    let label = SharedString::from(label);
+    div().min_h(RAIL_DOT).flex().items_center().gap(theme::ICON_GAP).text_sm().with_animation("shimmer",
+        Animation::new(Duration::from_secs(3)).repeat().with_easing(ease_in_out),
+        move |d, t| d.child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(shimmer_text(&label, t)))
+            .children(started.map(|s| div().flex_none().font_family(theme::font_mono()).text_xs().text_color(theme::faint())
+                .child(elapsed(platform::now_secs() - s)))))
+}
+
+/// The indicator's silver and its highlight.
+fn shimmer_colours() -> (Hsla, Hsla) {
+    (theme::secondary(), theme::text())
+}
+
+/// `label` at point `t` of the sweep, each letter coloured by where the highlight is. The
+/// highlight runs from 1.5 label widths left of the label to 2.5 right of it, fading out over
+/// 0.9 widths each side.
+fn shimmer_text(label: &SharedString, t: f32) -> StyledText {
+    let (base, high) = shimmer_colours();
+    let n = label.chars().count().max(1) as f32;
+    let centre = -1.5 + 4. * t;
+    let runs = label.char_indices().enumerate().map(|(i, (at, c))| {
+        let k = (1. - ((i as f32 + 0.5) / n - centre).abs() / 0.9).max(0.);
+        (at..at + c.len_utf8(), HighlightStyle { color: Some(mix(base, high, k)), ..Default::default() })
+    }).collect::<Vec<_>>();
+    StyledText::new(label.clone()).with_highlights(runs)
+}
+
+fn mix(a: Hsla, b: Hsla, k: f32) -> Hsla {
+    let (a, b) = (a.to_rgb(), b.to_rgb());
+    let at = |x: f32, y: f32| x + (y - x) * k;
+    Rgba { r: at(a.r, b.r), g: at(a.g, b.g), b: at(a.b, b.b), a: at(a.a, b.a) }.into()
+}
+
+/// A call as the working indicator says it: its verb and what it works on, a file by its name.
+fn tool_phase(name: &str, target: &str) -> String {
+    let look = tool_view::look(name);
+    let verb = if look.done == "Called" { format!("{} {}", look.running, tool_view::subject(name)) } else { look.running.to_string() };
+    let target = match is_file_tool(name) {
+        true => Path::new(target).file_name().map_or(target.into(), |f| f.to_string_lossy().into_owned()),
+        false => target.lines().next().unwrap_or("").to_string(),
+    };
+    if target.is_empty() { verb } else { format!("{verb} {target}") }
+}
+
 /// A round dot on the rail with an icon; `colour` rims and tints it, else it is neutral.
 fn dot_icon(icon: IconName, colour: Option<Hsla>) -> AnyElement {
     dot_ring(colour).child(Icon::new(icon).size(theme::ICON_XS).text_color(colour.unwrap_or_else(theme::faint))).into_any_element()
+}
+
+/// The working indicator's dot: a small dot that breathes.
+fn dot_breathing() -> AnyElement {
+    let full = 8. / theme::REM;
+    dot_ring(None).child(div().size(Rems(full)).rounded_full().bg(shimmer_colours().0).with_animation("breathe",
+        Animation::new(Duration::from_millis(2400)).repeat().with_easing(pulsating_between(0.35, 1.)),
+        move |d, k| d.opacity(k).size(Rems(full * (0.8 + 0.2 * (k - 0.35) / 0.65)))))
+        .into_any_element()
 }
 
 fn dot_spinner() -> AnyElement {

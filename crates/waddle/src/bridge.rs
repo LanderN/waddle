@@ -707,14 +707,15 @@ pub(crate) fn release(queue: &mut Vec<Value>) -> Option<(Value, Vec<String>)> {
 /// `tool` follows the input of the tool call claude is writing.
 fn keep_line(v: &Value, line: &str, tool: &mut Option<ToolInput>) -> Option<String> {
     match v["type"].as_str()? {
-        // Partial messages keep what Waddle streams: text, which tool claude starts calling, and
-        // what that call works on once claude has written it. A subagent's partials are not
-        // forwarded by claude.
+        // Partial messages keep what Waddle streams: text, the start of a thinking block, which
+        // tool claude starts calling, and what that call works on once claude has written it. A
+        // subagent's partials are not forwarded by claude.
         "stream_event" => {
             let e = &v["event"];
             let delta = &e["delta"];
             let kept = match (e["type"].as_str()?, delta["type"].as_str()) {
                 ("content_block_delta", Some("text_delta")) => json!({"type": "delta", "text": delta["text"]}),
+                ("content_block_start", _) if e["content_block"]["type"] == "thinking" => json!({"type": "delta", "thinking": true}),
                 ("content_block_start", _) if e["content_block"]["type"] == "tool_use" => {
                     let name = e["content_block"]["name"].as_str().unwrap_or_default();
                     *tool = Some(ToolInput::new(name));
@@ -1282,13 +1283,16 @@ mod tests {
         assert_eq!(released["message"]["content"][0]["text"], "/tmp/a b.log");
     }
 
-    /// A tool call's target reaches the transcript once claude has written all of it, and once.
+    /// A thinking block's start reaches the transcript, and a tool call's target once claude has
+    /// written all of it, and once.
     #[test]
-    fn keeps_a_tool_calls_target() {
+    fn keeps_block_starts_and_a_tool_calls_target() {
         let mut tool = None;
         let mut keep = |event: Value| keep_line(&json!({"type": "stream_event", "event": event}), "", &mut tool);
         let start = |name: &str| json!({"type": "content_block_start", "content_block": {"type": "tool_use", "name": name}});
         let input = |json: &str| json!({"type": "content_block_delta", "delta": {"type": "input_json_delta", "partial_json": json}});
+        let thinking = json!({"type": "content_block_start", "content_block": {"type": "thinking", "thinking": ""}});
+        assert_eq!(keep(thinking).as_deref(), Some(r#"{"type":"delta","thinking":true}"#));
         assert_eq!(keep(start("Edit")).as_deref(), Some(r#"{"type":"delta","tool":"Edit"}"#));
         assert_eq!(keep(input(r#"{"file_path": "/w/src/ch"#)), None);
         assert_eq!(keep(input(r#"at.rs", "old_string": "a \"q\" }"#)).as_deref(), Some(r#"{"type":"delta","target":"/w/src/chat.rs"}"#));
