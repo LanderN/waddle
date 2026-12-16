@@ -825,6 +825,26 @@ pub(crate) fn claude_transcript(config: &Path, cwd: &Path, id: &str) -> PathBuf 
     config.join("projects").join(project).join(format!("{id}.jsonl"))
 }
 
+/// Claude's transcripts of the CLI started as conversation `id` (see `claude_transcript`), oldest
+/// first: `/clear` moves the CLI to a new conversation in another file, whose lines still carry
+/// `id` as their `session_id`. Only files written since `id`'s own are read, since a `/clear`
+/// ends that one.
+pub(crate) fn claude_transcripts(config: &Path, cwd: &Path, id: &str) -> Vec<PathBuf> {
+    let first = claude_transcript(config, cwd, id);
+    let modified = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let Some(since) = modified(&first) else { return vec![first] };
+    let marker = format!(r#""session_id":"{id}""#);
+    let mut later: Vec<(std::time::SystemTime, PathBuf)> = first.parent().and_then(|d| std::fs::read_dir(d).ok())
+        .into_iter().flatten().flatten()
+        .map(|e| e.path())
+        .filter(|p| *p != first && p.extension().is_some_and(|x| x == "jsonl"))
+        .filter_map(|p| Some((modified(&p).filter(|m| *m >= since)?, p)))
+        .filter(|(_, p)| std::fs::read_to_string(p).is_ok_and(|t| t.contains(&marker)))
+        .collect();
+    later.sort();
+    std::iter::once(first).chain(later.into_iter().map(|(_, p)| p)).collect()
+}
+
 /// The folder the Bash tool of the claude that Waddle's `transcript` records runs in now (a `cd`
 /// moves it): the `cwd` on the last line of claude's own transcript that has one, given claude's
 /// config folder and the `cwd` it started in. None when `transcript` names no claude session id,
@@ -940,6 +960,27 @@ mod tests {
     fn claude_transcript_is_under_the_cwd_named_as_claude_names_it() {
         let path = claude_transcript(Path::new("/h/.claude"), Path::new("/h/.waddle/tasks/my_task"), "s1");
         assert_eq!(path, Path::new("/h/.claude/projects/-h--waddle-tasks-my-task/s1.jsonl"));
+    }
+
+    #[test]
+    fn claude_transcripts_follow_clear_into_later_files_naming_the_first_id() {
+        let config = std::env::temp_dir().join(format!("waddle-claude-transcripts-{}", std::process::id()));
+        let cwd = Path::new("/t/a");
+        let first = claude_transcript(&config, cwd, "s1");
+        std::fs::create_dir_all(first.parent().unwrap()).unwrap();
+        assert_eq!(claude_transcripts(&config, cwd, "s1"), std::slice::from_ref(&first));
+        let write = |id: &str, text: &str| {
+            let path = claude_transcript(&config, cwd, id);
+            std::fs::write(&path, text).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            path
+        };
+        write("s1", r#"{"sessionId":"s1","session_id":"s1"}"#);
+        let cleared = write("s2", r#"{"sessionId":"s2","session_id":"s1"}"#);
+        write("other", r#"{"sessionId":"other","session_id":"other"}"#);
+        let cleared_again = write("s3", r#"{"sessionId":"s3","session_id":"s1"}"#);
+        assert_eq!(claude_transcripts(&config, cwd, "s1"), [first, cleared, cleared_again]);
+        std::fs::remove_dir_all(&config).unwrap();
     }
 
     #[test]

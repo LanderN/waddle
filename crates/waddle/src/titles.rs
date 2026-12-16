@@ -67,8 +67,9 @@ fn first_exchange(transcript: &[u8]) -> Option<(String, String)> {
     None
 }
 
-/// The first message the owner typed and claude's last text reply before the next one, from
-/// claude's transcript: it marks no turn's end, so the caller asks only after one. Skips
+/// The first message the owner typed that claude answered with text, and claude's last text reply
+/// before the next message, from claude's transcript: it marks no turn's end, so the caller asks
+/// only after one. A message whose turn was interrupted before any text gives way to the next. Skips
 /// subagents' lines, claude's own notes (`isMeta`) and slash commands and their output, which
 /// start with a tag.
 fn claude_first_exchange(transcript: &[u8]) -> Option<(String, String)> {
@@ -79,7 +80,7 @@ fn claude_first_exchange(transcript: &[u8]) -> Option<(String, String)> {
         let text = || text_of(&v["message"]["content"]);
         match v["type"].as_str() {
             Some("user") => match text().filter(|t| !t.starts_with('<')) {
-                Some(_) if message.is_some() => break,
+                Some(_) if reply.is_some() => break,
                 Some(t) => message = Some(t),
                 None => {}
             },
@@ -125,10 +126,13 @@ mod tests {
     }
 
     #[test]
-    fn claude_first_exchange_is_the_first_typed_message_and_last_reply_before_the_next() {
+    fn claude_first_exchange_is_the_first_answered_message_and_last_reply_before_the_next() {
         let lines = [
+            json!({"type": "user", "message": {"content": "Continue"}}),
+            json!({"type": "assistant", "message": {"content": [{"type": "thinking", "thinking": "Hm."}, {"type": "tool_use", "id": "t0"}]}}),
+            json!({"type": "user", "message": {"content": [{"type": "text", "text": "[Request interrupted by user]"}]}}),
             json!({"type": "user", "isMeta": true, "message": {"content": "Caveat: local commands"}}),
-            json!({"type": "user", "message": {"content": "<command-name>/model</command-name>"}}),
+            json!({"type": "user", "message": {"content": "<command-name>/clear</command-name>"}}),
             json!({"type": "user", "message": {"content": "Fix the build"}}),
             json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "Looking."}, {"type": "tool_use", "id": "t1"}]}}),
             json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}}),
@@ -139,7 +143,7 @@ mod tests {
             json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "Welcome."}]}}),
         ];
         let transcript: String = lines.iter().map(|l| format!("{l}\n")).collect();
-        assert_eq!(claude_first_exchange(lines[..3].iter().map(|l| format!("{l}\n")).collect::<String>().as_bytes()), None);
+        assert_eq!(claude_first_exchange(lines[..6].iter().map(|l| format!("{l}\n")).collect::<String>().as_bytes()), None);
         assert_eq!(claude_first_exchange(transcript.as_bytes()), Some(("Fix the build".into(), "Fixed.".into())));
     }
 

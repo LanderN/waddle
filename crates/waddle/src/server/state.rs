@@ -1028,7 +1028,13 @@ impl ServerState {
                     // The CLI starts in the session's cwd (see `hc::start`) with the id of its `started` line.
                     let claude_id = bridge::last_session_id_in(&String::from_utf8_lossy(&transcript))
                         .ok_or("the transcript has no claude session id")?;
-                    titles::generate_from_claude(&read(&bridge::claude_transcript(&config, &cwd, &claude_id)), in_task)
+                    let paths = match machine::split(&config).0 {
+                        // A machine's folder is not listed, so a `/clear` there is not followed.
+                        Some(_) => vec![bridge::claude_transcript(&config, &cwd, &claude_id)],
+                        None => bridge::claude_transcripts(&config, &cwd, &claude_id),
+                    };
+                    let claude_log: Vec<u8> = paths.iter().flat_map(|p| [read(p), b"\n".to_vec()].concat()).collect();
+                    titles::generate_from_claude(&claude_log, in_task)
                 })
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()));
