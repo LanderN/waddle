@@ -1,7 +1,7 @@
 //! The owner's todo list in `todos.json` in the state folder, and `waddle todo`, which agents use
 //! to keep it. Every change is a read-modify-write under an exclusive `flock` on `todos.json.lock`,
 //! written through a temp file and a rename, so the CLI and `waddle serve` (the Todos pane's
-//! check mark and drag) can write at the same time without dropping each other's change. After a
+//! status changes) can write at the same time without dropping each other's change. After a
 //! change the CLI sends `{"op":"todos"}` on `waddle.sock`; the server reloads the file and pushes
 //! it to the windows.
 

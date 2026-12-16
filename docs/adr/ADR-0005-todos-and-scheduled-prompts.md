@@ -19,7 +19,7 @@ a schedule (every weekday morning) without the owner asking. Waddle already call
   Claude, Antigravity and Codex without per-agent tool or MCP configuration, as `waddle split` and
   `waddle ls` do. The CLI writes the file itself, under a `flock`, and then tells a running server
   over `waddle.sock` to reload it; so agents can keep the list while no server runs, and the
-  server's own writes (the pane's check mark and drag) go through the same lock.
+  server's own writes (the pane's status changes) go through the same lock.
 - A bridge on another machine refuses `waddle todo`: its writes would land in a file no server
   shows.
 - The Todos pane is a pane content like a chat or terminal, so it splits, moves and closes like

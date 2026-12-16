@@ -424,6 +424,13 @@ impl Waddle {
             .icon(Icon::new(IconName::Ellipsis).size(if touch { theme::ICON_LG } else { theme::ICON_SM }))
             .dropdown_menu(move |menu, _, _| super::commands::fill_menu(menu, &weak, &items))
             .into_any_element());
+        let (todo_count, todo_toggle) = match content {
+            Content::Todos => {
+                let (count, toggle) = self.todos_header(cx);
+                (Some(count), toggle)
+            }
+            _ => (None, None),
+        };
         let header = div().id(("header", id as usize)).group(SharedString::from(format!("header-{id}"))).relative()
             .h(if touch { theme::TOUCH } else { theme::ROW }).flex_none().pl(if corner { theme::TIGHT_GAP } else { theme::PANEL_PAD }).pr(theme::TIGHT_GAP)
             .flex().items_center().gap(theme::TIGHT_GAP).when(style.glass.is_none(), |d| d.border_b_1().border_color(theme::divider()))
@@ -450,7 +457,10 @@ impl Waddle {
                         }),
                 )
             })
-            .child(div().flex_1().min_w_0().truncate().child(self.header_text(content, cx)))
+            .child(div().flex_1().min_w_0().flex().items_center().gap(theme::ICON_GAP)
+                .child(div().min_w_0().truncate().child(self.header_text(content, cx)))
+                .children(todo_count))
+            .children(todo_toggle)
             .child(header_buttons(&style, buttons))
             .context_menu(move |menu, _, _| super::commands::fill_menu(menu, &weak2, &items2));
         let preview = self.drop_at.filter(|d| d.0 == id).map(|(_, zone)| {

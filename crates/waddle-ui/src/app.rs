@@ -79,8 +79,7 @@ pub struct Waddle {
     pub(crate) probes: ProbesSnapshot,
     todos: Vec<Todo>,
     link_states: HashMap<String, LinkState>,
-    /// The Todos pane shows the last week's closed todos.
-    show_closed: bool,
+    todo_view: todos::TodoView,
     automations: Vec<Automation>,
     /// The time tracker's state; none when the server has no `timer_command`.
     timer: Option<TimerState>,
@@ -329,7 +328,7 @@ impl Waddle {
             link_states: HashMap::new(),
             automations: vec![],
             timer: None,
-            show_closed: false,
+            todo_view: Default::default(),
             closing: None,
             images: vec![],
             image_view: Default::default(),

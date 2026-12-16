@@ -392,11 +392,15 @@ on any tab (by its title), which it shows.
   (`needs_you`, `waiting` with what it waits on, `planned`, `parked`: set aside on purpose, open
   but nobody working on it and not blocked; `done`, `canceled`), an optional markdown description
   and links. *Todos* in the palette, or the list button on a bot chat's
-  header, opens the Todos pane beside the focused pane: a column per open status (stacked when the
-  pane is narrower than 720 px) and the last week's closed todos behind a toggle. A card's check
-  mark closes it as done; dragging it to another column moves it there; clicking it puts
-  `About todo <id> (<title>): ` in the composer of a chat in the tab, a bot's first; a CLI chat gets
-  it pasted into its terminal without Enter, and one whose terminal ended is skipped. Links show as
+  header, opens the Todos pane beside the focused pane: a tab per open status with its count, over
+  the list of the selected status (title, a line of its notes or what it waits on, links, age). From
+  760 px wide the selected todo's details show beside the list: its status (a menu to move or
+  close it), times and id, title, links with their state, notes as markdown, and *Chat*, *Done* and
+  *Cancel*; a narrower pane shows them in place of the list, with a link back. *Closed · N* in the
+  header shows the last week's closed todos below the list. Dropping a dragged todo on a tab moves
+  it there. *Chat* puts `About todo <id> (<title>): ` in the composer of a chat in the tab, a bot's
+  first; a CLI chat gets it pasted into its terminal without Enter, and one whose terminal ended is
+  skipped. Links show as
   their reference (`clogics!3447`, `COR-1191`) with the merge request's state from `glab` or the
   Linear issue's state, using the API key in `~/.config/waddle/linear-api-key` (without it,
   Linear links show no state), refreshed every 2 minutes.
