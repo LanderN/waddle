@@ -9,11 +9,12 @@ use waddle_ui::client::{Client, TransportEvent};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen_futures::spawn_local;
-use web_sys::{CloseEvent, ErrorEvent, Event, MessageEvent, WebSocket};
+use web_sys::{CloseEvent, Event, MessageEvent, WebSocket};
 
 const PING_INTERVAL_MS: i32 = 15_000;
 const STALE_TIMEOUT_MS: f64 = 22_000.0;
 const PROBE_TIMEOUT_MS: i32 = 3_000;
+const CONNECT_TIMEOUT_MS: i32 = 10_000;
 const PING_JSON: &str = r#"{"type":"ping"}"#;
 
 struct Inner {
@@ -126,15 +127,7 @@ fn open(inner: Rc<RefCell<Inner>>) {
     ws.set_onmessage(Some(onmessage.as_ref().unchecked_ref()));
     onmessage.forget();
 
-    let on_err_inner = inner.clone();
-    let onerror = Closure::<dyn FnMut(ErrorEvent)>::new(move |ev: ErrorEvent| {
-        let st = on_err_inner.borrow();
-        if st.generation != my_gen { return }
-        let _ = st.tx.try_send(TransportEvent::Disconnected(ev.message()));
-    });
-    ws.set_onerror(Some(onerror.as_ref().unchecked_ref()));
-    onerror.forget();
-
+    // No `onerror`: `close` always follows `error`, which is a plain `Event` with no message.
     let on_close_inner = inner.clone();
     let onclose = Closure::<dyn FnMut(CloseEvent)>::new(move |ev: CloseEvent| {
         {
@@ -153,6 +146,25 @@ fn open(inner: Rc<RefCell<Inner>>) {
     onclose.forget();
 
     inner.borrow_mut().socket = Some(ws);
+
+    // A browser can leave a connect hanging for minutes (Chrome keeps one CONNECTING past two),
+    // and the keepalive and the resume probe both leave a CONNECTING socket alone.
+    let Some(window) = web_sys::window() else { return };
+    let cb = Closure::once(move || {
+        let hung = {
+            let st = inner.borrow();
+            st.generation == my_gen
+                && st.socket.as_ref().is_some_and(|ws| ws.ready_state() == WebSocket::CONNECTING)
+        };
+        if hung {
+            force_reconnect(&inner, "connect timed out".into());
+        }
+    });
+    let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(
+        cb.as_ref().unchecked_ref(),
+        CONNECT_TIMEOUT_MS,
+    );
+    cb.forget();
 }
 
 fn force_reconnect(inner: &Rc<RefCell<Inner>>, reason: String) {
