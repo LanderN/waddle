@@ -264,7 +264,9 @@ on any tab (by its title), which it shows.
 - **Chat**: Enter or the send button sends, Shift+Enter is a new line, Esc or the stop button
   interrupts. While claude works, Enter queues the message: it waits at the bottom of the chat as
   "Queued" and goes when the turn ends (an interrupted one too), all queued messages joined into
-  one as Claude Code does; Ctrl+Enter sends it now, and claude takes it in at its next tool call.
+  one as Claude Code does; Ctrl+Enter (Cmd+Enter on macOS) sends it now, and claude takes it in
+  at its next tool call; in a Claude chat it also moves the Bash calls the turn waits on to the
+  background first (`background_tasks`), as Claude Code does.
   A slash command always goes at once, and so does a message to a bridge that predates queueing
   (its `started` line has no `queue`). A sent message shows at once as "Pending" at the bottom
   and moves into the chat where claude takes it in. A message that cannot be sent stays in the

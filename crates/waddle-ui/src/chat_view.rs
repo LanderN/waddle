@@ -320,7 +320,8 @@ impl ChatView {
 
     /// Sends the composer's message. With `queue`, while claude works, the bridge holds it until
     /// the turn ends (see `bridge::release`); a slash command, or a bridge that cannot hold it
-    /// (`bridge_queues`), sends it at once.
+    /// (`bridge_queues`), sends it at once. Without `queue` (Ctrl+Enter), the Bash calls claude's
+    /// turn waits on also move to the background first, as in Claude Code.
     fn submit(&mut self, queue: bool, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.input.read(cx).value().trim().to_string();
         if text.is_empty() && self.attachments.is_empty() { return }
@@ -329,15 +330,29 @@ impl ChatView {
             self.input.update(cx, |s, cx| s.set_value("", window, cx));
             return self.answer_by_typing(ix, text, window, cx);
         }
+        let steer = !queue && !text.starts_with('/');
         let line = if queue && self.transcript.bridge_queues && !text.starts_with('/') && self.status(cx) == Status::Working {
             serde_json::json!({"type": "waddle_queue", "message": user_message(&text, &self.attachments)}).to_string()
         } else if self.attachments.is_empty() { text } else { image_message(&text, &self.attachments) };
         let id = self.session.clone();
+        if steer { self.background_commands(cx) }
         // A message that could not go stays in the composer; Waddle's error says why.
         if self.app.update(cx, |app, cx| app.send(&id, line, false, cx)).is_ok_and(|sent| sent.is_ok()) {
             self.attachments.clear();
             self.transcript.suggestion = None;
             self.input.update(cx, |s, cx| s.set_value("", window, cx));
+        }
+    }
+
+    /// Moves each Bash call claude's turn waits on to the background (`background_tasks`), like
+    /// the Background button on its row.
+    fn background_commands(&self, cx: &mut Context<Self>) {
+        if self.agent.is_some() || self.session_agent(cx) != Agent::Claude || self.status(cx) != Status::Working { return }
+        let id = self.session.clone();
+        for tool in &self.transcript.items {
+            if let Item::Tool(t) = tool && t.name == "Bash" && t.result.is_none() {
+                self.app.update(cx, |app, cx| app.background(&id, Some(&t.id), cx)).ok();
+            }
         }
     }
 
