@@ -1041,8 +1041,8 @@ impl ChatView {
                 let look = tool_view::look(&tool.name);
                 let command = timeline::is_command(tool);
                 let failed = tool.result.is_some() && tool.is_error;
-                // A running call keeps its icon: its shimmering verb shows that it runs.
-                let dot = if failed { dot_icon(IconName::Close, Some(theme::error())) }
+                let dot = if live.is_some() { dot_orbit() }
+                    else if failed { dot_icon(IconName::Close, Some(theme::error())) }
                     else if command && tool.result.is_some() { dot_icon(IconName::Check, Some(theme::success())) }
                     else { dot_icon(look.icon, None) };
                 let summary = command.then(|| timeline::command_summary(tool)).flatten();

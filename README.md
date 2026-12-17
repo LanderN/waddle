@@ -328,7 +328,7 @@ on any tab (by its title), which it shows.
   messages and claude's text run the chat's full width; everything else claude does sits on a thin
   rail to their left, a row per step with a dot for its state: a check for a command that
   succeeded, a cross for one that failed, a shield for a permission request, a dot circling a faint
-  track for a running subagent, else the tool's icon. Consecutive reads, searches and globs fold into one row ("Explored 3
+  track for a running subagent or the call claude's turn waits on, else the tool's icon. Consecutive reads, searches and globs fold into one row ("Explored 3
   files, 1 search, 1 glob"), consecutive edits into another ("Edited 4 files +121 −9"); a click
   opens it to a row per call, with the first lines of each edit's diff, and a click on a call opens
   it whole. Anything else between two calls ends the run. A command's row shows its test count
