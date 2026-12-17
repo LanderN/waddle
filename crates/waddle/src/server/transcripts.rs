@@ -3,7 +3,7 @@
 //! WebSocket clients.
 
 use std::collections::HashMap;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use waddle_protocol::wire::ServerMsg;
@@ -78,10 +78,12 @@ fn poll_local(session: &str, path: &Path, map: &mut HashMap<Viewer, Subscription
     for (viewer, sub) in map.iter_mut() {
         let mut reset = len < sub.offset;
         if reset { sub.offset = 0 }
+        let mut head = String::new();
         if sub.offset == 0 && len > TAIL_BYTES {
             let Ok(start) = line_start(&mut file, len - TAIL_BYTES) else { continue };
             sub.offset = start;
             reset |= start > 0;
+            head = capabilities_before(&mut file, start).unwrap_or_default();
         }
         if len <= sub.offset { continue }
         let start = sub.offset;
@@ -91,7 +93,7 @@ fn poll_local(session: &str, path: &Path, map: &mut HashMap<Viewer, Subscription
         let Some(end) = buf.iter().rposition(|&b| b == b'\n') else { continue };
         let chunk = &buf[..=end];
         sub.offset += chunk.len() as u64;
-        let data = String::from_utf8_lossy(chunk).into_owned();
+        let data = head + &String::from_utf8_lossy(chunk);
         let msg = ServerMsg::TranscriptChunk {
             session: session.to_string(),
             next_offset: sub.offset,
@@ -128,6 +130,35 @@ fn poll_remote(session: &str, machine_name: &str, path: &Path, map: &mut HashMap
         if sub.sink.send(msg).is_err() { drop_clients.push(viewer.clone()) }
     }
     for cid in drop_clients { map.remove(&cid); }
+}
+
+/// What a tail cut at `before` misses from the bridge's last `started` line: whether it queues
+/// messages and its agent, as a `capabilities` line (see `Transcript::add`).
+fn capabilities_before(file: &mut std::fs::File, before: u64) -> Option<String> {
+    const BLOCK: u64 = 1 << 20;
+    const NEEDLE: &[u8] = br#""event":"started""#;
+    let finder = memchr::memmem::FinderRev::new(NEEDLE);
+    let mut end = before;
+    let mut buf = Vec::new();
+    loop {
+        let from = end.saturating_sub(BLOCK);
+        file.seek(SeekFrom::Start(from)).ok()?;
+        buf.clear();
+        file.by_ref().take(end - from).read_to_end(&mut buf).ok()?;
+        if let Some(i) = finder.rfind(&buf) {
+            let at = line_start(file, from + i as u64).ok()?;
+            file.seek(SeekFrom::Start(at)).ok()?;
+            let mut line = Vec::new();
+            std::io::BufReader::new(file.by_ref()).read_until(b'\n', &mut line).ok()?;
+            let v: serde_json::Value = serde_json::from_slice(&line).ok()?;
+            let caps = serde_json::json!({"type": "waddle", "event": "capabilities",
+                "queue": v["queue"], "queue_ops": v["queue_ops"], "agent": v["agent"]});
+            return Some(format!("{caps}\n"));
+        }
+        if from == 0 { return None }
+        // Overlap the next block by a needle's length less one, so no match is split.
+        end = from + NEEDLE.len() as u64 - 1;
+    }
 }
 
 /// The start of the line holding byte `at`: `at` itself when a line ends just before it.
@@ -200,6 +231,27 @@ mod tests {
 
         hub.unsubscribe("s", &(1, Some("agent1".into())));
         assert_eq!(hub.active(), vec![("s".to_string(), 16)]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A tail cut after the bridge's `started` line still tells the chat that the bridge queues.
+    #[test]
+    fn a_cut_tail_carries_the_bridges_capabilities() {
+        let dir = std::env::temp_dir().join(format!("waddle-transcript-caps-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.jsonl");
+        let started = r#"{"type":"waddle","event":"started","queue":true,"queue_ops":true,"written_at":"2026-12-16T15:26:41Z"}"#;
+        let filler = format!("{{\"type\":\"system\",\"subtype\":\"x\",\"pad\":\"{}\"}}\n", "x".repeat(999));
+        std::fs::write(&path, format!("{started}\n{}", filler.repeat(3 * TAIL_BYTES as usize / filler.len()))).unwrap();
+        let mut hub = TranscriptHub::new();
+        let (sink, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        hub.subscribe("s".into(), (1, None), sink, 0);
+        hub.poll_one("s", &path);
+        let Ok(ServerMsg::TranscriptChunk { start, data, .. }) = rx.try_recv() else { panic!("no chunk") };
+        assert!(start > 0);
+        let mut t = waddle_protocol::chat::Transcript::new();
+        t.feed(data.as_bytes());
+        assert!(t.bridge_queues && t.bridge_queue_ops);
         std::fs::remove_dir_all(&dir).ok();
     }
 

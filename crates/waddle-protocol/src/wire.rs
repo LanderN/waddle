@@ -120,7 +120,8 @@ pub enum ServerMsg {
         message: String,
     },
     /// Raw UTF-8 JSONL lines appended to a session's transcript. A subscription from offset 0
-    /// starts at the transcript's tail; older lines come through `LoadTranscriptHistory`.
+    /// starts at the transcript's tail, led by a `capabilities` line from the bridge's last
+    /// `started` line when the tail leaves it out; older lines come through `LoadTranscriptHistory`.
     TranscriptChunk {
         session: String,
         next_offset: u64,

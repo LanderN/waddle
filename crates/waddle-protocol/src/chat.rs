@@ -289,7 +289,8 @@ impl Transcript {
                 }
                 _ => {}
             }
-            if v["event"] == "started" {
+            // `capabilities`: the server's stand-in for a `started` line before a transcript's tail.
+            if matches!(v["event"].as_str(), Some("started" | "capabilities")) {
                 self.bridge_queues = v["queue"] == true;
                 self.bridge_queue_ops = v["queue_ops"] == true;
             }
@@ -554,7 +555,7 @@ impl Transcript {
                     self.outbox.retain(|o| o.uuid != uuid);
                 }
             }
-            Some("waddle") if v["event"] == "auto_resume" => {}
+            Some("waddle") if v["event"] == "auto_resume" || v["event"] == "capabilities" => {}
             Some("waddle") if v["event"] == "title" => {
                 if let Some(title) = v["title"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
                     self.title = Some(title.to_string());
