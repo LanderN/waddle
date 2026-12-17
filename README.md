@@ -379,9 +379,11 @@ on any tab (by its title), which it shows.
   has no composer; close it like any pane. A task's notification shows as a faint line,
   `↻` and its summary, so a turn it starts has a visible cause; so does a scheduled task firing,
   as one line ("Running scheduled task · Dec 17 9:13am", the time as claude wrote it) that opens
-  to its prompt, and claude's copy of the prompt is left out. A message from another Claude
-  session (Claude Code's messages between sessions), or a subagent's report whose Agent call isn't
-  in the chat, shows as "Message from" and the sender, with its text (collapsed when long). A call the permission check refused
+  to its prompt, and claude's copy of the prompt is left out. A message from another session
+  (one `hc send` wrapped as `<hc from="<terminal id> <terminal name>">` because it ran in an hc
+  terminal, or one of Claude Code's messages between sessions), or a subagent's report whose Agent
+  call isn't in the chat, shows as "Message from" and the sender, with its text (collapsed when
+  long); claude still gets an hc message as it came. A call the permission check refused
   says why on its card ("Denied: …"). The chat leaves out the bookkeeping Claude Code's TUI doesn't
   show (background task lists, permission check progress, hooks that ran fine, heartbeats, each
   command's queued/started/completed states) and shows

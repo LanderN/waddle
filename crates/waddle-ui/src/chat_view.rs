@@ -15,7 +15,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use waddle_protocol::agent::Agent;
 use waddle_protocol::chat::{
-    Answer, BASH_MODE, ImageBytes, ImageKind, Item, Outgoing, PartialKind, Run, Todo, TodoStatus, Tool, Transcript,
+    Answer, BASH_MODE, ImageBytes, ImageKind, Item, Outgoing, PartialKind, Run, Sender, Todo, TodoStatus, Tool, Transcript,
     image_message, is_agent_name, is_file_tool, looks_like_command, parse_todos, todo_summary, tokens,
     tool_summary, tool_target, user_message,
 };
@@ -1193,7 +1193,7 @@ impl ChatView {
             Item::Cleared => divider("Conversation cleared".into()).into_any_element(),
             Item::Note(text) => rail_row(links, touch, Some(dot_icon(IconName::Info, None)), false,
                 rail_line(touch).text_xs().text_color(theme::faint()).child(div().min_w_0().child(text.clone()))).into_any_element(),
-            Item::Message { from, text } => {
+            Item::Message { from: Sender::Terminal(from) | Sender::Session(from), text, .. } => {
                 // A long message opens on a click, like a thought.
                 let long = text.lines().count() > 4 || text.chars().count() > 400;
                 let open = !long || self.open.contains(&ix);

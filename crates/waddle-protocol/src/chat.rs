@@ -95,12 +95,23 @@ pub enum Item {
     Compacted { trigger: Option<String>, pre_tokens: Option<u64> },
     /// One of claude's own events in a line: a system event.
     Note(String),
-    /// A message another Claude session sent this one (Claude Code's SendMessage between
-    /// sessions), or a subagent's report whose Agent call isn't in the chat.
-    Message { from: String, text: String },
+    /// A message from another session: one a terminal sent with `hc send` (see `hc_message`),
+    /// one another Claude session sent (Claude Code's SendMessage between sessions), or a
+    /// subagent's report whose Agent call isn't in the chat. `at`: when it arrived.
+    Message { from: Sender, text: String, at: Option<i64> },
     /// Something shown collapsed under a label, opening to `body`: a content block or line type
     /// Waddle doesn't render, a hidden message, a note's details.
     Folded { label: String, body: String },
+}
+
+/// Who sent a `Message`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Sender {
+    /// A terminal, by its hc name: `bot-<bot>` for a bot, `pd-<first 8 of its session id>` for a
+    /// chat, anything else for a terminal Waddle didn't start.
+    Terminal(String),
+    /// A Claude session or subagent, by the name claude gives it.
+    Session(String),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -766,7 +777,7 @@ impl Transcript {
                         input: block["input"].clone(),
                         result: None, stderr: String::new(), is_error: false, images: vec![], children: vec![], run: None, denied: None,
                         patch: Value::Null, duration_ms: None,
-                        started: v["timestamp"].as_str().or(v["written_at"].as_str()).and_then(time::parse_utc),
+                        started: line_time(v),
                     };
                     if is_agent_name(&t.name) && let Some(prompt) = t.input["prompt"].as_str() {
                         t.children.push(Item::User { text: prompt.into(), images: vec![] });
@@ -887,7 +898,7 @@ impl Transcript {
                 None => {
                     let name = origin["name"].as_str().or(origin["from"].as_str()).unwrap_or("another session");
                     let from = if origin["handback"] == true { format!("{name} subagent") } else { name.to_string() };
-                    self.items.push(Item::Message { from, text });
+                    self.items.push(Item::Message { from: Sender::Session(from), text, at: line_time(v) });
                 }
             }
             return;
@@ -910,7 +921,7 @@ impl Transcript {
         if let Some(text) = content.as_str() {
             match subagent {
                 Some(p) => self.push_child(p, Item::User { text: text.into(), images: vec![] }),
-                None => self.push_user(text.into(), vec![]),
+                None => self.push_user(text.into(), vec![], line_time(v)),
             }
             return;
         }
@@ -963,7 +974,7 @@ impl Transcript {
         } else if let Some(info) = text.strip_prefix("[waddle] ") {
             self.items.push(Item::Info(info.to_string()));
         } else if !text.is_empty() || !images.is_empty() {
-            self.push_user(text, images);
+            self.push_user(text, images, line_time(v));
         }
     }
 
@@ -988,7 +999,11 @@ impl Transcript {
             .filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).map(str::trim).collect();
         (1..blocks.len()).rev().find(|&n| self.items.len() >= n
             && self.items[self.items.len() - n..].iter().zip(&blocks[..n])
-                .all(|(item, block)| matches!(item, Item::User { text, .. } if text == block)))
+                .all(|(item, block)| match item {
+                    Item::User { text, .. } => text == block,
+                    Item::Message { from: Sender::Terminal(_), text, .. } => hc_message(block).is_some_and(|(_, body)| body == text),
+                    _ => false,
+                }))
             .unwrap_or(0)
     }
 
@@ -1013,7 +1028,7 @@ impl Transcript {
         if !prompt { t.children.push(item) }
     }
 
-    fn push_user(&mut self, mut text: String, images: Vec<ImageBytes>) {
+    fn push_user(&mut self, mut text: String, images: Vec<ImageBytes>, at: Option<i64>) {
         while let Some((before, rest)) = text.split_once("<task-notification>") {
             let Some((block, after)) = rest.split_once("</task-notification>") else { break };
             if let Some(stopped) = self.limit_stopped(block) {
@@ -1048,7 +1063,11 @@ impl Transcript {
                 self.touch(i);
             }
         }
-        self.items.push(Item::User { text, images });
+        match hc_message(&text) {
+            Some((from, body)) if images.is_empty() =>
+                self.items.push(Item::Message { from: Sender::Terminal(from.into()), text: body.into(), at }),
+            _ => self.items.push(Item::User { text, images }),
+        }
     }
 }
 
@@ -1146,6 +1165,19 @@ fn varint(msg: &mut &[u8]) -> Option<u64> {
         if b < 0x80 { return Some(v) }
     }
     None
+}
+
+/// A message `hc send` wrapped as `<hc from="<terminal id> <terminal name>">…</hc>` because it ran
+/// in an hc terminal: the sender's terminal name (its id when it has none) and the message.
+pub fn hc_message(text: &str) -> Option<(&str, &str)> {
+    let (from, body) = text.trim().strip_prefix("<hc from=\"")?.split_once("\">")?;
+    let body = body.strip_suffix("</hc>")?.trim();
+    Some((from.split_once(' ').map_or(from, |(_, name)| name), body))
+}
+
+/// When a transcript line happened: claude's `timestamp`, else the bridge's `written_at`.
+fn line_time(v: &Value) -> Option<i64> {
+    v["timestamp"].as_str().or(v["written_at"].as_str()).and_then(time::parse_utc)
 }
 
 fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
@@ -1534,8 +1566,8 @@ mod tests {
             "message": {"role": "user", "content": "Another Claude session sent a message:\n<agent-message from=\"gone\">\n[Subagent hand-back] Preamble. The report follows:\n  Done.\n</agent-message>"},
             "origin": {"kind": "peer", "from": "gone", "senderTaskId": "gone", "handback": true, "name": "general-purpose",
                 "body": "[Subagent hand-back] Preamble. The report follows:\n  Done.\n  \n  Tests pass."}}));
-        assert!(matches!(&t.items[4], Item::Message { from, text } if from == "Testing session" && text == "Please apply the patch."));
-        assert!(matches!(&t.items[5], Item::Message { from, text } if from == "general-purpose subagent" && text == "Done.\n\nTests pass."));
+        assert!(matches!(&t.items[4], Item::Message { from: Sender::Session(from), text, .. } if from == "Testing session" && text == "Please apply the patch."));
+        assert!(matches!(&t.items[5], Item::Message { from: Sender::Session(from), text, .. } if from == "general-purpose subagent" && text == "Done.\n\nTests pass."));
         assert_eq!(model_label("claude-opus-5-5[1m]"), "Opus 5.5");
         t.add(&json!({"type": "control_response", "response": {"subtype": "success", "request_id": "interrupt1", "response": {}}}));
         t.add(&json!({"type": "control_response", "response": {"subtype": "error", "request_id": "model1", "error": "Unknown model"}}));
@@ -1822,17 +1854,20 @@ mod tests {
     fn merged_replay_shows_each_message_once() {
         let mut t = Transcript::new();
         let text = |s: &str| json!([{"type": "text", "text": s}]);
-        for (uuid, s) in [("a", "Say: apple"), ("b", "Say: banana")] {
+        // The first comes from a bot through `hc send`: a message from it, not the owner's.
+        let apple = "<hc from=\"t1cp bot-private\">Say: apple</hc>";
+        for (uuid, s) in [("a", apple), ("b", "Say: banana")] {
             t.add(&json!({"type": "waddle", "event": "sent", "uuid": uuid, "message": {"role": "user", "content": text(s)}}));
         }
-        t.add(&json!({"type": "user", "message": {"role": "user", "content": text("Say: apple")},
-            "parent_tool_use_id": null, "uuid": "a", "isReplay": true}));
+        t.add(&json!({"type": "user", "message": {"role": "user", "content": text(apple)},
+            "parent_tool_use_id": null, "uuid": "a", "isReplay": true, "timestamp": "1970-01-01T00:01:40Z"}));
         t.add(&json!({"type": "system", "subtype": "init"}));
         t.add(&json!({"type": "user", "message": {"role": "user", "content": [
-            {"type": "text", "text": "Say: apple\n"}, {"type": "text", "text": "Say: banana"}]},
+            {"type": "text", "text": format!("{apple}\n")}, {"type": "text", "text": "Say: banana"}]},
             "parent_tool_use_id": null, "uuid": "b", "isReplay": true}));
-        let users: Vec<_> = t.items.iter().filter_map(|i| match i { Item::User { text, .. } => Some(text.as_str()), _ => None }).collect();
-        assert_eq!(users, ["Say: apple", "Say: banana"]);
+        let [Item::Message { from: Sender::Terminal(from), text, at }, Item::User { text: banana, .. }] = t.items.as_slice()
+            else { panic!("{} items", t.items.len()) };
+        assert_eq!((from.as_str(), text.as_str(), *at, banana.as_str()), ("bot-private", "Say: apple", Some(100), "Say: banana"));
         assert!(t.outbox.is_empty());
     }
 
