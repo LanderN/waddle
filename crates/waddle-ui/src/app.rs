@@ -904,7 +904,7 @@ impl Waddle {
     fn send_layout(&mut self, op: LayoutOp) {
         if matches!(op,
             LayoutOp::Open { .. } | LayoutOp::OpenTask { .. } | LayoutOp::OpenSubagent { .. } | LayoutOp::OpenBot { .. }
-            | LayoutOp::AddAgent { .. } | LayoutOp::AddTerminal { .. } | LayoutOp::AddPane { .. }
+            | LayoutOp::RunCode { .. } | LayoutOp::AddAgent { .. } | LayoutOp::AddTerminal { .. } | LayoutOp::AddPane { .. }
             | LayoutOp::ShellTab { .. } | LayoutOp::StepTask { .. })
         {
             self.history.leave(self.layout.focused().0);
@@ -979,7 +979,7 @@ impl Waddle {
             self.client.send(ClientMsg::Layout(Focus { pane: shown }));
         }
         self.follow |= matches!(op, Split { .. } | Open { .. } | OpenTask { .. } | OpenSubagent { .. } | OpenBot { .. }
-            | AddAgent { .. } | AddTerminal { .. } | AddPane { .. } | ShellTab { .. });
+            | RunCode { .. } | AddAgent { .. } | AddTerminal { .. } | AddPane { .. } | ShellTab { .. });
     }
 
     /// The main area to send with an op that may split: none in tab view (see `LayoutOp`).
@@ -1058,6 +1058,11 @@ impl Waddle {
             tool: tool.into(),
             area: self.split_area(),
         });
+    }
+
+    /// Runs a code block's `code` in a shell split beside `session`'s chat (see `LayoutOp::RunCode`).
+    pub fn run_code(&mut self, session: String, code: String) {
+        self.send_layout(LayoutOp::RunCode { session, code, area: self.split_area() });
     }
 
     pub(super) fn close(&mut self, what: Closing, confirmed: bool, window: &mut Window, cx: &mut Context<Self>) {

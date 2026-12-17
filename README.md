@@ -141,7 +141,10 @@ on any tab (by its title), which it shows.
   no server or window, or a file is missing or not such an image.
 - **Markdown in chats**: code blocks, tables and quotes sit in cards; each code block has its
   language and a Copy button, scrolls sideways instead of wrapping, and scrolls inside itself past a
-  fixed height. A paragraph of only images (`![alt](src)`) shows each image in a card with its
+  fixed height. A block in `sh`, `bash`, `shell`, `zsh`, `fish` or `console`, or with no language,
+  also has a Run button: it splits a terminal beside the chat, in the chat's task and folder (on
+  the chat's machine), running an interactive fish (the login shell where fish is missing), focuses
+  it and types the block into it with `hc send`; a `console` block loses each line's `$ ` prompt. A paragraph of only images (`![alt](src)`) shows each image in a card with its
   alt text, scaled to the pane, and a click opens it in the image viewer. `src` is an http(s) URL, a
   `file://` URL, an absolute path or a path relative to the chat's folder. The desktop window reads
   paths itself when the server runs on its machine; otherwise, and in the browser, paths load

@@ -886,18 +886,34 @@ impl ServerState {
     }
 
     fn start_shell(&mut self, shared: &SharedState, pane: u64, cwd: PathBuf) {
-        self.start_shell_with(shared, pane, move || hc::shell(&cwd));
+        self.start_shell_with(shared, pane, move || hc::shell(&cwd), |_, _, _| {});
     }
 
     fn start_shell_home(&mut self, shared: &SharedState, pane: u64, machine: Option<String>) {
-        self.start_shell_with(shared, pane, move || hc::shell_home(machine.as_deref()));
+        self.start_shell_with(shared, pane, move || hc::shell_home(machine.as_deref()), |_, _, _| {});
     }
 
+    /// Starts fish in `session`'s folder in `pane`, which joins the session's task, and types
+    /// `code` into it (a code block's Run).
+    fn run_code(&mut self, shared: &SharedState, pane: u64, session: &Session, code: String) {
+        let (cwd, task) = (session.cwd.clone(), session.task.clone());
+        self.start_shell_with(shared, pane, move || hc::fish(&cwd), move |st, shared, address| {
+            if let Some(task) = task {
+                st.layout.split_tasks.insert(address.to_string(), task);
+            }
+            let address = address.to_string();
+            spawn_hc_bg(shared, &st.rt, move || hc::send(&address, &code, false));
+        });
+    }
+
+    /// Starts a shell with `launch` and shows it in `pane`; `then` gets its address before the
+    /// layout goes out.
     fn start_shell_with(
         &mut self,
         shared: &SharedState,
         pane: u64,
         launch: impl FnOnce() -> Result<String, String> + Send + 'static,
+        then: impl FnOnce(&mut Self, &SharedState, &str) + Send + 'static,
     ) {
         let shared = shared.clone();
         self.rt.spawn(async move {
@@ -907,6 +923,7 @@ impl ServerState {
             let mut st = shared.lock().await;
             match res {
                 Ok(address) => {
+                    then(&mut st, &shared, &address);
                     st.layout.set(pane, Content::Terminal { address, owned: true, split: false });
                     st.emit_layout();
                 }
@@ -1776,7 +1793,7 @@ impl ServerState {
                     self.start_shell_with(shared, pane, move || {
                         let now = claude.and_then(|t| bridge::claude_cwd(&bridge::claude_config_dir(), &cwd, &t));
                         hc::shell(&now.unwrap_or(cwd))
-                    });
+                    }, |_, _, _| {});
                     return;
                 };
                 if task.is_none() {
@@ -1834,6 +1851,15 @@ impl ServerState {
                 });
                 self.layout.focus(pane);
                 self.emit_layout();
+            }
+            LayoutOp::RunCode { session, code, area } => {
+                self.layout.set_area(area);
+                let Some(session) = self.session(&session).cloned() else { return };
+                let chat = self.pane_beside(Some(&session));
+                let pane = self.layout.split_beside(chat, Dir::Right, Content::Empty);
+                self.layout.focus(pane);
+                self.emit_layout();
+                self.run_code(shared, pane, &session, code);
             }
             LayoutOp::OpenBot { name, area } => {
                 self.layout.set_area(area);

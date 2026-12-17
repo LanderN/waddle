@@ -208,6 +208,9 @@ pub enum LayoutOp {
     OpenTask { task: PathBuf, #[serde(default)] area: Option<(f32, f32)> },
     OpenSubagent { session: String, tool: String, #[serde(default)] area: Option<(f32, f32)> },
     OpenBot { name: String, #[serde(default)] area: Option<(f32, f32)> },
+    /// A code block's Run: a shell split beside `session`'s chat, in its folder, with `code` typed
+    /// into it.
+    RunCode { session: String, code: String, #[serde(default)] area: Option<(f32, f32)> },
     AddAgent { task: PathBuf, agent: Option<Agent>, #[serde(default)] area: Option<(f32, f32)> },
     AddTerminal { task: PathBuf, #[serde(default)] area: Option<(f32, f32)> },
     /// An empty pane in the task, placed as `AddTerminal` places its shell.

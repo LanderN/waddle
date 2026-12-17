@@ -1,5 +1,5 @@
 //! How the chat view draws markdown: gpui-kit's `TextView` with code blocks, tables and quotes as
-//! cards, a language and Copy capsule on each code block, and paragraphs that hold only images
+//! cards, a language, Copy and (on shell code) Run capsule on each code block, and paragraphs that hold only images
 //! drawn with the chat's own image element (see `chat_view::image_el`).
 
 use std::collections::HashMap;
@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use futures::AsyncReadExt as _;
+use gpui_kit::assets::IconName;
 use gpui_kit::base::text::CodeBlock;
+use gpui_kit::component::Icon;
 use gpui_kit::base::{MarkdownNode, MarkdownParseContext, TextView, TextViewStyle, markdown_ast as mdast};
 use gpui_kit::http_client::AsyncBody;
 use gpui_kit::prelude::*;
@@ -139,17 +141,67 @@ fn glass_hover() -> Hsla {
     theme::style().glass_hover.unwrap_or_else(|| theme::text().opacity(0.08))
 }
 
-/// A code block's bar: its language and a Copy button.
-fn code_bar(block: &CodeBlock, _: &mut Window, _: &mut App) -> Div {
+/// A code block's bar: its language, a Copy button, and on shell code a Run button.
+fn code_bar(block: &CodeBlock, session: &str, app: &WeakEntity<Waddle>, window: &mut Window, cx: &mut App) -> Div {
     let code = block.code().to_string();
+    let lang = block.lang().filter(|l| !l.is_empty());
     let capsule = || div().h(theme::PILL).px(theme::ICON_GAP).flex().items_center().rounded(rems(999.))
         .text_xs().text_color(theme::secondary());
+    let button = |id: &'static str| capsule().id(id).bg(glass_fill()).border_1().border_color(theme::style().edge.unwrap_or_else(theme::divider))
+        .cursor_pointer().hover(|s| s.bg(glass_hover()).text_color(theme::text()));
+    let run = runs(lang.as_deref()).then(|| {
+        let (text, session, app) = (run_text(lang.as_deref(), &code), session.to_string(), app.clone());
+        button("run").on_click(move |_, _, cx| { app.update(cx, |a, _| a.run_code(session.clone(), text.clone())).ok(); }).child("Run")
+    });
+    let copied = copied_state(("copied", hash(&code)), window, cx);
+    let done = *copied.read(cx);
+    // As wide as "Copied" with its check, so the bar keeps its width.
+    let copy = button("copy").min_w(rems(4.4)).justify_center().gap(rems(0.2))
+        .on_click(move |_, _, cx| copy_text(code.clone(), &copied, cx))
+        .when(done, |d| d.text_color(theme::success()).child(Icon::new(IconName::Check).size(rems(0.75))))
+        .child(if done { "Copied" } else { "Copy" });
     div().flex().gap(theme::TIGHT_GAP)
-        .children(block.lang().filter(|l| !l.is_empty()).map(|l| capsule().bg(glass_hover()).child(l)))
-        .child(capsule().id("copy").bg(glass_fill()).border_1().border_color(theme::style().edge.unwrap_or_else(theme::divider))
-            .cursor_pointer().hover(|s| s.bg(glass_hover()).text_color(theme::text()))
-            .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(code.clone())))
-            .child("Copy"))
+        .children(lang.map(|l| capsule().bg(glass_hover()).child(l)))
+        .child(copy)
+        .children(run)
+}
+
+fn hash(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut h);
+    h.finish()
+}
+
+/// How long a Copy button shows "Copied".
+const COPIED_FOR: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// A Copy button's state under `key`: whether it copied in the last `COPIED_FOR`.
+pub fn copied_state(key: impl Into<ElementId>, window: &mut Window, cx: &mut App) -> Entity<bool> {
+    window.use_keyed_state(key, cx, |_, _| false)
+}
+
+/// Puts `text` on the clipboard and sets `copied` for `COPIED_FOR`.
+pub fn copy_text(text: String, copied: &Entity<bool>, cx: &mut App) {
+    cx.write_to_clipboard(ClipboardItem::new_string(text));
+    copied.update(cx, |c, cx| { *c = true; cx.notify() });
+    let copied = copied.downgrade();
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(COPIED_FOR).await;
+        copied.update(cx, |c, cx| { *c = false; cx.notify() }).ok();
+    }).detach();
+}
+
+/// Whether a code block in `lang` gets a Run button: shell code and blocks without a language.
+fn runs(lang: Option<&str>) -> bool {
+    lang.is_none_or(|l| ["sh", "bash", "shell", "zsh", "fish", "console"].iter().any(|s| l.eq_ignore_ascii_case(s)))
+}
+
+/// What Run types for a block in `lang`: its code, in a `console` block without each line's `$ `.
+fn run_text(lang: Option<&str>, code: &str) -> String {
+    let code = code.trim_end_matches('\n');
+    if !lang.is_some_and(|l| l.eq_ignore_ascii_case("console")) { return code.to_string() }
+    code.lines().map(|l| l.strip_prefix("$ ").unwrap_or(l)).collect::<Vec<_>>().join("\n")
 }
 
 /// Turns a paragraph that holds only images Waddle can load into an `IMAGES` node.
@@ -194,13 +246,16 @@ pub struct Context {
     pub app: WeakEntity<Waddle>,
     /// Redrawn when an image arrives.
     pub chat: WeakEntity<ChatView>,
+    /// The chat's session, where a code block's Run opens its shell.
+    pub session: String,
 }
 
 /// `view` with the chat view's look and images.
 pub fn dress(view: TextView, ctx: &Context) -> TextView {
     let (images, cwd, room, app, chat) = (ctx.images.clone(), ctx.cwd.clone(), ctx.room, ctx.app.clone(), ctx.chat.clone());
+    let (session, bar_app) = (ctx.session.clone(), app.clone());
     view.style(style())
-        .code_block_actions(code_bar)
+        .code_block_actions(move |block, window, cx| code_bar(block, &session, &bar_app, window, cx))
         .markdown_block_parser(parse_images)
         .markdown_block_renderer(IMAGES, move |node, window, cx| {
             let list = node.data::<Vec<(String, String)>>().cloned().unwrap_or_default();
@@ -280,7 +335,7 @@ pub fn image_url(server: &str, path: &Path) -> String {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{Source, image_url, resolve, source};
+    use super::{Source, image_url, resolve, run_text, runs, source};
 
     #[test]
     fn sources_resolve_against_the_chat_folder() {
@@ -300,5 +355,17 @@ mod tests {
     fn image_url_encodes_the_path() {
         assert_eq!(image_url("http://h:7420/", Path::new("/tmp/a b&c.png")),
             "http://h:7420/api/image?path=%2Ftmp%2Fa%20b%26c%2Epng");
+    }
+
+    #[test]
+    fn run_goes_on_shell_code_and_drops_console_prompts() {
+        for lang in [None, Some("sh"), Some("Bash"), Some("shell"), Some("zsh"), Some("fish"), Some("console")] {
+            assert!(runs(lang), "{lang:?}");
+        }
+        assert!(!runs(Some("rust")));
+        assert!(!runs(Some("python")));
+        assert_eq!(run_text(None, "echo hi\n"), "echo hi");
+        assert_eq!(run_text(Some("bash"), "$ echo hi"), "$ echo hi");
+        assert_eq!(run_text(Some("console"), "$ cd /tmp\n$ ls\nout\n"), "cd /tmp\nls\nout");
     }
 }

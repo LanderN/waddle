@@ -127,23 +127,29 @@ pub fn call(method: &str, params: serde_json::Value) -> Result<serde_json::Value
 /// Starts the shell of `cwd`'s machine in `cwd` for a terminal pane; it is removed once it exits.
 pub fn shell(cwd: &std::path::Path) -> Result<String, String> {
     let (on, cwd) = machine::split(cwd);
-    shell_at(on, Some(cwd))
+    shell_at(on, Some(cwd), &[])
+}
+
+/// Like `shell`, but an interactive fish, else the machine's login shell when it has no fish.
+pub fn fish(cwd: &std::path::Path) -> Result<String, String> {
+    let (on, cwd) = machine::split(cwd);
+    shell_at(on, Some(cwd), &["sh", "-c", r#"command -v fish >/dev/null 2>&1 && exec fish -l; exec "${SHELL:-sh}" -l"#])
 }
 
 /// Starts a shell on `machine` (this one when `None`) in its home directory for a terminal pane.
 pub fn shell_home(machine: Option<&str>) -> Result<String, String> {
     match machine {
-        None => shell_at(None, Some(&crate::store::home())),
-        Some(m) => shell_at(Some(m), None),
+        None => shell_at(None, Some(&crate::store::home()), &[]),
+        Some(m) => shell_at(Some(m), None, &[]),
     }
 }
 
-/// The shell is hc's own (`terminal.run` without argv). On this machine it gets `desktop_env`;
-/// hc keeps that `env` for a recovered shell too.
-fn shell_at(machine: Option<&str>, cwd: Option<&std::path::Path>) -> Result<String, String> {
+/// The shell is `argv`, or hc's own (`terminal.run` without argv) when empty. On this machine it
+/// gets `desktop_env`; hc keeps that `env` for a recovered shell too.
+fn shell_at(machine: Option<&str>, cwd: Option<&std::path::Path>, argv: &[&str]) -> Result<String, String> {
     let cwd = cwd.map(|p| p.to_string_lossy().into_owned());
     let desktop = if machine.is_none() { desktop_env(std::env::vars_os()) } else { Vec::new() };
-    let mut params = run_params(cwd.as_deref(), machine, &[APP_LABEL], &desktop, &[]);
+    let mut params = run_params(cwd.as_deref(), machine, &[APP_LABEL], &desktop, argv);
     params["rm"] = true.into();
     run_api(params)
 }

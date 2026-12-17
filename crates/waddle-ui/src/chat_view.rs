@@ -815,7 +815,8 @@ impl ChatView {
 
     /// What the text views need to draw markdown images with `room` to spare.
     fn md(&self, room: Rems, chat: WeakEntity<Self>) -> markdown::Context {
-        markdown::Context { images: self.md_images.clone(), cwd: self.transcript.cwd.clone(), room, app: self.app.clone(), chat }
+        markdown::Context { images: self.md_images.clone(), cwd: self.transcript.cwd.clone(), room, app: self.app.clone(), chat,
+            session: self.session.clone() }
     }
 
     /// The room an image has in this pane, in rems: `share` of the message column, less `inset`.
@@ -907,7 +908,7 @@ impl ChatView {
                         .children(body)
                         .children(glass_highlight(theme::card_radius())))
                     .when(!text.is_empty(), |d| d.child(message_actions(touch)
-                        .child(action(("copy", ix), IconName::Copy, "Copy", touch, move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))))
+                        .child(copy_action(ix, copy, touch, window, cx))
                         .when(self.agent.is_none(), |d| d.child(action(("edit", ix), IconName::Pencil, "Edit", touch, move |window, cx| {
                             entity.update(cx, |this, cx| this.input.update(cx, |s, cx| { s.set_value(edit.clone(), window, cx); s.focus(window, cx) })).ok();
                         })))))
@@ -920,7 +921,7 @@ impl ChatView {
                 div().group("message").relative().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).flex().flex_col()
                     .child(body)
                     .child(message_actions(touch)
-                        .child(action(("copy", ix), IconName::Copy, "Copy", touch, move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone())))))
+                        .child(copy_action(ix, copy, touch, window, cx)))
                     .into_any_element()
             }
             Item::Thinking { text } => {
@@ -1729,6 +1730,14 @@ fn message_actions(touch: bool) -> Div {
 }
 
 /// An icon button under a message.
+/// A message's Copy button, showing a check for a moment after it copied (see `markdown::copy_text`).
+fn copy_action(ix: usize, text: String, touch: bool, window: &mut Window, cx: &mut App) -> Button {
+    let copied = markdown::copied_state(("copied", ix), window, cx);
+    let done = *copied.read(cx);
+    action(("copy", ix), if done { IconName::Check } else { IconName::Copy }, if done { "Copied" } else { "Copy" }, touch,
+        move |_, cx| markdown::copy_text(text.clone(), &copied, cx))
+}
+
 fn action(id: (&'static str, usize), icon: IconName, tooltip: &'static str, touch: bool, on_click: impl Fn(&mut Window, &mut App) + 'static) -> Button {
     Button::new(id).ghost()
         .when(!touch, |b| b.xsmall())
