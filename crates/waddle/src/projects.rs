@@ -11,8 +11,10 @@ use waddle_protocol::model::ProjectInfo;
 const PROJECTS_FILE: &str = ".projects";
 /// The task's hand-set timer target (`waddle task issue`), one line.
 const ISSUE_FILE: &str = ".issue";
+/// The task's display title (`waddle task title`), one line; the folder keeps its slug.
+const TITLE_FILE: &str = ".title";
 /// What a task folder holds besides its links.
-const META_FILES: [&str; 2] = [PROJECTS_FILE, ISSUE_FILE];
+const META_FILES: [&str; 3] = [PROJECTS_FILE, ISSUE_FILE, TITLE_FILE];
 
 pub fn name(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
@@ -165,24 +167,45 @@ pub(crate) fn task_projects_in(task: &Path, home: &Path) -> Vec<PathBuf> {
 
 /// The timer target set by hand for `task`, which wins over the one its branches and name give.
 pub fn task_issue(task: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(task.join(ISSUE_FILE)).ok()?;
-    text.lines().next().map(str::trim).filter(|l| !l.is_empty()).map(String::from)
+    read_line(task, ISSUE_FILE)
 }
 
 /// Sets `task`'s timer target (see `task_issue`), or clears it. An issue key comes uppercased
-/// (`cor-1640` → `COR-1640`). The folder keeps its modification time, which orders the sidebar.
+/// (`cor-1640` → `COR-1640`).
 pub fn set_task_issue(task: &Path, issue: Option<&str>) -> Result<(), String> {
-    let path = task.join(ISSUE_FILE);
+    let issue = issue.map(|i| {
+        let upper = i.trim().to_ascii_uppercase();
+        if waddle_protocol::time::is_issue_key(&upper) { upper } else { i.to_string() }
+    });
+    write_line(task, ISSUE_FILE, "an issue", issue.as_deref())
+}
+
+/// The title `task` shows in place of the name its slug gives.
+pub fn task_title(task: &Path) -> Option<String> {
+    read_line(task, TITLE_FILE)
+}
+
+/// Sets `task`'s title (see `task_title`), or clears it.
+pub fn set_task_title(task: &Path, title: Option<&str>) -> Result<(), String> {
+    write_line(task, TITLE_FILE, "a title", title)
+}
+
+/// The first line of the task's meta file `file`, trimmed, unless empty.
+fn read_line(task: &Path, file: &str) -> Option<String> {
+    let text = std::fs::read_to_string(task.join(file)).ok()?;
+    text.lines().next().map(str::trim).filter(|l| !l.is_empty()).map(String::from)
+}
+
+/// Writes `value` as the task's meta file `file`, or removes the file when `value` is empty. The
+/// folder keeps its modification time, which orders the sidebar.
+fn write_line(task: &Path, file: &str, what: &str, value: Option<&str>) -> Result<(), String> {
+    let path = task.join(file);
     let modified = std::fs::metadata(task).and_then(|m| m.modified()).map_err(|e| e.to_string())?;
-    match issue.map(str::trim).filter(|i| !i.is_empty()) {
-        Some(issue) if issue.contains(['\n', '\r']) => return Err("an issue is one line".into()),
-        Some(issue) => {
-            let upper = issue.to_ascii_uppercase();
-            let issue = if waddle_protocol::time::is_issue_key(&upper) { upper } else { issue.to_string() };
-            std::fs::write(&path, format!("{issue}\n")).map_err(|e| format!("{ISSUE_FILE}: {e}"))?;
-        }
+    match value.map(str::trim).filter(|v| !v.is_empty()) {
+        Some(v) if v.contains(['\n', '\r']) => return Err(format!("{what} is one line")),
+        Some(v) => std::fs::write(&path, format!("{v}\n")).map_err(|e| format!("{file}: {e}"))?,
         None => match std::fs::remove_file(&path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("{ISSUE_FILE}: {e}")),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("{file}: {e}")),
             _ => {}
         },
     }
@@ -421,6 +444,13 @@ mod tests {
         super::set_task_issue(&task, None).unwrap();
         assert_eq!(super::task_issue(&task), None);
         super::set_task_issue(&task, Some("Support")).unwrap();
+        super::set_task_title(&task, Some(" Boot from the network ")).unwrap();
+        assert_eq!(super::task_title(&task).as_deref(), Some("Boot from the network"));
+        assert!(super::set_task_title(&task, Some("two\nlines")).is_err());
+        super::set_task_title(&task, Some("")).unwrap();
+        assert_eq!(super::task_title(&task), None);
+        super::set_task_title(&task, Some("Boot from the network")).unwrap();
+        assert_eq!(std::fs::metadata(&task).unwrap().modified().unwrap(), modified);
         assert_eq!(super::leftovers(&task), ["notes.txt", "scratchpad"]);
         let err = super::remove(&task, &root.join("worktrees/t"), None).unwrap_err();
         assert!(err.ends_with("still holds notes.txt, scratchpad") || err.ends_with("still holds scratchpad, notes.txt"), "{err}");

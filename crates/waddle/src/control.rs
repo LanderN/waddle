@@ -21,9 +21,10 @@
 //!   removes the task (its folder, else the session's task) as Remove task does and replies with
 //!   one JSON line, `{"task":"…"}` or `{"error":"…"}`; the task's sessions end once the caller
 //!   has hung up.
-//! - `waddle task issue` (`{"op":"task_issue","session":…,"dir":…,"issue":…}`): sets the timer
-//!   target of the session's task, else of the task holding `dir`, or clears it when `issue` is
-//!   null; replies `{"task":"…"}` or `{"error":"…"}`.
+//! - `waddle task issue` (`{"op":"task_issue","session":…,"dir":…,"issue":…}`) and `waddle task
+//!   title` (`{"op":"task_title",…,"title":…}`): set the timer target or the title of the
+//!   session's task, else of the task holding `dir`, or clear it when the value is null; reply
+//!   `{"task":"…"}` or `{"error":"…"}`.
 //! - `waddle show` (`{"op":"show","paths":[…],"session":…}`): reads the images and opens them in
 //!   the windows viewing that session (all windows when none is); replies `{"shown":N}` or
 //!   `{"error":"…"}`.
@@ -139,6 +140,23 @@ const NEW_TASK_WAIT: Duration = Duration::from_secs(300);
 /// The largest file `waddle show` sends to the windows.
 const MAX_IMAGE: u64 = 20 << 20;
 
+/// What `waddle task issue` and `waddle task title` set on a task. Its name is the subcommand,
+/// the request's op after `task_` and the request's key for the value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TaskField {
+    Issue,
+    Title,
+}
+
+impl TaskField {
+    pub fn name(self) -> &'static str {
+        match self {
+            TaskField::Issue => "issue",
+            TaskField::Title => "title",
+        }
+    }
+}
+
 /// A request arriving on `waddle.sock`.
 pub enum Request {
     Split(Split),
@@ -168,12 +186,13 @@ pub enum Request {
         trash_leftovers: bool,
         reply: Removal,
     },
-    /// Sets (or with no `issue` clears) the timer target of `session`'s task, else of the task
-    /// holding `dir`; replies with the task folder.
-    TaskIssue {
+    /// Sets (or with no `value` clears) `field` of `session`'s task, else of the task holding
+    /// `dir`; replies with the task folder.
+    TaskMeta {
+        field: TaskField,
         session: Option<String>,
         dir: PathBuf,
-        issue: Option<String>,
+        value: Option<String>,
         reply: mpsc::SyncSender<Result<PathBuf, String>>,
     },
     /// Images (PNG, JPEG, GIF or WebP bytes) to open in the image viewer; replies how many
@@ -345,12 +364,16 @@ fn handle_client(mut stream: UnixStream, tx: &async_channel::Sender<Request>) {
         // ends when `hung_up` drops.
         let _ = stream.read(&mut [0u8; 1]);
         drop(hung_up);
-    } else if v["op"].as_str() == Some("task_issue") {
+    } else if let Some(field) = [TaskField::Issue, TaskField::Title]
+        .into_iter()
+        .find(|f| v["op"].as_str().and_then(|op| op.strip_prefix("task_")) == Some(f.name()))
+    {
         let (reply, rx) = mpsc::sync_channel(1);
-        let req = Request::TaskIssue {
+        let req = Request::TaskMeta {
+            field,
             session: v["session"].as_str().map(String::from),
             dir: v["dir"].as_str().map(PathBuf::from).unwrap_or_default(),
-            issue: v["issue"].as_str().map(String::from),
+            value: v[field.name()].as_str().map(String::from),
             reply,
         };
         if tx.send_blocking(req).is_err() { return }
@@ -398,7 +421,8 @@ const LS_USAGE: &str = "usage: waddle ls [--all] [--json]";
 const SHOW_USAGE: &str = "usage: waddle show <file>…";
 const TASK_USAGE: &str = "usage: waddle task new [--project <dir>]… [--agent claude|antigravity|codex] [--model <m>] [--effort <e>] [--mode <mode>] --prompt <text>|-
        waddle task remove [--trash-leftovers] [<folder>]
-       waddle task issue <key>|clear";
+       waddle task issue <key>|clear
+       waddle task title <text>|clear";
 const CHAT_USAGE: &str = "usage: waddle chat new [--place right|down] [--agent claude|antigravity|codex] [--model <m>] [--effort <e>] [--mode <mode>] [--prompt <text>|-]";
 
 /// The `waddle split` command: prints the terminal's hc address.
@@ -488,7 +512,10 @@ pub fn task(args: &[String]) -> i32 {
         return task_remove(&args[1..], &here);
     }
     if args.first().map(String::as_str) == Some("issue") {
-        return task_issue(&args[1..], &here);
+        return task_meta(TaskField::Issue, &args[1..], &here);
+    }
+    if args.first().map(String::as_str) == Some("title") {
+        return task_meta(TaskField::Title, &args[1..], &here);
     }
     let mut task = match parse_task(args, &here) {
         Ok(Some(task)) => task,
@@ -666,18 +693,26 @@ fn task_remove(args: &[String], here: &Path) -> i32 {
     }
 }
 
-/// The `waddle task issue` command: sets or clears the timer target of the caller's task
-/// (`WADDLE_SESSION`, else the task holding this folder) and prints `{"task":"<folder>"}`.
-fn task_issue(args: &[String], here: &Path) -> i32 {
-    let issue = match args {
-        [a] if a == "-h" || a == "--help" => {
+/// The `waddle task issue` and `waddle task title` commands: set or clear `field` of the caller's
+/// task (`WADDLE_SESSION`, else the task holding this folder) and print `{"task":"<folder>"}`.
+/// A title may come as several words.
+fn task_meta(field: TaskField, args: &[String], here: &Path) -> i32 {
+    let value = match (field, args) {
+        (_, [a]) if a == "-h" || a == "--help" => {
             println!("{TASK_USAGE}");
             return 0;
         }
-        [a] if a == "clear" => None,
-        [a] if !a.starts_with('-') && !a.trim().is_empty() => Some(a.trim().to_string()),
-        _ => {
+        (_, [a]) if a == "clear" => None,
+        (TaskField::Issue, [a]) if !a.starts_with('-') && !a.trim().is_empty() => Some(a.trim().to_string()),
+        (TaskField::Title, [a, ..]) if !a.starts_with('-') && !args.join(" ").trim().is_empty() => {
+            Some(args.join(" ").trim().to_string())
+        }
+        (TaskField::Issue, _) => {
             eprintln!("waddle task: give one issue key, or clear\n{TASK_USAGE}");
+            return 2;
+        }
+        (TaskField::Title, _) => {
+            eprintln!("waddle task: give a title, or clear\n{TASK_USAGE}");
             return 2;
         }
     };
@@ -686,7 +721,7 @@ fn task_issue(args: &[String], here: &Path) -> i32 {
         return 1;
     }
     let session = std::env::var("WADDLE_SESSION").ok();
-    match send_task_issue(&socket(), session.as_deref(), here, issue.as_deref()) {
+    match send_task_meta(&socket(), field, session.as_deref(), here, value.as_deref()) {
         Ok(task) => {
             println!("{}", serde_json::json!({ "task": task }));
             0
@@ -698,12 +733,13 @@ fn task_issue(args: &[String], here: &Path) -> i32 {
     }
 }
 
-fn send_task_issue(path: &Path, session: Option<&str>, dir: &Path, issue: Option<&str>) -> Result<PathBuf, String> {
+fn send_task_meta(path: &Path, field: TaskField, session: Option<&str>, dir: &Path, value: Option<&str>) -> Result<PathBuf, String> {
     let mut stream = UnixStream::connect(path)
         .map_err(|e| format!("cannot connect to {}: {e} (is waddle serve running?)", path.display()))?;
     stream.set_write_timeout(Some(Duration::from_secs(2))).ok();
     stream.set_read_timeout(Some(Duration::from_secs(10))).ok();
-    let request = serde_json::json!({"op": "task_issue", "session": session, "dir": dir, "issue": issue});
+    let mut request = serde_json::json!({"op": format!("task_{}", field.name()), "session": session, "dir": dir});
+    request[field.name()] = value.into();
     writeln!(stream, "{request}").map_err(|e| format!("write failed: {e}"))?;
     let mut line = String::new();
     BufReader::new((&stream).take(64 * 1024)).read_line(&mut line).map_err(|e| format!("read failed: {e}"))?;
@@ -1196,7 +1232,7 @@ mod tests {
     }
 
     #[test]
-    fn task_issue_and_new_chat_round_trip_over_control_socket() {
+    fn task_meta_and_new_chat_round_trip_over_control_socket() {
         let dir = std::env::temp_dir().join(format!("waddle-ctrl-taskissue-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let sock = dir.join("waddle.sock");
@@ -1223,12 +1259,16 @@ mod tests {
         let opened = Opened { session: "s2".into(), address: "waddle-s2".into() };
         let made = opened.clone();
         let server = std::thread::spawn(move || {
-            for answer in [Ok(PathBuf::from("/t/fix-it")), Err("not in a task".to_string())] {
-                let Request::TaskIssue { session, dir, issue, reply } = rx.recv_blocking().unwrap() else {
-                    panic!("expected task issue request");
+            for (want, answer) in [
+                ((TaskField::Issue, Some("COR-1")), Ok(PathBuf::from("/t/fix-it"))),
+                ((TaskField::Issue, None), Err("not in a task".to_string())),
+                ((TaskField::Title, Some("Boot from the network")), Ok(PathBuf::from("/t/fix-it"))),
+            ] {
+                let Request::TaskMeta { field, session, dir, value, reply } = rx.recv_blocking().unwrap() else {
+                    panic!("expected task meta request");
                 };
                 assert_eq!((session.as_deref(), dir.as_path()), (Some("s1"), Path::new("/w")));
-                assert_eq!(issue.as_deref(), answer.is_ok().then_some("COR-1"));
+                assert_eq!((field, value.as_deref()), want);
                 reply.send(answer).unwrap();
             }
             for answer in [Ok(made), Err("this chat is not in a task".to_string())] {
@@ -1239,8 +1279,10 @@ mod tests {
                 reply.send(answer).unwrap();
             }
         });
-        assert_eq!(send_task_issue(&sock, Some("s1"), Path::new("/w"), Some("COR-1")), Ok("/t/fix-it".into()));
-        assert_eq!(send_task_issue(&sock, Some("s1"), Path::new("/w"), None), Err("not in a task".into()));
+        let send = |field, value| send_task_meta(&sock, field, Some("s1"), Path::new("/w"), value);
+        assert_eq!(send(TaskField::Issue, Some("COR-1")), Ok("/t/fix-it".into()));
+        assert_eq!(send(TaskField::Issue, None), Err("not in a task".into()));
+        assert_eq!(send(TaskField::Title, Some("Boot from the network")), Ok("/t/fix-it".into()));
         assert_eq!(send_new_chat(&sock, "s1", &chat), Ok(opened));
         assert_eq!(send_new_chat(&sock, "s1", &chat), Err("this chat is not in a task".into()));
         server.join().unwrap();

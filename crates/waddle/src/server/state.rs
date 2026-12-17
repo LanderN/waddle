@@ -22,6 +22,7 @@ use tokio::sync::{Mutex, mpsc};
 use crate::push::PushHub;
 use crate::server::terminals::{ClientId, ClientSink, TerminalHub, TerminalTheme};
 use crate::server::transcripts::{TranscriptHub, read_background_tail, transcript_path};
+use crate::control::TaskField;
 use crate::{bots, bridge, control, forge, hc, layout, links, machine, planner, probes, projects, schedules, store, timer, titles, todos};
 use waddle_protocol::todo::{LinkState, Todo};
 
@@ -308,6 +309,7 @@ impl ServerState {
                     worktrees: if local { projects::own_worktrees(path).len() } else { 0 },
                     modified_ms: modified_ms(path),
                     issue: if local { projects::task_issue(path) } else { None },
+                    title: if local { projects::task_title(path) } else { None },
                 }
             })
             .collect()
@@ -1310,7 +1312,12 @@ impl ServerState {
                 self.remove_task(shared, Remover::Client(client), task, trash_leftovers);
             }
             ClientMsg::SetTaskIssue { task, issue } => {
-                if let Err(message) = self.set_task_issue(&task, issue.as_deref()) {
+                if let Err(message) = self.set_task_meta(TaskField::Issue, &task, issue.as_deref()) {
+                    self.send_to(client, ServerMsg::Error { message });
+                }
+            }
+            ClientMsg::SetTaskTitle { task, title } => {
+                if let Err(message) = self.set_task_meta(TaskField::Title, &task, title.as_deref()) {
                     self.send_to(client, ServerMsg::Error { message });
                 }
             }
@@ -1503,16 +1510,19 @@ impl ServerState {
         }
     }
 
-    /// Sets or clears a task's timer target (see `projects::task_issue`); kept for this machine's
-    /// tasks only.
-    fn set_task_issue(&mut self, task: &Path, issue: Option<&str>) -> Result<(), String> {
+    /// Sets or clears a task's timer target (see `projects::task_issue`) or title (see
+    /// `projects::task_title`); kept for this machine's tasks only.
+    fn set_task_meta(&mut self, field: TaskField, task: &Path, value: Option<&str>) -> Result<(), String> {
         if machine::split(task).0.is_some() {
-            return Err("Issues are kept for this machine's tasks only".into());
+            return Err(format!("A task's {} is kept for this machine's tasks only", field.name()));
         }
         if !projects::is_task_folder(task) {
             return Err(format!("Not a task folder: {}", task.display()));
         }
-        projects::set_task_issue(task, issue)?;
+        match field {
+            TaskField::Issue => projects::set_task_issue(task, value)?,
+            TaskField::Title => projects::set_task_title(task, value)?,
+        }
         self.emit_tasks();
         Ok(())
     }
@@ -2557,10 +2567,10 @@ fn spawn_background_loops(
                         }
                     }
                 }
-                control::Request::TaskIssue { session, dir, issue, reply } => {
+                control::Request::TaskMeta { field, session, dir, value, reply } => {
                     let mut st = st_ctrl.lock().await;
                     let res = match st.task_of(session.as_deref(), &dir) {
-                        Some(task) => st.set_task_issue(&task, issue.as_deref()).map(|()| task),
+                        Some(task) => st.set_task_meta(field, &task, value.as_deref()).map(|()| task),
                         None => Err("not in a task; run it from a task's chat or folder".into()),
                     };
                     let _ = reply.send(res);

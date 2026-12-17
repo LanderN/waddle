@@ -48,6 +48,7 @@ Commands:
   task remove [--trash-leftovers] [<folder>]
                                     remove a task (default: this chat's) and end its sessions
   task issue <key>|clear            set or clear the timer target of this chat's task
+  task title <text>|clear           set or clear the title of this chat's task
   show <file>…                      open images in Waddle's image viewer
   todo list|add|update|close […]    read and change the owner's todo list
   serve [--bind <ip>] [--port <port>] [--web-dir <dir>]

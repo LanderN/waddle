@@ -154,6 +154,13 @@ impl Pick {
     }
 }
 
+/// What the rename dialog renames.
+pub(super) enum Renaming {
+    /// A chat, by session id.
+    Chat(String),
+    Task(PathBuf),
+}
+
 #[derive(Clone)]
 enum PickRun {
     Act(Act),
@@ -355,7 +362,10 @@ impl Waddle {
             Act::SwitchToCli | Act::SwitchToChat => if let Some(id) = session {
                 self.client.send(ClientMsg::SwitchMode { session: id, cli: act == Act::SwitchToCli });
             },
-            Act::Rename => if let Some(id) = session { self.renaming(Some(id), window, cx) },
+            Act::Rename => match target {
+                Target::Task(t) => self.renaming(Some(Renaming::Task(t)), window, cx),
+                _ => if let Some(id) = session { self.renaming(Some(Renaming::Chat(id)), window, cx) },
+            },
             Act::Archive => if let Some(id) = session { self.archive(&id, cx) },
         }
         cx.notify();
@@ -610,27 +620,42 @@ impl Waddle {
         ))
     }
 
-    /// Opens the rename dialog for chat `id` with its title in the field, or closes it.
-    pub(super) fn renaming(&mut self, id: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(title) = id.as_deref().and_then(|id| self.session(id)).map(|s| s.title.clone()) {
+    /// Opens the rename dialog for a chat or task with its title (a task's shown name) in the
+    /// field, or closes it.
+    pub(super) fn renaming(&mut self, what: Option<Renaming>, window: &mut Window, cx: &mut Context<Self>) {
+        let title = match &what {
+            Some(Renaming::Chat(id)) => self.session(id).map(|s| s.title.clone()),
+            Some(Renaming::Task(task)) => Some(self.heading_name(task, &self.task_repos(task)).name),
+            None => None,
+        };
+        if let Some(title) = title {
             self.rename_field.update(cx, |f, cx| { f.set_value(title, window, cx); f.focus(window, cx) });
         }
-        self.renaming = id;
+        self.renaming = what;
         if self.renaming.is_none() { self.sync_views(window, cx) }
         cx.notify();
     }
 
-    /// Sends the dialog's field as its chat's title, unless empty, and closes the dialog.
+    /// Sends the dialog's field as its chat's title, unless empty, or as its task's title, which
+    /// an empty field clears; closes the dialog.
     pub(super) fn save_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(session) = self.renaming.take() else { return };
+        let Some(what) = self.renaming.take() else { return };
         let title = self.rename_field.read(cx).value().trim().to_string();
-        if !title.is_empty() { self.client.send(ClientMsg::Rename { session, title }) }
+        match what {
+            Renaming::Chat(session) => if !title.is_empty() { self.client.send(ClientMsg::Rename { session, title }) },
+            Renaming::Task(task) => if title != self.heading_name(&task, &self.task_repos(&task)).name {
+                self.client.send(ClientMsg::SetTaskTitle { task, title: (!title.is_empty()).then_some(title) });
+            },
+        }
         self.sync_views(window, cx);
         cx.notify();
     }
 
     pub(super) fn renaming_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.renaming.as_ref()?;
+        let heading = match self.renaming.as_ref()? {
+            Renaming::Chat(_) => "Rename chat",
+            Renaming::Task(_) => "Rename task",
+        };
         let touch = crate::platform::is_touch(cx);
         let field = self.rename_field.clone();
         let input = div()
@@ -642,7 +667,7 @@ impl Waddle {
             .child(Input::new(&self.rename_field))
             .into_any_element();
         Some(dialog(
-            "Rename chat".into(),
+            heading.into(),
             Some(input),
             ("Rename", theme::primary()),
             "Cancel",

@@ -331,8 +331,9 @@ impl Waddle {
 
     /// The name a task's heading shows; `repos` are the task's (see `task_repos`).
     pub(super) fn heading_name(&self, task: &Path, repos: &[String]) -> names::TaskName {
+        let title = self.tasks.iter().find(|t| t.path == task).and_then(|t| t.title.as_deref());
         match task_slug(task, &self.home) {
-            Some(slug) => names::task_name(&slug, repos, &self.issue_teams),
+            Some(slug) => names::task_name(&slug, repos, &self.issue_teams, title),
             None => names::TaskName { key: None, name: task_name(task, &self.home) },
         }
     }
@@ -361,6 +362,9 @@ impl Waddle {
             .into_iter()
             .map(|a| Some((a, Target::Task(task.to_path_buf()))))
             .collect();
+        if local {
+            items.push(Some((Act::Rename, Target::Task(task.to_path_buf()))));
+        }
         if machine.is_none() && self.hooks.open_dir.is_some() {
             items.extend([None, Some((Act::OpenFolder, Target::Task(task.to_path_buf())))]);
         }

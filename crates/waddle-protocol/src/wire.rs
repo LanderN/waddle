@@ -315,6 +315,11 @@ pub enum ClientMsg {
         task: PathBuf,
         issue: Option<String>,
     },
+    /// Sets a task's title, or clears it back to the name its slug gives with no `title`.
+    SetTaskTitle {
+        task: PathBuf,
+        title: Option<String>,
+    },
     CreateBot {
         name: String,
         agent: Agent,

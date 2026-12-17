@@ -166,6 +166,10 @@ pub struct TaskInfo {
     /// one the task's branches and name give.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issue: Option<String>,
+    /// The title set by hand (`waddle task title`, the card's *Rename…*), shown in place of the
+    /// name the task's slug gives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 /// The external time tracker's state, from `timer_command` in `settings.json` (see `timer` in the

@@ -132,8 +132,8 @@ pub struct Waddle {
     /// The task whose issue popup is open, and its field.
     issue_task: Option<PathBuf>,
     issue_field: Entity<InputState>,
-    /// The chat the rename dialog is for, and its field.
-    renaming: Option<String>,
+    /// What the rename dialog is for, and its field.
+    renaming: Option<commands::Renaming>,
     rename_field: Entity<InputState>,
     /// The scheduled prompt being edited in the Automations editor.
     automation_edit: Option<automations::Edit>,

@@ -6,17 +6,23 @@ use waddle_protocol::time;
 
 /// A task's name: the ticket key (`COR-623`) apart, and the rest of the slug without a leading
 /// `<repo>-` of a repo the task links, dashes as spaces and the first letter up; the slug itself
-/// when nothing is left (the slug is a repo's name).
+/// when nothing is left (the slug is a repo's name). A title set by hand takes the rest's place,
+/// and the key's too when it starts with it.
 #[derive(Debug, PartialEq)]
 pub struct TaskName {
     pub key: Option<String>,
     pub name: String,
 }
 
-pub fn task_name(slug: &str, repos: &[String], teams: &[String]) -> TaskName {
-    match split(slug, repos, teams) {
-        (_, "") => TaskName { key: None, name: slug.to_string() },
-        (key, rest) => TaskName { key: key.map(str::to_uppercase), name: capitalise(&rest.replace('-', " ")) },
+pub fn task_name(slug: &str, repos: &[String], teams: &[String], title: Option<&str>) -> TaskName {
+    match (split(slug, repos, teams), title) {
+        ((key, _), Some(title)) => {
+            let key = key.map(str::to_uppercase)
+                .filter(|k| !strip_prefix(title, k).is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_digit())));
+            TaskName { key, name: title.to_string() }
+        }
+        ((_, ""), None) => TaskName { key: None, name: slug.to_string() },
+        ((key, rest), None) => TaskName { key: key.map(str::to_uppercase), name: capitalise(&rest.replace('-', " ")) },
     }
 }
 
@@ -107,11 +113,16 @@ mod tests {
         let two = vec!["clogics".to_string(), "core-system-yocto".to_string()];
         let nvr = vec!["basalte-nvr".to_string()];
         let name = |key: Option<&str>, name: &str| TaskName { key: key.map(String::from), name: name.into() };
-        assert_eq!(task_name("grand-theft-basalte-godzilla-lunchbox", &one, &[]), name(None, "Godzilla lunchbox"));
-        assert_eq!(task_name("cor-623-core-super-swupdate-install", &two, &[]), name(Some("COR-623"), "Core super swupdate install"));
-        assert_eq!(task_name("basalte-nvr-recording-retention", &nvr, &[]), name(None, "Recording retention"));
-        assert_eq!(task_name("basalte-nvr", &nvr, &[]), name(None, "basalte-nvr"));
-        assert_eq!(task_name("cor-7-basalte-nvr", &nvr, &[]), name(None, "cor-7-basalte-nvr"));
+        assert_eq!(task_name("grand-theft-basalte-godzilla-lunchbox", &one, &[], None), name(None, "Godzilla lunchbox"));
+        assert_eq!(task_name("cor-623-core-super-swupdate-install", &two, &[], None), name(Some("COR-623"), "Core super swupdate install"));
+        assert_eq!(task_name("basalte-nvr-recording-retention", &nvr, &[], None), name(None, "Recording retention"));
+        assert_eq!(task_name("basalte-nvr", &nvr, &[], None), name(None, "basalte-nvr"));
+        assert_eq!(task_name("cor-7-basalte-nvr", &nvr, &[], None), name(None, "cor-7-basalte-nvr"));
+        assert_eq!(task_name("cor-623-core-super-swupdate-install", &two, &[], Some("Network boot")), name(Some("COR-623"), "Network boot"));
+        assert_eq!(task_name("cor-623-core-super-swupdate-install", &two, &[], Some("cor-623 network boot")),
+            name(None, "cor-623 network boot"));
+        assert_eq!(task_name("basalte-nvr", &nvr, &[], Some("Retention")), name(None, "Retention"));
+        assert_eq!(task_name("cor-623-core-super-swupdate-install", &two, &[], Some("COR-6234 x")), name(Some("COR-623"), "COR-6234 x"));
 
         assert_eq!(chat_title("grand-theft-basalte: you can now steal the lunchbox", &one), (None, "You can now steal the lunchbox".into()));
         assert_eq!(chat_title("Core-System-Yocto: check the A/B slot layout", &two),
@@ -148,8 +159,8 @@ mod tests {
     fn only_linear_teams_give_issue_keys_once_the_teams_are_known() {
         let teams = vec!["COR".to_string(), "APP".to_string()];
         let one = vec!["clogics".to_string()];
-        assert_eq!(task_name("cor-623-x", &one, &teams), TaskName { key: Some("COR-623".into()), name: "X".into() });
-        assert_eq!(task_name("mr-3434-core-plus-measurement", &one, &teams),
+        assert_eq!(task_name("cor-623-x", &one, &teams, None), TaskName { key: Some("COR-623".into()), name: "X".into() });
+        assert_eq!(task_name("mr-3434-core-plus-measurement", &one, &teams, None),
             TaskName { key: None, name: "Mr 3434 core plus measurement".into() });
         assert_eq!(timer_target(None, ["feature/cor-1616-x"], "mr-3434-y", &teams).as_deref(), Some("COR-1616"));
         assert_eq!(timer_target(None, ["fix/mr-12-x"], "mr-3434-y", &teams), None);
