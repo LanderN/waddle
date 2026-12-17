@@ -26,6 +26,10 @@ keep running in hc when Waddle closes; reopen Waddle to get them back in the sam
 `target/debug/waddle` unless given another binary. The entry starts Waddle with the `PATH` of the shell that ran
 the script, so rerun it after changing `PATH`.
 
+On macOS, `scripts/install-macos.sh [binary]` builds `~/Applications/Waddle.app` around a copy of the binary
+(`target/debug/waddle` unless given another), started with the `PATH` of the shell that ran the script. Rerun it after
+rebuilding or changing `PATH`. It needs `rsvg-convert` (`brew install librsvg`) for the icon.
+
 While developing, `scripts/dev.sh` rebuilds (through `heavy-build`) on every change to the source,
 themes or templates and, when the build succeeds, replaces the window of this checkout's build with
 the new one (started when none runs). A failed build leaves the old window running. Chats survive
