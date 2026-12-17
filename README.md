@@ -569,7 +569,7 @@ Four crates in one Cargo workspace (ADR-0004):
   - `waddle task title <text>|clear` sets or clears the title of the caller's task over `waddle.sock`.
   - `waddle show <file>…` opens images in the windows' image viewer over `waddle.sock`.
   - `waddle todo list|add|update|close` reads and changes the owner's todo list.
-  - `waddle remote tasks | new-task <slug> [project...] | remove-task <folder> | reviews <folder> | new-bot <name> [agent] | remove-bot <name> | session <json>` reads and mutates another machine's tasks, bots, and sessions through `hc exec`.
+  - `waddle remote tasks | new-task <slug> [project...] | remove-task <folder> | reviews <folder> | new-bot <name> [agent] | remove-bot <name> | session <json> | transcript <json>` reads and mutates another machine's tasks, bots, sessions, and transcript pages through `hc exec`.
 
 | Module | What it does |
 |---|---|

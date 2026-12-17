@@ -1455,10 +1455,25 @@ impl ServerState {
             ClientMsg::SubscribeTranscript { session, from_offset, agent } => {
                 if let Some(sink) = self.clients.get(&client).cloned() {
                     self.transcripts.subscribe(session.clone(), (client, agent), sink, from_offset);
-                    if let Some(path) = self.transcript_of(&session)
-                        && machine::split(&path).0.is_none()
-                    {
-                        self.transcripts.poll_one(&session, &path);
+                    if let Some(path) = self.transcript_of(&session) {
+                        match machine::split(&path) {
+                            (None, _) => self.transcripts.poll_one(&session, &path),
+                            (Some(m), rp) => {
+                                if self.transcripts.try_begin_remote_poll(&session) {
+                                    let cursors = self.transcripts.remote_cursors(&session);
+                                    let legacy = self.transcripts.is_legacy_machine(m);
+                                    spawn_remote_transcript_poll(
+                                        shared.clone(),
+                                        &self.rt,
+                                        session,
+                                        m.to_string(),
+                                        rp.to_path_buf(),
+                                        cursors,
+                                        legacy,
+                                    );
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1466,11 +1481,29 @@ impl ServerState {
                 self.transcripts.unsubscribe(&session, &(client, agent));
             }
             ClientMsg::LoadTranscriptHistory { session, before, agent } => {
-                if let Some(path) = self.transcript_of(&session)
-                    && machine::split(&path).0.is_none()
-                    && let Some((start, data)) = crate::server::transcripts::history(&path, before)
-                {
-                    self.send_to(client, ServerMsg::TranscriptHistory { session, start, before, data, agent });
+                if let Some(path) = self.transcript_of(&session) {
+                    match machine::split(&path) {
+                        (None, _) => {
+                            if let Some((start, data)) = crate::server::transcripts::history(&path, before) {
+                                self.send_to(client, ServerMsg::TranscriptHistory { session, start, before, data, agent });
+                            }
+                        }
+                        (Some(m), rp) => {
+                            let (m, rp) = (m.to_string(), rp.to_path_buf());
+                            let shared = shared.clone();
+                            self.rt.spawn(async move {
+                                let page = tokio::task::spawn_blocking(move || machine::transcript_history(&m, &rp, before))
+                                    .await
+                                    .ok()
+                                    .and_then(Result::ok)
+                                    .flatten();
+                                if let Some((start, data)) = page {
+                                    let st = shared.lock().await;
+                                    st.send_to(client, ServerMsg::TranscriptHistory { session, start, before, data, agent });
+                                }
+                            });
+                        }
+                    }
                 }
             }
             ClientMsg::ReadBackgroundOutput { session, task_id, path, lines } => {
@@ -2504,6 +2537,75 @@ fn spawn_hc_bg(
     });
 }
 
+enum RemoteFetch {
+    Chunk(crate::server::transcripts::RemoteCursor, crate::server::transcripts::Chunk),
+    Lines(crate::server::transcripts::RemoteCursor, Vec<u8>),
+}
+
+/// Polls one remote transcript off the state lock via `waddle remote transcript`, falling back to
+/// line-offset `hc file read` when the remote binary predates `waddle remote transcript`.
+fn spawn_remote_transcript_poll(
+    shared: SharedState,
+    rt: &tokio::runtime::Handle,
+    session: String,
+    machine_name: String,
+    remote_path: PathBuf,
+    cursors: Vec<crate::server::transcripts::RemoteCursor>,
+    machine_is_legacy: bool,
+) {
+    rt.spawn(async move {
+        let m_fetch = machine_name.clone();
+        let (results, mark_legacy) = tokio::task::spawn_blocking(move || {
+            let mut out = Vec::new();
+            let mut legacy = machine_is_legacy;
+            let mut saw_unsupported = false;
+            for cursor in cursors {
+                if legacy || cursor.legacy_lines {
+                    let bytes = crate::chat::fetch(&m_fetch, &remote_path, cursor.offset);
+                    if !bytes.is_empty() {
+                        out.push(RemoteFetch::Lines(cursor, bytes));
+                    }
+                    continue;
+                }
+                match machine::transcript_read(
+                    &m_fetch,
+                    &remote_path,
+                    cursor.offset,
+                    cursor.cut,
+                    cursor.carried.clone(),
+                ) {
+                    Ok(Some(chunk)) => out.push(RemoteFetch::Chunk(cursor, chunk)),
+                    Ok(None) => {}
+                    Err(machine::RemoteTranscriptError::Unsupported) => {
+                        legacy = true;
+                        saw_unsupported = true;
+                        let bytes = crate::chat::fetch(&m_fetch, &remote_path, cursor.offset);
+                        if !bytes.is_empty() {
+                            out.push(RemoteFetch::Lines(cursor, bytes));
+                        }
+                    }
+                    Err(machine::RemoteTranscriptError::Failed(_)) => {}
+                }
+            }
+            (out, saw_unsupported)
+        })
+        .await
+        .unwrap_or_default();
+
+        let mut st = shared.lock().await;
+        if mark_legacy {
+            st.transcripts.mark_legacy_machine(&machine_name);
+        }
+        for item in results {
+            match item {
+                RemoteFetch::Chunk(cursor, chunk) => st.transcripts.apply_remote_chunk(&session, &cursor, chunk),
+                RemoteFetch::Lines(cursor, bytes) => st.transcripts.apply_remote_lines(&session, &cursor, &bytes),
+            }
+        }
+        st.transcripts.finish_remote_poll(&session);
+    });
+}
+
 fn spawn_background_loops(
     shared: SharedState,
     dirty: Arc<AtomicBool>,
@@ -2682,6 +2784,7 @@ fn spawn_background_loops(
                     }
                 }
                 st.listings = listings.into_iter().collect();
+                st.transcripts.clear_legacy_machines();
                 st.load_folders();
                 if had_listings || has_listings || st.projects != prev_projects {
                     st.emit_tasks();
@@ -2887,44 +2990,34 @@ fn spawn_background_loops(
         let mut tick = 0u64;
         loop {
             tick += 1;
-            let active: Vec<(String, PathBuf)> = {
-                let st = st_tr.lock().await;
-                st.transcripts
+            let poll_remote = tick.is_multiple_of(4);
+            {
+                let mut st = st_tr.lock().await;
+                let active: Vec<(String, PathBuf)> = st
+                    .transcripts
                     .active()
                     .into_iter()
                     .filter_map(|(id, _)| Some((id.clone(), st.transcript_of(&id)?)))
-                    .collect()
-            };
-            for (id, path) in active {
-                let is_remote = machine::split(&path).0.is_some();
-                if is_remote && !tick.is_multiple_of(4) {
-                    continue;
-                }
-                if is_remote {
-                    // Do remote hc file read off the state lock.
-                    let st_bg = st_tr.clone();
-                    let path_bg = path.clone();
-                    let id_bg = id.clone();
-                    let (m, rp) = match machine::split(&path_bg) {
-                        (Some(m), p) => (m.to_string(), p.to_path_buf()),
-                        _ => continue,
-                    };
-                    let min_off = {
-                        let st = st_bg.lock().await;
-                        st.transcripts.active().into_iter().find(|(s, _)| s == &id_bg).map(|(_, o)| o)
-                    };
-                    if let Some(off) = min_off {
-                        let fetched = tokio::task::spawn_blocking(move || crate::chat::fetch(&m, &rp, off))
-                            .await
-                            .unwrap_or_default();
-                        if !fetched.is_empty() {
-                            let mut st = st_bg.lock().await;
-                            st.transcripts.poll_one(&id_bg, &path_bg);
+                    .collect();
+                for (id, path) in active {
+                    match machine::split(&path) {
+                        (None, _) => st.transcripts.poll_one(&id, &path),
+                        (Some(m), rp) if poll_remote && st.transcripts.try_begin_remote_poll(&id) => {
+                            let cursors = st.transcripts.remote_cursors(&id);
+                            let legacy = st.transcripts.is_legacy_machine(m);
+                            let rt = st.rt.clone();
+                            spawn_remote_transcript_poll(
+                                st_tr.clone(),
+                                &rt,
+                                id,
+                                m.to_string(),
+                                rp.to_path_buf(),
+                                cursors,
+                                legacy,
+                            );
                         }
+                        _ => {}
                     }
-                } else {
-                    let mut st = st_tr.lock().await;
-                    st.transcripts.poll_one(&id, &path);
                 }
             }
             tokio::time::sleep(Duration::from_millis(150)).await;

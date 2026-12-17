@@ -32,8 +32,10 @@ act on. Waddle read its tasks, transcripts and first messages from this machine'
 - Bots live in `~/.config/waddle/bots/<name>/` on whichever machine owns them, with names unique
   across all connected machines. `MEMORY.md` for a remote bot is served through `waddle serve` via
   `hc file read`.
-- Waddle reads a remote transcript through hc's `file.read`, whole lines at a time, twice a second,
-  and writes first messages and large messages there with `hc file write`.
+- Waddle reads a remote transcript via `waddle remote transcript` (tailing the last 2 MiB with
+  carried pre-cut state and paging older history on request, falling back to `hc file read` line
+  offsets against older remote binaries), and writes first messages and large messages there with
+  `hc file write`.
 - `waddle split` on another machine adds the split to the hc document `waddle-splits` there.
   Waddle hears the document change as an hc event, places the splits and clears the document.
 

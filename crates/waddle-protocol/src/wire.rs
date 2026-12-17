@@ -407,7 +407,7 @@ pub enum ClientMsg {
         #[serde(default)]
         agent: Option<String>,
     },
-    /// Asks for the page of a local transcript that ends at `before` (see `TranscriptHistory`).
+    /// Asks for the page of a transcript that ends at `before` (see `TranscriptHistory`).
     LoadTranscriptHistory {
         session: String,
         before: u64,

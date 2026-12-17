@@ -295,6 +295,76 @@ pub fn patch_session(machine: &str, patch: &SessionPatch) -> Result<(), String> 
     remote(machine, &["session", &json], 30).map(|_| ())
 }
 
+/// Request handled by `waddle remote transcript <json>`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum TranscriptReq {
+    /// Reads the tail (from offset 0) or newly appended complete lines after byte `offset`.
+    Read {
+        path: PathBuf,
+        offset: u64,
+        #[serde(default)]
+        cut: Option<u64>,
+        #[serde(default)]
+        carried: Vec<String>,
+    },
+    /// Reads one ~2 MiB page of whole lines ending at byte `before`.
+    History {
+        path: PathBuf,
+        before: u64,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct HistoryPage {
+    start: u64,
+    data: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum RemoteTranscriptError {
+    /// The remote `waddle` binary predates `waddle remote transcript`.
+    Unsupported,
+    /// Any other failure (`hc`, I/O, JSON).
+    Failed(String),
+}
+
+fn classify_transcript_err(err: String) -> RemoteTranscriptError {
+    if err.contains("usage: waddle remote") {
+        RemoteTranscriptError::Unsupported
+    } else {
+        RemoteTranscriptError::Failed(err)
+    }
+}
+
+/// Reads the tail (from byte 0) or newly appended bytes of a transcript on `machine`.
+pub fn transcript_read(
+    machine: &str,
+    path: &Path,
+    offset: u64,
+    cut: Option<u64>,
+    carried: Vec<String>,
+) -> Result<Option<crate::server::transcripts::Chunk>, RemoteTranscriptError> {
+    let req = TranscriptReq::Read { path: path.to_path_buf(), offset, cut, carried };
+    let json = serde_json::to_string(&req).map_err(|e| RemoteTranscriptError::Failed(e.to_string()))?;
+    let out = remote(machine, &["transcript", &json], 30).map_err(classify_transcript_err)?;
+    serde_json::from_str(&out).map_err(|e| RemoteTranscriptError::Failed(format!("{machine}: {e}")))
+}
+
+/// Reads the ~2 MiB page of whole lines ending at byte `before` on `machine`.
+pub fn transcript_history(
+    machine: &str,
+    path: &Path,
+    before: u64,
+) -> Result<Option<(u64, String)>, RemoteTranscriptError> {
+    let req = TranscriptReq::History { path: path.to_path_buf(), before };
+    let json = serde_json::to_string(&req).map_err(|e| RemoteTranscriptError::Failed(e.to_string()))?;
+    let out = remote(machine, &["transcript", &json], 30).map_err(classify_transcript_err)?;
+    let page: Option<HistoryPage> =
+        serde_json::from_str(&out).map_err(|e| RemoteTranscriptError::Failed(format!("{machine}: {e}")))?;
+    Ok(page.map(|p| (p.start, p.data)))
+}
+
 /// The text file `path`, here or on its machine.
 pub fn read(path: &Path) -> Result<String, String> {
     match split(path) {
@@ -323,7 +393,7 @@ fn remote(machine: &str, args: &[&str], timeout: u32) -> Result<String, String> 
     hc::exec(machine, &argv, timeout).map_err(|e| format!("{machine}: {e}"))
 }
 
-const USAGE: &str = "usage: waddle remote tasks | new-task <slug> [project...] | remove-task <folder> | reviews <folder> | new-bot <name> [agent] | remove-bot <name> | session <json>";
+const USAGE: &str = "usage: waddle remote tasks | new-task <slug> [project...] | remove-task <folder> | reviews <folder> | new-bot <name> [agent] | remove-bot <name> | session <json> | transcript <json>";
 
 /// `waddle remote …`, run by another machine's Waddle through `hc exec`: prints JSON (a path for
 /// `new-task` / `new-bot`) and exits 0, or prints why to stderr and exits 1.
@@ -383,6 +453,21 @@ pub fn serve(args: &[String]) -> i32 {
                     store::update_sessions(|sessions| patch.apply(sessions));
                 }
                 String::new()
+            }),
+        (Some("transcript"), Some(raw), None) => serde_json::from_str::<TranscriptReq>(raw)
+            .map_err(|e| format!("invalid transcript request: {e}"))
+            .and_then(|req| match req {
+                TranscriptReq::Read { path, offset, cut, carried } => {
+                    let mut carried_set = carried.into_iter().collect();
+                    let mut carry = None;
+                    let chunk = crate::server::transcripts::read_chunk(&path, offset, cut, &mut carried_set, &mut carry);
+                    serde_json::to_string(&chunk).map_err(|e| e.to_string())
+                }
+                TranscriptReq::History { path, before } => {
+                    let page = crate::server::transcripts::history(&path, before)
+                        .map(|(start, data)| HistoryPage { start, data });
+                    serde_json::to_string(&page).map_err(|e| e.to_string())
+                }
             }),
         _ => Err(USAGE.to_string()),
     };
@@ -532,5 +617,37 @@ mod tests {
         assert!(super::SessionPatch::SetTitle { id: "b1".into(), title: "Inbox".into(), titled: true, only_if_untitled: false }
             .apply(&mut sessions));
         assert_eq!(sessions.iter().find(|s| s.id == "b1").unwrap().title, "Inbox");
+    }
+
+    #[test]
+    fn remote_transcript_handles_read_history_and_unsupported_errors() {
+        let dir = std::env::temp_dir().join(format!("waddle-machine-transcript-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("s.jsonl");
+        std::fs::write(&path, "{\"a\":1}\n{\"b\":2}\n").unwrap();
+
+        let read_req = serde_json::to_string(&super::TranscriptReq::Read {
+            path: path.clone(),
+            offset: 0,
+            cut: None,
+            carried: vec![],
+        })
+        .unwrap();
+        let hist_req = serde_json::to_string(&super::TranscriptReq::History {
+            path: path.clone(),
+            before: 16,
+        })
+        .unwrap();
+        assert_eq!(super::serve(&["transcript".into(), read_req]), 0);
+        assert_eq!(super::serve(&["transcript".into(), hist_req]), 0);
+        assert_eq!(
+            super::classify_transcript_err("box: usage: waddle remote tasks | ...".into()),
+            super::RemoteTranscriptError::Unsupported
+        );
+        assert!(matches!(
+            super::classify_transcript_err("box: ssh timeout".into()),
+            super::RemoteTranscriptError::Failed(_)
+        ));
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
