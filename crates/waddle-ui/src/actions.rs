@@ -1,4 +1,4 @@
-//! Every action the owner can take, defined once with its label and key. The keymap
+//! Every action the owner can take, defined once with its label, key and menu icon. The keymap
 //! (`Waddle::command_key`), the menus, the command palette and their key hints all read this
 //! table; `Waddle::run` carries an action out.
 
@@ -74,74 +74,79 @@ pub struct Action {
     pub act: Act,
     pub label: &'static str,
     pub key: Option<Key>,
+    /// Shown before the label in menus. Icons outside `gpui-kit`'s default set must be in
+    /// `ExtraIcons`, or they draw blank.
+    pub icon: IconName,
 }
 
-const fn a(act: Act, label: &'static str, key: Option<Key>) -> Action {
-    Action { act, label, key }
+const fn a(act: Act, label: &'static str, key: Option<Key>, icon: IconName) -> Action {
+    Action { act, label, key, icon }
 }
 
+use gpui_kit::assets::IconName;
+use IconName as I;
 use Key::{Chord, Prefix};
 
 pub const ACTIONS: &[Action] = &[
-    a(Act::NewTask, "New task", None),
-    a(Act::NewBot, "New bot…", None),
-    a(Act::Palette, "Command palette", Some(Chord("ctrl-shift-p"))),
-    a(Act::Themes, "Theme…", Some(Prefix("t"))),
-    a(Act::TogglePush, "Push notifications", None),
-    a(Act::ToggleAgentCli, "Agent CLI instead of chat", None),
-    a(Act::ToggleAutoResume, "Auto-resume after usage limit", None),
-    a(Act::ToggleTerminalRightClick, "Send right-clicks to pane", None),
-    a(Act::ZoomIn, "Zoom in", Some(Chord("ctrl-="))),
-    a(Act::ZoomOut, "Zoom out", Some(Chord("ctrl--"))),
-    a(Act::ZoomReset, "Reset zoom", Some(Chord("ctrl-0"))),
-    a(Act::SplitRight, "Split right", Some(Prefix("v"))),
-    a(Act::ShellTab, "New shell tab", None),
-    a(Act::SplitDown, "Split down", Some(Prefix("-"))),
+    a(Act::NewTask, "New task", None, I::Plus),
+    a(Act::NewBot, "New bot…", None, I::Bot),
+    a(Act::Palette, "Command palette", Some(Chord("ctrl-shift-p")), I::Command),
+    a(Act::Themes, "Theme…", Some(Prefix("t")), I::Palette),
+    a(Act::TogglePush, "Push notifications", None, I::Bell),
+    a(Act::ToggleAgentCli, "Agent CLI instead of chat", None, I::Terminal),
+    a(Act::ToggleAutoResume, "Auto-resume after usage limit", None, I::RotateCw),
+    a(Act::ToggleTerminalRightClick, "Send right-clicks to pane", None, I::MousePointerClick),
+    a(Act::ZoomIn, "Zoom in", Some(Chord("ctrl-=")), I::ZoomIn),
+    a(Act::ZoomOut, "Zoom out", Some(Chord("ctrl--")), I::ZoomOut),
+    a(Act::ZoomReset, "Reset zoom", Some(Chord("ctrl-0")), I::RotateCcw),
+    a(Act::SplitRight, "Split right", Some(Prefix("v")), I::Columns2),
+    a(Act::ShellTab, "New shell tab", None, I::SquareTerminal),
+    a(Act::SplitDown, "Split down", Some(Prefix("-")), I::Rows2),
     // An empty pane's chooser (see `Waddle::chooser_options`), keyed by its digits.
-    a(Act::ChooseChat, "Claude", None),
-    a(Act::ChooseAntigravity, "Antigravity", None),
-    a(Act::ChooseCodex, "Codex", None),
-    a(Act::ChooseTerminal, "Terminal", None),
-    a(Act::ClosePane, "Close pane", Some(Prefix("x"))),
-    a(Act::ZoomPane, "Zoom pane", Some(Prefix("z"))),
-    a(Act::ToggleSidebar, "Toggle sidebar", Some(Prefix("b"))),
-    a(Act::FocusLeft, "Focus left", Some(Prefix("h"))),
-    a(Act::FocusRight, "Focus right", Some(Prefix("l"))),
-    a(Act::FocusUp, "Focus up", Some(Prefix("k"))),
-    a(Act::FocusDown, "Focus down", Some(Prefix("j"))),
-    a(Act::ResizeMode, "Resize mode", Some(Prefix("r"))),
-    a(Act::NextTab, "Next task", Some(Prefix("n"))),
-    a(Act::PrevTab, "Previous task", Some(Prefix("p"))),
-    a(Act::Back, "Back", None),
-    a(Act::Forward, "Forward", None),
-    a(Act::CloseTab, "Close task view", Some(Prefix("shift-x"))),
-    a(Act::NewPane, "New pane", Some(Prefix("a"))),
-    a(Act::OpenFolder, "Open folder", None),
-    a(Act::AddAgent, "New chat", None),
-    a(Act::AddClaude, "New Claude chat", None),
-    a(Act::AddAntigravity, "New Antigravity chat", None),
-    a(Act::AddCodex, "New Codex chat", None),
-    a(Act::AddTerminal, "New terminal", None),
-    a(Act::RemoveTask, "Remove task…", None),
-    a(Act::RemoveBot, "Remove bot…", None),
-    a(Act::StartTimer, "Start timer", None),
-    a(Act::StopTimer, "Stop timer", None),
-    a(Act::SetIssue, "Set issue…", None),
-    a(Act::Open, "Open", None),
-    a(Act::OpenMemory, "Open MEMORY.md", None),
-    a(Act::Interrupt, "Interrupt", Some(Chord("escape"))),
+    a(Act::ChooseChat, "Claude", None, I::MessageSquare),
+    a(Act::ChooseAntigravity, "Antigravity", None, I::MessageSquare),
+    a(Act::ChooseCodex, "Codex", None, I::MessageSquare),
+    a(Act::ChooseTerminal, "Terminal", None, I::SquareTerminal),
+    a(Act::ClosePane, "Close pane", Some(Prefix("x")), I::Close),
+    a(Act::ZoomPane, "Zoom pane", Some(Prefix("z")), I::Maximize2),
+    a(Act::ToggleSidebar, "Toggle sidebar", Some(Prefix("b")), I::PanelLeft),
+    a(Act::FocusLeft, "Focus left", Some(Prefix("h")), I::ArrowLeft),
+    a(Act::FocusRight, "Focus right", Some(Prefix("l")), I::ArrowRight),
+    a(Act::FocusUp, "Focus up", Some(Prefix("k")), I::ArrowUp),
+    a(Act::FocusDown, "Focus down", Some(Prefix("j")), I::ArrowDown),
+    a(Act::ResizeMode, "Resize mode", Some(Prefix("r")), I::Move),
+    a(Act::NextTab, "Next task", Some(Prefix("n")), I::ChevronDown),
+    a(Act::PrevTab, "Previous task", Some(Prefix("p")), I::ChevronUp),
+    a(Act::Back, "Back", None, I::ChevronLeft),
+    a(Act::Forward, "Forward", None, I::ChevronRight),
+    a(Act::CloseTab, "Close task view", Some(Prefix("shift-x")), I::SquareX),
+    a(Act::NewPane, "New pane", Some(Prefix("a")), I::Plus),
+    a(Act::OpenFolder, "Open folder", None, I::FolderOpen),
+    a(Act::AddAgent, "New chat", None, I::MessageSquarePlus),
+    a(Act::AddClaude, "New Claude chat", None, I::MessageSquarePlus),
+    a(Act::AddAntigravity, "New Antigravity chat", None, I::MessageSquarePlus),
+    a(Act::AddCodex, "New Codex chat", None, I::MessageSquarePlus),
+    a(Act::AddTerminal, "New terminal", None, I::SquareTerminal),
+    a(Act::RemoveTask, "Remove task…", None, I::Trash),
+    a(Act::RemoveBot, "Remove bot…", None, I::Trash),
+    a(Act::StartTimer, "Start timer", None, I::Timer),
+    a(Act::StopTimer, "Stop timer", None, I::TimerOff),
+    a(Act::SetIssue, "Set issue…", None, I::Tag),
+    a(Act::Open, "Open", None, I::ArrowUpRight),
+    a(Act::OpenMemory, "Open MEMORY.md", None, I::FileText),
+    a(Act::Interrupt, "Interrupt", Some(Chord("escape")), I::CircleStop),
     // Claude Code's ctrl+b, pressed twice as in tmux, since ctrl+b is the prefix here. In a
     // terminal the app sends ctrl+b itself instead (`Waddle::command_key`).
-    a(Act::Background, "Run in background", Some(Prefix("ctrl-b"))),
-    a(Act::End, "End session", None),
-    a(Act::Resume, "Resume session", None),
-    a(Act::SwitchToCli, "Switch to CLI", None),
-    a(Act::SwitchToChat, "Switch to chat view", None),
-    a(Act::Rename, "Rename…", None),
-    a(Act::Archive, "Archive chat", None),
-    a(Act::Todos, "Todos", None),
-    a(Act::Automations, "Automations", None),
-    a(Act::Settings, "Settings", None),
+    a(Act::Background, "Run in background", Some(Prefix("ctrl-b")), I::ArrowDownToLine),
+    a(Act::End, "End session", None, I::Power),
+    a(Act::Resume, "Resume session", None, I::Play),
+    a(Act::SwitchToCli, "Switch to CLI", None, I::Terminal),
+    a(Act::SwitchToChat, "Switch to chat view", None, I::MessageSquare),
+    a(Act::Rename, "Rename…", None, I::Pencil),
+    a(Act::Archive, "Archive chat", None, I::Archive),
+    a(Act::Todos, "Todos", None, I::ListTodo),
+    a(Act::Automations, "Automations", None, I::CalendarClock),
+    a(Act::Settings, "Settings", None, I::Settings),
 ];
 
 pub fn action(act: Act) -> &'static Action {
@@ -213,5 +218,14 @@ mod tests {
         assert_eq!(hint(action(Act::CloseTab).key.unwrap()), "⌃B ⇧X");
         assert_eq!(hint(action(Act::Palette).key.unwrap()), "⌃⇧P");
         assert!(prefix_actions().any(|(k, a)| k == "⇧X" && a.act == Act::CloseTab));
+    }
+
+    #[test]
+    fn every_menu_icon_is_bundled() {
+        use gpui_kit::AssetSource;
+        let assets = crate::AppAssets::default();
+        for a in ACTIONS {
+            assert!(matches!(assets.load(&a.icon.path()), Ok(Some(_))), "{:?} has no SVG for {:?}", a.act, a.icon);
+        }
     }
 }

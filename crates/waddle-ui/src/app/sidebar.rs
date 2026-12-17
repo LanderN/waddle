@@ -290,11 +290,12 @@ impl Waddle {
             .dropdown_menu(move |mut menu, _, _| {
                 for machine in &machines {
                     let label = machine.clone().unwrap_or_else(|| "This machine".into());
+                    let icon = if machine.is_some() { IconName::Server } else { IconName::Monitor };
                     let machine = machine.clone();
                     let weak = weak.clone();
                     menu = menu.item(
                         PopupMenuItem::element(move |_, cx| {
-                            item_row(label.clone(), None, platform::is_touch(cx))
+                            item_row(Icon::new(icon), label.clone(), None, platform::is_touch(cx))
                         })
                         .on_click(move |_, window, cx| {
                             weak.update(cx, |this, cx| this.shell_tab(machine.clone(), window, cx)).ok();
@@ -984,7 +985,7 @@ fn terminals_badge(id: String, app: WeakEntity<Waddle>, terminals: &[(String, St
 fn open_terminal_item(app: &WeakEntity<Waddle>, address: &str, label: String, status: Option<Status>) -> PopupMenuItem {
     let (app, target) = (app.clone(), Target::Terminal(address.to_string(), None));
     PopupMenuItem::element(move |_, cx| {
-        item_row(label.clone(), None, platform::is_touch(cx)).when_some(status, |d, s| d.child(theme::status_dot(s)))
+        item_row(Icon::new(IconName::SquareTerminal), label.clone(), None, platform::is_touch(cx)).when_some(status, |d, s| d.child(theme::status_dot(s)))
     })
     .on_click(move |_, window, cx| {
         app.update(cx, |this, cx| this.run(Act::Open, target.clone(), window, cx)).ok();

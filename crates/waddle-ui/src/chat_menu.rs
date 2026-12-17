@@ -10,7 +10,6 @@ use gpui_kit::*;
 use markdown::mdast::Node;
 
 use crate::app::item_row;
-use crate::theme;
 
 /// `row` with the menu. `source` is the row's text as Copy message copies it; `view` its
 /// markdown, which finds the link or code block under the pointer.
@@ -54,10 +53,8 @@ fn item(menu: PopupMenu, icon: IconName, label: &'static str, key: Option<&'stat
 }
 
 fn row(icon: IconName, label: &'static str, key: Option<&'static str>, on: bool, touch: bool) -> Div {
-    div().w_full().flex().items_center().pl(theme::MENU_ROW_PAD_X)
+    item_row(Icon::new(icon), label, key.filter(|_| !touch).map(String::from), touch)
         .when(!on, |d| d.opacity(0.5))
-        .child(Icon::new(icon).size(theme::ICON_SM).text_color(theme::secondary()))
-        .child(item_row(label, key.filter(|_| !touch).map(String::from), touch).pl(theme::ICON_GAP))
 }
 
 #[derive(Debug, PartialEq)]

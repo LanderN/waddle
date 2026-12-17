@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::Icon;
+use gpui_kit::component::{Icon, Side};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::prelude::*;
@@ -40,14 +40,12 @@ pub fn fill_menu(mut menu: PopupMenu, app: &WeakEntity<Waddle>, items: &MenuItem
         menu = menu.item(
             PopupMenuItem::element(move |_, cx| {
                 let touch = crate::platform::is_touch(cx);
-                let icon = (act == Act::OpenFolder).then(|| menu_app.upgrade().and_then(|a| {
-                    a.read(cx).hooks.open_dir.as_ref().map(|d| div().text_color(theme::secondary()).child(crate::status_line::target_icon(&d.targets[0])).into_any_element())
-                })).flatten();
-                let row = item_row(action.label, (!touch).then(|| hint.clone()).flatten(), touch);
-                match icon {
-                    Some(icon) => div().w_full().flex().items_center().pl(theme::MENU_ROW_PAD_X).child(icon).child(row.pl(theme::ICON_GAP)),
-                    None => row,
-                }
+                // Open folder shows the program it opens with.
+                let icon = (act == Act::OpenFolder)
+                    .then(|| menu_app.upgrade().and_then(|a| a.read(cx).hooks.open_dir.as_ref().map(|d| crate::status_line::target_icon(&d.targets[0]))))
+                    .flatten()
+                    .unwrap_or_else(|| Icon::new(action.icon));
+                item_row(icon, action.label, (!touch).then(|| hint.clone()).flatten(), touch)
             })
                 .on_click(move |_, window, cx| {
                     app.update(cx, |this, cx| this.run(act, target.clone(), window, cx)).ok();
@@ -67,8 +65,10 @@ pub(crate) fn terminal_menu(mut menu: PopupMenu, app: &WeakEntity<Waddle>, addre
     let item = |act| Some((act, t.clone()));
     menu = fill_menu(menu, app, &vec![item(Act::SplitRight), item(Act::SplitDown), item(Act::ZoomPane)]);
     let (toggle, app2) = (Act::ToggleTerminalRightClick, app.clone());
-    menu = menu.item(
-        PopupMenuItem::element(move |_, cx| item_row(actions::action(toggle).label, None, crate::platform::is_touch(cx)))
+    let action = actions::action(toggle);
+    // A left check would take the place of the toggle's icon.
+    menu = menu.check_side(Side::Right).item(
+        PopupMenuItem::element(move |_, cx| item_row(Icon::new(action.icon), action.label, None, crate::platform::is_touch(cx)))
             .checked(on)
             .on_click(move |_, window, cx| {
                 app2.update(cx, |this, cx| this.run(toggle, Target::Focused, window, cx)).ok();
@@ -77,16 +77,25 @@ pub(crate) fn terminal_menu(mut menu: PopupMenu, app: &WeakEntity<Waddle>, addre
     fill_menu(menu.separator(), app, &vec![item(Act::ClosePane)])
 }
 
-pub(crate) fn item_row(label: impl Into<SharedString>, key: Option<String>, touch: bool) -> Div {
+/// A menu row: icon, label, and the key hint on the right.
+pub(crate) fn item_row(icon: Icon, label: impl Into<SharedString>, key: Option<String>, touch: bool) -> Div {
     div()
         .w_full()
         .h(if touch { theme::TOUCH } else { theme::ROW })
         .px(theme::MENU_ROW_PAD_X)
         .flex()
         .items_center()
-        .justify_between()
         .gap(theme::HINT_GAP)
-        .child(div().min_w_0().truncate().text_color(theme::text()).child(label.into()))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(theme::ICON_GAP)
+                .child(icon.size(theme::ICON_SM).flex_none().text_color(theme::secondary()))
+                .child(div().min_w_0().truncate().text_color(theme::text()).child(label.into())),
+        )
         .when_some(key, |d, h| d.child(hint(h)))
 }
 
