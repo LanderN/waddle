@@ -1336,7 +1336,11 @@ pub fn tool_target(name: &str, input: &Value) -> String {
         _ => input.as_object().and_then(|o| o.values().find_map(|v| v.as_str())),
     }.unwrap_or_default();
     let line = s.lines().next().unwrap_or("");
-    if line.chars().count() > 120 { line.chars().take(119).collect::<String>() + "…" } else { line.to_string() }
+    let n = line.chars().count();
+    if n <= 120 { return line.to_string() }
+    // A long path keeps its end: the file name is what the row shows.
+    if is_file_tool(name) { "…".to_string() + &line.chars().skip(n - 119).collect::<String>() }
+    else { line.chars().take(119).collect::<String>() + "…" }
 }
 
 pub fn is_file_tool(name: &str) -> bool {
@@ -1732,6 +1736,8 @@ mod tests {
         assert_eq!(model_label("gemini-pro-orchestrator-neon"), "Orchestrator (Neon)");
         assert_eq!(tool_target("run_command", &json!({"CommandLine": "cargo test"})), "cargo test");
         assert_eq!(tool_target("read_file", &json!({"Path": "/w/src/a.rs"})), "/w/src/a.rs");
+        let deep = format!("/w/{}/recipe.bb", "d/".repeat(60));
+        assert!(tool_target("Write", &json!({"file_path": deep})).ends_with("/recipe.bb"));
     }
 
     #[test]
