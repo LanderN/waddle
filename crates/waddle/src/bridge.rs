@@ -942,11 +942,15 @@ pub(crate) fn cli_turns(config: &Path, cwd: &Path, transcript: &str) -> Vec<Valu
 }
 
 /// A line of claude's own transcript as the line its stream-json prints for it, which the chat
-/// draws: the owner's messages, tool results (with the details an edit's diff comes from) and
-/// claude's replies. A slash command becomes the `command` line the bridge writes for one. Skips
-/// subagents' lines, claude's own notes (`isMeta`), command output and other kinds of line.
+/// draws: the owner's messages, tool results (with the details an edit's diff comes from),
+/// claude's replies and scheduled tasks firing. A slash command becomes the `command` line the
+/// bridge writes for one. Skips subagents' lines, claude's own notes (`isMeta`), command output
+/// and other kinds of line.
 fn chat_line(entry: &Value) -> Option<Value> {
     if entry["isSidechain"] == true || entry["isMeta"] == true { return None }
+    if entry["type"] == "system" && entry["subtype"] == "scheduled_task_fire" {
+        return Some(json!({"type": "system", "subtype": "scheduled_task_fire", "content": entry["content"], "prompt": entry["prompt"]}));
+    }
     let kind = entry["type"].as_str().filter(|k| matches!(*k, "user" | "assistant"))?;
     if let Some(text) = entry["message"]["content"].as_str().filter(|t| t.starts_with('<')) {
         let tag = |name: &str| text.split_once(&format!("<{name}>"))
@@ -1133,6 +1137,8 @@ mod tests {
                 "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}})),
             entry(17, json!({"type": "assistant", "isSidechain": true, "message": {"content": [{"type": "text", "text": "Subagent."}]}})),
             entry(18, assistant(json!([{"type": "text", "text": "Fixed."}]))),
+            entry(19, json!({"type": "system", "subtype": "scheduled_task_fire", "content": "Running scheduled task (Dec 16 11:00am)",
+                "prompt": "Check the build", "sessionId": "c1"})),
             json!({"type": "summary", "summary": "Build fix"}).to_string(),
         ];
         let path = claude_transcript(&config, cwd, "c1");
@@ -1154,7 +1160,7 @@ mod tests {
         assert_eq!(lines[1], json!({"type": "user", "message": {"role": "user", "content": "Fix the build"},
             "parent_tool_use_id": null, "session_id": "c1", "uuid": "u14"}));
         assert_eq!(lines[3]["tool_use_result"], json!({"stdout": "ok"}));
-        assert_eq!(lines.len(), 6);
+        assert_eq!(lines.len(), 7);
 
         let mut t = Transcript::new();
         for line in &lines { t.add(line) }
@@ -1162,9 +1168,11 @@ mod tests {
             Item::User { text, .. } => format!("> {text}"),
             Item::Assistant { text } => text.clone(),
             Item::Tool(tool) => format!("{} {}", tool.name, tool.result.as_deref().unwrap_or("-")),
+            Item::Folded { label, body } => format!("{label}: {body}"),
             _ => "other".into(),
         }).collect();
-        assert_eq!(drawn, ["> /model opus", "> Fix the build", "Looking.", "Bash ok", "Fixed.", "> Thanks"]);
+        assert_eq!(drawn, ["> /model opus", "> Fix the build", "Looking.", "Bash ok", "Fixed.",
+            "Running scheduled task · Dec 16 11:00am: Check the build", "> Thanks"]);
         std::fs::remove_dir_all(&config).unwrap();
     }
 

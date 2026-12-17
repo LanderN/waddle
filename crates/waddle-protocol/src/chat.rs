@@ -216,6 +216,8 @@ pub struct Transcript {
     pub commands: Vec<String>,
     pub touched: Option<usize>,
     command: Option<String>,
+    /// The prompt of the scheduled task that just fired: claude's copy of it that follows is hidden.
+    scheduled: Option<String>,
     pub suggestion: Option<String>,
     pub outbox: Vec<Outgoing>,
     pub todos: Vec<Todo>,
@@ -441,6 +443,18 @@ impl Transcript {
                             self.window = Some(window);
                             self.context = Some((used, window));
                         }
+                        return;
+                    }
+                    Some("scheduled_task_fire") => {
+                        let content = v["content"].as_str().unwrap_or("Running scheduled task");
+                        // claude's "Running scheduled task (Dec 17 9:13am)", time already local.
+                        let label = match content.split_once(" (") {
+                            Some((what, when)) => format!("{what} · {}", when.trim_end_matches(')')),
+                            None => content.to_string(),
+                        };
+                        let prompt = v["prompt"].as_str().unwrap_or("").trim().to_string();
+                        self.items.push(Item::Folded { label, body: prompt.clone() });
+                        self.scheduled = Some(prompt);
                         return;
                     }
                     Some("todos") => {
@@ -783,6 +797,11 @@ impl Transcript {
 
     fn add_user(&mut self, v: &Value) {
         if let Some(uuid) = v["uuid"].as_str() { self.outbox.retain(|o| o.uuid != uuid) }
+        if let Some(prompt) = self.scheduled.take()
+            && text_and_images(&v["message"]["content"]).0.trim() == prompt
+        {
+            return;
+        }
         if v["isSynthetic"] == true && v["origin"]["kind"] == "peer" {
             let origin = &v["origin"];
             let body = origin["body"].as_str().or(v["message"]["content"].as_str()).unwrap_or("");
@@ -1485,6 +1504,18 @@ mod tests {
             }]}
         }));
         assert!(matches!(&t.items[0], Item::User { images, .. } if images.len() == 1 && images[0].kind == ImageKind::Png));
+    }
+
+    #[test]
+    fn a_scheduled_task_fires_as_one_folded_line_and_hides_its_prompt() {
+        let mut t = Transcript::new();
+        t.add(&json!({"type": "system", "subtype": "scheduled_task_fire", "content": "Running scheduled task (Dec 17 9:13am)",
+            "taskId": "91469ce5", "cron": "13 9 17 12 *", "prompt": "Check the console log"}));
+        t.add(&json!({"type": "user", "isMeta": true, "message": {"role": "user", "content": "Check the console log"}}));
+        t.add(&json!({"type": "user", "message": {"role": "user", "content": "Check the console log"}}));
+        let [Item::Folded { label, body }, Item::User { text, .. }] = t.items.as_slice() else { panic!("{} items", t.items.len()) };
+        assert_eq!((label.as_str(), body.as_str(), text.as_str()),
+            ("Running scheduled task · Dec 17 9:13am", "Check the console log", "Check the console log"));
     }
 
     #[test]
