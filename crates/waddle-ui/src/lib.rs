@@ -36,6 +36,9 @@ const CODEX_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" 
 /// Monochrome VS Code glyph from Simple Icons (CC0), for the folder-open menu.
 const VSCODE_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M23.15 2.587L18.21.21a1.494 1.494 0 0 0-1.705.29l-9.46 8.63-4.12-3.128a.999.999 0 0 0-1.276.057L.327 7.261A1 1 0 0 0 .326 8.74L3.899 12 .326 15.26a1 1 0 0 0 .001 1.479L1.65 17.94a.999.999 0 0 0 1.276.057l4.12-3.128 9.46 8.63a1.492 1.492 0 0 0 1.704.29l4.942-2.377A1.5 1.5 0 0 0 24 20.06V3.939a1.5 1.5 0 0 0-.85-1.352zm-5.146 14.861L10.826 12l7.178-5.448v10.896z"/></svg>"#;
 
+/// The chat view's working indicator, spun as a whole: a faint track and one dot on it.
+const ORBIT_SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 20 20"><circle cx="10" cy="10" r="6.5" fill="none" stroke="currentColor" stroke-opacity=".2" stroke-width="1.4"/><circle cx="10" cy="3.5" r="2.3" fill="currentColor"/></svg>"#;
+
 pub fn agent_icon(agent: Agent) -> Icon {
     match agent {
         Agent::Claude => Icon::empty().path("icons/claude.svg"),
@@ -70,6 +73,7 @@ impl AssetSource for AppAssets {
             "icons/antigravity.svg" => return Ok(Some(std::borrow::Cow::Borrowed(ANTIGRAVITY_SVG))),
             "icons/codex.svg" => return Ok(Some(std::borrow::Cow::Borrowed(CODEX_SVG))),
             "icons/vscode.svg" => return Ok(Some(std::borrow::Cow::Borrowed(VSCODE_SVG))),
+            "icons/orbit.svg" => return Ok(Some(std::borrow::Cow::Borrowed(ORBIT_SVG))),
             _ => {}
         }
         match ExtraIcons.load(path)? {
@@ -81,7 +85,7 @@ impl AssetSource for AppAssets {
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let mut paths = self.base.list(path)?;
         paths.extend(ExtraIcons.list(path)?);
-        for extra in ["icons/claude.svg", "icons/antigravity.svg", "icons/codex.svg", "icons/vscode.svg"] {
+        for extra in ["icons/claude.svg", "icons/antigravity.svg", "icons/codex.svg", "icons/vscode.svg", "icons/orbit.svg"] {
             if extra.starts_with(path) {
                 paths.push(extra.into());
             }

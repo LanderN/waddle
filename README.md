@@ -327,8 +327,8 @@ on any tab (by its title), which it shows.
   description wraps onto two lines above its time, and its type, latest call and tokens drop. The owner's
   messages and claude's text run the chat's full width; everything else claude does sits on a thin
   rail to their left, a row per step with a dot for its state: a check for a command that
-  succeeded, a cross for one that failed, a shield for a permission request, a spinner for a
-  running subagent, else the tool's icon. Consecutive reads, searches and globs fold into one row ("Explored 3
+  succeeded, a cross for one that failed, a shield for a permission request, a dot circling a faint
+  track for a running subagent, else the tool's icon. Consecutive reads, searches and globs fold into one row ("Explored 3
   files, 1 search, 1 glob"), consecutive edits into another ("Edited 4 files +121 −9"); a click
   opens it to a row per call, with the first lines of each edit's diff, and a click on a call opens
   it whole. Anything else between two calls ends the run. A command's row shows its test count
@@ -342,7 +342,7 @@ on any tab (by its title), which it shows.
   description, type, steps and time with its report below; a click opens its steps, with Open for
   its own pane. Thinking and tool calls are collapsed;
   click one to open it (an edit shows as a diff, highlighted by the file's language, with line numbers and context when claude reports them). Both stream while claude writes them. While claude's turn runs, the chat ends in a
-  breathing dot and a silver label with a soft highlight sweeping across it, then the turn's time:
+  row with that circling dot and a silver label with a soft highlight sweeping across it, then the turn's time:
   "Thinking" while claude starts a thinking block, "Writing" under the text it streams, the call it
   is still writing ("Running cargo test", "Reading main.rs"), else "Working". Once a call runs, its
   own row carries the shimmer instead: its verb shimmers and the turn's time sits at the row's right

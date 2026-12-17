@@ -31,7 +31,6 @@ use crate::composer::{self, OptionChoices};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable};
 
@@ -894,7 +893,7 @@ impl ChatView {
         let text = self.streamed_text().map(|t| div().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y)
             .child(markdown::dress(TextView::markdown(("partial", ix), t.to_string()).selectable(true), &md)));
         let links = Links { up: links.up && text.is_none(), down: false };
-        let indicator = (self.turn_running(working) && self.live_row(working).is_none()).then(|| rail_row(links, touch, Some(dot_breathing()), false, shimmer_line(touch, self.phase(), self.turn_started())));
+        let indicator = (self.turn_running(working) && self.live_row(working).is_none()).then(|| rail_row(links, touch, Some(dot_orbit()), false, shimmer_line(touch, self.phase(), self.turn_started())));
         div().flex().flex_col().children(text).children(indicator).into_any_element()
     }
 
@@ -990,7 +989,7 @@ impl ChatView {
                     .into_iter().flatten().collect();
                 let kind = tool.input["subagent_type"].as_str().map(String::from).or_else(|| tool.run.as_ref().map(|r| r.kind.clone()));
                 let failed = tool.result.is_some() && tool.is_error;
-                let dot = if tool.result.is_none() { dot_spinner() }
+                let dot = if tool.result.is_none() { dot_orbit() }
                     else if failed { dot_icon(IconName::Close, Some(theme::error())) } else { dot_icon(IconName::Bot, None) };
                 let below = tool.run.as_ref().and_then(|r| subagent_activity(tool, r))
                     .or_else(|| tool.result.as_deref().and_then(|r| r.lines().map(str::trim).find(|l| !l.is_empty())).map(String::from));
@@ -1332,7 +1331,7 @@ impl ChatView {
             let below = (!narrow).then(|| div().flex().gap(theme::ICON_GAP).text_xs().text_color(theme::faint())
                 .child(div().flex_1().min_w_0().truncate().child(activity.unwrap_or_default()))
                 .when(run.tokens > 0, |d| d.child(div().flex_none().child(format!("↓ {}", tokens(run.tokens))))));
-            row(Spinner::new().color(theme::status_colour(Status::Working)).into_any_element())
+            row(orbit(Rems(14. / theme::REM)).into_any_element())
                 .id(("subagent", i)).py(theme::TIGHT_GAP).when(touch, |d| d.min_h(theme::TOUCH_SM))
                 .cursor_pointer().rounded(theme::RADIUS_SM).hover(|s| s.bg(theme::surface()))
                 .on_click(move |_, window, cx| { app.update(cx, |app, cx| app.open_subagent(&session, &id, window, cx)).ok(); })
@@ -1962,17 +1961,17 @@ fn dot_icon(icon: IconName, colour: Option<Hsla>) -> AnyElement {
     dot_ring(colour).child(Icon::new(icon).size(theme::ICON_XS).text_color(colour.unwrap_or_else(theme::faint))).into_any_element()
 }
 
-/// The working indicator's dot: a small dot that breathes.
-fn dot_breathing() -> AnyElement {
-    let full = 8. / theme::REM;
-    dot_ring(None).child(div().size(Rems(full)).rounded_full().bg(shimmer_colours().0).with_animation("breathe",
-        Animation::new(Duration::from_millis(2400)).repeat().with_easing(pulsating_between(0.35, 1.)),
-        move |d, k| d.opacity(k).size(Rems(full * (0.8 + 0.2 * (k - 0.35) / 0.65)))))
-        .into_any_element()
+/// The working indicator on the rail: an orbit inside the rail's ring.
+fn dot_orbit() -> AnyElement {
+    dot_ring(None).child(orbit(Rems(12. / theme::REM))).into_any_element()
 }
 
-fn dot_spinner() -> AnyElement {
-    dot_ring(None).child(Spinner::new().xsmall().color(theme::info())).into_any_element()
+/// The working indicator: one dot circling a faint track (`icons/orbit.svg`), `size` across, in
+/// the shimmer's highlight.
+fn orbit(size: Rems) -> impl IntoElement {
+    Icon::empty().path("icons/orbit.svg").size(size).text_color(shimmer_colours().1)
+        .with_animation("orbit", Animation::new(Duration::from_millis(1600)).repeat(),
+            |icon, t| icon.transform(Transformation::rotate(percentage(t))))
 }
 
 fn dot_ring(colour: Option<Hsla>) -> Div {
