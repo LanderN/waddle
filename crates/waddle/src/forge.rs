@@ -49,7 +49,7 @@ fn local_status(repo: &Path) -> RepoStatus {
     });
     RepoStatus {
         repo: crate::projects::name(repo),
-        path: Some(repo.to_path_buf()),
+        path: Some(std::fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf())),
         branch,
         review: Review::Unknown,
         main: crate::projects::is_main(repo),

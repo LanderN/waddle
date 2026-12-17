@@ -360,7 +360,8 @@ impl GitStatus {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RepoStatus {
     pub repo: String,
-    /// The repo's folder on the machine that reported it.
+    /// The repo's own folder (its worktree or main checkout, not the task's link to it) on the
+    /// machine that reported it.
     #[serde(default)]
     pub path: Option<std::path::PathBuf>,
     /// The checked-out branch; none on a detached HEAD.
