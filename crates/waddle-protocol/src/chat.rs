@@ -336,9 +336,11 @@ impl Transcript {
         }
         let main = v["parent_tool_use_id"].is_null() && !carried;
         match v["type"].as_str() {
-            Some("result") => self.turn_ended = true,
+            Some("result") => { self.turn_ended = true; self.end_compacting() }
             Some("delta" | "user" | "assistant") if main => self.turn_ended = false,
             Some("system") if v["subtype"] == "init" => self.turn_ended = false,
+            // `/compact` between turns: claude compacts before the turn's `init`.
+            Some("system") if v["status"] == "compacting" && self.turn_ended => { self.turn_ended = false; self.turn_started = at }
             _ => {}
         }
         match v["type"].as_str() {
@@ -1615,6 +1617,9 @@ mod tests {
         t.add(&json!({"type": "system", "subtype": "compact_boundary", "compact_metadata": {"trigger": "auto"}}));
         assert!(t.partial.kind == PartialKind::Text);
         t.add(&compacting(0));
+        t.add(&json!({"type": "result", "subtype": "success"}));
+        assert!(t.partial.kind == PartialKind::Text);
+        t.add(&compacting(0));
         t.add(&json!({"type": "waddle", "event": "exited"}));
         assert!(t.partial.kind == PartialKind::Text);
     }
@@ -1643,6 +1648,9 @@ mod tests {
         t.add(&json!({"type": "assistant", "parent_tool_use_id": "agent1", "message": {"content": []}}));
         assert!(t.turn_ended);
         assert_eq!((t.started, t.cache_expires()), (Some(100), Some(3720)));
+        // `/compact` between turns compacts before its `init`.
+        t.add(&json!({"type": "system", "subtype": "status", "status": "compacting", "written_at": "1970-01-01T00:03:00Z"}));
+        assert_eq!((t.turn_ended, t.turn_started), (false, Some(180)));
         t.add(&json!({"type": "waddle", "event": "exited"}));
         t.add(&json!({"type": "conversation_reset"}));
         assert_eq!((t.started, t.cache_expires()), (None, None));
