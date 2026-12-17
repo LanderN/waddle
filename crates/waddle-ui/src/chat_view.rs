@@ -354,8 +354,13 @@ impl ChatView {
             self.input.update(cx, |s, cx| s.set_value("", window, cx));
             return self.answer_by_typing(ix, text, window, cx);
         }
-        let steer = !queue && !text.starts_with('/');
-        let line = if queue && self.transcript.bridge_queues && !text.starts_with('/') && self.status(cx) == Status::Working {
+        let steer = !queue && !text.starts_with(['/', '!']);
+        // Claude Code's bash mode: the bridge runs the command (see `bridge::start_bash`).
+        let bash = text.strip_prefix('!').map(str::trim).filter(|c| !c.is_empty() && self.attachments.is_empty())
+            .filter(|_| self.session_agent(cx) == Agent::Claude);
+        let line = if let Some(command) = bash {
+            serde_json::json!({"type": "waddle_bash", "command": command}).to_string()
+        } else if queue && self.transcript.bridge_queues && !text.starts_with('/') && self.status(cx) == Status::Working {
             serde_json::json!({"type": "waddle_queue", "message": user_message(&text, &self.attachments)}).to_string()
         } else if self.attachments.is_empty() { text } else { image_message(&text, &self.attachments) };
         let id = self.session.clone();
@@ -374,7 +379,7 @@ impl ChatView {
         if self.agent.is_some() || self.session_agent(cx) != Agent::Claude || self.status(cx) != Status::Working { return }
         let id = self.session.clone();
         for tool in &self.transcript.items {
-            if let Item::Tool(t) = tool && t.name == "Bash" && t.result.is_none() {
+            if let Item::Tool(t) = tool && t.name == "Bash" && t.id != BASH_MODE && t.result.is_none() {
                 self.app.update(cx, |app, cx| app.background(&id, Some(&t.id), cx)).ok();
             }
         }
@@ -988,7 +993,7 @@ impl ChatView {
             Item::Tool(tool) => {
                 let open = self.open.contains(&ix);
                 // A Bash call claude waits on can move to the background, as with ctrl+b in Claude Code.
-                let foreground = working && self.agent.is_none() && tool.name == "Bash" && tool.result.is_none()
+                let foreground = working && self.agent.is_none() && tool.name == "Bash" && tool.id != BASH_MODE && tool.result.is_none()
                     && self.session_agent(cx) == Agent::Claude;
                 let (app, session, tool_id) = (self.app.clone(), self.session.clone(), tool.id.clone());
                 let look = tool_view::look(&tool.name);

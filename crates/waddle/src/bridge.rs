@@ -18,8 +18,11 @@
 //!
 //! When a turn ends on the plan's usage limit, the bridge sends "continue" once the limit resets
 //! (see `AutoResume`).
+//!
+//! A `waddle_bash` object runs a shell command, as Claude Code's bash mode does (see
+//! `start_bash`).
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -231,6 +234,8 @@ enum Event {
     Interrupt,
     /// An auto-resume's time came; the number tells it from one cancelled since.
     Resume(u64),
+    /// A `!` command ended: the message with its output, for claude (see `start_bash`).
+    BashDone(Value),
 }
 
 pub fn run(args: Args) -> ! {
@@ -285,6 +290,9 @@ fn run_claude(mut args: Args) -> ! {
     let mut queue: Vec<Value> = vec![];
     let mut tool_input = None;
     let mut auto = AutoResume::default();
+    // `!` commands: the running one's process group, those waiting for it or a turn to end, and
+    // the output of one that ended during a turn claude started itself.
+    let (mut bash, mut bash_queue, mut bash_out) = (None::<Option<i32>>, VecDeque::<(Value, String)>::new(), None::<Value>);
     for event in rx {
         match event {
             Event::Submit(text) => {
@@ -298,7 +306,9 @@ fn run_claude(mut args: Args) -> ! {
                 }
                 if v["type"] == "waddle_resume_cancel" { continue }
                 if v["type"] == "waddle_queue_drop" {
-                    if let Some(uuid) = v["uuid"].as_str() && drop_queued(&mut queue, uuid) {
+                    if let Some(uuid) = v["uuid"].as_str()
+                        && (drop_queued(&mut queue, uuid) || bash_queue.iter().position(|(m, _)| m["uuid"] == uuid).and_then(|i| bash_queue.remove(i)).is_some())
+                    {
                         writeln!(log, "{}", json!({"type": "waddle", "event": "dropped", "uuid": uuid})).ok();
                     }
                     continue;
@@ -323,6 +333,18 @@ fn run_claude(mut args: Args) -> ! {
                         continue;
                     }
                     v = message;
+                }
+                if let Some(command) = v["command"].as_str().filter(|_| v["type"] == "waddle_bash").map(String::from) {
+                    // A `!` message as the chat shows it while it waits.
+                    let mut v = waddle_protocol::chat::user_message(&format!("!{command}"), &[]);
+                    let uuid = stamp(&mut v);
+                    if turn_running || bash.is_some() {
+                        writeln!(log, "{}", json!({"type": "waddle", "event": "queued", "uuid": uuid, "message": v["message"]})).ok();
+                        bash_queue.push_back((v, command));
+                    } else {
+                        bash = Some(start_bash(&mut claude, v, &command, tx.clone()));
+                    }
+                    continue;
                 }
                 // claude doesn't replay its built-in commands (`/clear`, `/cost`): log what was
                 // sent. A leading-slash message is a command only when shaped like one; a path such
@@ -358,6 +380,8 @@ fn run_claude(mut args: Args) -> ! {
                 claude.send(&v.to_string());
             }
             Event::Interrupt => {
+                // Not SIGINT: the command's processes run with it ignored.
+                if let Some(Some(group)) = bash { unsafe { libc::kill(-group, libc::SIGTERM) }; }
                 claude.send(&json!({"type": "control_request", "request_id": new_uuid(),
                     "request": {"subtype": "interrupt"}}).to_string());
             }
@@ -367,6 +391,10 @@ fn run_claude(mut args: Args) -> ! {
                     let message = waddle_protocol::chat::user_message("continue", &[]);
                     tx.send(Event::Submit(json!({"type": "waddle_queue", "message": message}).to_string())).ok();
                 }
+            }
+            Event::BashDone(message) => {
+                bash = None;
+                if turn_running { bash_out = Some(message) } else { claude.send(&message.to_string()) }
             }
             Event::Out(g, _) | Event::Exited(g) if g != generation => {}
             Event::Out(_, line) => {
@@ -426,7 +454,7 @@ fn run_claude(mut args: Args) -> ! {
                             tasks.clear();
                             status("done");
                         } else {
-                            status(if tasks.is_empty() { "done" } else { "working" });
+                            status(if tasks.is_empty() && bash.is_none() { "done" } else { "working" });
                             let window = v["modelUsage"].as_object()
                                 .and_then(|m| m.values().filter_map(|u| u["contextWindow"].as_u64()).max())
                                 .unwrap_or(200_000);
@@ -436,11 +464,18 @@ fn run_claude(mut args: Args) -> ! {
                                 continue;
                             }
                         }
-                        if let Some((message, ids)) = release(&mut queue) {
-                            writeln!(log, "{}", sent_line(&message, &ids)).ok();
-                            status("working");
-                            turn_running = true;
+                        // Each `!` message to claude ends in a result of its own, which brings the next step.
+                        if let Some(message) = bash_out.take() {
                             claude.send(&message.to_string());
+                        } else if bash.is_none() {
+                            if let Some((message, command)) = bash_queue.pop_front() {
+                                bash = Some(start_bash(&mut claude, message, &command, tx.clone()));
+                            } else if let Some((message, ids)) = release(&mut queue) {
+                                writeln!(log, "{}", sent_line(&message, &ids)).ok();
+                                status("working");
+                                turn_running = true;
+                                claude.send(&message.to_string());
+                            }
                         }
                     }
                     _ => {}
@@ -624,6 +659,60 @@ fn classify(text: &str, v: &Value, turn_running: bool) -> Typed {
     } else {
         Typed::Passthrough
     }
+}
+
+/// Runs a command the owner typed after `!` (Claude Code's bash mode), sent as a `waddle_bash`
+/// object so that text another agent sends never runs. Sends claude `message`, the `!` message,
+/// as the command's `<bash-input>`; the output comes back as `Event::BashDone`, for a second
+/// message. Both have `shouldQuery: false`, so claude stores them as its CLI stores bash mode and
+/// starts no turn. The bridge holds a command sent while a turn or another command runs until
+/// that ends, since claude would take such a message into the running turn. Returns the
+/// command's process group, none when it could not start.
+fn start_bash(claude: &mut Claude, mut message: Value, command: &str, tx: mpsc::Sender<Event>) -> Option<i32> {
+    message["message"]["content"] = json!([{"type": "text", "text": format!("<bash-input>{}</bash-input>", escape_tag(command))}]);
+    message["shouldQuery"] = false.into();
+    claude.send(&message.to_string());
+    status("working");
+    use std::os::unix::process::CommandExt;
+    let child = Command::new("bash").args(["-c", command])
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .process_group(0).spawn();
+    let group = child.as_ref().ok().map(|c| c.id() as i32);
+    std::thread::spawn(move || {
+        let done = match child.and_then(|c| c.wait_with_output()) {
+            Ok(out) => bash_output(&out.stdout, &out.stderr, out.status.code()),
+            Err(e) => bash_output(b"", e.to_string().as_bytes(), None),
+        };
+        tx.send(Event::BashDone(done)).ok();
+    });
+    group
+}
+
+/// The most of a `!` command's stdout or stderr that goes to claude, in characters, as for its
+/// own Bash calls.
+const BASH_OUTPUT_LIMIT: usize = 30_000;
+
+/// The message giving claude a `!` command's output, as Claude Code writes it; the exit code only
+/// when not 0 (none: killed by a signal).
+fn bash_output(stdout: &[u8], stderr: &[u8], code: Option<i32>) -> Value {
+    let tag = |name: &str, bytes: &[u8]| {
+        let text = String::from_utf8_lossy(bytes);
+        let text = text.trim_end();
+        let cut = text.char_indices().nth(BASH_OUTPUT_LIMIT).map_or(text.to_string(), |(i, _)| format!("{}\n… output truncated", &text[..i]));
+        format!("<{name}>{}</{name}>", escape_tag(&cut))
+    };
+    let mut text = tag("bash-stdout", stdout) + &tag("bash-stderr", stderr);
+    if code != Some(0) {
+        text += &format!("<bash-exit-code>{}</bash-exit-code>", code.map_or("killed".into(), |c| c.to_string()));
+    }
+    let mut message = json!({"type": "user", "shouldQuery": false, "message": {"role": "user", "content": [{"type": "text", "text": text}]}});
+    stamp(&mut message);
+    message
+}
+
+/// Text inside one of claude's tags, escaped as claude escapes it.
+fn escape_tag(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
 /// What a submitted text becomes on claude's stdin: a stream-json object stays as it is, a
@@ -1147,7 +1236,7 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(20));
         let mut cleared = user("Thanks".into());
         cleared["session_id"] = "c1".into();
-            let bash = [entry(21, user("<bash-input> git status</bash-input>".into())),
+        let bash = [entry(21, user("<bash-input> git status</bash-input>".into())),
             entry(22, user("<bash-stdout>clean</bash-stdout><bash-stderr></bash-stderr>".into()))];
         std::fs::write(claude_transcript(&config, cwd, "c2"), [entry(20, cleared), bash.join("\n")].join("\n")).unwrap();
 
@@ -1265,6 +1354,27 @@ mod tests {
         let taken = take_queued(&mut queue, &ub).unwrap();
         assert_eq!(taken["uuid"].as_str(), Some(ub.as_str()));
         assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn runs_a_bash_mode_command() {
+        let (tx, rx) = mpsc::channel();
+        // `cat` stands in for claude, printing what it is sent.
+        let mut child = Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let (stdin, stdout) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
+        let mut claude = Claude { child, stdin };
+        let command = "printf 'a<b'; echo oops >&2; exit 3";
+        let group = start_bash(&mut claude, waddle_protocol::chat::user_message(&format!("!{command}"), &[]), command, tx);
+        assert!(group.is_some());
+        let sent: Value = serde_json::from_str(&BufReader::new(stdout).lines().next().unwrap().unwrap()).unwrap();
+        assert_eq!((&sent["shouldQuery"], &sent["message"]["content"][0]["text"]),
+            (&json!(false), &json!("<bash-input>printf 'a&lt;b'; echo oops &gt;&amp;2; exit 3</bash-input>")));
+        claude.stop();
+        let Ok(Event::BashDone(done)) = rx.recv() else { panic!("no output") };
+        assert_eq!(done["shouldQuery"], false);
+        assert_eq!(done["message"]["content"][0]["text"],
+            "<bash-stdout>a&lt;b</bash-stdout><bash-stderr>oops</bash-stderr><bash-exit-code>3</bash-exit-code>");
+        assert!(done["uuid"].is_string());
     }
 
     /// A leading-slash path is a user message to claude, not a swallowed slash command.
