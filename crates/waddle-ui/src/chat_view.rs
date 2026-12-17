@@ -1523,7 +1523,7 @@ impl ChatView {
                 pick: std::rc::Rc::new(move |id, cx| { weak_app.update(cx, |app, cx| app.set_open_target(id, cx)).ok(); }),
             })
         });
-        crate::status_line::git_footer(repos, selected_repo, cwd, folders, compact, touch, move |i, cx| {
+        crate::status_line::git_footer(repos, selected_repo, cwd, self.home(cx), folders, compact, touch, move |i, cx| {
             entity
                 .update(cx, |this, cx| {
                     this.selected_repo = Some(i);

@@ -2,8 +2,8 @@
 //! quota) and the git branch/status footer row under the composer (with changed-files popover).
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
+use gpui_kit::component::button::{Button, ButtonRounded, ButtonVariants};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::progress::ProgressCircle;
 use gpui_kit::component::scroll::ScrollableElement;
@@ -313,16 +313,17 @@ pub fn target_icon(target: &OpenTarget) -> Icon {
     .size(theme::ICON_SM)
 }
 
-/// One menu item per program, the remembered one checked; picking one opens `dir` with it and
-/// remembers it.
-pub fn open_menu(mut menu: PopupMenu, folders: &Folders, dir: &Path) -> PopupMenu {
+/// "Open with": one item per program, the remembered one checked; picking one opens `dir` with it
+/// and remembers it.
+fn open_menu(mut menu: PopupMenu, folders: &Folders, dir: &Path) -> PopupMenu {
+    menu = menu.label("Open with");
     for target in &folders.open.targets {
         let (open, pick, dir, shown) = (folders.open.open.clone(), folders.pick.clone(), dir.to_path_buf(), target.clone());
         let id = target.id;
         menu = menu.item(
             PopupMenuItem::element(move |_, cx| {
                 div().h(if platform::is_touch(cx) { theme::TOUCH } else { theme::ROW }).flex().items_center().gap(theme::ICON_GAP)
-                    .text_color(theme::text()).child(div().text_color(theme::secondary()).child(target_icon(&shown))).child(format!("Open in {}", shown.label))
+                    .text_color(theme::text()).child(div().text_color(theme::secondary()).child(target_icon(&shown))).child(shown.label.clone())
             })
             .checked(id == folders.current)
             .on_click(move |_, _, cx| {
@@ -334,51 +335,89 @@ pub fn open_menu(mut menu: PopupMenu, folders: &Folders, dir: &Path) -> PopupMen
     menu
 }
 
-/// `line` with, on hover, the remembered program's icon (opens `dir`) and a ⋯ menu of all of them;
-/// right-clicking the line opens the same menu. Plain `line` when `dir` can't be opened here.
-fn with_open(line: Div, id: &'static str, dir: Option<&Path>, folders: &Option<Folders>, touch: bool) -> AnyElement {
-    let line = line.id(id).group(id);
-    let (Some(folders), Some(dir)) = (folders, dir) else { return line.into_any_element() };
+/// `[icon] Open | ⌄`, outlined (a capsule in a capsule theme): the main part opens `dir` in the
+/// remembered program, the chevron opens `open_menu`.
+fn open_button(id: &'static str, dir: &Path, folders: &Folders, touch: bool) -> Div {
     let targets = &folders.open.targets;
     let current = targets.iter().find(|t| t.id == folders.current).unwrap_or(&targets[0]);
-    let (open, pick, current_id) = (folders.open.open.clone(), folders.pick.clone(), current.id);
-    let (run_dir, menu_dir, ctx) = (dir.to_path_buf(), dir.to_path_buf(), (folders.clone(), dir.to_path_buf()));
-    let button = |suffix: &str| {
-        Button::new(SharedString::from(format!("{id}-{suffix}"))).ghost()
-            .when(!touch, |b| b.xsmall())
-            .when(touch, |b| b.size(theme::TOUCH_SM))
+    let (open, pick, current_id, run_dir) = (folders.open.open.clone(), folders.pick.clone(), current.id, dir.to_path_buf());
+    let (menu_folders, menu_dir) = (folders.clone(), dir.to_path_buf());
+    let style = theme::style();
+    // As the task cards' timer pill: `divider` vanishes on the popover.
+    let edge = theme::faint().opacity(0.4);
+    let part = |suffix: &str| {
+        Button::new(SharedString::from(format!("{id}-{suffix}"))).ghost().xsmall().rounded(ButtonRounded::None)
+            .text_color(theme::secondary())
+            .when(touch, |b| b.h_full())
     };
-    let actions = div()
+    let radius = theme::capsule(theme::RADIUS_SM);
+    div()
+        .relative()
         .flex_none()
         .flex()
         .items_center()
-        .when(!touch, |d| d.invisible().group_hover(id, |s| s.visible()))
+        .when(touch, |d| d.h(theme::ROW))
+        .rounded(radius)
+        .border_1()
+        .border_color(edge)
+        .overflow_hidden()
+        .when_some(style.glass, |d, glass| d.bg(glass))
         .child(
-            button("go")
-                .child(div().id(SharedString::from(format!("{id}-icon"))).text_color(theme::faint()).hover(|s| s.text_color(theme::text())).child(target_icon(current)))
+            part("open")
+                .px(theme::ICON_GAP)
+                .when(touch, |b| b.px(theme::ROW_PAD_X))
+                .child(div().flex().items_center().gap(theme::TIGHT_GAP).child(target_icon(current)).child("Open"))
                 .tooltip(SharedString::from(format!("Open in {}", current.label)))
                 .on_click(move |_, _, cx| {
                     open(current_id, &run_dir);
                     pick(current_id, cx);
                 }),
         )
+        .child(div().w(px(1.)).h_full().bg(edge))
         .child(
-            button("more")
-                .icon(Icon::new(IconName::Ellipsis).size(theme::ICON_SM))
-                .dropdown_menu({
-                    let folders = folders.clone();
-                    move |menu, _, _| open_menu(menu, &folders, &menu_dir)
-                }),
-        );
-    line.child(actions).context_menu(move |menu, _, _| open_menu(menu, &ctx.0, &ctx.1)).into_any_element()
+            part("with")
+                .when(touch, |b| b.px(theme::ICON_GAP))
+                .icon(Icon::new(IconName::ChevronDown).size(theme::ICON_XS))
+                .dropdown_menu(move |menu, _, _| open_menu(menu, &menu_folders, &menu_dir)),
+        )
+        .children(style.glass.and_then(|_| theme::highlight(radius)))
+}
+
+/// A folder (`shown`, ~-shortened) cut in the middle, so its last component stays readable,
+/// followed by `open_button` when `dir` can be opened here.
+fn location(id: &'static str, shown: &str, dir: Option<&Path>, folders: &Option<Folders>, touch: bool) -> Div {
+    let (head, tail) = match shown.rfind('/') {
+        Some(i) => (&shown[..i], &shown[i..]),
+        None => ("", shown),
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(theme::ICON_GAP)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .flex()
+                .whitespace_nowrap()
+                .font_family(theme::font_mono())
+                .text_size(theme::TEXT_NOTE)
+                .text_color(theme::faint())
+                .child(div().min_w_0().truncate().child(head.to_string()))
+                .child(div().flex_none().child(tail.to_string())),
+        )
+        .when_some(folders.as_ref().zip(dir), |d, (folders, dir)| d.child(open_button(id, dir, folders, touch)))
 }
 
 /// Footer row directly beneath the composer card: shows git branch + status (with clickable
 /// changed-files popover), falling back to `cwd` when the task has no linked repos.
+#[allow(clippy::too_many_arguments)]
 pub fn git_footer(
     repos: Vec<RepoStatus>,
     selected: usize,
     cwd: String,
+    home: PathBuf,
     folders: Option<Folders>,
     compact: bool,
     touch: bool,
@@ -510,7 +549,7 @@ pub fn git_footer(
         .anchor(Anchor::BottomLeft)
         .trigger(trigger)
         .content(move |_, _, _| {
-            git_popover_body(&repos, idx, &cwd, &folders, pop_w, touch, on_select.clone())
+            git_popover_body(&repos, idx, &cwd, &home, &folders, pop_w, touch, on_select.clone())
         });
 
     div().w_full().child(pop)
@@ -573,10 +612,12 @@ fn git_counts(repo: &RepoStatus, compact: bool) -> Div {
     row
 }
 
+#[allow(clippy::too_many_arguments)]
 fn git_popover_body(
     repos: &[RepoStatus],
     idx: usize,
     cwd: &str,
+    home: &Path,
     folders: &Option<Folders>,
     width: Rems,
     touch: bool,
@@ -622,37 +663,6 @@ fn git_popover_body(
 
     let mut body = div().w(width).flex().flex_col().gap(theme::ICON_GAP).text_xs().text_color(theme::secondary());
 
-    // Header: repo · branch + MR + upstream sync
-    let header = div()
-            .flex()
-            .items_center()
-            .gap(theme::TIGHT_GAP)
-            .child(Icon::new(IconName::GitBranch).size(theme::ICON_SM).text_color(theme::faint()))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .font_family(theme::font_mono())
-                    .text_color(if detached { theme::warning() } else { theme::text() })
-                    .child(format!("{} · {branch}", r.repo)),
-            )
-            .children(mr_badge)
-            .when(!sync_text.is_empty(), |d| {
-                d.child(div().flex_none().font_family(theme::font_mono()).text_color(theme::faint()).child(sync_text))
-            });
-    body = body.child(with_open(header, "git-pop-repo", r.path.as_deref(), folders, touch));
-
-    // Working dir subline
-    if !cwd.is_empty() {
-        let line = div()
-            .flex()
-            .items_center()
-            .gap(theme::TIGHT_GAP)
-            .child(div().flex_1().min_w_0().truncate().font_family(theme::font_mono()).text_color(theme::faint()).child(cwd.to_string()));
-        body = body.child(with_open(line, "git-pop-folder", folders.as_ref().map(|f| f.task.as_path()), folders, touch));
-    }
-
     // Repo switcher tabs when multi-repo
     if repos.len() > 1 {
         let mut tabs = div().flex().flex_wrap().gap(theme::TIGHT_GAP).pb(theme::TIGHT_GAP).border_b_1().border_color(theme::divider());
@@ -681,6 +691,29 @@ fn git_popover_body(
         }
         body = body.child(tabs);
     }
+
+    // Header: repo · branch + MR + upstream sync, then the repo's own folder
+    let header = div()
+            .flex()
+            .items_center()
+            .gap(theme::TIGHT_GAP)
+            .child(Icon::new(IconName::GitBranch).size(theme::ICON_SM).text_color(theme::faint()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(theme::font_mono())
+                    .text_color(if detached { theme::warning() } else { theme::text() })
+                    .child(format!("{} · {branch}", r.repo)),
+            )
+            .children(mr_badge)
+            .when(!sync_text.is_empty(), |d| {
+                d.child(div().flex_none().font_family(theme::font_mono()).text_color(theme::faint()).child(sync_text))
+            });
+    body = body.child(div().flex().flex_col().gap(px(2.)).child(header).when_some(r.path.as_deref(), |d, path| {
+        d.child(location("git-pop-repo", &time::tilde(path, home), Some(path), folders, touch))
+    }));
 
     // File sections
     match r.git.as_ref() {
@@ -721,6 +754,20 @@ fn git_popover_body(
             }
             body = body.child(list);
         }
+    }
+
+    if !cwd.is_empty() {
+        body = body.child(
+            div()
+                .pt(theme::TIGHT_GAP)
+                .border_t_1()
+                .border_color(theme::divider())
+                .flex()
+                .items_center()
+                .gap(theme::ICON_GAP)
+                .child(div().flex_none().text_size(theme::TEXT_NOTE).text_color(theme::faint()).child("Task folder"))
+                .child(location("git-pop-folder", cwd, folders.as_ref().map(|f| f.task.as_path()), folders, touch).flex_1().min_w_0()),
+        );
     }
 
     body

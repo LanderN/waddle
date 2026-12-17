@@ -516,11 +516,13 @@ on any tab (by its title), which it shows.
   Below the composer, a single-line git status bar shows the active repo's branch, staged/modified/untracked/conflict
   counts, diff stats, and upstream ahead/behind (with a `+N` switcher on narrow/multi-repo tasks,
   falling back to the working directory when a task has no linked repos); clicking opens a popover
-  with the changed files, repo switcher tabs, and MR link.
-  In the desktop window, hovering the popover's folder line or the repo line shows the icon of the
-  program last used (the system file browser until a pick, VS Code, Zed) in monochrome and a `⋯`
-  button; a click on the icon opens that folder with it, and `⋯` or a right-click on the line lists the
-  programs (the file browser is named after the default handler's `.desktop` entry, `Finder` on macOS).
+  with repo switcher tabs, the repo's branch, MR link and own folder (its worktree or main checkout,
+  not the task's link to it), the changed files, and, below a divider, the task folder. A long folder
+  is cut in the middle, keeping its last component.
+  In the desktop window, each folder has an outlined `[icon] Open | ⌄` split button: *Open* opens it
+  with the program last used (the system file browser until a pick, VS Code, Zed; its monochrome icon
+  shows which), and `⌄` lists the programs under *Open with* (the file browser is named after the
+  default handler's `.desktop` entry, `Finder` on macOS); picking one opens the folder with it.
   A pick is remembered as `open_folder_target` in `settings.json`. An editor is listed only when
   its command (`code`; `zed`, then `zeditor` on Linux) is on `PATH`. The buttons and the sidebar task
   menu's *Open folder* are hidden in the browser, for a window connected to a server on another machine
