@@ -44,7 +44,7 @@ fn ask(agent: Agent, message: &str, reply: &str, in_task: bool) -> Result<String
         "properties": {"title": {"type": "string", "description": "3 to 7 words, sentence case"}},
     });
     let answer = crate::planner::ask_with_fallback(agent, CLAUDE_MODEL, AGY_MODEL, SYSTEM, &prompt, &schema)?;
-    let title = answer["title"].as_str().unwrap_or_default().trim().trim_matches(['"', '\'']).trim_end_matches('.').trim();
+    let title = crate::planner::answer_text(&answer, "title").trim_matches(['"', '\'']).trim_end_matches('.').trim();
     if title.is_empty() { return Err(format!("the answer has no title: {answer}")) }
     Ok(title.to_string())
 }

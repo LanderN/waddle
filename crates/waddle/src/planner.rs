@@ -175,9 +175,17 @@ fn parse_codex_reply(success: bool, output_file: Option<&str>, stderr: &[u8]) ->
     serde_json::from_str(text).map_err(|_| format!("codex: invalid JSON output: {text}"))
 }
 
+/// The answer's `key` string, trimmed. Claude sometimes leaks its tool-call markup into the value
+/// (`"\n<parameter name=\"slug\">TRI-314-…"`); that is cut off.
+pub fn answer_text<'a>(answer: &'a Value, key: &str) -> &'a str {
+    let text = answer[key].as_str().unwrap_or_default();
+    let text = text.split_once("<parameter name=").and_then(|(_, rest)| rest.split_once('>')).map_or(text, |(_, value)| value);
+    text.split("</parameter>").next().unwrap_or_default().trim()
+}
+
 /// Turns the answer into a slug: cleaned and, while `taken`, with `-2`, `-3`, ….
 fn check(answer: &Value, taken: impl Fn(&str) -> bool) -> Result<String, String> {
-    let base = projects::slug(answer["slug"].as_str().unwrap_or_default());
+    let base = projects::slug(answer_text(answer, "slug"));
     if base.is_empty() { return Err(format!("the answer has no name: {answer}")) }
     let mut slug = base.clone();
     let mut n = 1;
@@ -197,6 +205,8 @@ mod tests {
         let taken = |slug: &str| slug == "cor-1545-camera-dhcp" || slug == "cor-1545-camera-dhcp-2";
         assert_eq!(check(&json!({"slug": "COR-1545 Camera DHCP!"}), taken).unwrap(), "cor-1545-camera-dhcp-3");
         assert!(check(&json!({"slug": "!!"}), |_| false).is_err());
+        let leaked = json!({"slug": "\n<parameter name=\"slug\">TRI-314-shadow-mismatch</parameter>"});
+        assert_eq!(check(&leaked, |_| false).unwrap(), "tri-314-shadow-mismatch");
         let with_projects = build_prompt("add selector", &["/home/agent/dev/waddle".into(), "/workspaces/miel/".into()]);
         assert!(with_projects.starts_with("Context projects: waddle, miel\nTask description:\n"));
         assert!(build_prompt("add selector", &[]).starts_with("Task description:\n"));
