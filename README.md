@@ -204,7 +204,8 @@ on any tab (by its title), which it shows.
   focuses it. Opening a chat or terminal from the sidebar focuses the pane that shows it, else
   puts it in the focused pane of its task's tab (beside it when that pane is a terminal). Shell
   outside any task opens in `~`.
-- **Tab view**: when a split in the task's tab would leave either half below that minimum width or
+- **Tab view**: on a touch device or in a window too narrow for two panes side by side, when a
+  split in the task's tab would leave either half below that minimum width or
   height in the window (each split counted as halving its space, whatever its border's position;
   height measured without the on-screen keyboard), the window shows the tab's panes one at a time.
   The shown pane's header title becomes a selector: its title, a chevron, its place among the panes

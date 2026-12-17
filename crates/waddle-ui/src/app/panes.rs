@@ -66,7 +66,10 @@ impl Render for Waddle {
         );
         // Measured as if the keyboard were closed, so opening it never switches tab view.
         let plain_h = (viewport.height - top_inset - crate::platform::safe_area_bottom(window)) / window.rem_size() - 2. * theme::PANE_GAP.0;
-        let tabbed = !self.layout.tab().root.fits(main_w, plain_h);
+        // On a desktop the splits stay however small they get, unless the window is too narrow
+        // for two panes side by side.
+        let narrow = crate::platform::is_touch(cx) || main_w < 2. * waddle_protocol::layout::PANE_MIN_REMS;
+        let tabbed = narrow && !self.layout.tab().root.fits(main_w, plain_h);
         if tabbed != self.tabbed && self.set_tabbed(tabbed) {
             cx.defer_in(window, |this, window, cx| this.sync_views(window, cx));
         }
