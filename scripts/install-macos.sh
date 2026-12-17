@@ -24,9 +24,17 @@ exec "\$(dirname "\$0")/waddle" "\$@"
 EOF
 chmod 755 "$tmp/Waddle.app/Contents/MacOS/launch"
 
+# The penguins on the web app icon's background, in the rounded square of Apple's 1024 icon grid:
+# macOS puts an icon that leaves that square transparent on a grey plate.
+{
+	echo '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">'
+	echo '<rect x="100" y="100" width="824" height="824" rx="185" fill="#1a1a1c"/>'
+	perl -0pe 's/^<svg[^>]*>/<svg x="232" y="232" width="560" height="560" viewBox="7 2 670 670">/' "$root/assets/waddle.svg"
+	echo '</svg>'
+} >"$tmp/icon.svg"
 for size in 16 32 128 256 512; do
-	rsvg-convert -w $size -h $size "$root/assets/waddle.svg" -o "$tmp/waddle.iconset/icon_${size}x${size}.png"
-	rsvg-convert -w $((size * 2)) -h $((size * 2)) "$root/assets/waddle.svg" -o "$tmp/waddle.iconset/icon_${size}x${size}@2x.png"
+	rsvg-convert -w $size -h $size "$tmp/icon.svg" -o "$tmp/waddle.iconset/icon_${size}x${size}.png"
+	rsvg-convert -w $((size * 2)) -h $((size * 2)) "$tmp/icon.svg" -o "$tmp/waddle.iconset/icon_${size}x${size}@2x.png"
 done
 iconutil -c icns "$tmp/waddle.iconset" -o "$tmp/Waddle.app/Contents/Resources/waddle.icns"
 
