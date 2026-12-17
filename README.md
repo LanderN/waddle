@@ -194,16 +194,17 @@ on any tab (by its title), which it shows.
   outside any task opens in `~`.
 - **Tab view**: when a split in the task's tab would leave either half below that minimum width or
   height in the window (each split counted as halving its space, whatever its border's position;
-  height measured without the on-screen keyboard), the window shows the tab's panes as tabs: a strip
-  above the pane with one tab per pane in reading order (its icon, title and status dot; a tab out
-  of view that needs you or is done takes its status colour) and a + that splits the shown pane.
-  Tapping a tab shows that pane full size, a long press opens its pane menu, and `ctrl+b`
-  `h/j/k/l` step through the tabs. Which tab shows is the window's own, like zoom: other windows
-  keep their focus. A split, a new pane or a chat opened from that window shows the new pane;
-  closing the shown pane shows the next tab (the one before when it was the last). Ops from a
-  window in tab view carry no size, so a new pane goes where the last window showing the splits
-  would put it. The strip gets shorter while the on-screen keyboard is open; when the window grows
-  so every split fits, the panes show as splits again.
+  height measured without the on-screen keyboard), the window shows the tab's panes one at a time.
+  The shown pane's header title becomes a selector: its title, a chevron, its place among the panes
+  (`2/4`) and, when another pane needs you or is done, a badge in that status colour. The selector
+  opens a list of the tab's panes in reading order (icon, title, status), the shown one marked, and
+  New pane, which splits the shown pane. Tapping a pane shows it full size, a long press or
+  right-click opens its pane menu, and `ctrl+b` `h/j/k/l` step through the panes. Which pane shows is
+  the window's own, like zoom: other windows keep their focus. A split, a new pane or a chat opened
+  from that window shows the new pane; closing the shown pane shows the next one (the one before
+  when it was the last). Ops from a window in tab view carry no size, so a new pane goes where the
+  last window showing the splits would put it. When the window grows so every split fits, the panes
+  show as splits again.
 - **Terminal panes**: any live hc terminal, or a shell a pane started. Closing the pane ends a
   shell it started; other terminals keep running. When a terminal's program exits, its pane
   closes, and so does a pane whose terminal has already finished when Waddle starts. Drag selects

@@ -3,6 +3,7 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu};
+use gpui_kit::component::popover::{Popover, PopoverState};
 use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -153,11 +154,7 @@ impl Render for Waddle {
             .child(div().relative().flex_1().min_h_0().flex()
                 .when(beside, |d| d.child(self.sidebar(rems(sidebar_w), cx)))
                 .child(div().flex_1().min_w_0().min_h_0().flex().p(theme::PANE_GAP).when(drop_bottom_gap, |d| d.pb_0())
-                    .map(|d| match self.tabbed {
-                        true => d.flex_col().gap(theme::TIGHT_GAP).child(self.tab_strip(focused, keyboard_open, cx))
-                            .child(div().flex_1().min_h_0().flex().child(self.node(&root, focused, false, vec![], cx))),
-                        false => d.child(self.node(&root, focused, !alone, vec![], cx)),
-                    }))
+                    .child(self.node(&root, focused, !alone, vec![], cx)))
                 .when(beside, |d| d.child(sidebar_handle))
                 .when(!touch, |d| d.children(self.alerts(cx)))
                 .children(over))
@@ -296,52 +293,52 @@ impl Waddle {
             .map(|t| t.label().to_string()).unwrap_or_else(|| address.to_string())
     }
 
-    /// Tab view's strip: a tab per pane of the active tab in reading order, each with its icon,
-    /// title and status, and a + that opens a new pane. A long press on a tab opens its pane menu.
-    /// `compact` while the touch keyboard is open.
-    fn tab_strip(&self, focused: u64, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let touch = crate::platform::is_touch(cx);
-        let h = match (touch, compact) {
-            (true, false) => theme::TOUCH_SM,
-            _ => theme::CHIP,
-        };
+    /// Tab view's title for the shown pane: its title, a chevron, its place among the tab's panes
+    /// and a badge when another pane needs you or is done. It opens the list of the tab's panes.
+    fn pane_selector(&self, shown: u64, touch: bool, cx: &mut Context<Self>) -> AnyElement {
         let mut panes = Vec::new();
         self.layout.tab().root.panes(&mut panes);
-        let weak = cx.entity().downgrade();
-        let tabs: Vec<_> = panes.into_iter().map(|(id, content)| {
-            let on = id == focused;
-            let status = self.pane_status(&content, cx);
-            // A tab out of view that needs the owner takes its status colour, so it stands out.
-            let calling = status.filter(|&s| !on && theme::status_wants_owner(s)).map(theme::status_colour);
-            let items = self.pane_menu(id, &content);
-            let weak = weak.clone();
-            div().id(("tab", id as usize)).flex_shrink(1.).min_w(rems(4.5)).h(h).max_w(rems(10.)).px(theme::ICON_GAP).rounded_full()
-                .flex().items_center().gap(theme::TIGHT_GAP).text_sm().cursor_pointer().border_1()
-                .map(|d| match (on, calling) {
-                    (true, _) => d.bg(theme::selected()).border_color(theme::divider()).text_color(theme::text()),
-                    (false, Some(c)) => d.bg(c.opacity(0.12)).border_color(c.opacity(0.4)).text_color(c),
-                    (false, None) => d.border_color(gpui_kit::transparent_black()).text_color(theme::secondary()),
-                })
-                .child(self.pane_icon(&content).size(theme::ICON_SM))
-                .child(div().min_w_0().truncate().child(self.header_text(&content, cx)))
-                .children(status.map(theme::status_dot))
-                .on_click(cx.listener(move |this, _, window, cx| this.show_tab_pane(id, window, cx)))
-                .context_menu(move |menu, _, _| super::commands::fill_menu(menu, &weak, &items))
+        let rows: Vec<PaneRow> = panes.iter().map(|(id, content)| PaneRow {
+            id: *id,
+            icon: self.pane_icon(content),
+            title: self.header_text(content, cx),
+            status: self.pane_status(content, cx),
+            items: self.pane_menu(*id, content),
         }).collect();
-        let style = theme::style();
-        let add = Button::new("tab-new").ghost()
-            .when(!touch, |b| b.xsmall())
-            .when(touch, |b| b.size(h))
-            .when(style.capsules, |b| b.rounded(px(999.)))
-            .icon(Icon::new(IconName::Plus).size(if touch { theme::ICON_LG } else { theme::ICON_SM }))
-            .tooltip(crate::actions::action(Act::SplitRight).label)
-            .on_click(cx.listener(|this, _, window, cx| this.run(Act::SplitRight, Target::Focused, window, cx)));
-        div().flex_none().flex().items_center().gap(theme::TIGHT_GAP)
-            .child(div().id("tab-strip").flex_1().min_w_0().overflow_x_scroll().flex().items_center().gap(theme::TIGHT_GAP).children(tabs))
-            .child(add)
+        let at = rows.iter().position(|r| r.id == shown).unwrap_or(0);
+        let calling: Vec<_> = rows.iter().filter(|r| r.id != shown).filter_map(|r| r.status).filter(|&s| theme::status_wants_owner(s)).collect();
+        let badge = (!calling.is_empty()).then(|| {
+            let s = theme::status_most_urgent(calling.iter().copied());
+            let n = calling.iter().filter(|&&c| c == s).count();
+            let text = match (n, s) {
+                (1, waddle_protocol::model::Status::Blocked) => "needs you".to_string(),
+                (1, _) => s.label().to_string(),
+                _ => format!("{n} {}", s.label()),
+            };
+            let c = theme::status_colour(s);
+            div().flex_none().px(theme::ICON_GAP).rounded_full().bg(c.opacity(0.18)).text_xs().text_color(c).whitespace_nowrap().child(text)
+        });
+        let trigger = Button::new("pane-selector").ghost().w_full().justify_start()
+            .h(if touch { theme::TOUCH_SM } else { theme::CHIP }).px(theme::TIGHT_GAP)
+            .when(theme::style().capsules, |b| b.rounded(px(999.)))
+            .child(div().w_full().min_w_0().flex().items_center().gap(theme::TIGHT_GAP)
+                .child(div().min_w_0().truncate().text_color(theme::secondary()).child(rows[at].title.clone()))
+                .child(Icon::new(IconName::ChevronDown).size(theme::ICON_SM).text_color(theme::faint()))
+                .child(div().flex_none().text_xs().text_color(theme::faint()).child(format!("{}/{}", at + 1, rows.len())))
+                .children(badge));
+        let app = cx.entity().downgrade();
+        let width = rems((self.layout.area.0 - 2. * theme::PANE_GAP.0).min(theme::POPOVER.0 * 1.5));
+        // Room under the header for the rows; New pane stays in view below them.
+        let max_h = rems((self.layout.area.1 - 2. * theme::TOUCH.0 - 2. * theme::PANEL_PAD.0).max(theme::TOUCH.0));
+        Popover::new("pane-list")
+            .anchor(Anchor::TopLeft)
+            .trigger(trigger)
+            .trigger_style(StyleRefinement::default().flex_1().min_w_0())
+            .content(move |_, _, cx| pane_list(&rows, shown, &app, touch, (width, max_h), cx))
+            .into_any_element()
     }
 
-    /// The status a pane's tab shows, as the sidebar shows it; none for a pane with no agent.
+    /// The status a pane shows in tab view's list, as the sidebar shows it; none for a pane with no agent.
     fn pane_status(&self, content: &Content, cx: &App) -> Option<waddle_protocol::model::Status> {
         use waddle_protocol::model::Status;
         match content {
@@ -541,7 +538,10 @@ impl Waddle {
                 )
             })
             .child(div().flex_1().min_w_0().flex().items_center().gap(theme::ICON_GAP)
-                .child(div().min_w_0().truncate().child(self.header_text(content, cx)))
+                .map(|d| match self.tabbed {
+                    true => d.child(self.pane_selector(id, touch, cx)),
+                    false => d.child(div().min_w_0().truncate().child(self.header_text(content, cx))),
+                })
                 .children(todo_count))
             .children(todo_toggle)
             .child(header_buttons(&style, buttons))
@@ -661,6 +661,52 @@ impl Waddle {
         }
         items
     }
+}
+
+/// A pane in tab view's list of panes.
+struct PaneRow {
+    id: u64,
+    icon: Icon,
+    title: String,
+    status: Option<waddle_protocol::model::Status>,
+    items: super::commands::MenuItems,
+}
+
+/// Tab view's list of the tab's panes in reading order, the shown one marked, then New pane. A
+/// tap shows the pane; a long press or right-click opens its pane menu.
+fn pane_list(rows: &[PaneRow], shown: u64, app: &WeakEntity<Waddle>, touch: bool, (width, max_h): (Rems, Rems), cx: &mut Context<PopoverState>) -> impl IntoElement + use<> {
+    use waddle_protocol::model::Status;
+    let row_h = if touch { theme::TOUCH } else { theme::ROW };
+    let icon_size = if touch { theme::ICON_LG } else { theme::ICON_SM };
+    let row = |id: ElementId, on: bool| div().id(id).min_h(row_h).py(theme::TIGHT_GAP).px(theme::ROW_PAD_X).rounded(theme::RADIUS)
+        .flex().items_center().gap(theme::ICON_GAP).cursor_pointer()
+        .when(on, |d| d.bg(theme::selected())).hover(|s| s.bg(theme::selected()));
+    let panes = rows.iter().map(|r| {
+        let (id, app2, items, menu_app) = (r.id, app.clone(), r.items.clone(), app.clone());
+        row(("pane-list-row", r.id as usize).into(), r.id == shown)
+            .child(r.icon.clone().size(icon_size).flex_none().text_color(theme::secondary()))
+            .child(div().flex_1().min_w_0().line_clamp(2).text_ellipsis().text_color(theme::text()).child(r.title.clone()))
+            .children(r.status.map(|s| div().flex_none().flex().items_center().gap(theme::TIGHT_GAP).text_xs()
+                .text_color(if theme::status_wants_owner(s) { theme::status_colour(s) } else { theme::faint() })
+                .child(if s == Status::Blocked { "needs you" } else { s.label() })
+                .child(theme::status_dot(s))))
+            .on_click(cx.listener(move |popover, _, window, cx| {
+                popover.dismiss(window, cx);
+                app2.update(cx, |this, cx| this.show_tab_pane(id, window, cx)).ok();
+            }))
+            .context_menu(move |menu, _, _| super::commands::fill_menu(menu, &menu_app, &items))
+    }).collect::<Vec<_>>();
+    let app = app.clone();
+    div().w(width).flex().flex_col().gap(theme::ROW_GAP).text_sm()
+        .child(div().id("pane-list-rows").max_h(max_h).overflow_y_scroll().flex().flex_col().gap(theme::ROW_GAP).children(panes))
+        .child(div().h(px(1.)).mx(theme::ROW_PAD_X).my(theme::TIGHT_GAP).bg(theme::divider()))
+        .child(row("pane-list-new".into(), false).text_color(theme::secondary())
+            .child(Icon::new(IconName::Plus).size(icon_size).flex_none().text_color(theme::faint()))
+            .child(div().flex_1().child("New pane"))
+            .on_click(cx.listener(move |popover, _, window, cx| {
+                popover.dismiss(window, cx);
+                app.update(cx, |this, cx| this.run(Act::SplitRight, Target::Focused, window, cx)).ok();
+            })))
 }
 
 #[cfg(test)]
