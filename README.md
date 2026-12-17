@@ -346,8 +346,7 @@ on any tab (by its title), which it shows.
   own row carries the shimmer instead: its verb shimmers and the turn's time sits at the row's right
   end, before its Background button. Subagents left running after the turn don't show it. While a
   subagent runs, its Agent call shows its latest call in a faint line ("Edit chat.rs",
-  "Bash: cargo test"), and a panel above the composer lists "main" in the chat's status colour and
-  then each running subagent on two lines: its description in a shimmering label, its type unless
+  "Bash: cargo test"), and a panel above the composer lists each running subagent on two lines: its description in a shimmering label, its type unless
   general-purpose, and its time; then, faint, its latest call and its tokens (a subagent counts as ended when
   claude restarts or exits). A Bash call claude waits on has a Background button, and `ctrl+b`
   `ctrl+b` in the chat moves every command and subagent the turn waits on, as Claude Code's

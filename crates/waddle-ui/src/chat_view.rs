@@ -1266,7 +1266,7 @@ impl Render for ChatView {
                 .children(theme::edge_fade(theme::pane()).into_iter().flatten()))
             .child(column(div(), cap).flex().flex_col()
                 .when(ended, |d| d.child(self.ended_line(cx)))
-                .when(self.agent.is_none(), |d| d.children(self.subagents(status, cx)).children(self.todos(working, cx)).children(self.background(cx)).child(self.composer(working, window, cx))))
+                .when(self.agent.is_none(), |d| d.children(self.subagents(cx)).children(self.todos(working, cx)).children(self.background(cx)).child(self.composer(working, window, cx))))
             .into_any_element()
     }
 }
@@ -1298,12 +1298,11 @@ impl ChatView {
         ).with_defaults(self.transcript.default_effort.as_deref(), self.transcript.default_mode()))
     }
 
-    /// While subagents run: a row for the chat itself in its state's colour, then two lines per
-    /// subagent. The first has what it does (its Agent call's description, shimmering), a chip with
+    /// While subagents run: two lines per subagent. The first has what it does (its Agent call's description, shimmering), a chip with
     /// its type unless it is general-purpose, and its time; the second, faint, its latest call (see
     /// `subagent_activity`) and its tokens. A click opens its view. In a narrow pane the
     /// description wraps onto two lines and the type and second line drop.
-    fn subagents(&self, status: Status, cx: &App) -> Option<Div> {
+    fn subagents(&self, cx: &App) -> Option<Div> {
         let running = self.transcript.running();
         if running.is_empty() { return None }
         let touch = platform::is_touch(cx);
@@ -1312,8 +1311,6 @@ impl ChatView {
         let home = self.home(cx);
         let row = |glyph: AnyElement| div().flex().items_start().gap(theme::ICON_GAP).px(theme::TIGHT_GAP).text_sm()
             .child(div().flex_none().w(theme::ICON).h(theme::LINE).flex().items_center().justify_center().child(glyph));
-        let main = row(theme::status_dot(status).into_any_element())
-            .child(div().h(theme::LINE).flex().items_center().font_weight(FontWeight::MEDIUM).text_color(theme::status_colour(status)).child("main"));
         let rows = running.into_iter().enumerate().map(|(i, (tool, run))| {
             let description = SharedString::from(match tool_summary(&tool.name, &tool.input, &home) {
                 d if d.is_empty() => run.kind.clone(),
@@ -1339,7 +1336,7 @@ impl ChatView {
                 .on_click(move |_, window, cx| { app.update(cx, |app, cx| app.open_subagent(&session, &id, window, cx)).ok(); })
                 .child(div().flex_1().min_w_0().flex().flex_col().child(line).children(below))
         });
-        Some(div().px(theme::CONTENT_PAD).pt(theme::TIGHT_GAP).flex().flex_col().child(main).children(rows))
+        Some(div().px(theme::CONTENT_PAD).pt(theme::TIGHT_GAP).flex().flex_col().children(rows))
     }
 
     /// The agent's current checklist from its latest `TodoWrite`/`update_steps` call, shown above
