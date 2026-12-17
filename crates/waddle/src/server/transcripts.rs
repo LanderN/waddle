@@ -2,18 +2,24 @@
 //! transcripts via `hc file read` (line offset), streaming complete UTF-8 lines to subscribed
 //! WebSocket clients.
 
-use std::collections::HashMap;
-use std::io::{BufRead, Read, Seek, SeekFrom};
+use std::collections::{HashMap, HashSet};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use waddle_protocol::wire::ServerMsg;
 
 use crate::machine;
+use crate::server::carry::Carry;
 use crate::server::terminals::{ClientId, ClientSink};
 
 struct Subscription {
     sink: ClientSink,
     offset: u64,
+    /// Where the lines this subscription got start, once its first chunk went out: a tail's cut,
+    /// or the offset a client subscribed from.
+    cut: Option<u64>,
+    /// The Agent calls before `cut` it got (see `Carry::lines`).
+    carried: HashSet<String>,
 }
 
 /// A client's view of a session: the main chat (`None`) or a subagent's.
@@ -22,21 +28,23 @@ type Viewer = (ClientId, Option<String>);
 pub struct TranscriptHub {
     /// `session_id -> (viewer -> Subscription)`.
     subs: HashMap<String, HashMap<Viewer, Subscription>>,
+    /// The carry of each local transcript a subscription got a cut part of.
+    carries: HashMap<String, Carry>,
 }
 
 impl TranscriptHub {
     pub fn new() -> Self {
-        Self { subs: HashMap::new() }
+        Self { subs: HashMap::new(), carries: HashMap::new() }
     }
 
     pub fn subscribe(&mut self, session: String, viewer: Viewer, sink: ClientSink, from_offset: u64) {
-        self.subs.entry(session).or_default().insert(viewer, Subscription { sink, offset: from_offset });
+        self.subs.entry(session).or_default().insert(viewer, Subscription { sink, offset: from_offset, cut: None, carried: HashSet::new() });
     }
 
     pub fn unsubscribe(&mut self, session: &str, viewer: &Viewer) {
         if let Some(map) = self.subs.get_mut(session) {
             map.remove(viewer);
-            if map.is_empty() { self.subs.remove(session); }
+            if map.is_empty() { self.subs.remove(session); self.carries.remove(session); }
         }
     }
 
@@ -45,6 +53,7 @@ impl TranscriptHub {
             map.retain(|(c, _), _| *c != client);
             !map.is_empty()
         });
+        self.carries.retain(|s, _| self.subs.contains_key(s));
     }
 
     /// Lists `(session_id, min_offset)` for every session that currently has subscribers.
@@ -60,10 +69,10 @@ impl TranscriptHub {
     pub fn poll_one(&mut self, session: &str, path: &Path) {
         let Some(map) = self.subs.get_mut(session) else { return };
         match machine::split(path) {
-            (None, local) => poll_local(session, local, map),
+            (None, local) => poll_local(session, local, map, &mut self.carries),
             (Some(m), remote) => poll_remote(session, m, remote, map),
         }
-        if map.is_empty() { self.subs.remove(session); }
+        if map.is_empty() { self.subs.remove(session); self.carries.remove(session); }
     }
 }
 
@@ -71,30 +80,34 @@ impl TranscriptHub {
 /// rest (see `history`). Rounded to whole lines.
 const TAIL_BYTES: u64 = 2 << 20;
 
-fn poll_local(session: &str, path: &Path, map: &mut HashMap<Viewer, Subscription>) {
+fn poll_local(session: &str, path: &Path, map: &mut HashMap<Viewer, Subscription>, carries: &mut HashMap<String, Carry>) {
     let Ok(mut file) = std::fs::File::open(path) else { return };
     let Ok(len) = file.metadata().map(|m| m.len()) else { return };
     let mut drop_clients = Vec::new();
     for (viewer, sub) in map.iter_mut() {
         let mut reset = len < sub.offset;
-        if reset { sub.offset = 0 }
-        let mut head = String::new();
-        if sub.offset == 0 && len > TAIL_BYTES {
+        if reset { (sub.offset, sub.cut) = (0, None); sub.carried.clear() }
+        let head = sub.cut.is_none() && sub.offset == 0;
+        if head && len > TAIL_BYTES {
             let Ok(start) = line_start(&mut file, len - TAIL_BYTES) else { continue };
             sub.offset = start;
             reset |= start > 0;
-            head = capabilities_before(&mut file, start).unwrap_or_default()
-                + &unsent_before(&mut file, start).unwrap_or_default();
+            carries.entry(session.into()).or_insert_with(|| Carry::load(path)).update(&mut file, path, start);
         }
         if len <= sub.offset { continue }
         let start = sub.offset;
+        let cut = *sub.cut.get_or_insert(start);
         if file.seek(SeekFrom::Start(sub.offset)).is_err() { continue }
         let mut buf = Vec::new();
         if file.read_to_end(&mut buf).is_err() { continue }
         let Some(end) = buf.iter().rposition(|&b| b == b'\n') else { continue };
         let chunk = &buf[..=end];
         sub.offset += chunk.len() as u64;
-        let data = head + &String::from_utf8_lossy(chunk);
+        let carried = match cut {
+            0 => String::new(),
+            _ => carries.entry(session.into()).or_insert_with(|| Carry::load(path)).lines(head, chunk, cut, &mut sub.carried),
+        };
+        let data = carried + &String::from_utf8_lossy(chunk);
         let msg = ServerMsg::TranscriptChunk {
             session: session.to_string(),
             next_offset: sub.offset,
@@ -131,66 +144,6 @@ fn poll_remote(session: &str, machine_name: &str, path: &Path, map: &mut HashMap
         if sub.sink.send(msg).is_err() { drop_clients.push(viewer.clone()) }
     }
     for cid in drop_clients { map.remove(&cid); }
-}
-
-/// What a tail cut at `before` misses from the bridge's last `started` line: whether it queues
-/// messages and its agent, as a `capabilities` line (see `Transcript::add`).
-fn capabilities_before(file: &mut std::fs::File, before: u64) -> Option<String> {
-    const BLOCK: u64 = 1 << 20;
-    const NEEDLE: &[u8] = br#""event":"started""#;
-    let finder = memchr::memmem::FinderRev::new(NEEDLE);
-    let mut end = before;
-    let mut buf = Vec::new();
-    loop {
-        let from = end.saturating_sub(BLOCK);
-        file.seek(SeekFrom::Start(from)).ok()?;
-        buf.clear();
-        file.by_ref().take(end - from).read_to_end(&mut buf).ok()?;
-        if let Some(i) = finder.rfind(&buf) {
-            let at = line_start(file, from + i as u64).ok()?;
-            file.seek(SeekFrom::Start(at)).ok()?;
-            let mut line = Vec::new();
-            std::io::BufReader::new(file.by_ref()).read_until(b'\n', &mut line).ok()?;
-            let v: serde_json::Value = serde_json::from_slice(&line).ok()?;
-            let caps = serde_json::json!({"type": "waddle", "event": "capabilities",
-                "queue": v["queue"], "queue_ops": v["queue_ops"], "agent": v["agent"]});
-            return Some(format!("{caps}\n"));
-        }
-        if from == 0 { return None }
-        // Overlap the next block by a needle's length less one, so no match is split.
-        end = from + NEEDLE.len() as u64 - 1;
-    }
-}
-
-/// How far before a tail cut `unsent_before` looks for messages on their way to claude.
-const UNSENT_LOOKBACK: u64 = 16 << 20;
-
-/// What a tail cut at `before` misses of the messages still on their way to claude and those
-/// left unsent (see `Transcript::unsent`), from the `UNSENT_LOOKBACK` bytes before it: as the
-/// `sent` and `queued` lines that put them in the outbox, and as `unsent` lines.
-fn unsent_before(file: &mut std::fs::File, before: u64) -> Option<String> {
-    use waddle_protocol::chat::{Outgoing, Transcript, user_message};
-    let from = line_start(file, before.saturating_sub(UNSENT_LOOKBACK)).ok()?;
-    file.seek(SeekFrom::Start(from)).ok()?;
-    let mut buf = Vec::new();
-    file.by_ref().take(before - from).read_to_end(&mut buf).ok()?;
-    // Only the bridge's own lines and user messages move messages in and out of the outbox.
-    let (waddle, user) = (memchr::memmem::Finder::new(br#""type":"waddle""#), memchr::memmem::Finder::new(br#""type":"user""#));
-    let mut t = Transcript::new();
-    for line in buf.split(|&b| b == b'\n') {
-        let start = &line[..line.len().min(32)];
-        if (waddle.find(start).is_some() || user.find(start).is_some())
-            && let Ok(v) = serde_json::from_slice(line) {
-                t.add(&v);
-            }
-    }
-    let line = |event: &str, o: &Outgoing| {
-        let images: Vec<_> = o.images.iter().map(|i| (i.kind.mime().to_string(), i.bytes.to_vec())).collect();
-        let message = &user_message(&o.text, &images)["message"];
-        format!("{}\n", serde_json::json!({"type": "waddle", "event": event, "uuid": o.uuid, "message": message}))
-    };
-    let unsent = t.unsent.iter().map(|o| line("unsent", o));
-    Some(unsent.chain(t.outbox.iter().map(|o| line(if o.queued { "queued" } else { "sent" }, o))).collect())
 }
 
 /// The start of the line holding byte `at`: `at` itself when a line ends just before it.
@@ -266,30 +219,88 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// A tail cut after the bridge's `started` line still tells the chat that the bridge queues,
-    /// and still holds the messages on their way to claude before the cut.
+    /// A tail cut after the bridge's `started` line still tells the chat that the bridge queues
+    /// and its defaults (not an earlier run's), holds the messages on their way to claude and the
+    /// subagents still running, and puts a subagent's lines under its Agent call; pages loaded
+    /// in front of it later read as the whole file does. The carry is kept next to the transcript
+    /// and read on from there.
     #[test]
-    fn a_cut_tail_carries_the_bridges_capabilities() {
-        let dir = std::env::temp_dir().join(format!("waddle-transcript-caps-{}", std::process::id()));
+    fn a_cut_tail_carries_the_state_set_before_it() {
+        use waddle_protocol::chat::{Item, Transcript};
+        let dir = std::env::temp_dir().join(format!("waddle-transcript-carry-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("t.jsonl");
-        let started = r#"{"type":"waddle","event":"started","queue":true,"queue_ops":true,"written_at":"2026-12-16T15:26:41Z"}"#;
-        let filler = format!("{{\"type\":\"system\",\"subtype\":\"x\",\"pad\":\"{}\"}}\n", "x".repeat(999));
+        let started = |at: &str| format!(r#"{{"type":"waddle","event":"started","queue":true,"queue_ops":true,"written_at":"2026-12-16T15:{at}Z"}}"#);
+        let defaults = |effort: &str| format!(r#"{{"type":"waddle","event":"defaults","effort":"{effort}","mode":"auto"}}"#);
+        let filler = format!("{{\"type\":\"system\",\"subtype\":\"x\",\"pad\":\"{}\"}}\n", "x".repeat(999)).repeat(3 * TAIL_BYTES as usize / 1000);
         let msg = |event: &str, uuid: &str| format!(r#"{{"type":"waddle","event":"{event}","uuid":"{uuid}","message":{{"role":"user","content":[{{"type":"text","text":"{uuid}"}}]}}}}"#);
         let echo = r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"taken"}]},"uuid":"taken","isReplay":true}"#;
-        let before = [started.to_string(), msg("sent", "taken"), echo.into(), msg("queued", "held")].join("\n");
-        let exited = r#"{"type":"waddle","event":"exited"}"#;
-        std::fs::write(&path, format!("{before}\n{}{exited}\n", filler.repeat(3 * TAIL_BYTES as usize / filler.len()))).unwrap();
-        let mut hub = TranscriptHub::new();
-        let (sink, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        hub.subscribe("s".into(), (1, None), sink, 0);
-        hub.poll_one("s", &path);
-        let Ok(ServerMsg::TranscriptChunk { start, data, .. }) = rx.try_recv() else { panic!("no chunk") };
+        let call = |id: &str| format!(r#"{{"type":"assistant","parent_tool_use_id":null,"message":{{"content":[{{"type":"text","text":"On it."}},{{"type":"tool_use","id":"{id}","name":"Agent","input":{{"description":"Job {id}","prompt":"Go.","run_in_background":true}}}}]}}}}"#);
+        let task = |sub: &str, id: &str| format!(r#"{{"type":"system","subtype":"task_{sub}","task_id":"t-{id}","tool_use_id":"{id}","task_type":"local_agent","written_at":"2026-12-16T15:27:00Z"}}"#);
+        let launched = |id: &str| format!(r#"{{"type":"user","parent_tool_use_id":null,"message":{{"content":[{{"type":"tool_result","tool_use_id":"{id}","content":"Async agent launched"}}]}}}}"#);
+        let said = |id: &str| format!(r#"{{"type":"assistant","parent_tool_use_id":"{id}","message":{{"content":[{{"type":"text","text":"Working."}}]}}}}"#);
+        let before = [started("00:00"), defaults("high"), started("26:41"), msg("sent", "taken"), echo.into(), msg("queued", "held"),
+            call("done"), task("started", "done"), launched("done"), task("notification", "done"),
+            call("running"), task("started", "running"), launched("running")].join("\n");
+        std::fs::write(&path, format!("{before}\n{filler}{}\n", said("running"))).unwrap();
+        let open = |path: &Path| {
+            let mut hub = TranscriptHub::new();
+            let (sink, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            hub.subscribe("s".into(), (1, None), sink, 0);
+            hub.poll_one("s", path);
+            let Ok(ServerMsg::TranscriptChunk { start, data, .. }) = rx.try_recv() else { panic!("no chunk") };
+            let mut t = Transcript::new();
+            t.feed(data.as_bytes());
+            (start, data, t, hub, rx)
+        };
+        let append = |text: String| {
+            let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+            std::io::Write::write_all(&mut file, text.as_bytes()).unwrap();
+        };
+        let (start, data, mut t, mut hub, mut rx) = open(&path);
         assert!(start > 0);
-        let mut t = waddle_protocol::chat::Transcript::new();
-        t.feed(data.as_bytes());
         assert!(t.bridge_queues && t.bridge_queue_ops);
-        assert_eq!(t.unsent.iter().map(|o| o.text.as_str()).collect::<Vec<_>>(), ["held"]);
+        assert_eq!(t.started, waddle_protocol::time::parse_utc("2026-12-16T15:26:41Z"));
+        assert_eq!(t.default_effort, None);
+        assert_eq!(t.outbox.iter().map(|o| o.text.as_str()).collect::<Vec<_>>(), ["held"]);
+        let calls: Vec<_> = t.items.iter().filter_map(|i| match i { Item::Tool(c) => Some(c), _ => None }).collect();
+        assert_eq!(calls.len(), 1, "only the running subagent's call is carried");
+        assert!(calls[0].children.iter().any(|c| matches!(c, Item::Assistant { text } if text == "Working.")));
+        assert!(!t.items.iter().any(|i| matches!(i, Item::Assistant { .. })), "a subagent's line shows in the main chat");
+        assert_eq!(t.running().len(), 1);
+        // claude resumes a subagent whose call sits before the cut.
+        append(format!("{}\n{}\n", task("started", "done"), said("done")));
+        hub.poll_one("s", &path);
+        let Ok(ServerMsg::TranscriptChunk { data: resumed, .. }) = rx.try_recv() else { panic!("no chunk") };
+        t.feed(resumed.as_bytes());
+        assert!(!t.items.iter().any(|i| matches!(i, Item::Assistant { .. })), "a resumed subagent's line shows in the main chat");
+        assert_eq!(t.running().len(), 2);
+        let data = data + &resumed;
+
+        let mut raw = data.into_bytes();
+        let mut before = start;
+        while before > 0 {
+            let (start, page) = history(&path, before).unwrap();
+            raw.splice(0..0, page.into_bytes());
+            before = start;
+        }
+        let mut paged = Transcript::new();
+        paged.feed(&raw);
+        let mut whole = Transcript::new();
+        whole.feed(&std::fs::read(&path).unwrap());
+        assert_eq!(paged.items.len(), whole.items.len());
+        assert_eq!((paged.running().len(), paged.outbox.len(), paged.default_effort), (2, whole.outbox.len(), whole.default_effort));
+
+        append(format!("{}\n{filler}{}\n", defaults("medium"), said("running")));
+        let (start, _, t, ..) = open(&path);
+        assert_eq!(t.default_effort.as_deref(), Some("medium"));
+        let carry = path.with_extension("carry.json");
+        let read = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&carry).unwrap()).unwrap();
+        let grown = read();
+        assert_eq!(grown["offset"], start);
+        std::fs::remove_file(&carry).unwrap();
+        open(&path);
+        assert_eq!(read(), grown, "reading on from the saved carry differs from reading the whole file");
         std::fs::remove_dir_all(&dir).ok();
     }
 

@@ -1,6 +1,7 @@
 //! HTTP + WebSocket server (`waddle serve`) hosting the authoritative state, static WASM UI,
 //! host fonts, bot memory viewer, and client discovery/auto-start for the desktop binary.
 
+mod carry;
 pub mod state;
 pub mod term_images;
 pub mod terminals;
