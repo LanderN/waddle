@@ -361,6 +361,9 @@ impl Waddle {
             .into_iter()
             .map(|a| Some((a, Target::Task(task.to_path_buf()))))
             .collect();
+        if machine.is_none() && self.hooks.open_dir.is_some() {
+            items.extend([None, Some((Act::OpenFolder, Target::Task(task.to_path_buf())))]);
+        }
         if task_slug(task, &self.home).is_some() {
             items.extend([None, Some((Act::RemoveTask, Target::Task(task.to_path_buf())))]);
         }

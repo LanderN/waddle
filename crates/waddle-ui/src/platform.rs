@@ -7,6 +7,23 @@ use std::sync::Arc;
 use gpui_kit::{App, OperatingSystem, Window};
 
 pub type NotifyHook = Arc<dyn Fn(String, String, Box<dyn FnOnce() + Send>) + Send + Sync>;
+/// A program that opens a folder: the file browser (id `files`, always first), `vscode` or `zed`.
+#[derive(Clone)]
+pub struct OpenTarget {
+    pub id: &'static str,
+    /// The app's name.
+    pub label: String,
+}
+
+/// Runs a target (id) on a folder.
+pub type OpenFn = Arc<dyn Fn(&str, &Path) + Send + Sync>;
+
+/// The programs on this machine that open a folder, and how to run one (target id, folder).
+#[derive(Clone)]
+pub struct OpenDir {
+    pub targets: Vec<OpenTarget>,
+    pub open: OpenFn,
+}
 pub type OpenMemoryHook = Arc<dyn Fn(&str, &Path) + Send + Sync>;
 pub type LoadPrefHook = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 pub type SavePrefHook = Arc<dyn Fn(&str, &str) -> Result<(), String> + Send + Sync>;
@@ -57,6 +74,9 @@ pub struct HostHooks {
     pub open_session: Option<async_channel::Receiver<String>>,
     /// The server runs on this machine, so a path picked here means the same there.
     pub local_server: bool,
+    /// Opens a folder in the file browser or an editor; none where those are not on the server's
+    /// machine (the web, a window connected to another machine's server).
+    pub open_dir: Option<OpenDir>,
     /// The server's base URL, without a trailing slash.
     pub server_url: String,
     /// None where the fonts are drawn by name from the system's own.
@@ -77,6 +97,7 @@ impl Default for HostHooks {
             push: None,
             open_session: None,
             local_server: false,
+            open_dir: None,
             server_url: String::new(),
             fonts: None,
             upload: None,

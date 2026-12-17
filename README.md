@@ -504,6 +504,14 @@ on any tab (by its title), which it shows.
   counts, diff stats, and upstream ahead/behind (with a `+N` switcher on narrow/multi-repo tasks,
   falling back to the working directory when a task has no linked repos); clicking opens a popover
   with the changed files, repo switcher tabs, and MR link.
+  In the desktop window, hovering the popover's folder line or the repo line shows the icon of the
+  program last used (the system file browser until a pick, VS Code, Zed) in monochrome and a `⋯`
+  button; a click on the icon opens that folder with it, and `⋯` or a right-click on the line lists the
+  programs (the file browser is named after the default handler's `.desktop` entry, `Finder` on macOS).
+  A pick is remembered as `open_folder_target` in `settings.json`. An editor is listed only when
+  its command (`code`; `zed`, then `zeditor` on Linux) is on `PATH`. The buttons and the sidebar task
+  menu's *Open folder* are hidden in the browser, for a window connected to a server on another machine
+  (`--url`), and for folders on another hc machine.
 - **Sidebar footer**, top to bottom, every row at a fixed height: a status strip with how many
   chats need you, are done and are working (as their sidebar dots, zero counts left out; "No
   agents" when none), heavy builds (running of their slots, `+N` queued); a meter grid of Claude plan usage of the 5-hour window and

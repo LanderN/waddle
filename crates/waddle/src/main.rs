@@ -19,6 +19,7 @@ mod layout;
 mod links;
 mod machine;
 mod notify;
+mod open_with;
 mod placement;
 mod planner;
 mod probes;

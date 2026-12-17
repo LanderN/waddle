@@ -34,13 +34,20 @@ pub type MenuItems = Vec<Option<(Act, Target)>>;
 pub fn fill_menu(mut menu: PopupMenu, app: &WeakEntity<Waddle>, items: &MenuItems) -> PopupMenu {
     for item in items {
         let Some((act, target)) = item else { menu = menu.separator(); continue };
-        let (act, target, app) = (*act, target.clone(), app.clone());
+        let (act, target, app, menu_app) = (*act, target.clone(), app.clone(), app.clone());
         let action = actions::action(act);
         let hint = action.key.map(actions::hint);
         menu = menu.item(
             PopupMenuItem::element(move |_, cx| {
                 let touch = crate::platform::is_touch(cx);
-                item_row(action.label, (!touch).then(|| hint.clone()).flatten(), touch)
+                let icon = (act == Act::OpenFolder).then(|| menu_app.upgrade().and_then(|a| {
+                    a.read(cx).hooks.open_dir.as_ref().map(|d| div().text_color(theme::secondary()).child(crate::status_line::target_icon(&d.targets[0])).into_any_element())
+                })).flatten();
+                let row = item_row(action.label, (!touch).then(|| hint.clone()).flatten(), touch);
+                match icon {
+                    Some(icon) => div().w_full().flex().items_center().pl(theme::MENU_ROW_PAD_X).child(icon).child(row.pl(theme::ICON_GAP)),
+                    None => row,
+                }
             })
                 .on_click(move |_, window, cx| {
                     app.update(cx, |this, cx| this.run(act, target.clone(), window, cx)).ok();
@@ -280,6 +287,11 @@ impl Waddle {
             Act::Forward => self.navigate(false, window, cx),
             Act::CloseTab => self.close(Closing::Tab, false, window, cx),
             Act::NewPane => if let Some(t) = task { self.add_pane(t, window, cx) },
+            Act::OpenFolder => if let (Some(t), Some(open)) = (task, self.hooks.open_dir.clone())
+                && waddle_protocol::time::split_machine(&t).0.is_none()
+            {
+                (open.open)("files", &t);
+            },
             Act::AddAgent => if let Some(t) = task
                 && self.has_any_agent_on(waddle_protocol::time::split_machine(&t).0)
             {
@@ -401,6 +413,9 @@ impl Waddle {
         if let Some(task) = self.tab_task() {
             let machine = waddle_protocol::time::split_machine(&task).0;
             acts.push(Act::NewPane);
+            if self.hooks.open_dir.is_some() && machine.is_none() {
+                acts.push(Act::OpenFolder);
+            }
             if self.has_any_agent_on(machine) {
                 acts.push(Act::AddAgent);
             }

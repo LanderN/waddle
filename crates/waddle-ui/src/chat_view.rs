@@ -1487,7 +1487,19 @@ impl ChatView {
             .filter(|&i| i < repos.len())
             .unwrap_or_else(|| crate::status_line::default_repo_index(&repos));
         let entity = cx.entity().downgrade();
-        crate::status_line::git_footer(repos, selected_repo, cwd, compact, touch, move |i, cx| {
+        let weak_app = self.app.clone();
+        let folders = self.app.upgrade().and_then(|app| {
+            let app = app.read(cx);
+            let session = app.session(&self.session)?;
+            let open = app.hooks.open_dir.clone().filter(|_| session.machine().is_none())?;
+            Some(crate::status_line::Folders {
+                open,
+                current: app.open_target.clone(),
+                task: self.transcript.cwd.clone().unwrap_or_else(|| session.cwd.clone()),
+                pick: std::rc::Rc::new(move |id, cx| { weak_app.update(cx, |app, cx| app.set_open_target(id, cx)).ok(); }),
+            })
+        });
+        crate::status_line::git_footer(repos, selected_repo, cwd, folders, compact, touch, move |i, cx| {
             entity
                 .update(cx, |this, cx| {
                     this.selected_repo = Some(i);

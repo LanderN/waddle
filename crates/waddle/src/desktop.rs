@@ -61,6 +61,7 @@ pub fn run(explicit_url: Option<&str>) {
         }),
         save_window_bounds: Some(Arc::new(placement::save)),
         local_server: is_local,
+        open_dir: is_local.then(crate::open_with::open_dir),
         server_url: base_url.trim_end_matches('/').to_string(),
         ..Default::default()
     };

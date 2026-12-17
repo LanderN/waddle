@@ -3,6 +3,7 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::progress::ProgressCircle;
 use gpui_kit::component::scroll::ScrollableElement;
@@ -13,8 +14,11 @@ use waddle_protocol::agent::Agent;
 use waddle_protocol::chat::{Transcript, model_label, tokens};
 use waddle_protocol::model::{CodexLimit, CodexUsage, GitFile, GitStatus, ProbesSnapshot, RepoStatus, Review, Usage};
 use waddle_protocol::time;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
-use crate::{platform, theme};
+use crate::platform::{self, OpenDir, OpenTarget};
+use crate::theme;
 
 const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MAX_POPOVER_FILES: usize = 60;
@@ -286,12 +290,96 @@ fn branch_text(repo: &RepoStatus) -> (String, bool) {
     }
 }
 
+/// Remembers a picked target (id).
+pub type PickFn = Rc<dyn Fn(&str, &mut App)>;
+
+/// How the footer's folders open: the programs on this machine, the remembered one's id, the
+/// chat's own folder, and what remembers a pick.
+#[derive(Clone)]
+pub struct Folders {
+    pub open: OpenDir,
+    pub current: String,
+    pub task: PathBuf,
+    pub pick: PickFn,
+}
+
+/// A program's monochrome icon in the colour of its parent's text.
+pub fn target_icon(target: &OpenTarget) -> Icon {
+    match target.id {
+        "vscode" => Icon::empty().path("icons/vscode.svg"),
+        "zed" => Icon::new(IconName::Zap),
+        _ => Icon::new(IconName::Folder),
+    }
+    .size(theme::ICON_SM)
+}
+
+/// One menu item per program, the remembered one checked; picking one opens `dir` with it and
+/// remembers it.
+pub fn open_menu(mut menu: PopupMenu, folders: &Folders, dir: &Path) -> PopupMenu {
+    for target in &folders.open.targets {
+        let (open, pick, dir, shown) = (folders.open.open.clone(), folders.pick.clone(), dir.to_path_buf(), target.clone());
+        let id = target.id;
+        menu = menu.item(
+            PopupMenuItem::element(move |_, cx| {
+                div().h(if platform::is_touch(cx) { theme::TOUCH } else { theme::ROW }).flex().items_center().gap(theme::ICON_GAP)
+                    .text_color(theme::text()).child(div().text_color(theme::secondary()).child(target_icon(&shown))).child(format!("Open in {}", shown.label))
+            })
+            .checked(id == folders.current)
+            .on_click(move |_, _, cx| {
+                open(id, &dir);
+                pick(id, cx);
+            }),
+        );
+    }
+    menu
+}
+
+/// `line` with, on hover, the remembered program's icon (opens `dir`) and a ⋯ menu of all of them;
+/// right-clicking the line opens the same menu. Plain `line` when `dir` can't be opened here.
+fn with_open(line: Div, id: &'static str, dir: Option<&Path>, folders: &Option<Folders>, touch: bool) -> AnyElement {
+    let line = line.id(id).group(id);
+    let (Some(folders), Some(dir)) = (folders, dir) else { return line.into_any_element() };
+    let targets = &folders.open.targets;
+    let current = targets.iter().find(|t| t.id == folders.current).unwrap_or(&targets[0]);
+    let (open, pick, current_id) = (folders.open.open.clone(), folders.pick.clone(), current.id);
+    let (run_dir, menu_dir, ctx) = (dir.to_path_buf(), dir.to_path_buf(), (folders.clone(), dir.to_path_buf()));
+    let button = |suffix: &str| {
+        Button::new(SharedString::from(format!("{id}-{suffix}"))).ghost()
+            .when(!touch, |b| b.xsmall())
+            .when(touch, |b| b.size(theme::TOUCH_SM))
+    };
+    let actions = div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .when(!touch, |d| d.invisible().group_hover(id, |s| s.visible()))
+        .child(
+            button("go")
+                .child(div().id(SharedString::from(format!("{id}-icon"))).text_color(theme::faint()).hover(|s| s.text_color(theme::text())).child(target_icon(current)))
+                .tooltip(SharedString::from(format!("Open in {}", current.label)))
+                .on_click(move |_, _, cx| {
+                    open(current_id, &run_dir);
+                    pick(current_id, cx);
+                }),
+        )
+        .child(
+            button("more")
+                .icon(Icon::new(IconName::Ellipsis).size(theme::ICON_SM))
+                .dropdown_menu({
+                    let folders = folders.clone();
+                    move |menu, _, _| open_menu(menu, &folders, &menu_dir)
+                }),
+        );
+    line.child(actions).context_menu(move |menu, _, _| open_menu(menu, &ctx.0, &ctx.1)).into_any_element()
+}
+
 /// Footer row directly beneath the composer card: shows git branch + status (with clickable
 /// changed-files popover), falling back to `cwd` when the task has no linked repos.
 pub fn git_footer(
     repos: Vec<RepoStatus>,
     selected: usize,
     cwd: String,
+    folders: Option<Folders>,
     compact: bool,
     touch: bool,
     on_select: impl Fn(usize, &mut App) + Clone + 'static,
@@ -422,7 +510,7 @@ pub fn git_footer(
         .anchor(Anchor::BottomLeft)
         .trigger(trigger)
         .content(move |_, _, _| {
-            git_popover_body(&repos, idx, &cwd, pop_w, touch, on_select.clone())
+            git_popover_body(&repos, idx, &cwd, &folders, pop_w, touch, on_select.clone())
         });
 
     div().w_full().child(pop)
@@ -489,6 +577,7 @@ fn git_popover_body(
     repos: &[RepoStatus],
     idx: usize,
     cwd: &str,
+    folders: &Option<Folders>,
     width: Rems,
     touch: bool,
     on_select: impl Fn(usize, &mut App) + Clone + 'static,
@@ -534,8 +623,7 @@ fn git_popover_body(
     let mut body = div().w(width).flex().flex_col().gap(theme::ICON_GAP).text_xs().text_color(theme::secondary());
 
     // Header: repo · branch + MR + upstream sync
-    body = body.child(
-        div()
+    let header = div()
             .flex()
             .items_center()
             .gap(theme::TIGHT_GAP)
@@ -552,12 +640,17 @@ fn git_popover_body(
             .children(mr_badge)
             .when(!sync_text.is_empty(), |d| {
                 d.child(div().flex_none().font_family(theme::font_mono()).text_color(theme::faint()).child(sync_text))
-            }),
-    );
+            });
+    body = body.child(with_open(header, "git-pop-repo", r.path.as_deref(), folders, touch));
 
     // Working dir subline
     if !cwd.is_empty() {
-        body = body.child(div().truncate().font_family(theme::font_mono()).text_color(theme::faint()).child(cwd.to_string()));
+        let line = div()
+            .flex()
+            .items_center()
+            .gap(theme::TIGHT_GAP)
+            .child(div().flex_1().min_w_0().truncate().font_family(theme::font_mono()).text_color(theme::faint()).child(cwd.to_string()));
+        body = body.child(with_open(line, "git-pop-folder", folders.as_ref().map(|f| f.task.as_path()), folders, touch));
     }
 
     // Repo switcher tabs when multi-repo

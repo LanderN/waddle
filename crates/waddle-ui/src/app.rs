@@ -110,6 +110,8 @@ pub struct Waddle {
     sidebar_over: bool,
     /// Preferred sidebar width in rems; clamped against viewport on render.
     sidebar_width: f32,
+    /// The id of the program the folder buttons last opened with (see `HostHooks::open_dir`).
+    pub(crate) open_target: String,
     /// Sidebar width before an active border drag; saved on mouse-up, restored on Esc.
     sidebar_drag: Option<f32>,
     show_archived: HashSet<PathBuf>,
@@ -160,6 +162,7 @@ impl Waddle {
         let sidebar = (hooks.load_pref)("sidebar")
             .and_then(|s| s.parse::<bool>().ok())
             .unwrap_or(true);
+        let open_target = (hooks.load_pref)("open_folder_target").unwrap_or_else(|| "files".into());
         let sidebar_width = panes::parse_sidebar_width((hooks.load_pref)("sidebar_width").as_deref());
 
         let bot_name = cx.new(|cx| InputState::new(window, cx).placeholder("Bot name"));
@@ -374,6 +377,7 @@ impl Waddle {
             sidebar,
             sidebar_over: false,
             sidebar_width,
+            open_target,
             sidebar_drag: None,
             show_archived: HashSet::new(),
             todos: vec![],
@@ -1568,6 +1572,12 @@ impl Waddle {
         }
         tasks.sort_by_key(|t| std::cmp::Reverse(t.0));
         tasks.into_iter().map(|t| t.1).collect()
+    }
+
+    pub(crate) fn set_open_target(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.open_target = id.to_string();
+        (self.hooks.save_pref)("open_folder_target", id).ok();
+        cx.notify();
     }
 
     fn tab_task(&self) -> Option<PathBuf> {
