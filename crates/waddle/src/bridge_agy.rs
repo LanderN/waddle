@@ -310,9 +310,10 @@ impl State {
             return;
         }
         if v["type"] == "waddle_queue_drop" {
-            if let Some(uuid) = v["uuid"].as_str()
-                && (drop_queued(&mut self.queue, uuid) || drop_queued(&mut self.urgent, uuid))
-            {
+            // Also drops a message an earlier run never took in (see `Transcript::unsent`).
+            if let Some(uuid) = v["uuid"].as_str() {
+                drop_queued(&mut self.queue, uuid);
+                drop_queued(&mut self.urgent, uuid);
                 self.write_log(&json!({"type": "waddle", "event": "dropped", "uuid": uuid}));
             }
             return;

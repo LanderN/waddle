@@ -263,6 +263,12 @@ pub enum ClientMsg {
     Interrupt {
         session: String,
     },
+    /// Drops a message claude never took in: a queued one, or one left unsent when claude
+    /// exited (see `chat::Transcript::unsent`).
+    DropUnsent {
+        session: String,
+        uuid: String,
+    },
     Resume {
         session: String,
     },

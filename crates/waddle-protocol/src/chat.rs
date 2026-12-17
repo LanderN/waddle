@@ -229,6 +229,10 @@ pub struct Transcript {
     scheduled: Option<String>,
     pub suggestion: Option<String>,
     pub outbox: Vec<Outgoing>,
+    /// Messages the owner sent that claude never took in: what the outbox held when the bridge
+    /// exited, started again or restarted claude (a queued one stays queued across a restart, as
+    /// the bridge still holds it). They stay until a `dropped` line names them.
+    pub unsent: Vec<Outgoing>,
     pub todos: Vec<Todo>,
     shells: Vec<Shell>,
     /// The `Limit` row that further limit messages fold into.
@@ -565,13 +569,19 @@ impl Transcript {
                 if text.starts_with("[waddle] ") { return }
                 let uuid = v["uuid"].as_str().unwrap_or("").to_string();
                 let queued = v["event"] == "queued";
+                self.outbox.retain(|o| o.uuid != uuid);
                 let at = if queued { self.outbox.len() } else { self.outbox.iter().position(|o| o.queued).unwrap_or(self.outbox.len()) };
                 self.outbox.insert(at, Outgoing { uuid, text, images, queued });
             }
             Some("waddle") if v["event"] == "dropped" => {
-                if let Some(uuid) = v["uuid"].as_str() {
-                    self.outbox.retain(|o| o.uuid != uuid);
-                }
+                if let Some(uuid) = v["uuid"].as_str() { self.forget(uuid) }
+            }
+            // The server's stand-in for a message left unsent before a transcript's tail.
+            Some("waddle") if v["event"] == "unsent" => {
+                let uuid = v["uuid"].as_str().unwrap_or("").to_string();
+                if self.unsent.iter().any(|o| o.uuid == uuid) { return }
+                let (text, images) = text_and_images(&v["message"]["content"]);
+                self.unsent.push(Outgoing { uuid, text, images, queued: false });
             }
             Some("waddle") if matches!(v["event"].as_str(), Some("auto_resume" | "capabilities" | "defaults" | "mode")) => {}
             Some("waddle") if v["event"] == "title" => {
@@ -594,13 +604,16 @@ impl Transcript {
                 self.context = None;
                 self.cache_at = None;
                 self.end_runs();
-                self.outbox.retain(|o| o.queued);
+                let (queued, lost) = std::mem::take(&mut self.outbox).into_iter().partition(|o| o.queued);
+                self.outbox = queued;
+                self.keep_unsent(lost);
                 self.todos.clear();
                 self.items.push(Item::Restarted);
             }
             Some("waddle") if v["event"] == "started" || v["event"] == "exited" => {
                 self.end_runs();
-                self.outbox.clear();
+                let lost = std::mem::take(&mut self.outbox);
+                self.keep_unsent(lost);
             }
             Some(kind) => self.fold(kind, v),
             None => self.fold("line", v),
@@ -824,7 +837,7 @@ impl Transcript {
     }
 
     fn add_user(&mut self, v: &Value) {
-        if let Some(uuid) = v["uuid"].as_str() { self.outbox.retain(|o| o.uuid != uuid) }
+        if let Some(uuid) = v["uuid"].as_str() { self.forget(uuid) }
         if let Some(prompt) = self.scheduled.take()
             && text_and_images(&v["message"]["content"]).0.trim() == prompt
         {
@@ -920,6 +933,19 @@ impl Transcript {
             self.items.push(Item::Info(info.to_string()));
         } else if !text.is_empty() || !images.is_empty() {
             self.push_user(text, images);
+        }
+    }
+
+    /// Removes a message from the outbox and the unsent ones: claude took it in, or the owner
+    /// dropped it.
+    fn forget(&mut self, uuid: &str) {
+        self.outbox.retain(|o| o.uuid != uuid);
+        self.unsent.retain(|o| o.uuid != uuid);
+    }
+
+    fn keep_unsent(&mut self, lost: Vec<Outgoing>) {
+        for o in lost {
+            if !self.unsent.iter().any(|u| u.uuid == o.uuid) { self.unsent.push(o) }
         }
     }
 
@@ -1678,6 +1704,44 @@ mod tests {
         let users: Vec<_> = t.items.iter().filter_map(|i| match i { Item::User { text, .. } => Some(text.as_str()), _ => None }).collect();
         assert_eq!(users, ["Say: apple", "Say: banana"]);
         assert!(t.outbox.is_empty());
+    }
+
+    /// What claude never took in stays as unsent once it exits, restarts or a bridge starts after
+    /// one that was killed, until dropped or taken in after all.
+    #[test]
+    fn keeps_messages_claude_never_took_in() {
+        let mut t = Transcript::new();
+        let msg = |event: &str, uuid: &str| json!({"type": "waddle", "event": event, "uuid": uuid,
+            "message": {"role": "user", "content": [{"type": "text", "text": uuid}]}});
+        let echo = |uuid: &str| json!({"type": "user", "uuid": uuid, "isReplay": true,
+            "message": {"role": "user", "content": [{"type": "text", "text": uuid}]}});
+        let unsent = |t: &Transcript| t.unsent.iter().map(|o| o.uuid.clone()).collect::<Vec<_>>();
+        t.add(&json!({"type": "waddle", "event": "started", "queue": true}));
+        for (event, uuid) in [("sent", "taken"), ("sent", "steered"), ("queued", "held"), ("queued", "!ls")] {
+            t.add(&msg(event, uuid));
+        }
+        t.add(&echo("taken"));
+        t.add(&json!({"type": "waddle", "event": "exited"}));
+        assert!(t.outbox.is_empty());
+        assert_eq!(unsent(&t), ["steered", "held", "!ls"]);
+        t.add(&json!({"type": "waddle", "event": "dropped", "uuid": "!ls"}));
+        // claude's CLI took it in after all: its turns come back with the message's uuid.
+        t.add(&echo("held"));
+        assert_eq!(unsent(&t), ["steered"]);
+
+        // A restart keeps what the bridge holds; a bridge that starts after one that was killed
+        // finds nothing on its way.
+        t.add(&json!({"type": "waddle", "event": "started", "queue": true}));
+        t.add(&msg("sent", "into-save-turn"));
+        t.add(&msg("queued", "after-save"));
+        t.add(&json!({"type": "waddle", "event": "restarted"}));
+        assert_eq!(unsent(&t), ["steered", "into-save-turn"]);
+        assert_eq!(t.outbox.iter().map(|o| (o.uuid.as_str(), o.queued)).collect::<Vec<_>>(), [("after-save", true)]);
+        t.add(&json!({"type": "waddle", "event": "started", "queue": true}));
+        assert_eq!(unsent(&t), ["steered", "into-save-turn", "after-save"]);
+        // The server's stand-in for one before a tail cut adds nothing already there.
+        t.add(&msg("unsent", "steered"));
+        assert_eq!(t.unsent.len(), 3);
     }
 
     #[test]

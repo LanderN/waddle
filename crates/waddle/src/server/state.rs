@@ -1254,6 +1254,7 @@ impl ServerState {
                     spawn_hc_bg(shared, &self.rt, move || hc::interrupt(&addr));
                 }
             }
+            ClientMsg::DropUnsent { session: id, uuid } => self.drop_unsent(shared, &id, &uuid),
             ClientMsg::Resume { session: id } => {
                 if !self.listed || self.live_or_starting(&id) { return }
                 let Some(resume) = self.session(&id).map(|s| self.has_transcript(s)) else { return };
@@ -2100,6 +2101,26 @@ impl ServerState {
             if let Some(Err(e)) = written {
                 eprintln!("waddle serve: rename {}: {e}", path.display());
             }
+        });
+    }
+
+    /// Drops a message claude never took in: a running bridge logs it `dropped` (and lets go of
+    /// it if it still holds it); for a chat that isn't running, or runs in the agent's CLI, the
+    /// server appends that line to the transcript itself, on this machine only.
+    fn drop_unsent(&mut self, shared: &SharedState, id: &str, uuid: &str) {
+        let Some(session) = self.session(id).cloned() else { return };
+        if self.live_or_starting(id) && !session.cli {
+            let line = serde_json::json!({"type": "waddle_queue_drop", "uuid": uuid}).to_string();
+            if let Err(e) = self.send_message(shared, id, line, true) { eprintln!("waddle serve: drop {uuid}: {e}") }
+            return;
+        }
+        if session.machine().is_some() { return }
+        let Some(path) = self.transcript_of(id) else { return };
+        let line = format!("{}\n", serde_json::json!({"type": "waddle", "event": "dropped", "uuid": uuid}));
+        self.rt.spawn_blocking(move || {
+            let appended = std::fs::OpenOptions::new().append(true).open(&path)
+                .and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
+            if let Err(e) = appended { eprintln!("waddle serve: drop in {}: {e}", path.display()) }
         });
     }
 

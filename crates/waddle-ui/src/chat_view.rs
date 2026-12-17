@@ -460,13 +460,28 @@ impl ChatView {
         self.app.update(cx, |app, cx| app.send(&id, line, true, cx).ok()).ok();
     }
 
+    /// Drops a message claude never took in, also once claude no longer runs (see `Transcript::unsent`).
+    fn drop_unsent(&mut self, uuid: &str) {
+        self.client.send(ClientMsg::DropUnsent { session: self.session.clone(), uuid: uuid.to_string() });
+    }
+
     fn edit_queued(&mut self, uuid: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(o) = self.transcript.outbox.iter().find(|o| o.queued && o.uuid == uuid) else { return };
-        let text = o.text.clone();
-        let images: Vec<(String, Vec<u8>)> = o.images.iter()
-            .map(|i| (i.kind.mime().to_string(), i.bytes.to_vec()))
-            .collect();
+        let (text, images) = edit_parts(o);
         self.drop_queued(uuid, cx);
+        self.refill_composer(text, images, window, cx);
+    }
+
+    fn edit_unsent(&mut self, uuid: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let t = &self.transcript;
+        let Some(o) = t.unsent.iter().chain(&t.outbox).find(|o| o.uuid == uuid) else { return };
+        let (text, images) = edit_parts(o);
+        self.drop_unsent(uuid);
+        self.refill_composer(text, images, window, cx);
+    }
+
+    /// Puts a message's text and images back in the composer, ahead of what it holds.
+    fn refill_composer(&mut self, text: String, images: Vec<(String, Vec<u8>)>, window: &mut Window, cx: &mut Context<Self>) {
         if !images.is_empty() {
             self.attachments.extend(images);
         }
@@ -836,15 +851,24 @@ impl ChatView {
     /// The last row: what claude is writing and the working indicator, then the messages on their
     /// way to it.
     #[allow(clippy::too_many_arguments)]
-    fn partial_row(&mut self, ix: usize, working: bool, links: Links, rem: Pixels, touch: bool, entity: WeakEntity<Self>) -> AnyElement {
+    fn partial_row(&mut self, ix: usize, working: bool, ended: bool, links: Links, rem: Pixels, touch: bool, entity: WeakEntity<Self>) -> AnyElement {
         let streaming = self.streaming(ix, working, links, touch, entity.clone());
         let room = self.image_room(BUBBLE, 2. * theme::PANEL_PAD.0);
         let md = self.md(room, entity.clone());
         let queue_ops = self.transcript.bridge_queue_ops;
-        let outbox = self.agent.is_none().then_some(&self.transcript.outbox).into_iter().flatten();
-        let rows: Vec<_> = outbox
+        // A message still on its way when claude ended without saying so (killed) is not sent either.
+        let main = self.agent.is_none();
+        let t = &self.transcript;
+        let unsent = t.unsent.iter().map(|o| (o, Sending::Unsent));
+        let outbox = t.outbox.iter().map(|o| (o, match () {
+            _ if ended => Sending::Unsent,
+            _ if o.queued && queue_ops => Sending::QueuedOps,
+            _ if o.queued => Sending::Queued,
+            _ => Sending::Pending,
+        }));
+        let rows: Vec<_> = unsent.chain(outbox).filter(|_| main)
             .enumerate()
-            .map(|(i, o)| outgoing(o, i, &mut self.images, self.app.clone(), entity.clone(), queue_ops, touch, room, rem, &md))
+            .map(|(i, (o, state))| outgoing(o, i, state, &mut self.images, self.app.clone(), entity.clone(), touch, room, rem, &md))
             .collect();
         div().flex().flex_col().pb(theme::PANEL_PAD).child(streaming).children(rows).into_any_element()
     }
@@ -871,7 +895,8 @@ impl ChatView {
         let links = self.links(ix, working);
         let live = (self.live_row(working) == Some(ix)).then(|| self.turn_started());
         let Some(item) = self.transcript.view(self.agent.as_deref()).get(ix) else {
-            return self.partial_row(ix, working, links, rem, touch, entity);
+            let ended = self.ended(cx);
+            return self.partial_row(ix, working, ended, links, rem, touch, entity);
         };
         let cwd = self.transcript.cwd.as_deref();
         match self.slots.get(ix).copied().unwrap_or(Slot::Single) {
@@ -1575,31 +1600,51 @@ impl Drop for ChatView {
 /// in or "Queued" (with Send now / Edit / Drop when the bridge supports queue operations) until the
 /// turn ends.
 #[allow(clippy::too_many_arguments)]
+/// A message's text and images as the composer takes them.
+fn edit_parts(o: &Outgoing) -> (String, Vec<(String, Vec<u8>)>) {
+    (o.text.clone(), o.images.iter().map(|i| (i.kind.mime().to_string(), i.bytes.to_vec())).collect())
+}
+
+/// Where a message on its way to claude stands, for its row.
+#[derive(Clone, Copy, PartialEq)]
+enum Sending {
+    Pending,
+    /// Held by a bridge that can't send, edit or drop it on request.
+    Queued,
+    /// Held by a bridge that takes "Send now", Edit and Drop.
+    QueuedOps,
+    /// Never taken in by a claude that has since exited (see `Transcript::unsent`).
+    Unsent,
+}
+
+#[allow(clippy::too_many_arguments)]
 fn outgoing(
     o: &Outgoing,
     i: usize,
+    state: Sending,
     images: &mut HashMap<usize, CachedImage>,
     app: WeakEntity<Waddle>,
     entity: WeakEntity<ChatView>,
-    queue_ops: bool,
     touch: bool,
     room: Rems,
     rem: Pixels,
     md: &markdown::Context,
 ) -> Div {
     let imgs: Vec<_> = o.images.iter().map(|img| image_el(img, images, app.clone(), room, rem)).collect();
-    let footer = if o.queued && queue_ops {
-        let (u1, u2, u3) = (o.uuid.clone(), o.uuid.clone(), o.uuid.clone());
-        let (e1, e2, e3) = (entity.clone(), entity.clone(), entity);
-        let qbtn = |id: (&'static str, usize), icon: IconName, label: &'static str| {
-            Button::new(id).ghost()
-                .when(!touch, |b| b.xsmall())
-                .when(touch, |b| b.h(theme::TOUCH_SM).px(theme::ICON_GAP))
-                .icon(icon)
-                .label(label)
-        };
-        div().flex().flex_wrap().items_center().justify_end().gap(theme::TIGHT_GAP)
-            .child(div().text_xs().text_color(theme::faint()).pr(theme::TIGHT_GAP).child("Queued"))
+    let label = |text: &'static str| div().text_xs().text_color(theme::faint()).child(text);
+    let qbtn = |id: (&'static str, usize), icon: IconName, text: &'static str| {
+        Button::new(id).ghost()
+            .when(!touch, |b| b.xsmall())
+            .when(touch, |b| b.h(theme::TOUCH_SM).px(theme::ICON_GAP))
+            .icon(icon)
+            .label(text)
+    };
+    let buttons = || div().flex().flex_wrap().items_center().justify_end().gap(theme::TIGHT_GAP);
+    let (u1, u2, u3) = (o.uuid.clone(), o.uuid.clone(), o.uuid.clone());
+    let (e1, e2, e3) = (entity.clone(), entity.clone(), entity);
+    let footer = match state {
+        Sending::QueuedOps => buttons()
+            .child(label("Queued").pr(theme::TIGHT_GAP))
             .child(qbtn(("q-now", i), IconName::ArrowUp, "Send now")
                 .text_color(theme::primary())
                 .on_click(move |_, _, cx| { e1.update(cx, |this, cx| this.send_queued_now(&u1, cx)).ok(); }))
@@ -1608,9 +1653,17 @@ fn outgoing(
                 .on_click(move |_, window, cx| { e2.update(cx, |this, cx| this.edit_queued(&u2, window, cx)).ok(); }))
             .child(qbtn(("q-drop", i), IconName::Close, "Drop")
                 .text_color(theme::secondary())
-                .on_click(move |_, _, cx| { e3.update(cx, |this, cx| this.drop_queued(&u3, cx)).ok(); }))
-    } else {
-        div().text_xs().text_color(theme::faint()).child(if o.queued { "Queued" } else { "Pending" })
+                .on_click(move |_, _, cx| { e3.update(cx, |this, cx| this.drop_queued(&u3, cx)).ok(); })),
+        Sending::Unsent => buttons()
+            .child(label("Not sent").pr(theme::TIGHT_GAP))
+            .child(qbtn(("u-edit", i), IconName::Pencil, "Edit")
+                .text_color(theme::secondary())
+                .on_click(move |_, window, cx| { e2.update(cx, |this, cx| this.edit_unsent(&u2, window, cx)).ok(); }))
+            .child(qbtn(("u-drop", i), IconName::Close, "Drop")
+                .text_color(theme::secondary())
+                .on_click(move |_, _, cx| { e3.update(cx, |this, _| this.drop_unsent(&u3)).ok(); })),
+        Sending::Queued => label("Queued"),
+        Sending::Pending => label("Pending"),
     };
     div().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).flex().flex_col().items_end().gap(theme::TIGHT_GAP)
         .child(bubble().opacity(0.6)

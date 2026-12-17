@@ -306,10 +306,11 @@ fn run_claude(mut args: Args) -> ! {
                     writeln!(log, "{}", json!({"type": "waddle", "event": "auto_resume", "at": null})).ok();
                 }
                 if v["type"] == "waddle_resume_cancel" { continue }
+                // Also drops a message an earlier claude never took in (see `Transcript::unsent`).
                 if v["type"] == "waddle_queue_drop" {
-                    if let Some(uuid) = v["uuid"].as_str()
-                        && (drop_queued(&mut queue, uuid) || bash_queue.iter().position(|(m, _)| m["uuid"] == uuid).and_then(|i| bash_queue.remove(i)).is_some())
-                    {
+                    if let Some(uuid) = v["uuid"].as_str() {
+                        drop_queued(&mut queue, uuid);
+                        bash_queue.retain(|(m, _)| m["uuid"] != uuid);
                         writeln!(log, "{}", json!({"type": "waddle", "event": "dropped", "uuid": uuid})).ok();
                     }
                     continue;

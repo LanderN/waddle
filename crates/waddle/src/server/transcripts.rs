@@ -83,7 +83,8 @@ fn poll_local(session: &str, path: &Path, map: &mut HashMap<Viewer, Subscription
             let Ok(start) = line_start(&mut file, len - TAIL_BYTES) else { continue };
             sub.offset = start;
             reset |= start > 0;
-            head = capabilities_before(&mut file, start).unwrap_or_default();
+            head = capabilities_before(&mut file, start).unwrap_or_default()
+                + &unsent_before(&mut file, start).unwrap_or_default();
         }
         if len <= sub.offset { continue }
         let start = sub.offset;
@@ -161,6 +162,37 @@ fn capabilities_before(file: &mut std::fs::File, before: u64) -> Option<String> 
     }
 }
 
+/// How far before a tail cut `unsent_before` looks for messages on their way to claude.
+const UNSENT_LOOKBACK: u64 = 16 << 20;
+
+/// What a tail cut at `before` misses of the messages still on their way to claude and those
+/// left unsent (see `Transcript::unsent`), from the `UNSENT_LOOKBACK` bytes before it: as the
+/// `sent` and `queued` lines that put them in the outbox, and as `unsent` lines.
+fn unsent_before(file: &mut std::fs::File, before: u64) -> Option<String> {
+    use waddle_protocol::chat::{Outgoing, Transcript, user_message};
+    let from = line_start(file, before.saturating_sub(UNSENT_LOOKBACK)).ok()?;
+    file.seek(SeekFrom::Start(from)).ok()?;
+    let mut buf = Vec::new();
+    file.by_ref().take(before - from).read_to_end(&mut buf).ok()?;
+    // Only the bridge's own lines and user messages move messages in and out of the outbox.
+    let (waddle, user) = (memchr::memmem::Finder::new(br#""type":"waddle""#), memchr::memmem::Finder::new(br#""type":"user""#));
+    let mut t = Transcript::new();
+    for line in buf.split(|&b| b == b'\n') {
+        let start = &line[..line.len().min(32)];
+        if (waddle.find(start).is_some() || user.find(start).is_some())
+            && let Ok(v) = serde_json::from_slice(line) {
+                t.add(&v);
+            }
+    }
+    let line = |event: &str, o: &Outgoing| {
+        let images: Vec<_> = o.images.iter().map(|i| (i.kind.mime().to_string(), i.bytes.to_vec())).collect();
+        let message = &user_message(&o.text, &images)["message"];
+        format!("{}\n", serde_json::json!({"type": "waddle", "event": event, "uuid": o.uuid, "message": message}))
+    };
+    let unsent = t.unsent.iter().map(|o| line("unsent", o));
+    Some(unsent.chain(t.outbox.iter().map(|o| line(if o.queued { "queued" } else { "sent" }, o))).collect())
+}
+
 /// The start of the line holding byte `at`: `at` itself when a line ends just before it.
 fn line_start(file: &mut std::fs::File, at: u64) -> std::io::Result<u64> {
     const BLOCK: u64 = 64 << 10;
@@ -234,7 +266,8 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// A tail cut after the bridge's `started` line still tells the chat that the bridge queues.
+    /// A tail cut after the bridge's `started` line still tells the chat that the bridge queues,
+    /// and still holds the messages on their way to claude before the cut.
     #[test]
     fn a_cut_tail_carries_the_bridges_capabilities() {
         let dir = std::env::temp_dir().join(format!("waddle-transcript-caps-{}", std::process::id()));
@@ -242,7 +275,11 @@ mod tests {
         let path = dir.join("t.jsonl");
         let started = r#"{"type":"waddle","event":"started","queue":true,"queue_ops":true,"written_at":"2026-12-16T15:26:41Z"}"#;
         let filler = format!("{{\"type\":\"system\",\"subtype\":\"x\",\"pad\":\"{}\"}}\n", "x".repeat(999));
-        std::fs::write(&path, format!("{started}\n{}", filler.repeat(3 * TAIL_BYTES as usize / filler.len()))).unwrap();
+        let msg = |event: &str, uuid: &str| format!(r#"{{"type":"waddle","event":"{event}","uuid":"{uuid}","message":{{"role":"user","content":[{{"type":"text","text":"{uuid}"}}]}}}}"#);
+        let echo = r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"taken"}]},"uuid":"taken","isReplay":true}"#;
+        let before = [started.to_string(), msg("sent", "taken"), echo.into(), msg("queued", "held")].join("\n");
+        let exited = r#"{"type":"waddle","event":"exited"}"#;
+        std::fs::write(&path, format!("{before}\n{}{exited}\n", filler.repeat(3 * TAIL_BYTES as usize / filler.len()))).unwrap();
         let mut hub = TranscriptHub::new();
         let (sink, mut rx) = tokio::sync::mpsc::unbounded_channel();
         hub.subscribe("s".into(), (1, None), sink, 0);
@@ -252,6 +289,7 @@ mod tests {
         let mut t = waddle_protocol::chat::Transcript::new();
         t.feed(data.as_bytes());
         assert!(t.bridge_queues && t.bridge_queue_ops);
+        assert_eq!(t.unsent.iter().map(|o| o.text.as_str()).collect::<Vec<_>>(), ["held"]);
         std::fs::remove_dir_all(&dir).ok();
     }
 
