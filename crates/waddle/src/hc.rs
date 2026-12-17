@@ -235,7 +235,7 @@ pub fn start(session: &Session, resume: bool) -> Result<String, String> {
         None => {
             let exe = own_exe().map_err(|e| e.to_string())?.to_string_lossy().into_owned();
             let mut env = vec![format!("WADDLE_SOCKET={}", crate::control::socket().display())];
-            env.extend(std::env::var("XDG_STATE_HOME").ok().map(|d| format!("XDG_STATE_HOME={d}")));
+            env.push(format!("XDG_STATE_HOME={}", crate::store::state_dir().parent().unwrap().display()));
             env.extend(desktop_env(std::env::vars_os()));
             (exe, env)
         }
