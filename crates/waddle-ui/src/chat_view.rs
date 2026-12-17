@@ -1330,7 +1330,6 @@ impl ChatView {
             .cursor_pointer().hover(|s| s.bg(theme::selected()))
             .child(Icon::new(IconName::ListTodo).size(if touch { theme::ICON } else { theme::ICON_SM }).text_color(icon_color))
             .child(div().min_w_0().truncate().child(summary))
-            .child(Icon::new(if self.todos_open { IconName::ChevronDown } else { IconName::ChevronUp }).size(theme::ICON_XS).text_color(theme::faint()))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.todos_open = !this.todos_open;
                 cx.notify();
