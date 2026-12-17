@@ -919,12 +919,12 @@ impl Waddle {
         self.send_layout(LayoutOp::Open {
             task: task.map(Path::to_path_buf),
             content,
-            area: self.layout.area,
+            area: Some(self.layout.area),
         });
     }
 
     fn split(&mut self, dir: Dir, _window: &mut Window, _cx: &mut Context<Self>) {
-        self.send_layout(LayoutOp::Split { dir, area: self.layout.area });
+        self.send_layout(LayoutOp::Split { dir, area: Some(self.layout.area) });
     }
 
     fn choose(&mut self, pane: u64, agent: Option<Agent>, _window: &mut Window, _cx: &mut Context<Self>) {
@@ -936,26 +936,26 @@ impl Waddle {
     }
 
     fn add_terminal(&mut self, task: PathBuf, _window: &mut Window, _cx: &mut Context<Self>) {
-        self.send_layout(LayoutOp::AddTerminal { task, area: self.layout.area });
+        self.send_layout(LayoutOp::AddTerminal { task, area: Some(self.layout.area) });
     }
 
     fn add_pane(&mut self, task: PathBuf, _window: &mut Window, _cx: &mut Context<Self>) {
-        self.send_layout(LayoutOp::AddPane { task, area: self.layout.area });
+        self.send_layout(LayoutOp::AddPane { task, area: Some(self.layout.area) });
     }
 
     fn open_task(&mut self, task: PathBuf, _window: &mut Window, _cx: &mut Context<Self>) {
-        self.send_layout(LayoutOp::OpenTask { task, area: self.layout.area });
+        self.send_layout(LayoutOp::OpenTask { task, area: Some(self.layout.area) });
     }
 
     fn add_agent(&mut self, task: PathBuf, agent: Option<Agent>, _window: &mut Window, _cx: &mut Context<Self>) {
-        self.send_layout(LayoutOp::AddAgent { task, agent, area: self.layout.area });
+        self.send_layout(LayoutOp::AddAgent { task, agent, area: Some(self.layout.area) });
     }
 
     pub fn open_subagent(&mut self, session: &str, tool: &str, _window: &mut Window, _cx: &mut Context<Self>) {
         self.send_layout(LayoutOp::OpenSubagent {
             session: session.into(),
             tool: tool.into(),
-            area: self.layout.area,
+            area: Some(self.layout.area),
         });
     }
 
@@ -1249,7 +1249,7 @@ impl Waddle {
     }
 
     pub(crate) fn open_bot(&mut self, name: &str, _window: &mut Window, _cx: &mut Context<Self>) {
-        self.send_layout(LayoutOp::OpenBot { name: name.to_string(), area: self.layout.area });
+        self.send_layout(LayoutOp::OpenBot { name: name.to_string(), area: Some(self.layout.area) });
     }
 
     fn remove_bot(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {

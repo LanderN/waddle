@@ -1714,7 +1714,7 @@ impl ServerState {
     fn handle_layout(&mut self, shared: &SharedState, op: LayoutOp) {
         match op {
             LayoutOp::Split { dir, area } => {
-                self.layout.area = area;
+                self.layout.set_area(area);
                 let from = self
                     .focused_folder()
                     .or(self.layout.tab().task.clone())
@@ -1753,11 +1753,11 @@ impl ServerState {
                 self.emit_layout();
             }
             LayoutOp::Open { task, content, area } => {
-                self.layout.area = area;
+                self.layout.set_area(area);
                 self.open_content(task.as_deref(), content);
             }
             LayoutOp::OpenTask { task, area } => {
-                self.layout.area = area;
+                self.layout.set_area(area);
                 if self.layout.task_focus(&task).is_some() {
                     self.layout.show_task(&task);
                     self.emit_layout();
@@ -1787,7 +1787,7 @@ impl ServerState {
                 }
             }
             LayoutOp::OpenSubagent { session, tool, area } => {
-                self.layout.area = area;
+                self.layout.set_area(area);
                 let content = Content::Subagent { session: session.clone(), tool };
                 let pane = self.layout.showing(&content).unwrap_or_else(|| {
                     let chat = self
@@ -1800,11 +1800,11 @@ impl ServerState {
                 self.emit_layout();
             }
             LayoutOp::OpenBot { name, area } => {
-                self.layout.area = area;
+                self.layout.set_area(area);
                 self.open_bot(shared, &name);
             }
             LayoutOp::AddAgent { task, agent, area } => {
-                self.layout.area = area;
+                self.layout.set_area(area);
                 let machine = machine::split(&task).0;
                 let agent = match agent {
                     Some(a) => {
@@ -1819,7 +1819,7 @@ impl ServerState {
                 self.emit_layout();
             }
             LayoutOp::AddTerminal { task, area } => {
-                self.layout.area = area;
+                self.layout.set_area(area);
                 let cwd = self.cwd_in(&task);
                 self.layout.show_task(&task);
                 let pane = self.layout.place(Content::Empty);
@@ -1827,7 +1827,7 @@ impl ServerState {
                 self.start_shell(shared, pane, cwd);
             }
             LayoutOp::AddPane { task, area } => {
-                self.layout.area = area;
+                self.layout.set_area(area);
                 let from = self.cwd_in(&task);
                 self.layout.show_task(&task);
                 let pane = self.layout.place(Content::Empty);

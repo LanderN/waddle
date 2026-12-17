@@ -356,6 +356,11 @@ impl Layout {
         true
     }
 
+    /// Takes a client's main area for new splits; none keeps the last one (see `LayoutOp`).
+    pub fn set_area(&mut self, area: Option<(f32, f32)>) {
+        if let Some(area) = area { self.area = area }
+    }
+
     /// Splits a pane in whichever tab holds it along `dir`, leaving the focus alone.
     pub fn split_beside(&mut self, pane: u64, dir: Dir, content: Content) -> u64 {
         let id = self.next_id;
@@ -481,6 +486,7 @@ mod tests {
         assert_eq!(fit(Dir::Right, 1.5 * w, 1.5 * h), Dir::Right);
         assert_eq!(fit(Dir::Down, 1.5 * w, 1.5 * h), Dir::Down);
         let mut l = Layout { area: (3. * w, 3. * h), ..Layout::default() };
+        l.set_area(None);
         l.place(Content::Chat("a".into()));
         let b = l.place(Content::Chat("b".into()));
         l.split_beside(b, Dir::Right, Content::Empty);

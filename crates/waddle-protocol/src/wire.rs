@@ -181,19 +181,21 @@ pub enum ServerMsg {
 }
 
 /// High-level synced layout operations sent by clients and executed atomically on the server.
+/// `area` is the sending client's main area in rems, which new splits fit in (`Layout::area`); a
+/// client showing the tab's panes as tabs sends none, so the server keeps the last one it got.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum LayoutOp {
-    Split { dir: Dir, area: (f32, f32) },
+    Split { dir: Dir, #[serde(default)] area: Option<(f32, f32)> },
     Choose { pane: u64, agent: Option<Agent> },
-    Open { task: Option<PathBuf>, content: Content, area: (f32, f32) },
-    OpenTask { task: PathBuf, area: (f32, f32) },
-    OpenSubagent { session: String, tool: String, area: (f32, f32) },
-    OpenBot { name: String, area: (f32, f32) },
-    AddAgent { task: PathBuf, agent: Option<Agent>, area: (f32, f32) },
-    AddTerminal { task: PathBuf, area: (f32, f32) },
+    Open { task: Option<PathBuf>, content: Content, #[serde(default)] area: Option<(f32, f32)> },
+    OpenTask { task: PathBuf, #[serde(default)] area: Option<(f32, f32)> },
+    OpenSubagent { session: String, tool: String, #[serde(default)] area: Option<(f32, f32)> },
+    OpenBot { name: String, #[serde(default)] area: Option<(f32, f32)> },
+    AddAgent { task: PathBuf, agent: Option<Agent>, #[serde(default)] area: Option<(f32, f32)> },
+    AddTerminal { task: PathBuf, #[serde(default)] area: Option<(f32, f32)> },
     /// An empty pane in the task, placed as `AddTerminal` places its shell.
-    AddPane { task: PathBuf, area: (f32, f32) },
+    AddPane { task: PathBuf, #[serde(default)] area: Option<(f32, f32)> },
     ShellTab {
         #[serde(default)]
         machine: Option<String>,
