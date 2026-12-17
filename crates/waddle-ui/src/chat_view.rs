@@ -822,6 +822,7 @@ impl ChatView {
         if self.agent.is_none() {
             match &p.kind {
                 PartialKind::Thinking => return "Thinking".into(),
+                PartialKind::Compacting => return "Compacting".into(),
                 PartialKind::Text if !p.text.is_empty() => return "Writing".into(),
                 PartialKind::Tool(name) => return tool_phase(name, &p.text),
                 PartialKind::Text => {}

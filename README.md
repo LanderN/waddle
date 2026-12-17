@@ -343,7 +343,7 @@ on any tab (by its title), which it shows.
   its own pane. Thinking and tool calls are collapsed;
   click one to open it (an edit shows as a diff, highlighted by the file's language, with line numbers and context when claude reports them). Both stream while claude writes them. While claude's turn runs, the chat ends in a
   row with that circling dot and a silver label with a soft highlight sweeping across it, then the turn's time:
-  "Thinking" while claude starts a thinking block, "Writing" under the text it streams, the call it
+  "Thinking" while claude starts a thinking block, "Compacting" while it compacts the context, "Writing" under the text it streams, the call it
   is still writing ("Running cargo test", "Reading main.rs"), else "Working". Once a call runs, its
   own row carries the shimmer instead: its verb shimmers and the turn's time sits at the row's right
   end, before its Background button. Subagents left running after the turn don't show it. While a

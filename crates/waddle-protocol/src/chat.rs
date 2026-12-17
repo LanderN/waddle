@@ -184,6 +184,9 @@ pub enum PartialKind {
     /// A thinking block: only its start is streamed, so `text` stays empty.
     Thinking,
     Tool(String),
+    /// claude compacts the context: from a `compacting` status until another status, the
+    /// `compact_boundary`, the turn's end or claude's exit.
+    Compacting,
 }
 
 #[derive(Default)]
@@ -295,6 +298,7 @@ impl Transcript {
             }
             match v["event"].as_str() {
                 Some("started" | "restarted") => {
+                    self.end_compacting();
                     self.started = None;
                     self.awaiting_start = true;
                     self.resume = None;
@@ -305,7 +309,7 @@ impl Transcript {
                     self.default_effort = v["effort"].as_str().map(String::from);
                     self.settings_mode = v["mode"].as_str().map(String::from);
                 }
-                Some("exited") => { self.started = None; self.awaiting_start = false; self.resume = None }
+                Some("exited") => { self.started = None; self.awaiting_start = false; self.resume = None; self.end_compacting() }
                 Some("auto_resume") => {
                     self.resume = v["at"].as_i64();
                     if let Some(i) = self.limit { self.touch(i) }
@@ -400,12 +404,17 @@ impl Transcript {
                     self.touch(i);
                 }
             }
+            Some("system") if v["subtype"] == "status" && v["status"] == "compacting" => {
+                self.partial = Partial { kind: PartialKind::Compacting, text: String::new() };
+            }
+            Some("system") if v["subtype"] == "status" => self.end_compacting(),
             Some("system") if v["subtype"] == "compact_boundary" => {
+                self.end_compacting();
                 let m = &v["compact_metadata"];
                 self.context = None;
                 self.items.push(Item::Compacted { trigger: m["trigger"].as_str().map(String::from), pre_tokens: m["pre_tokens"].as_u64() });
             }
-            Some("system") if matches!(v["subtype"].as_str(), Some("thinking_tokens" | "status" | "background_tasks_changed"
+            Some("system") if matches!(v["subtype"].as_str(), Some("thinking_tokens" | "background_tasks_changed"
                 | "permission_check_status" | "hook_started" | "commands_changed")) => {}
             Some("system") if v["subtype"] == "hook_response" => {
                 if v["outcome"] == "success" && v["exit_code"].as_i64().unwrap_or(0) == 0 { return }
@@ -673,6 +682,10 @@ impl Transcript {
             v["request_id"].as_str().map(|id| format!("Request {id}"))]
             .into_iter().flatten().filter(|s| !s.is_empty() && *s != label).collect::<Vec<_>>().join("\n\n");
         if body.is_empty() { self.items.push(Item::Note(label)) } else { self.items.push(Item::Folded { label, body }) }
+    }
+
+    fn end_compacting(&mut self) {
+        if self.partial.kind == PartialKind::Compacting { self.partial = Partial::default() }
     }
 
     fn fold(&mut self, label: &str, v: &Value) {
@@ -1577,7 +1590,8 @@ mod tests {
         assert_eq!(t.items.len(), 5);
     }
 
-    /// The partial block follows what claude starts writing, and the whole message replaces it.
+    /// The partial block follows what claude starts writing or a compaction, and the whole message
+    /// or the compaction's end replaces it.
     #[test]
     fn follows_the_block_claude_is_writing() {
         let mut t = Transcript::new();
@@ -1591,6 +1605,18 @@ mod tests {
         assert!(t.partial.kind == PartialKind::Tool("Read".into()) && t.partial.text == "/w/a.rs");
         t.add(&json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "Let me look."}]}}));
         assert!(t.partial.kind == PartialKind::Text && t.partial.text.is_empty());
+        let compacting = |chars| json!({"type": "system", "subtype": "status", "status": "compacting", "compact_output_chars": chars});
+        t.add(&compacting(0));
+        t.add(&compacting(7003));
+        assert!(t.partial.kind == PartialKind::Compacting);
+        t.add(&json!({"type": "system", "subtype": "status", "status": null, "compact_result": "success"}));
+        assert!(t.partial.kind == PartialKind::Text);
+        t.add(&compacting(0));
+        t.add(&json!({"type": "system", "subtype": "compact_boundary", "compact_metadata": {"trigger": "auto"}}));
+        assert!(t.partial.kind == PartialKind::Text);
+        t.add(&compacting(0));
+        t.add(&json!({"type": "waddle", "event": "exited"}));
+        assert!(t.partial.kind == PartialKind::Text);
     }
 
     #[test]
