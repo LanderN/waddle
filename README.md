@@ -382,8 +382,11 @@ on any tab (by its title), which it shows.
   to its prompt, and claude's copy of the prompt is left out. A message from another session
   (one `hc send` wrapped as `<hc from="<terminal id> <terminal name>">` because it ran in an hc
   terminal, or one of Claude Code's messages between sessions), or a subagent's report whose Agent
-  call isn't in the chat, shows as "Message from" and the sender, with its text (collapsed when
-  long); claude still gets an hc message as it came. A call the permission check refused
+  call isn't in the chat, shows on the left as a neutral bubble with the sender's avatar beside
+  it and its name, kind and time above it: a bot (hc's `bot-<name>`) by name with its avatar, a
+  chat (`pd-<session id prefix>`) by its title, anything else by its terminal or Claude name. In a
+  pane under 32rem wide a long one folds to its first lines until "Show all". One still on its way
+  to claude shows the same, faded. claude still gets an hc message as it came. A call the permission check refused
   says why on its card ("Denied: …"). The chat leaves out the bookkeeping Claude Code's TUI doesn't
   show (background task lists, permission check progress, hooks that ran fine, heartbeats, each
   command's queued/started/completed states) and shows

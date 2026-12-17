@@ -1219,6 +1219,16 @@ impl Waddle {
         self.session_view(id).map(|sv| &sv.session)
     }
 
+    /// The chat whose id starts with `prefix`, as hc names its terminal (see `chat_view::peer`).
+    pub(crate) fn session_by_prefix(&self, prefix: &str) -> Option<&Session> {
+        self.sessions.iter().map(|sv| &sv.session).find(|s| s.id.starts_with(prefix))
+    }
+
+    /// A bot's avatar, when it has one that decodes.
+    pub(crate) fn avatar(&self, bot: &str) -> Option<Arc<Image>> {
+        self.avatars.get(bot).cloned()
+    }
+
     pub fn status(&self, s: &Session) -> Status {
         let status = Status::of(self.word(&s.id));
         match self.terminals.get(&s.id) {

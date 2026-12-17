@@ -16,7 +16,7 @@ use gpui_kit::*;
 use waddle_protocol::agent::Agent;
 use waddle_protocol::chat::{
     Answer, BASH_MODE, ImageBytes, ImageKind, Item, Outgoing, PartialKind, Run, Sender, Todo, TodoStatus, Tool, Transcript,
-    image_message, is_agent_name, is_file_tool, looks_like_command, parse_todos, todo_summary, tokens,
+    hc_message, image_message, is_agent_name, is_file_tool, looks_like_command, parse_todos, todo_summary, tokens,
     tool_summary, tool_target, user_message,
 };
 use waddle_protocol::model::Status;
@@ -877,7 +877,7 @@ impl ChatView {
     /// The last row: what claude is writing and the working indicator, then the messages on their
     /// way to it.
     #[allow(clippy::too_many_arguments)]
-    fn partial_row(&mut self, ix: usize, working: bool, ended: bool, links: Links, rem: Pixels, touch: bool, entity: WeakEntity<Self>) -> AnyElement {
+    fn partial_row(&mut self, ix: usize, working: bool, ended: bool, links: Links, rem: Pixels, touch: bool, entity: WeakEntity<Self>, cx: &App) -> AnyElement {
         let streaming = self.streaming(ix, working, links, touch, entity.clone());
         let room = self.image_room(BUBBLE, 2. * theme::PANEL_PAD.0);
         let md = self.md(room, entity.clone());
@@ -892,9 +892,11 @@ impl ChatView {
             _ if o.queued => Sending::Queued,
             _ => Sending::Pending,
         }));
-        let rows: Vec<_> = unsent.chain(outbox).filter(|_| main)
+        let rows: Vec<_> = unsent.chain(outbox).filter(|_| main).collect();
+        let peers: Vec<_> = rows.iter().map(|(o, _)| hc_message(&o.text).map(|(from, _)| self.peer(&Sender::Terminal(from.into()), cx))).collect();
+        let rows: Vec<_> = rows.into_iter().zip(peers)
             .enumerate()
-            .map(|(i, (o, state))| outgoing(o, i, state, &mut self.images, self.app.clone(), entity.clone(), touch, room, rem, &md))
+            .map(|(i, ((o, state), peer))| outgoing(o, i, state, peer, &mut self.images, self.app.clone(), entity.clone(), touch, room, rem, &md))
             .collect();
         div().flex().flex_col().pb(theme::PANEL_PAD).child(streaming).children(rows).into_any_element()
     }
@@ -932,7 +934,7 @@ impl ChatView {
         let live = (self.live_row(working) == Some(ix)).then(|| self.call_started());
         let Some(item) = self.transcript.view(self.agent.as_deref()).get(ix) else {
             let ended = self.ended(cx);
-            return self.partial_row(ix, working, ended, links, rem, touch, entity);
+            return self.partial_row(ix, working, ended, links, rem, touch, entity, cx);
         };
         let cwd = self.transcript.cwd.as_deref();
         match self.slots.get(ix).copied().unwrap_or(Slot::Single) {
@@ -1193,19 +1195,26 @@ impl ChatView {
             Item::Cleared => divider("Conversation cleared".into()).into_any_element(),
             Item::Note(text) => rail_row(links, touch, Some(dot_icon(IconName::Info, None)), false,
                 rail_line(touch).text_xs().text_color(theme::faint()).child(div().min_w_0().child(text.clone()))).into_any_element(),
-            Item::Message { from: Sender::Terminal(from) | Sender::Session(from), text, .. } => {
-                // A long message opens on a click, like a thought.
+            Item::Message { from, text, at } => {
+                let peer = self.peer(from, cx);
+                let room = self.image_room(BUBBLE, 2. * theme::PANEL_PAD.0 + PEER_AVATAR.0 + theme::ICON_GAP.0);
+                let md = self.md(room, entity.clone());
+                // In a phone-wide pane a long message folds to its first lines.
                 let long = text.lines().count() > 4 || text.chars().count() > 400;
-                let open = !long || self.open.contains(&ix);
-                let preview = (!open).then(|| text.lines().next().unwrap_or("").to_string());
-                let md = self.md(tool_room, entity.clone());
-                let body = open.then(|| markdown::dress(cached_markdown(&mut self.markdown, ix, text, cx), &md));
-                let head = rail_head(("message", ix), entity, ix, touch)
-                    .child(verb_el("Message from", theme::text()))
-                    .child(div().flex_none().text_color(theme::secondary()).child(from.clone()))
-                    .children(preview.map(|p| arg_el(p, false)));
-                rail_row(links, touch, Some(dot_icon(IconName::Inbox, None)), false, div().flex().flex_col().child(head)
-                    .children(body.map(|b| div().my(theme::TIGHT_GAP).child(b))))
+                let folded = long && (1. ..PHONE_WIDTH).contains(&self.width.get()) && !self.open.contains(&ix);
+                let body = if folded {
+                    let preview: String = text.lines().take(3).collect::<Vec<_>>().join("\n");
+                    div().flex().flex_col().gap(theme::TIGHT_GAP)
+                        .child(markdown::dress(TextView::markdown(("peer-preview", ix), preview).selectable(true), &md))
+                        .child(div().id(("show-all", ix)).text_sm().text_color(theme::primary()).cursor_pointer()
+                            .on_click(move |_, _, cx| { entity.update(cx, |this, cx| this.toggle(ix, cx)).ok(); })
+                            .child("Show all"))
+                        .into_any_element()
+                } else {
+                    markdown::dress(cached_markdown(&mut self.markdown, ix, text, cx), &md).into_any_element()
+                };
+                div().group("message").relative().child(peer_row(&peer, *at, body))
+                    .child(message_actions(touch).child(copy_action(ix, text.clone(), touch, window, cx)))
                     .into_any_element()
             }
             Item::Folded { label, body } => {
@@ -1664,11 +1673,14 @@ enum Sending {
     Unsent,
 }
 
+/// A message on its way to claude; one from another session (`peer`, see `hc_message`) shows as
+/// it will once claude takes it in.
 #[allow(clippy::too_many_arguments)]
 fn outgoing(
     o: &Outgoing,
     i: usize,
     state: Sending,
+    peer: Option<Peer>,
     images: &mut HashMap<usize, CachedImage>,
     app: WeakEntity<Waddle>,
     entity: WeakEntity<ChatView>,
@@ -1712,10 +1724,16 @@ fn outgoing(
         Sending::Queued => label("Queued"),
         Sending::Pending => label("Pending"),
     };
+    let text = |text: &str| markdown::dress(TextView::markdown(("outgoing", i), text.to_string()).selectable(true), md);
+    if let Some((peer, (_, body))) = peer.zip(hc_message(&o.text)) {
+        return div().flex().flex_col()
+            .child(peer_row(&peer, None, text(body)).opacity(0.6))
+            .child(footer.justify_start().pl(theme::CONTENT_PAD + PEER_AVATAR + theme::ICON_GAP).pb(theme::ROW_PAD_Y));
+    }
     div().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).flex().flex_col().items_end().gap(theme::TIGHT_GAP)
         .child(bubble().opacity(0.6)
             .children(imgs)
-            .when(!o.text.is_empty(), |d| d.child(markdown::dress(TextView::markdown(("outgoing", i), o.text.clone()).selectable(true), md)))
+            .when(!o.text.is_empty(), |d| d.child(text(&o.text)))
             .children(glass_highlight(theme::card_radius())))
         .child(footer)
 }
@@ -2250,6 +2268,81 @@ fn bubble() -> Div {
 /// The theme's top highlight, only in a glass theme.
 fn glass_highlight(r: Rems) -> Option<Div> {
     theme::style().glass.and_then(|_| theme::highlight(r))
+}
+
+/// Who sent a message, as its row shows them.
+struct Peer {
+    name: String,
+    /// What the sender is: "bot" or "chat".
+    kind: Option<&'static str>,
+    avatar: Avatar,
+}
+
+enum Avatar {
+    Image(Arc<Image>),
+    /// The first letter of the name on its colour, as a bot without an avatar shows in the sidebar.
+    Letter(String),
+    Icon(IconName),
+}
+
+impl ChatView {
+    /// `bot-<name>` is a bot and `pd-<session id prefix>` another chat, as hc names their
+    /// terminals (`hc::terminal_name` in the waddle crate).
+    fn peer(&self, from: &Sender, cx: &App) -> Peer {
+        let app = self.app.upgrade();
+        let app = app.as_ref().map(|a| a.read(cx));
+        let other = |name: &str, icon| Peer { name: name.to_string(), kind: None, avatar: Avatar::Icon(icon) };
+        match from {
+            Sender::Session(name) => other(name, IconName::MessageSquare),
+            Sender::Terminal(name) => {
+                if let Some(bot) = name.strip_prefix("bot-") {
+                    let avatar = app.and_then(|a| a.avatar(bot)).map_or_else(|| Avatar::Letter(bot.to_string()), Avatar::Image);
+                    Peer { name: bot.to_string(), kind: Some("bot"), avatar }
+                } else if let Some(prefix) = name.strip_prefix("pd-") {
+                    let title = app.and_then(|a| a.session_by_prefix(prefix)).map(|s| s.title.clone()).filter(|t| !t.is_empty());
+                    Peer { name: title.unwrap_or_else(|| name.clone()), kind: Some("chat"), avatar: Avatar::Icon(IconName::MessageSquare) }
+                } else {
+                    other(name, IconName::SquareTerminal)
+                }
+            }
+        }
+    }
+}
+
+/// How wide (in rems) a pane is at most for a long message from another session to fold.
+const PHONE_WIDTH: f32 = 32.;
+const PEER_AVATAR: Rems = Rems(24. / theme::REM);
+
+/// A message from another session: on the left, the sender's avatar beside a neutral bubble (the
+/// owner's mirrored), the sender's name, kind and time above it.
+fn peer_row(peer: &Peer, at: Option<i64>, body: impl IntoElement) -> Div {
+    let time = at.map(|t| { let (_, h, m) = platform::local(t); format!("· {h:02}:{m:02}") });
+    let head = div().pl(PEER_AVATAR + theme::ICON_GAP).flex().items_baseline().gap(theme::TIGHT_GAP).text_xs()
+        .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(peer.name.clone()))
+        .children(peer.kind.map(|k| div().flex_none().text_color(theme::faint()).child(k)))
+        .children(time.map(|t| div().flex_none().text_color(theme::faint()).child(t)));
+    let bubble = div().max_w(relative(BUBBLE)).min_w_0().px(theme::PANEL_PAD).py(theme::ICON_GAP).flex().flex_col().gap(theme::ICON_GAP);
+    let bubble = match theme::style().glass {
+        None => bubble.rounded(theme::RADIUS).bg(theme::sidebar()).border_1().border_color(theme::divider()),
+        Some(_) => bubble.relative().rounded(theme::card_radius()).rounded_bl(theme::RADIUS)
+            .bg(white().opacity(0.05)).border_1().border_color(edge()),
+    };
+    div().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).flex().flex_col().gap(theme::TIGHT_GAP)
+        .child(head)
+        .child(div().flex().items_end().gap(theme::ICON_GAP)
+            .child(avatar_el(&peer.avatar))
+            .child(bubble.child(body).children(glass_highlight(theme::card_radius()))))
+}
+
+fn avatar_el(avatar: &Avatar) -> AnyElement {
+    let d = div().flex_none().size(PEER_AVATAR).rounded_full().overflow_hidden().flex().items_center().justify_center();
+    match avatar {
+        Avatar::Image(image) => d.child(img(image.clone()).size_full().rounded_full().object_fit(ObjectFit::Cover)),
+        Avatar::Letter(name) => d.bg(theme::name_colour(name)).text_xs().font_weight(FontWeight::BOLD).text_color(white())
+            .child(name.chars().next().unwrap_or('?').to_uppercase().to_string()),
+        Avatar::Icon(icon) => d.bg(theme::sidebar()).border_1().border_color(edge())
+            .child(Icon::new(*icon).size(theme::ICON_XS).text_color(theme::secondary())),
+    }.into_any_element()
 }
 
 /// A glass card's rim.

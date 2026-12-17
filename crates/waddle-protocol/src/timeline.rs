@@ -69,10 +69,10 @@ pub fn running_call(items: &[Item]) -> Option<usize> {
         .find_map(|(ix, i)| matches!(i, Item::Tool(t) if t.result.is_none() && !is_agent_name(&t.name)).then_some(ix))
 }
 
-/// Whether an item sits on the activity rail. The owner's messages, claude's prose and the
-/// dividers across the chat break out of it; a withdrawn request shows nothing.
+/// Whether an item sits on the activity rail. Messages, claude's prose and the dividers across
+/// the chat break out of it; a withdrawn request shows nothing.
 pub fn on_rail(item: &Item) -> bool {
-    !matches!(item, Item::User { .. } | Item::Assistant { .. } | Item::Restarted | Item::Cleared | Item::Compacted { .. })
+    !matches!(item, Item::User { .. } | Item::Message { .. } | Item::Assistant { .. } | Item::Restarted | Item::Cleared | Item::Compacted { .. })
         && !hidden(item)
 }
 
@@ -288,6 +288,7 @@ mod tests {
         assert!(on_rail(&Item::Info("Resumed".into())));
         assert!(!on_rail(&Item::Assistant { text: "x".into(), summary: false }));
         assert!(!on_rail(&Item::Cleared));
+        assert!(!on_rail(&Item::Message { from: crate::chat::Sender::Session("x".into()), text: "x".into(), at: None }));
         let withdrawn = Item::Question { request_id: "q".into(), input: json!({}), answer: Answer::Withdrawn, answers: json!({}), acp_prompt: false };
         assert!(!on_rail(&withdrawn) && hidden(&withdrawn));
     }
