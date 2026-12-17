@@ -296,7 +296,9 @@ on any tab (by its title), which it shows.
   "Queued" and goes when the turn ends (an interrupted one too), all queued messages joined into
   one as Claude Code does; Ctrl+Enter (Cmd+Enter on macOS) sends it now, and claude takes it in
   at its next tool call; in a Claude chat it also moves the Bash calls the turn waits on to the
-  background first (`background_tasks`), as Claude Code does.
+  background first (`background_tasks`), as Claude Code does. With the composer empty, Ctrl+Enter
+  sends the queued messages now instead, each as its "Send now" does and in their order, after
+  moving the Bash calls to the background; queued `!` commands stay queued.
   A slash command always goes at once, and so does a message to a bridge that predates queueing
   (its `started` line has no `queue`). In a Claude chat a message starting with `!` runs as a
   shell command, as in Claude Code's bash mode: it shows as a Bash row with its output, and claude

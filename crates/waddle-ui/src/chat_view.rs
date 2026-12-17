@@ -345,10 +345,14 @@ impl ChatView {
     /// Sends the composer's message. With `queue`, while claude works, the bridge holds it until
     /// the turn ends (see `bridge::release`); a slash command, or a bridge that cannot hold it
     /// (`bridge_queues`), sends it at once. Without `queue` (Ctrl+Enter), the Bash calls claude's
-    /// turn waits on also move to the background first, as in Claude Code.
+    /// turn waits on also move to the background first, as in Claude Code. Ctrl+Enter with nothing in the
+    /// composer sends the queued messages (`send_all_queued_now`).
     fn submit(&mut self, queue: bool, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.input.read(cx).value().trim().to_string();
-        if text.is_empty() && self.attachments.is_empty() { return }
+        if text.is_empty() && self.attachments.is_empty() {
+            if !queue { self.send_all_queued_now(cx) }
+            return;
+        }
         // While claude waits on a request, typing answers it, as in Claude Code's own prompts.
         if let Some(ix) = self.pending().filter(|_| !text.is_empty()) {
             self.input.update(cx, |s, cx| s.set_value("", window, cx));
@@ -372,6 +376,16 @@ impl ChatView {
             self.transcript.suggestion = None;
             self.input.update(cx, |s, cx| s.set_value("", window, cx));
         }
+    }
+
+    /// Ctrl+Enter in the empty composer: "Send now" on each queued message in order, after moving
+    /// the Bash calls the turn waits on to the background as a steering message does.
+    fn send_all_queued_now(&mut self, cx: &mut Context<Self>) {
+        if self.agent.is_some() { return }
+        let uuids = sendable_queued(&self.transcript.outbox, self.transcript.bridge_queue_ops);
+        if uuids.is_empty() { return }
+        self.background_commands(cx);
+        for uuid in uuids { self.send_queued_now(&uuid, cx) }
     }
 
     /// Moves each Bash call claude's turn waits on to the background (`background_tasks`), like
@@ -2277,10 +2291,26 @@ fn option_name(label: &str) -> &str {
     label.strip_suffix(RECOMMENDED).unwrap_or(label)
 }
 
+/// The uuids of the queued messages "Send now" applies to: not a `!` command, which the bridge
+/// runs from its own queue. A bridge without `queue_ops` has no "Send now".
+fn sendable_queued(outbox: &[Outgoing], queue_ops: bool) -> Vec<String> {
+    if !queue_ops { return vec![] }
+    outbox.iter().filter(|o| o.queued && !o.text.starts_with('!')).map(|o| o.uuid.clone()).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
     use super::always_label;
+
+    #[test]
+    fn ctrl_enter_sends_queued_messages_but_not_bash_commands() {
+        use waddle_protocol::chat::Outgoing;
+        let o = |uuid: &str, text: &str, queued| Outgoing { uuid: uuid.into(), text: text.into(), images: vec![], queued };
+        let outbox = [o("a", "one", true), o("b", "!ls", true), o("c", "pending", false), o("d", "two", true)];
+        assert_eq!(super::sendable_queued(&outbox, true), ["a", "d"]);
+        assert!(super::sendable_queued(&outbox, false).is_empty());
+    }
 
     #[test]
     fn subagent_activity_names_the_latest_call_without_running() {
