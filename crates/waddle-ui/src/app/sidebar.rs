@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
@@ -188,12 +188,12 @@ impl Waddle {
             .flex()
             .items_center()
             .p(theme::LIST_PAD)
-            .gap(theme::ROW_GAP)
+            .gap(theme::ICON_GAP)
             .when(style.glass.is_none(), |d| d.border_b_1().border_color(theme::divider()))
             .child(self.search_row(width.0 < theme::SIDEBAR_NARROW.0, cx))
             .when(self.has_any_agent_anywhere(), |d| {
                 d.child(
-                    top_button("new-task", IconName::Plus, "New task", platform::is_touch(cx))
+                    top_button("new-task", IconName::Plus, "New task", cx)
                         .on_click(cx.listener(|this, _, window, cx| this.run(Act::NewTask, Target::Focused, window, cx))),
                 )
             })
@@ -276,7 +276,7 @@ impl Waddle {
     }
 
     fn shell_button(&self, cx: &mut Context<Self>) -> AnyElement {
-        let button = top_button("shell", IconName::SquareTerminal, "Shell", platform::is_touch(cx));
+        let button = top_button("shell", IconName::SquareTerminal, "Shell", cx);
         if self.machines.is_empty() {
             return button
                 .on_click(cx.listener(|this, _, window, cx| this.run(Act::ShellTab, Target::Focused, window, cx)))
@@ -311,7 +311,7 @@ impl Waddle {
     fn search_row(&self, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let touch = platform::is_touch(cx);
         let style = theme::style();
-        lit_row("search", false, style.glass_hover.unwrap_or_else(theme::selected))
+        lit_row("search", false, top_hover())
             .relative()
             .flex_1()
             .min_w_0()
@@ -1073,20 +1073,26 @@ fn title(repo: Option<&str>, rest: String) -> StyledText {
     }
 }
 
-/// A square icon button in the sidebar's top row, round in a theme with capsules.
-fn top_button(id: &'static str, icon: IconName, tooltip: &'static str, touch: bool) -> Button {
+/// The fill the sidebar's top row controls take on hover.
+fn top_hover() -> Hsla {
+    theme::style().glass_hover.unwrap_or_else(theme::selected)
+}
+
+/// A square icon button in the sidebar's top row, round in a theme with capsules. It hovers like
+/// the Search field next to it.
+fn top_button(id: &'static str, icon: IconName, tooltip: &'static str, cx: &App) -> Button {
     let style = theme::style();
+    let rest = style.glass.unwrap_or_else(|| hsla(0., 0., 0., 0.));
     Button::new(id)
-        .ghost()
+        .custom(ButtonCustomVariant::new(cx).color(rest).foreground(theme::secondary()).hover(top_hover()).hover_foreground(theme::secondary()).active(top_hover()))
         .flex_none()
         .icon(Icon::new(icon).size(theme::ICON))
-        .size(if touch { theme::TOUCH } else { theme::ROW })
+        .size(if platform::is_touch(cx) { theme::TOUCH } else { theme::ROW })
         .when(style.capsules, |b| b.rounded(px(999.)))
-        .when_some(style.glass, |b, glass| {
-            b.relative().bg(glass).border_1().border_color(style.edge.unwrap_or_else(theme::divider))
+        .when_some(style.glass, |b, _| {
+            b.relative().border_1().border_color(style.edge.unwrap_or_else(theme::divider))
                 .children(theme::highlight(theme::capsule(theme::RADIUS)))
         })
-        .text_color(theme::secondary())
         .tooltip(tooltip)
 }
 
