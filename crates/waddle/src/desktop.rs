@@ -11,6 +11,8 @@ use waddle_ui::platform::HostHooks;
 
 use crate::{forge, http, notify, placement, server, store, transport};
 
+actions!(waddle, [Quit]);
+
 pub fn run(explicit_url: Option<&str>) {
     let base_url = match server::discover_or_start(explicit_url) {
         Ok(u) => u,
@@ -68,6 +70,13 @@ pub fn run(explicit_url: Option<&str>) {
 
     gpui_kit::application().with_assets(AppAssets::default()).run(move |cx| {
         gpui_kit::init(cx);
+        // macOS quits from the app menu or cmd-q, neither of which exists until the app defines it.
+        #[cfg(target_os = "macos")]
+        {
+            cx.on_action(|_: &Quit, cx| cx.quit());
+            cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+            cx.set_menus(vec![Menu { name: "Waddle".into(), items: vec![MenuItem::action("Quit Waddle", Quit)], disabled: false }]);
+        }
         match http::Http::new() {
             Ok(client) => cx.set_http_client(Arc::new(client)),
             Err(e) => eprintln!("waddle: no HTTP client: {e}"),
