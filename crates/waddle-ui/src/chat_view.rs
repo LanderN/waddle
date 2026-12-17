@@ -880,7 +880,7 @@ impl ChatView {
                 let tools: Vec<&Tool> = items[ix..end].iter().filter_map(|i| match i { Item::Tool(t) => Some(t), _ => None }).collect();
                 let open = self.open.contains(&ix);
                 let running = tools.iter().any(|t| t.result.is_none());
-                let head = rail_head(("group", ix), entity, ix, Some(open), touch);
+                let head = rail_head(("group", ix), entity, ix, touch);
                 let (icon, head) = match group {
                     Group::Explore => (IconName::Search, head
                         .child(live_verb(if running { "Exploring" } else { "Explored" }, live.is_some(), theme::text()))
@@ -947,11 +947,10 @@ impl ChatView {
                     else if failed { dot_icon(IconName::Close, Some(theme::error())) } else { dot_icon(IconName::Bot, None) };
                 let below = tool.run.as_ref().and_then(|r| subagent_activity(tool, r))
                     .or_else(|| tool.result.as_deref().and_then(|r| r.lines().map(str::trim).find(|l| !l.is_empty())).map(String::from));
-                let head = rail_head(("tool", ix), entity, ix, None, touch)
+                let head = rail_head(("tool", ix), entity, ix, touch)
                     .when(self.narrow(), |d| d.flex_wrap())
                     .child(div().min_w_0().flex().items_center().gap(theme::ICON_GAP)
-                        .child(verb_el(tool_summary(&tool.name, &tool.input, &home), theme::text()).flex_shrink_1().min_w_0().truncate())
-                        .child(chevron(open)))
+                        .child(verb_el(tool_summary(&tool.name, &tool.input, &home), theme::text()).flex_shrink_1().min_w_0().truncate()))
                     .children(kind.map(|k| arg_el(k, false)))
                     .when(!stats.is_empty(), |d| d.child(right_el(stats.join(" · "), theme::faint()).ml_auto()));
                 let (app, session, tool_id) = (self.app.clone(), self.session.clone(), tool.id.clone());
@@ -976,7 +975,7 @@ impl ChatView {
                     .or_else(|| todos.iter().all(|t| matches!(t.status, TodoStatus::Done | TodoStatus::Skipped)).then(|| "all done".to_string()))
                     .or_else(|| todos.iter().find(|t| t.status == TodoStatus::Pending).map(|t| t.title.clone()))
                     .unwrap_or_default();
-                let head = rail_head(("tool", ix), entity, ix, None, touch)
+                let head = rail_head(("tool", ix), entity, ix, touch)
                     .child(verb_el("Todos", theme::text()))
                     .child(progress(&todos))
                     .child(arg_el(current, false))
@@ -1002,7 +1001,7 @@ impl ChatView {
                 let summary = command.then(|| timeline::command_summary(tool)).flatten();
                 let excerpt = (command && failed).then(|| tool.result.as_deref().and_then(timeline::error_excerpt)).flatten();
                 let header = div().flex().items_center().gap(theme::ICON_GAP)
-                    .child(tool_head(tool, ix, entity, open, live.is_some(), cwd, &home, touch).flex_1().min_w_0()
+                    .child(tool_head(tool, ix, entity, live.is_some(), cwd, &home, touch).flex_1().min_w_0()
                         .when_some(summary, |d, s| d.child(right_el(s, if failed { theme::error() } else { theme::faint() }))))
                     .children(live.flatten().map(turn_time))
                     .when(foreground, |d| d.child(Button::new(("background-tool", ix)).ghost()
@@ -1131,7 +1130,7 @@ impl ChatView {
                 let preview = (!open).then(|| text.lines().next().unwrap_or("").to_string());
                 let md = self.md(tool_room, entity.clone());
                 let body = open.then(|| markdown::dress(cached_markdown(&mut self.markdown, ix, text, cx), &md));
-                let head = rail_head(("message", ix), entity, ix, None, touch)
+                let head = rail_head(("message", ix), entity, ix, touch)
                     .child(verb_el("Message from", theme::text()))
                     .child(div().flex_none().text_color(theme::secondary()).child(from.clone()))
                     .children(preview.map(|p| arg_el(p, false)));
@@ -1141,7 +1140,7 @@ impl ChatView {
             }
             Item::Folded { label, body } => {
                 let open = self.open.contains(&ix);
-                let head = rail_head(("folded", ix), entity, ix, Some(open), touch)
+                let head = rail_head(("folded", ix), entity, ix, touch)
                     .text_xs().text_color(theme::faint())
                     .child(div().min_w_0().truncate().child(label.clone()));
                 rail_row(links, touch, Some(dot_small()), false, div().flex().flex_col().child(head)
@@ -1902,15 +1901,10 @@ fn dot_small() -> AnyElement {
     div().size(Rems(8. / theme::REM)).rounded_full().bg(theme::faint().opacity(0.6)).into_any_element()
 }
 
-/// A rail row's clickable first line, which opens item `ix`; `chevron` shows whether it is open.
-fn rail_head(id: (&'static str, usize), entity: WeakEntity<ChatView>, ix: usize, chevron: Option<bool>, touch: bool) -> Stateful<Div> {
+/// A rail row's clickable first line, which opens item `ix`.
+fn rail_head(id: (&'static str, usize), entity: WeakEntity<ChatView>, ix: usize, touch: bool) -> Stateful<Div> {
     div().id(id).min_w_0().min_h(line_h(touch)).flex().items_center().gap(theme::ICON_GAP).text_sm().cursor_pointer()
         .on_click(move |_, _, cx| { entity.update(cx, |this, cx| this.toggle(ix, cx)).ok(); })
-        .when_some(chevron, |d, open| d.child(self::chevron(open)))
-}
-
-fn chevron(open: bool) -> Div {
-    div().flex_none().text_xs().text_color(theme::faint()).child(if open { "▾" } else { "▸" })
 }
 
 fn verb_el(text: impl Into<SharedString>, colour: Hsla) -> Div {
@@ -1931,10 +1925,9 @@ fn is_mono(name: &str) -> bool {
     is_file_tool(name) || matches!(name, "Bash" | "run_command" | "Grep" | "Glob" | "grep_search" | "find_by_name" | "list_dir" | "LS")
 }
 
-/// A tool call's first line: its verb and argument, an edit's line counts and, for an edit, a
-/// chevron. `live` makes its verb shimmer, as the call claude's turn waits on.
+/// A tool call's first line: its verb and argument and an edit's line counts. `live` makes its verb shimmer, as the call claude's turn waits on.
 #[allow(clippy::too_many_arguments)]
-fn tool_head(tool: &Tool, ix: usize, entity: WeakEntity<ChatView>, open: bool, live: bool, cwd: Option<&Path>, home: &Path, touch: bool) -> Stateful<Div> {
+fn tool_head(tool: &Tool, ix: usize, entity: WeakEntity<ChatView>, live: bool, cwd: Option<&Path>, home: &Path, touch: bool) -> Stateful<Div> {
     let look = tool_view::look(&tool.name);
     let path = || waddle_protocol::chat::file_path(&tool.input).map(|p| tool_view::short_path(p, cwd, home));
     let (verb, subject, argument): (String, _, _) = match tool.name.as_str() {
@@ -1951,8 +1944,7 @@ fn tool_head(tool: &Tool, ix: usize, entity: WeakEntity<ChatView>, open: bool, l
     let verb = if tool.result.is_none() { look.running.into() } else { verb };
     let stats = timeline::edit_stats(tool).filter(|_| tool.result.is_some() && !tool.is_error);
     let failed = tool.result.is_some() && tool.is_error;
-    let edit = timeline::group_of(tool) == Some(Group::Edit);
-    rail_head(("tool", ix), entity, ix, edit.then_some(open), touch)
+    rail_head(("tool", ix), entity, ix, touch)
         .child(live_verb(verb, live, if failed { theme::error() } else { theme::text() }))
         .when_some(subject, |d, s| d.child(div().flex_none().text_color(theme::secondary()).child(s)))
         .when_some(argument.filter(|a| !a.is_empty()), |d, a| d.child(arg_el(a, is_mono(&tool.name))))
