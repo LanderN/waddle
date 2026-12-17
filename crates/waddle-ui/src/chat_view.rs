@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use gpui_kit::component::input::{IndentInline, Input, InputEvent, InputState, MoveRight, OutdentInline, TextareaState};
 use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
-use gpui_kit::base::{TextView, TextViewState};
+use gpui_kit::base::{SelectableText, TextView, TextViewState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use waddle_protocol::agent::Agent;
@@ -1061,7 +1061,7 @@ impl ChatView {
                     .child(div().text_xs().text_color(theme::faint()).child(tool_summary(tool, input, &home)))
                     .child(div().p(theme::ICON_GAP).rounded(theme::RADIUS_SM).bg(theme::sidebar())
                         .child(div().max_h(theme::LIST).overflow_y_scrollbar().id(("permission-input", ix))
-                            .child(tool_input(tool, input, &tool_view::input_hunks(tool, input), cx))))
+                            .child(tool_input(("permission-text", ix), tool, input, &tool_view::input_hunks(tool, input), cx))))
                     .child(match answer {
                         Answer::Pending => buttons(&entity),
                         Answer::Allowed => div().text_sm().text_color(theme::success()).child("Allowed"),
@@ -1144,7 +1144,7 @@ impl ChatView {
                     .text_xs().text_color(theme::faint())
                     .child(div().min_w_0().truncate().child(label.clone()));
                 rail_row(links, touch, Some(dot_small()), false, div().flex().flex_col().child(head)
-                    .when(open, |d| d.child(card().mt(theme::TIGHT_GAP).child(mono(clip(body, 60), theme::faint())))))
+                    .when(open, |d| d.child(card().mt(theme::TIGHT_GAP).child(mono_selectable(("folded-text", ix), clip(body, 60), theme::faint())))))
                     .into_any_element()
             }
         }
@@ -1667,6 +1667,12 @@ fn mono(text: String, color: Hsla) -> Div {
     div().font_family(theme::font_mono()).text_size(theme::code_size()).text_color(color).whitespace_normal().child(text)
 }
 
+/// `mono` whose text can be selected and copied.
+fn mono_selectable(id: (&'static str, usize), text: String, color: Hsla) -> Div {
+    div().font_family(theme::font_mono()).text_size(theme::code_size()).text_color(color).whitespace_normal()
+        .child(SelectableText::new(id, text))
+}
+
 fn todo_list(todos: &[Todo]) -> Div {
     div().flex().flex_col().gap(theme::TIGHT_GAP).children(todos.iter().map(|t| {
         let glyph: AnyElement = match t.status {
@@ -1689,11 +1695,11 @@ fn todo_list(todos: &[Todo]) -> Div {
     }))
 }
 
-fn tool_input(name: &str, input: &Value, hunks: &[Hunk], cx: &App) -> Div {
+fn tool_input(id: (&'static str, usize), name: &str, input: &Value, hunks: &[Hunk], cx: &App) -> Div {
     let body = div().flex().flex_col().gap(theme::TIGHT_GAP);
     if !hunks.is_empty() {
         let path = waddle_protocol::chat::file_path(input).unwrap_or("");
-        return body.child(diff_view::diff(path, hunks, 1000, cx));
+        return body.child(diff_view::diff(id, path, hunks, 1000, cx));
     }
     let todos = parse_todos(name, input);
     if !todos.is_empty() {
@@ -1706,7 +1712,7 @@ fn tool_input(name: &str, input: &Value, hunks: &[Hunk], cx: &App) -> Div {
         "invoke_subagent" => str_of(&input["Prompt"]),
         _ => serde_json::to_string_pretty(input).unwrap_or_default(),
     };
-    body.child(mono(clip(&text, 40), theme::secondary()))
+    body.child(mono_selectable(id, clip(&text, 40), theme::secondary()))
 }
 
 /// A message's buttons: on desktop over the message's bottom right corner while the pointer is on
@@ -1956,7 +1962,7 @@ fn call_block(tool: &Tool, ix: usize, open: bool, entity: WeakEntity<ChatView>, 
     div().flex().flex_col().child(line)
         .when(open, |d| d.child(tool_body(tool, ix, cx)))
         .when(!open && !hunks.is_empty(), |d| d.child(card().mt(theme::TIGHT_GAP).mb(theme::TIGHT_GAP)
-            .child(diff_view::diff(path, &hunks, DIFF_PREVIEW, cx))))
+            .child(diff_view::diff(("diff-preview", ix), path, &hunks, DIFF_PREVIEW, cx))))
 }
 
 /// A call as a line in a list: verb, argument, an edit's line counts, and on the right a
@@ -2022,11 +2028,11 @@ fn line_counts(added: usize, removed: usize) -> Div {
 fn tool_body(tool: &Tool, ix: usize, cx: &App) -> Div {
     let mut body = card().mt(theme::TIGHT_GAP).flex().flex_col().gap(theme::TIGHT_GAP)
         .child(div().max_h(theme::LIST_SM).overflow_y_scrollbar().id(("tool-input", ix))
-            .child(tool_input(&tool.name, &tool.input, &tool_view::hunks(tool), cx)));
+            .child(tool_input(("tool-text", ix), &tool.name, &tool.input, &tool_view::hunks(tool), cx)));
     let is_todo = !parse_todos(&tool.name, &tool.input).is_empty();
     if let Some(out) = tool.result.as_ref().filter(|o| !o.is_empty() && (!is_todo || tool.is_error)) {
         body = body.child(div().h(px(1.)).bg(rail_colour()))
-            .child(mono(clip(out, 40), if tool.is_error { theme::error() } else { theme::faint() }));
+            .child(mono_selectable(("tool-output", ix), clip(out, 40), if tool.is_error { theme::error() } else { theme::faint() }));
     }
     body
 }

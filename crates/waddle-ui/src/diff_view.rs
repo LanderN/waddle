@@ -11,7 +11,8 @@ use std::rc::Rc;
 use gpui_kit::component::highlighter::{HighlightTheme, LanguageRegistry, SyntaxHighlighter};
 use gpui_kit::component::{ActiveTheme, Rope};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Div, HighlightStyle, Hsla, StyledText, div};
+use gpui_kit::base::SelectableText;
+use gpui_kit::{App, Div, HighlightStyle, Hsla, div};
 
 use crate::theme;
 use crate::tool_view::Hunk;
@@ -23,7 +24,7 @@ thread_local! {
     static STYLES: RefCell<HashMap<u64, Styles>> = RefCell::default();
 }
 
-pub fn diff(path: &str, hunks: &[Hunk], max_lines: usize, cx: &App) -> Div {
+pub fn diff(id: (&'static str, usize), path: &str, hunks: &[Hunk], max_lines: usize, cx: &App) -> Div {
     let language = language(path);
     let highlight = cx.theme().highlight_theme.clone();
     let lines: Vec<Line> = hunks.iter().enumerate().flat_map(|(i, h)| {
@@ -33,7 +34,7 @@ pub fn diff(path: &str, hunks: &[Hunk], max_lines: usize, cx: &App) -> Div {
     let width = lines.iter().filter_map(|l| l.numbers).map(|(o, n)| o.max(n)).max().map(|m| m.to_string().len());
     let more = lines.len().saturating_sub(max_lines);
     div().flex().flex_col().font_family(theme::font_mono()).text_size(theme::code_size())
-        .children(lines.into_iter().take(max_lines).map(|l| line(l, width)))
+        .children(lines.into_iter().take(max_lines).enumerate().map(|(i, l)| line((id.0, id.1 * 4096 + i), l, width)))
         .when(more > 0, |d| d.child(div().pt(theme::TIGHT_GAP).text_color(theme::faint()).child(format!("… {more} more lines"))))
 }
 
@@ -87,7 +88,7 @@ fn hunk_lines(hunk: &Hunk, language: Option<&str>, highlight: &HighlightTheme) -
     }).collect()
 }
 
-fn line(l: Line, width: Option<usize>) -> Div {
+fn line(id: (&'static str, usize), l: Line, width: Option<usize>) -> Div {
     let (bg, sign): (Option<Hsla>, &str) = match l.kind {
         Kind::Removed => (Some(theme::error().opacity(0.12)), "-"),
         Kind::Added => (Some(theme::success().opacity(0.12)), "+"),
@@ -103,7 +104,7 @@ fn line(l: Line, width: Option<usize>) -> Div {
     div().flex().when_some(bg, |d, c| d.bg(c))
         .when_some(gutter, |d, g| d.child(div().flex_none().pr(theme::ICON_GAP).text_color(theme::faint()).child(g)))
         .child(div().flex_none().pr(theme::TIGHT_GAP).text_color(theme::faint()).child(sign))
-        .child(div().flex_1().min_w_0().text_color(color).child(StyledText::new(text).with_highlights(l.styles)))
+        .child(div().flex_1().min_w_0().text_color(color).child(SelectableText::new(id, text).highlights(l.styles)))
 }
 
 fn language(path: &str) -> Option<String> {
