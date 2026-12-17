@@ -49,6 +49,7 @@ fn local_status(repo: &Path) -> RepoStatus {
     });
     RepoStatus {
         repo: crate::projects::name(repo),
+        path: Some(repo.to_path_buf()),
         branch,
         review: Review::Unknown,
         main: crate::projects::is_main(repo),
@@ -270,10 +271,15 @@ fn run(dir: &Path, program: &str, args: &[&str]) -> Result<String, String> {
     else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
 }
 
-/// Opens a URL or file with `open` on macOS, `xdg-open` elsewhere.
+/// Opens a URL, file or folder with `open` on macOS, `xdg-open` elsewhere. Without
+/// `KDE_SESSION_VERSION`, `xdg-open` under KDE falls back to `kfmclient` and opens nothing.
 pub fn open(url: &str) {
     let cmd = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-    if let Ok(mut child) = Command::new(cmd).arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+    let mut command = Command::new(cmd);
+    if std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.contains("KDE")) && std::env::var_os("KDE_SESSION_VERSION").is_none() {
+        command.env("KDE_SESSION_VERSION", "6");
+    }
+    if let Ok(mut child) = command.arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
         std::thread::spawn(move || child.wait());
     }
 }
