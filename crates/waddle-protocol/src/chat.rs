@@ -1061,6 +1061,19 @@ fn image(block: &Value) -> Option<ImageBytes> {
     Some(ImageBytes { kind, bytes: bytes.into() })
 }
 
+/// Whether a line typed in the chat view is one of the agent's slash commands rather than text to
+/// send. True only when the first whitespace-delimited token is `/name` — `/`, then a letter, then
+/// letters, digits, `:`, `_` or `-` — so `/clear` and `/model opus` are commands while a filesystem
+/// path like `/home/lander/x.docx` or `/tmp/a b.log` (a second `/` in the token) and a bare `/` are
+/// not, and go to claude as a user message. A single bare token `/word` (e.g. `/etc`) reads as a
+/// command: real paths carry more structure.
+pub fn looks_like_command(text: &str) -> bool {
+    let Some(name) = text.split_whitespace().next().and_then(|t| t.strip_prefix('/')) else { return false };
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '-'))
+}
+
 pub fn image_message(text: &str, images: &[(String, Vec<u8>)]) -> String {
     user_message(text, images).to_string()
 }
@@ -1579,6 +1592,16 @@ mod tests {
             ("Bash", "false && echo <x>", Some(""), "", true),
             ("Bash", "ls nope", Some(""), "ls: nope: No such file", true),
         ]);
+    }
+
+    #[test]
+    fn tells_slash_commands_from_paths() {
+        for cmd in ["/clear", "/cost", "/compact", "/rename", "/model opus", "/config set x", "/mcp:foo-bar"] {
+            assert!(looks_like_command(cmd), "{cmd} should be a command");
+        }
+        for path in ["/home/lander/Quick Use Manual 2026 (1).docx", "/home/lander/x.docx", "/tmp/a b.log", "/", "read it"] {
+            assert!(!looks_like_command(path), "{path} should not be a command");
+        }
     }
 
     #[test]

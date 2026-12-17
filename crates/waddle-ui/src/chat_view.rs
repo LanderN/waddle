@@ -16,7 +16,7 @@ use gpui_kit::*;
 use waddle_protocol::agent::Agent;
 use waddle_protocol::chat::{
     Answer, BASH_MODE, ImageBytes, ImageKind, Item, Outgoing, PartialKind, Run, Todo, TodoStatus, Tool, Transcript,
-    image_message, is_file_tool, parse_todos, todo_summary, tokens,
+    image_message, is_file_tool, looks_like_command, parse_todos, todo_summary, tokens,
     tool_summary, tool_target, user_message,
 };
 use waddle_protocol::model::Status;
@@ -354,13 +354,14 @@ impl ChatView {
             self.input.update(cx, |s, cx| s.set_value("", window, cx));
             return self.answer_by_typing(ix, text, window, cx);
         }
-        let steer = !queue && !text.starts_with(['/', '!']);
+        let slash = looks_like_command(&text);
+        let steer = !queue && !slash && !text.starts_with('!');
         // Claude Code's bash mode: the bridge runs the command (see `bridge::start_bash`).
         let bash = text.strip_prefix('!').map(str::trim).filter(|c| !c.is_empty() && self.attachments.is_empty())
             .filter(|_| self.session_agent(cx) == Agent::Claude);
         let line = if let Some(command) = bash {
             serde_json::json!({"type": "waddle_bash", "command": command}).to_string()
-        } else if queue && self.transcript.bridge_queues && !text.starts_with('/') && self.status(cx) == Status::Working {
+        } else if queue && self.transcript.bridge_queues && !slash && self.status(cx) == Status::Working {
             serde_json::json!({"type": "waddle_queue", "message": user_message(&text, &self.attachments)}).to_string()
         } else if self.attachments.is_empty() { text } else { image_message(&text, &self.attachments) };
         let id = self.session.clone();

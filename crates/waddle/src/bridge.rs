@@ -29,6 +29,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc;
 
 use serde_json::{Value, json};
+use waddle_protocol::chat::looks_like_command;
 
 use crate::store;
 
@@ -323,13 +324,9 @@ fn run_claude(mut args: Args) -> ! {
                     continue;
                 }
                 if v["type"] == "waddle_queue" {
-                    let mut message = v["message"].take();
-                    if turn_running {
-                        let uuid = stamp(&mut message);
-                        writeln!(log, "{}", json!({"type": "waddle", "event": "queued", "uuid": uuid, "message": message["message"]})).ok();
-                        print!("{}", summary(&message).replacen("> ", "(queued) > ", 1));
-                        std::io::stdout().flush().ok();
-                        queue.push(message);
+                    let message = v["message"].take();
+                    if turn_running || bash.is_some() {
+                        hold(&mut log, &mut queue, message);
                         continue;
                     }
                     v = message;
@@ -349,19 +346,16 @@ fn run_claude(mut args: Args) -> ! {
                 // claude doesn't replay its built-in commands (`/clear`, `/cost`): log what was
                 // sent. A leading-slash message is a command only when shaped like one; a path such
                 // as `/home/x` or `/tmp/a b.log` is an ordinary user message that must reach claude,
-                // queued while a turn runs, not swallowed as an unknown slash command.
+                // not swallowed as an unknown slash command.
                 let command = text.trim();
-                match classify(command, &v, turn_running) {
+                match classify(command, &v) {
                     Typed::Command => {
                         writeln!(log, "{}", json!({"type": "waddle", "event": "command", "text": command})).ok();
                         print!("\r\n> {command}\r\n");
                     }
-                    Typed::QueueUser => {
-                        let uuid = stamp(&mut v);
-                        writeln!(log, "{}", json!({"type": "waddle", "event": "queued", "uuid": uuid, "message": v["message"]})).ok();
-                        print!("{}", summary(&v).replacen("> ", "(queued) > ", 1));
-                        std::io::stdout().flush().ok();
-                        queue.push(v);
+                    // claude would start a turn on it before the `!` command's output.
+                    Typed::SendUser if bash.is_some() => {
+                        hold(&mut log, &mut queue, v);
                         continue;
                     }
                     Typed::SendUser => {
@@ -627,35 +621,22 @@ pub(crate) fn claude_permission_args(mode: Option<&str>, is_root: bool) -> Vec<S
     out
 }
 
-/// Whether a line typed in the chat view is one of claude's slash commands rather than text to
-/// send. True only when the first whitespace-delimited token is `/name` — `/`, then a letter, then
-/// letters, digits, `:`, `_` or `-` — so `/clear` and `/model opus` are commands while a filesystem
-/// path like `/home/lander/x.docx` or `/tmp/a b.log` (a second `/` in the token) and a bare `/` are
-/// not, and go to claude as a user message. A single bare token `/word` (e.g. `/etc`) reads as a
-/// command: real paths carry more structure.
-fn looks_like_command(text: &str) -> bool {
-    let Some(name) = text.split_whitespace().next().and_then(|t| t.strip_prefix('/')) else { return false };
-    let mut chars = name.chars();
-    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
-        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '-'))
-}
-
 /// What the bridge does with a line typed in the chat view, once any `waddle_queue` wrapper is off
-/// and `v` is the parsed input: a shaped slash command, a user message to queue (a turn is running)
-/// or to send now, else a control line passed through untouched.
+/// and `v` is the parsed input: a shaped slash command, a user message to send now (claude takes
+/// one sent while a turn runs in at its next tool call), else a control line passed through
+/// untouched.
 #[derive(Debug, PartialEq, Eq)]
 enum Typed {
     Command,
-    QueueUser,
     SendUser,
     Passthrough,
 }
 
-fn classify(text: &str, v: &Value, turn_running: bool) -> Typed {
+fn classify(text: &str, v: &Value) -> Typed {
     if looks_like_command(text) {
         Typed::Command
     } else if v["type"] == "user" {
-        if turn_running { Typed::QueueUser } else { Typed::SendUser }
+        Typed::SendUser
     } else {
         Typed::Passthrough
     }
@@ -752,6 +733,15 @@ pub(crate) fn sent_line(message: &Value, queued: &[String]) -> Value {
     let mut line = json!({"type": "waddle", "event": "sent", "uuid": message["uuid"], "message": message["message"]});
     if !queued.is_empty() { line["queued"] = queued.into() }
     line
+}
+
+/// Holds a user message until the running turn or `!` command ends (see `release`).
+fn hold(log: &mut std::fs::File, queue: &mut Vec<Value>, mut message: Value) {
+    let uuid = stamp(&mut message);
+    writeln!(log, "{}", json!({"type": "waddle", "event": "queued", "uuid": uuid, "message": message["message"]})).ok();
+    print!("{}", summary(&message).replacen("> ", "(queued) > ", 1));
+    std::io::stdout().flush().ok();
+    queue.push(message);
 }
 
 /// Removes a queued message by `uuid`, returning it if still queued.
@@ -1377,36 +1367,19 @@ mod tests {
         assert!(done["uuid"].is_string());
     }
 
-    /// A leading-slash path is a user message to claude, not a swallowed slash command.
+    /// A leading-slash path is a user message to claude, not a swallowed slash command, and a
+    /// message without a `waddle_queue` wrapper goes at once, also while a turn runs (Ctrl+Enter).
     #[test]
     fn slash_path_is_a_user_message_not_a_command() {
         let user = |t: &str| serde_json::from_str::<Value>(&to_input_line(t)).unwrap();
-        // Shaped like a command: logged and sent as a command whether or not a turn is running.
-        for cmd in ["/clear", "/cost", "/compact", "/rename", "/model opus", "/config set x", "/mcp:foo-bar"] {
-            assert!(looks_like_command(cmd), "{cmd} should be a command");
-            assert_eq!(classify(cmd, &user(cmd), false), Typed::Command, "{cmd}");
-            assert_eq!(classify(cmd, &user(cmd), true), Typed::Command, "{cmd}");
+        for cmd in ["/clear", "/model opus"] {
+            assert_eq!(classify(cmd, &user(cmd)), Typed::Command, "{cmd}");
         }
-        // A path or a bare slash: an ordinary user message, queued while a turn runs, else sent now.
-        for path in ["/home/lander/Quick Use Manual 2026 (1).docx", "/home/lander/x.docx", "/tmp/a b.log", "/"] {
-            assert!(!looks_like_command(path), "{path} should not be a command");
-            assert_eq!(classify(path, &user(path), false), Typed::SendUser, "{path}");
-            assert_eq!(classify(path, &user(path), true), Typed::QueueUser, "{path}");
+        for text in ["/home/lander/x.docx", "/tmp/a b.log", "/", "read the document"] {
+            assert_eq!(classify(text, &user(text)), Typed::SendUser, "{text}");
         }
-        // Plain text is a user message; a control line passes through unchanged.
-        assert_eq!(classify("read the document", &user("read the document"), true), Typed::QueueUser);
-        assert_eq!(classify("read the document", &user("read the document"), false), Typed::SendUser);
         let control = json!({"type": "control_response", "response": {}});
-        assert_eq!(classify("{\"type\":\"control_response\"}", &control, true), Typed::Passthrough);
-
-        // A path queued while a turn runs is later released to claude as a user message.
-        let mut queue = vec![];
-        let mut path = user("/tmp/a b.log");
-        assert_eq!(classify("/tmp/a b.log", &path, true), Typed::QueueUser);
-        stamp(&mut path);
-        queue.push(path);
-        let (released, _) = release(&mut queue).unwrap();
-        assert_eq!(released["message"]["content"][0]["text"], "/tmp/a b.log");
+        assert_eq!(classify("{\"type\":\"control_response\"}", &control), Typed::Passthrough);
     }
 
     /// A thinking block's start reaches the transcript, and a tool call's target once claude has
