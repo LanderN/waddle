@@ -346,8 +346,8 @@ on any tab (by its title), which it shows.
   "Thinking" while claude starts a thinking block, "Compacting" while it compacts the context (a `/compact` between turns counts as a turn), "Writing" under the text it streams, the call it
   is still writing ("Running cargo test", "Reading main.rs"), else one of Waddle's penguin verbs
   ("Waddling"), one per turn, with claude's `spinnerVerbs` setting applied. Once a call runs, its
-  own row carries the shimmer instead: its verb shimmers and the turn's time sits at the row's right
-  end, before its Background button. Subagents left running after the turn don't show it. While a
+  own row carries the shimmer instead: its verb shimmers and the call's own time (since claude made
+  it) sits at the row's right end, before its Background button. Subagents left running after the turn don't show it. While a
   subagent runs, its Agent call shows its latest call in a faint line ("Edit chat.rs",
   "Bash: cargo test"), and a panel above the composer lists each running subagent on two lines: its description in a shimmering label, its type unless
   general-purpose, and its time; then, faint, its latest call and its tokens (a subagent counts as ended when

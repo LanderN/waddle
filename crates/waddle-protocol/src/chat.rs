@@ -134,6 +134,8 @@ pub struct Tool {
     pub patch: Value,
     /// How long a subagent's call took, from its result or its task's last usage.
     pub duration_ms: Option<u64>,
+    /// When claude made the call: its message's `timestamp`, else the line's `written_at`.
+    pub started: Option<i64>,
 }
 
 /// One item in an agent's checklist (`TodoWrite` or `update_steps`).
@@ -764,6 +766,7 @@ impl Transcript {
                         input: block["input"].clone(),
                         result: None, stderr: String::new(), is_error: false, images: vec![], children: vec![], run: None, denied: None,
                         patch: Value::Null, duration_ms: None,
+                        started: v["timestamp"].as_str().or(v["written_at"].as_str()).and_then(time::parse_utc),
                     };
                     if is_agent_name(&t.name) && let Some(prompt) = t.input["prompt"].as_str() {
                         t.children.push(Item::User { text: prompt.into(), images: vec![] });
@@ -1063,7 +1066,7 @@ impl Transcript {
             self.items.push(Item::Tool(Tool {
                 id: BASH_MODE.into(), name: "Bash".into(), input: serde_json::json!({"command": unescape(command.trim())}),
                 result: None, stderr: String::new(), is_error: false, images: vec![], children: vec![], run: None, denied: None,
-                patch: Value::Null, duration_ms: None,
+                patch: Value::Null, duration_ms: None, started: None,
             }));
         }
         if !text.contains("<bash-stdout>") && !text.contains("<bash-stderr>") { return }
@@ -1467,7 +1470,7 @@ mod tests {
                 "description": "Running ls", "last_tool_name": "Bash", "usage": {"total_tokens": 61100, "duration_ms": 2811}}),
             json!({"type": "system", "subtype": "task_progress", "task_id": "other", "tool_use_id": "unknown",
                 "description": "Running date"}),
-            json!({"type": "assistant", "parent_tool_use_id": "agent1", "message": {"content": [
+            json!({"type": "assistant", "parent_tool_use_id": "agent1", "timestamp": "2026-12-11T08:08:49.500Z", "message": {"content": [
                 {"type": "tool_use", "id": "bash1", "name": "Bash", "input": {"command": "ls"}}]}}),
             json!({"type": "system", "subtype": "task_started", "task_id": "bg1", "tool_use_id": "bash1", "task_type": "local_bash",
                 "description": "List files\nmore", "is_backgrounded": false, "written_at": "2026-12-11T08:08:50.000Z"}),
@@ -1493,7 +1496,8 @@ mod tests {
         assert!(matches!(&t.items[0], Item::Thinking { text } if text == "Plan it."));
         let Item::Tool(agent) = &t.items[1] else { panic!("Agent call") };
         assert!(matches!(&agent.children[0], Item::User { text, .. } if text == "Count the files."));
-        assert!(matches!(&agent.children[1], Item::Tool(b) if b.result.as_deref() == Some("a\nb") && b.denied.as_deref() == Some("[Destructive]")));
+        assert!(matches!(&agent.children[1], Item::Tool(b) if b.result.as_deref() == Some("a\nb") && b.denied.as_deref() == Some("[Destructive]")
+            && b.started == Some(1796976529)));
         assert!(matches!(&agent.children[2], Item::Assistant { text, .. } if text == "2 entries"));
         assert_eq!(t.view(Some("agent1")).len(), 3);
         assert!(t.view(Some("bash1")).is_empty());

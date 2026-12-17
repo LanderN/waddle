@@ -233,7 +233,7 @@ mod tests {
 
     fn tool(name: &str, input: Value, result: Option<&str>) -> Item {
         Item::Tool(Tool { id: String::new(), name: name.into(), input, result: result.map(String::from), stderr: String::new(), is_error: false,
-            images: vec![], children: vec![], run: None, denied: None, patch: Value::Null, duration_ms: None })
+            images: vec![], children: vec![], run: None, denied: None, patch: Value::Null, duration_ms: None, started: None })
     }
 
     fn read(path: &str) -> Item { tool("Read", json!({"file_path": path}), Some("…")) }

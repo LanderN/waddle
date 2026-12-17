@@ -804,6 +804,12 @@ impl ChatView {
         parse_todos(&t.name, &t.input).is_empty().then(|| timeline::row_start(&self.slots, ix))
     }
 
+    /// When the call claude's turn waits on started (see `live_row`).
+    fn call_started(&self) -> Option<i64> {
+        let items = self.transcript.view(self.agent.as_deref());
+        match &items[timeline::running_call(items)?] { Item::Tool(t) => t.started, _ => None }
+    }
+
     /// Whether the working indicator shows: the chat works and, in the main chat, not only for
     /// subagents left running after its turn (the panel above the composer lists those).
     fn turn_running(&self, working: bool) -> bool {
@@ -908,7 +914,7 @@ impl ChatView {
         let entity = cx.entity().downgrade();
         if ix == 0 { self.request_history() }
         let links = self.links(ix, working);
-        let live = (self.live_row(working) == Some(ix)).then(|| self.turn_started());
+        let live = (self.live_row(working) == Some(ix)).then(|| self.call_started());
         let Some(item) = self.transcript.view(self.agent.as_deref()).get(ix) else {
             let ended = self.ended(cx);
             return self.partial_row(ix, working, ended, links, rem, touch, entity);
@@ -937,7 +943,7 @@ impl ChatView {
                         (IconName::FilePen, head.child(live_verb(verb, live.is_some(), theme::text())).child(line_counts(added, removed)))
                     }
                 };
-                let head = head.when_some(live, |d, s| d.child(div().flex_1()).children(s.map(turn_time)));
+                let head = head.when_some(live, |d, s| d.child(div().flex_1()).children(s.map(run_time)));
                 return rail_row(links, touch, Some(dot_icon(icon, None)), false, div().flex().flex_col().child(head).when(open, |d| d.child(call)))
                     .into_any_element();
             }
@@ -1052,7 +1058,7 @@ impl ChatView {
                 let header = div().flex().items_center().gap(theme::ICON_GAP)
                     .child(tool_head(tool, ix, entity, live.is_some(), cwd, &home, touch).flex_1().min_w_0()
                         .when_some(summary, |d, s| d.child(right_el(s, if failed { theme::error() } else { theme::faint() }))))
-                    .children(live.flatten().map(turn_time))
+                    .children(live.flatten().map(run_time))
                     .when(foreground, |d| d.child(Button::new(("background-tool", ix)).ghost()
                         .when(!touch, |b| b.xsmall())
                         .when(touch, |b| b.h(theme::TOUCH_SM).px(theme::ROW_PAD_X))
@@ -1883,7 +1889,7 @@ fn rail_line(touch: bool) -> Div {
 fn shimmer_line(touch: bool, label: String, started: Option<i64>) -> impl IntoElement {
     div().min_h(line_h(touch)).flex().items_center().gap(theme::ICON_GAP).text_sm()
         .child(shimmer(div().min_w_0().truncate(), label))
-        .children(started.map(turn_time))
+        .children(started.map(run_time))
 }
 
 /// `label` in `base`, in medium weight with the shimmer's highlight sweeping across it.
@@ -1895,7 +1901,7 @@ fn shimmer(base: Div, label: impl Into<SharedString>) -> impl IntoElement {
 }
 
 /// How long the work has run since `started`, counting on.
-fn turn_time(started: i64) -> impl IntoElement {
+fn run_time(started: i64) -> impl IntoElement {
     div().flex_none().font_family(theme::font_mono()).text_xs().text_color(theme::faint())
         .with_animation("turn-time", Animation::new(Duration::from_secs(1)).repeat(),
             move |d, _| d.child(elapsed(platform::now_secs() - started)))
@@ -2329,7 +2335,7 @@ mod tests {
         use serde_json::{Value, json};
         use waddle_protocol::chat::{Item, Run, Tool};
         let tool = |name: &str, input: Value, children: Vec<Item>| Tool { id: String::new(), name: name.into(), input, result: None, stderr: String::new(),
-            is_error: false, images: vec![], children, run: None, denied: None, patch: Value::Null, duration_ms: None };
+            is_error: false, images: vec![], children, run: None, denied: None, patch: Value::Null, duration_ms: None, started: None };
         let run = Run { kind: "general-purpose".into(), activity: Some("Running Check the branch".into()), tokens: 0, started: None };
         assert_eq!(super::subagent_activity(&tool("Agent", json!({}), vec![]), &run).as_deref(), Some("Check the branch"));
         let calls = |c: Tool| tool("Agent", json!({}), vec![Item::Tool(tool("Read", json!({"file_path": "/w/a.rs"}), vec![])), Item::Tool(c)]);
