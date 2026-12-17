@@ -16,7 +16,7 @@ use gpui_kit::*;
 use waddle_protocol::agent::Agent;
 use waddle_protocol::chat::{
     Answer, BASH_MODE, ImageBytes, ImageKind, Item, Outgoing, PartialKind, Run, Todo, TodoStatus, Tool, Transcript,
-    image_message, is_file_tool, looks_like_command, parse_todos, todo_summary, tokens,
+    image_message, is_agent_name, is_file_tool, looks_like_command, parse_todos, todo_summary, tokens,
     tool_summary, tool_target, user_message,
 };
 use waddle_protocol::model::Status;
@@ -388,15 +388,19 @@ impl ChatView {
         for uuid in uuids { self.send_queued_now(&uuid, cx) }
     }
 
-    /// Moves each Bash call claude's turn waits on to the background (`background_tasks`), like
-    /// the Background button on its row.
+    /// Moves what claude's turn waits on to the background (`background_tasks`): each running Bash
+    /// call, like the Background button on its row, and with a running subagent everything, as
+    /// Claude Code's ctrl+b does.
     fn background_commands(&self, cx: &mut Context<Self>) {
         if self.agent.is_some() || self.session_agent(cx) != Agent::Claude || self.status(cx) != Status::Working { return }
         let id = self.session.clone();
-        for tool in &self.transcript.items {
-            if let Item::Tool(t) = tool && t.name == "Bash" && t.id != BASH_MODE && t.result.is_none() {
-                self.app.update(cx, |app, cx| app.background(&id, Some(&t.id), cx)).ok();
-            }
+        let running = || self.transcript.items.iter().filter_map(|i| match i { Item::Tool(t) if t.result.is_none() => Some(t), _ => None });
+        if running().any(|t| is_agent_name(&t.name)) {
+            self.app.update(cx, |app, cx| app.background(&id, None, cx)).ok();
+            return;
+        }
+        for t in running().filter(|t| t.name == "Bash" && t.id != BASH_MODE) {
+            self.app.update(cx, |app, cx| app.background(&id, Some(&t.id), cx)).ok();
         }
     }
 
