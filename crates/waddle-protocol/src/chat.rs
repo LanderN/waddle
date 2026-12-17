@@ -70,7 +70,9 @@ pub struct ImageBytes {
 
 pub enum Item {
     User { text: String, images: Vec<ImageBytes> },
-    Assistant { text: String },
+    /// claude's prose; `summary` for a thinking block the server tagged as narration (its summary
+    /// of the prose between tool calls, see `narration`), which shows as prose marked "summary".
+    Assistant { text: String, summary: bool },
     Thinking { text: String },
     Tool(Tool),
     /// A permission request; an AskUserQuestion request is a `Question` instead.
@@ -722,17 +724,17 @@ impl Transcript {
                 else if written("ephemeral_5m_input_tokens") { self.cache_ttl = Some(300) }
             }
         }
-        for block in v["message"]["content"].as_array().into_iter().flatten() {
+        for (i, block) in v["message"]["content"].as_array().into_iter().flatten().enumerate() {
             let item = match block["type"].as_str() {
                 Some("text") => {
                     let text = block["text"].as_str().unwrap_or("").to_string();
                     if text.trim().is_empty() { continue }
-                    Item::Assistant { text }
+                    Item::Assistant { text, summary: false }
                 }
                 Some("thinking") => {
                     let text = block["thinking"].as_str().unwrap_or("").trim().to_string();
                     if text.is_empty() { continue }
-                    Item::Thinking { text }
+                    if narration(v, i, block) { Item::Assistant { text, summary: true } } else { Item::Thinking { text } }
                 }
                 Some("tool_use") if parent.is_some() && block["name"] == "SubagentHandback" => continue,
                 // A call the server carried in front of a tail, and the page holding it loaded since.
@@ -860,7 +862,7 @@ impl Transcript {
             };
             let tool = origin["from"].as_str().and_then(|t| self.tasks.get(t)).cloned();
             match tool.and_then(|t| self.tool_mut(&t)) {
-                Some(tool) => tool.children.push(Item::Assistant { text }),
+                Some(tool) => tool.children.push(Item::Assistant { text, summary: false }),
                 None => {
                     let name = origin["name"].as_str().or(origin["from"].as_str()).unwrap_or("another session");
                     let from = if origin["handback"] == true { format!("{name} subagent") } else { name.to_string() };
@@ -1081,6 +1083,48 @@ impl Transcript {
 pub fn usage_limit(v: &Value) -> Option<Option<i64>> {
     (v["api_error"] == "usage_limit_reached" || v["error"] == "rate_limit")
         .then(|| v["api_error_params"]["rate_limit_info"]["resetsAt"].as_i64())
+}
+
+/// Whether thinking block `i` of assistant line `v` is narration: the server's summary of the
+/// prose between tool calls rather than claude's reasoning. stream-json lists those blocks in
+/// `narration_block_indexes`; claude's own transcript (a chat resumed from the CLI) has no such
+/// field, so there the block's `signature` says it: base64 of a protobuf whose field 2.1.8 is
+/// the block's kind. A signature that doesn't read counts as thinking.
+fn narration(v: &Value, i: usize, block: &Value) -> bool {
+    if let Some(listed) = v["narration_block_indexes"].as_array() {
+        return listed.iter().any(|n| n.as_u64() == Some(i as u64));
+    }
+    let Some(bytes) = block["signature"].as_str().and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok()) else { return false };
+    [2, 1, 8].into_iter().try_fold(&bytes[..], proto_field) == Some(b"narration".as_slice())
+}
+
+/// The first length-delimited field `n` of protobuf message `msg`.
+fn proto_field(mut msg: &[u8], n: u64) -> Option<&[u8]> {
+    while !msg.is_empty() {
+        let key = varint(&mut msg)?;
+        let len = match key & 7 {
+            0 => { varint(&mut msg)?; continue }
+            1 => 8,
+            2 => usize::try_from(varint(&mut msg)?).ok()?,
+            5 => 4,
+            _ => return None,
+        };
+        let (value, rest) = msg.split_at_checked(len)?;
+        if key & 7 == 2 && key >> 3 == n { return Some(value) }
+        msg = rest;
+    }
+    None
+}
+
+fn varint(msg: &mut &[u8]) -> Option<u64> {
+    let mut v = 0;
+    for shift in (0..64).step_by(7) {
+        let (&b, rest) = msg.split_first()?;
+        *msg = rest;
+        v |= u64::from(b & 0x7f) << shift;
+        if b < 0x80 { return Some(v) }
+    }
+    None
 }
 
 fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
@@ -1360,6 +1404,37 @@ mod tests {
     }
 
     #[test]
+    fn listed_thinking_blocks_show_as_summaries() {
+        let mut t = Transcript::default();
+        t.add(&json!({"type": "assistant", "narration_block_indexes": [0, 1, 3], "message": {"content": [
+            {"type": "thinking", "thinking": "Checked the shadow."},
+            {"type": "thinking", "thinking": ""},
+            {"type": "thinking", "thinking": "Weigh the options."},
+            {"type": "text", "text": "Done."}]}}));
+        assert!(matches!(&t.items[..], [
+            Item::Assistant { text: a, summary: true },
+            Item::Thinking { text: b },
+            Item::Assistant { text: c, summary: false },
+        ] if a == "Checked the shadow." && b == "Weigh the options." && c == "Done."));
+    }
+
+    /// claude's own transcript has no `narration_block_indexes`; the signature names the kind.
+    #[test]
+    fn signatures_name_summaries() {
+        let sign = |kind: &str| {
+            let inner = [&[0x08, 0x24, 0x42, kind.len() as u8][..], kind.as_bytes()].concat();
+            let mid = [&[0x0a, inner.len() as u8][..], &inner].concat();
+            base64::engine::general_purpose::STANDARD.encode([&[0x08, 0x04, 0x12, mid.len() as u8][..], &mid].concat())
+        };
+        let mut t = Transcript::default();
+        for sig in [sign("narration"), sign("thinking"), "not base64!".into(), sign("narration")[..12].into()] {
+            t.add(&json!({"type": "assistant", "message": {"content": [{"type": "thinking", "thinking": "x", "signature": sig}]}}));
+        }
+        let summary: Vec<_> = t.items.iter().map(|i| matches!(i, Item::Assistant { summary: true, .. })).collect();
+        assert_eq!(summary, [true, false, false, false]);
+    }
+
+    #[test]
     fn groups_subagents_and_tracks_requests() {
         let mut t = Transcript::default();
         let lines = [
@@ -1401,7 +1476,7 @@ mod tests {
         let Item::Tool(agent) = &t.items[1] else { panic!("Agent call") };
         assert!(matches!(&agent.children[0], Item::User { text, .. } if text == "Count the files."));
         assert!(matches!(&agent.children[1], Item::Tool(b) if b.result.as_deref() == Some("a\nb") && b.denied.as_deref() == Some("[Destructive]")));
-        assert!(matches!(&agent.children[2], Item::Assistant { text } if text == "2 entries"));
+        assert!(matches!(&agent.children[2], Item::Assistant { text, .. } if text == "2 entries"));
         assert_eq!(t.view(Some("agent1")).len(), 3);
         assert!(t.view(Some("bash1")).is_empty());
         let [(running, run)] = t.running()[..] else { panic!("one running subagent") };

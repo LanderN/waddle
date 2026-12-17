@@ -251,7 +251,7 @@ mod tests {
             read("src/b.rs"),
             tool("Glob", json!({"pattern": "tests/*.rs"}), Some("")),
             read("src/a.rs"),
-            Item::Assistant { text: "ok".into() },
+            Item::Assistant { text: "ok".into(), summary: false },
             read("src/c.rs"),
         ];
         let slots = layout(&items);
@@ -286,7 +286,7 @@ mod tests {
     fn rail_holds_activity_and_leaves_out_messages_and_dividers() {
         assert!(on_rail(&read("a")));
         assert!(on_rail(&Item::Info("Resumed".into())));
-        assert!(!on_rail(&Item::Assistant { text: "x".into() }));
+        assert!(!on_rail(&Item::Assistant { text: "x".into(), summary: false }));
         assert!(!on_rail(&Item::Cleared));
         let withdrawn = Item::Question { request_id: "q".into(), input: json!({}), answer: Answer::Withdrawn, answers: json!({}), acp_prompt: false };
         assert!(!on_rail(&withdrawn) && hidden(&withdrawn));
@@ -295,7 +295,7 @@ mod tests {
     #[test]
     fn the_running_call_is_the_latest_unanswered_one_since_claudes_message() {
         let bash = |cmd: &str, result: Option<&str>| tool("Bash", json!({"command": cmd}), result);
-        let mut items = vec![bash("make", None), Item::Assistant { text: "next".into() }, bash("ls", Some("")),
+        let mut items = vec![bash("make", None), Item::Assistant { text: "next".into(), summary: false }, bash("ls", Some("")),
             bash("sleep 9", None), tool("Agent", json!({"description": "look"}), None)];
         assert_eq!(running_call(&items), Some(3), "a subagent's call is not it, nor one before claude's message");
         items[3] = bash("sleep 9", Some(""));

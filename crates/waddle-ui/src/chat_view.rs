@@ -959,12 +959,14 @@ impl ChatView {
                         })))))
                     .into_any_element()
             }
-            Item::Assistant { text } => {
+            Item::Assistant { text, summary } => {
                 let copy = text.clone();
                 let md = self.md(self.image_room(1., 0.), entity.clone());
                 let body = markdown::dress(cached_markdown(&mut self.markdown, ix, text, cx), &md);
+                // Markdown text takes no colour of its own, so the mark gets its own line.
                 div().group("message").relative().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).flex().flex_col()
                     .child(body)
+                    .when(*summary, |d| d.child(div().text_sm().text_color(theme::faint()).child("summary")))
                     .child(message_actions(touch)
                         .child(copy_action(ix, copy, touch, window, cx)))
                     .into_any_element()

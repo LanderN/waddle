@@ -1271,7 +1271,7 @@ mod tests {
         for line in &lines { t.add(line) }
         let drawn: Vec<String> = t.view(None).iter().map(|item| match item {
             Item::User { text, .. } => format!("> {text}"),
-            Item::Assistant { text } => text.clone(),
+            Item::Assistant { text, .. } => text.clone(),
             Item::Tool(tool) => format!("{} {}", tool.name, tool.result.as_deref().unwrap_or("-")),
             Item::Folded { label, body } => format!("{label}: {body}"),
             _ => "other".into(),

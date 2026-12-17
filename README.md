@@ -336,7 +336,9 @@ on any tab (by its title), which it shows.
   failed command the line of its output that says what went wrong. A command the owner ran with
   `!` (claude's bash mode: its `<bash-input>` and `<bash-stdout>`/`<bash-stderr>` messages) shows
   as a Bash row too, its stderr after its output in the error colour. Thinking shows as a faint
-  line, a todo list update as its progress, current item and count, and a subagent's call as its
+  line; a thinking block the server tagged as narration (its summary of the prose between tool
+  calls) shows as claude's prose instead, with a faint "summary" under it. A todo list update shows
+  as its progress, current item and count, and a subagent's call as its
   description, type, steps and time with its report below; a click opens its steps, with Open for
   its own pane. Thinking and tool calls are collapsed;
   click one to open it (an edit shows as a diff, highlighted by the file's language, with line numbers and context when claude reports them). Both stream while claude writes them. While claude's turn runs, the chat ends in a
