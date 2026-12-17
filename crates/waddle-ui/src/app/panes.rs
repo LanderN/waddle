@@ -58,14 +58,21 @@ impl Render for Waddle {
         let beside = roomy && self.sidebar;
         let sidebar_w = clamp_sidebar(self.sidebar_width, width);
         let height = (viewport.height - top_inset - bottom_inset) / window.rem_size();
+        let main_w = width - if beside { sidebar_w } else { 0. } - 2. * theme::PANE_GAP.0;
         self.layout.area = (
-            width - if beside { sidebar_w } else { 0. } - 2. * theme::PANE_GAP.0,
+            main_w,
             height - if drop_bottom_gap { theme::PANE_GAP.0 } else { 2. * theme::PANE_GAP.0 },
         );
+        // Measured as if the keyboard were closed, so opening it never switches tab view.
+        let plain_h = (viewport.height - top_inset - crate::platform::safe_area_bottom(window)) / window.rem_size() - 2. * theme::PANE_GAP.0;
+        let tabbed = !self.layout.tab().root.fits(main_w, plain_h);
+        if tabbed != self.tabbed && self.set_tabbed(tabbed) {
+            cx.defer_in(window, |this, window, cx| this.sync_views(window, cx));
+        }
         #[cfg(target_family = "wasm")]
         self.accepts_paste_images.set(self.accepts_pasted_images());
         let focused = self.layout.tab().focus;
-        let alone = self.zoomed == Some(focused);
+        let alone = self.tabbed || self.zoomed == Some(focused);
         let root = match alone {
             true => Node::Pane { id: focused, content: self.layout.focused().1 },
             false => self.layout.tab().root.clone(),
@@ -146,7 +153,11 @@ impl Render for Waddle {
             .child(div().relative().flex_1().min_h_0().flex()
                 .when(beside, |d| d.child(self.sidebar(rems(sidebar_w), cx)))
                 .child(div().flex_1().min_w_0().min_h_0().flex().p(theme::PANE_GAP).when(drop_bottom_gap, |d| d.pb_0())
-                    .child(self.node(&root, focused, !alone, vec![], cx)))
+                    .map(|d| match self.tabbed {
+                        true => d.flex_col().gap(theme::TIGHT_GAP).child(self.tab_strip(focused, keyboard_open, cx))
+                            .child(div().flex_1().min_h_0().flex().child(self.node(&root, focused, false, vec![], cx))),
+                        false => d.child(self.node(&root, focused, !alone, vec![], cx)),
+                    }))
                 .when(beside, |d| d.child(sidebar_handle))
                 .when(!touch, |d| d.children(self.alerts(cx)))
                 .children(over))
@@ -285,6 +296,75 @@ impl Waddle {
             .map(|t| t.label().to_string()).unwrap_or_else(|| address.to_string())
     }
 
+    /// Tab view's strip: a tab per pane of the active tab in reading order, each with its icon,
+    /// title and status, and a + that opens a new pane. A long press on a tab opens its pane menu.
+    /// `compact` while the touch keyboard is open.
+    fn tab_strip(&self, focused: u64, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let touch = crate::platform::is_touch(cx);
+        let h = match (touch, compact) {
+            (true, false) => theme::TOUCH_SM,
+            _ => theme::CHIP,
+        };
+        let mut panes = Vec::new();
+        self.layout.tab().root.panes(&mut panes);
+        let weak = cx.entity().downgrade();
+        let tabs: Vec<_> = panes.into_iter().map(|(id, content)| {
+            let on = id == focused;
+            let status = self.pane_status(&content, cx);
+            // A tab out of view that needs the owner takes its status colour, so it stands out.
+            let calling = status.filter(|&s| !on && theme::status_wants_owner(s)).map(theme::status_colour);
+            let items = self.pane_menu(id, &content);
+            let weak = weak.clone();
+            div().id(("tab", id as usize)).flex_shrink(1.).min_w(rems(4.5)).h(h).max_w(rems(10.)).px(theme::ICON_GAP).rounded_full()
+                .flex().items_center().gap(theme::TIGHT_GAP).text_sm().cursor_pointer().border_1()
+                .map(|d| match (on, calling) {
+                    (true, _) => d.bg(theme::selected()).border_color(theme::divider()).text_color(theme::text()),
+                    (false, Some(c)) => d.bg(c.opacity(0.12)).border_color(c.opacity(0.4)).text_color(c),
+                    (false, None) => d.border_color(gpui_kit::transparent_black()).text_color(theme::secondary()),
+                })
+                .child(self.pane_icon(&content).size(theme::ICON_SM))
+                .child(div().min_w_0().truncate().child(self.header_text(&content, cx)))
+                .children(status.map(theme::status_dot))
+                .on_click(cx.listener(move |this, _, window, cx| this.show_tab_pane(id, window, cx)))
+                .context_menu(move |menu, _, _| super::commands::fill_menu(menu, &weak, &items))
+        }).collect();
+        let style = theme::style();
+        let add = Button::new("tab-new").ghost()
+            .when(!touch, |b| b.xsmall())
+            .when(touch, |b| b.size(h))
+            .when(style.capsules, |b| b.rounded(px(999.)))
+            .icon(Icon::new(IconName::Plus).size(if touch { theme::ICON_LG } else { theme::ICON_SM }))
+            .tooltip(crate::actions::action(Act::SplitRight).label)
+            .on_click(cx.listener(|this, _, window, cx| this.run(Act::SplitRight, Target::Focused, window, cx)));
+        div().flex_none().flex().items_center().gap(theme::TIGHT_GAP)
+            .child(div().id("tab-strip").flex_1().min_w_0().overflow_x_scroll().flex().items_center().gap(theme::TIGHT_GAP).children(tabs))
+            .child(add)
+    }
+
+    /// The status a pane's tab shows, as the sidebar shows it; none for a pane with no agent.
+    fn pane_status(&self, content: &Content, cx: &App) -> Option<waddle_protocol::model::Status> {
+        use waddle_protocol::model::Status;
+        match content {
+            Content::Chat(id) => self.session(id).map(|s| self.status(s)),
+            Content::Terminal { address, .. } => self.others.iter().find(|t| &t.address == address).map(|t| self.terminal_status(t)),
+            Content::Subagent { session, tool } => self.agents.get(&(session.clone(), tool.clone()))
+                .filter(|v| v.read(cx).agent_running()).map(|_| Status::Working),
+            _ => None,
+        }
+    }
+
+    fn pane_icon(&self, content: &Content) -> Icon {
+        match content {
+            Content::Chat(id) => crate::agent_icon(self.session(id).map_or(waddle_protocol::agent::Agent::Claude, |s| s.agent)),
+            Content::Subagent { .. } => Icon::new(IconName::Bot),
+            Content::Terminal { .. } => Icon::new(IconName::SquareTerminal),
+            Content::Empty => Icon::new(IconName::Plus),
+            Content::Todos => Icon::new(IconName::ListTodo),
+            Content::Automations => Icon::new(IconName::CalendarClock),
+            Content::Settings => Icon::new(IconName::Settings),
+        }
+    }
+
     fn node(&self, node: &Node, focused: u64, movable: bool, path: Vec<bool>, cx: &mut Context<Self>) -> AnyElement {
         let Node::Split { dir, ratio, first, second } = node else {
             let Node::Pane { id, content } = node else { unreachable!() };
@@ -411,13 +491,14 @@ impl Waddle {
             buttons.push(self.header_button(id, Act::Todos, IconName::ListTodo, None, cx));
         }
         if roomy {
-            buttons.extend([
-                self.header_button(id, Act::SplitRight, IconName::Columns2, None, cx),
-                self.header_button(id, Act::SplitDown, IconName::Rows2, None, cx),
-                if zoomed { self.header_button(id, Act::ZoomPane, IconName::Minimize2, Some("Unzoom pane"), cx) }
-                else { self.header_button(id, Act::ZoomPane, IconName::Maximize2, None, cx) },
-                self.header_button(id, Act::ClosePane, IconName::Close, None, cx),
-            ]);
+            buttons.push(self.header_button(id, Act::SplitRight, IconName::Columns2, None, cx));
+            buttons.push(self.header_button(id, Act::SplitDown, IconName::Rows2, None, cx));
+            // Tab view already shows one pane at a time.
+            if !self.tabbed {
+                buttons.push(if zoomed { self.header_button(id, Act::ZoomPane, IconName::Minimize2, Some("Unzoom pane"), cx) }
+                    else { self.header_button(id, Act::ZoomPane, IconName::Maximize2, None, cx) });
+            }
+            buttons.push(self.header_button(id, Act::ClosePane, IconName::Close, None, cx));
         }
         buttons.push(Button::new(("pane-menu", id as usize)).ghost()
             .when(!touch, |b| b.xsmall())

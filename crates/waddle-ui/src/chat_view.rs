@@ -297,7 +297,7 @@ impl ChatView {
     }
 
     /// Whether the subagent this view shows is running.
-    fn agent_running(&self) -> bool {
+    pub(crate) fn agent_running(&self) -> bool {
         self.agent.as_deref().and_then(|a| self.transcript.subagent(a)).is_some_and(|t| t.result.is_none())
     }
 

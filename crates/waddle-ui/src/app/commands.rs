@@ -177,9 +177,13 @@ impl Waddle {
         if let Target::Pane(id) = target
             && self.layout.tab().focus != id
         {
-            self.layout.focus(id);
-            self.send_layout(LayoutOp::Focus { pane: id });
-            self.sync_views(window, cx);
+            if self.tabbed {
+                self.show_tab_pane(id, window, cx);
+            } else {
+                self.layout.focus(id);
+                self.send_layout(LayoutOp::Focus { pane: id });
+                self.sync_views(window, cx);
+            }
         }
         let session = match &target {
             Target::Session(id) => Some(id.clone()),
@@ -262,6 +266,9 @@ impl Waddle {
                 self.zoomed = if self.zoomed == Some(focus) { None } else { Some(focus) };
             }
             Act::ToggleSidebar => self.toggle_sidebar(window),
+            // Tab view has no directions: left and up show the tab before, right and down the next.
+            Act::FocusLeft | Act::FocusUp if self.tabbed => self.step_tab_pane(-1, window, cx),
+            Act::FocusRight | Act::FocusDown if self.tabbed => self.step_tab_pane(1, window, cx),
             Act::FocusLeft => self.send_layout(LayoutOp::FocusToward { dx: -1., dy: 0. }),
             Act::FocusRight => self.send_layout(LayoutOp::FocusToward { dx: 1., dy: 0. }),
             Act::FocusUp => self.send_layout(LayoutOp::FocusToward { dx: 0., dy: -1. }),

@@ -94,6 +94,15 @@ pub struct Waddle {
     prefix: bool,
     resizing: bool,
     zoomed: Option<u64>,
+    /// Whether the active tab's panes show as tabs, one at a time, because a split doesn't fit
+    /// (see `Node::fits`).
+    tabbed: bool,
+    /// The pane tab view shows. Client-local like `zoomed`: while tabbed, `layout`'s focus holds it,
+    /// and the server keeps its own focus (`server_focus`), so other clients' focus stays put.
+    shown: Option<u64>,
+    server_focus: u64,
+    /// This client asked, in tab view, for a pane to be opened or split: show the server's next focus.
+    follow: bool,
     sidebar: bool,
     sidebar_over: bool,
     /// Preferred sidebar width in rems; clamped against viewport on render.
@@ -353,6 +362,10 @@ impl Waddle {
             prefix: false,
             resizing: false,
             zoomed: None,
+            tabbed: false,
+            shown: None,
+            server_focus: 0,
+            follow: false,
             sidebar,
             sidebar_over: false,
             sidebar_width,
@@ -469,9 +482,7 @@ impl Waddle {
             ServerMsg::Snapshot(snap) => self.apply_snapshot(*snap, window, cx),
             ServerMsg::LayoutChanged { rev, layout } => {
                 if rev >= self.layout_rev {
-                    let area = self.layout.area;
-                    self.layout = layout;
-                    self.layout.area = area;
+                    self.set_layout(layout);
                     self.layout_rev = rev;
                     if let Some(z) = self.zoomed {
                         let mut panes = Vec::new();
@@ -658,9 +669,7 @@ impl Waddle {
         self.reconcile_new_task();
         self.reconcile_bot_form();
         theme::apply_server_theme(&self.active_theme, &self.themes, cx);
-        let area = self.layout.area;
-        self.layout = snap.layout;
-        self.layout.area = area;
+        self.set_layout(snap.layout);
         self.layout_rev = snap.layout_rev;
         self.set_terminals(snap.terminals);
         self.sync_views(window, cx);
@@ -887,7 +896,82 @@ impl Waddle {
         {
             self.history.leave(self.layout.focused().0);
         }
+        if self.tabbed { self.before_tab_view_op(&op) }
         self.client.send(ClientMsg::Layout(op));
+    }
+
+    /// Takes the server's layout, keeping this client's area and, in tab view, its shown pane.
+    fn set_layout(&mut self, layout: Layout) {
+        let area = self.layout.area;
+        self.layout = layout;
+        self.layout.area = area;
+        self.server_focus = self.layout.tab().focus;
+        self.show_tab();
+    }
+
+    /// In tab view, puts the shown pane in `layout`'s focus: the server's focus after `follow`,
+    /// else the pane shown before while the tab still holds it, else the server's focus.
+    fn show_tab(&mut self) {
+        if !self.tabbed { return }
+        let focus = self.layout.tab().focus;
+        if self.follow && self.shown != Some(focus) {
+            self.follow = false;
+            self.shown = Some(focus);
+        }
+        match self.shown.filter(|&p| self.layout.tab().root.contains(p)) {
+            Some(p) => self.layout.focus(p),
+            None => self.shown = Some(focus),
+        }
+    }
+
+    /// Switches tab view on or off; off gives `layout` the server's focus back. Returns whether
+    /// the focused pane changed.
+    pub(super) fn set_tabbed(&mut self, on: bool) -> bool {
+        let before = self.layout.tab().focus;
+        self.tabbed = on;
+        if on {
+            self.show_tab();
+        } else if self.layout.tab().root.contains(self.server_focus) {
+            self.layout.focus(self.server_focus);
+        }
+        self.layout.tab().focus != before
+    }
+
+    /// Shows `pane` in tab view, on this client only.
+    pub(super) fn show_tab_pane(&mut self, pane: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.shown = Some(pane);
+        self.follow = false;
+        self.layout.focus(pane);
+        self.sync_views(window, cx);
+    }
+
+    /// Shows the tab `by` steps along from the shown one in tab view.
+    fn step_tab_pane(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let mut panes = Vec::new();
+        self.layout.tab().root.panes(&mut panes);
+        let Some(i) = panes.iter().position(|p| p.0 == self.layout.tab().focus) else { return };
+        let to = (i as isize + by).clamp(0, panes.len() as isize - 1) as usize;
+        self.show_tab_pane(panes[to].0, window, cx);
+    }
+
+    /// Before `op` from tab view: an op that acts on the focused pane first moves the server's
+    /// focus to the shown pane, and an op that shows a pane sets `follow`.
+    fn before_tab_view_op(&mut self, op: &LayoutOp) {
+        use LayoutOp::*;
+        let shown = self.layout.tab().focus;
+        if self.server_focus != shown
+            && matches!(op, Split { .. } | Close { .. } | Open { .. } | OpenSubagent { .. } | AddAgent { .. } | AddTerminal { .. } | AddPane { .. })
+        {
+            self.server_focus = shown;
+            self.client.send(ClientMsg::Layout(Focus { pane: shown }));
+        }
+        self.follow |= matches!(op, Split { .. } | Open { .. } | OpenTask { .. } | OpenSubagent { .. } | OpenBot { .. }
+            | AddAgent { .. } | AddTerminal { .. } | AddPane { .. } | ShellTab { .. });
+    }
+
+    /// The main area to send with an op that may split: none in tab view (see `LayoutOp`).
+    fn split_area(&self) -> Option<(f32, f32)> {
+        (!self.tabbed).then_some(self.layout.area)
     }
 
     /// Shows the pane one step back (or forward) in `history`.
@@ -910,6 +994,10 @@ impl Waddle {
     }
 
     fn focus_on(&mut self, pane: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabbed {
+            if self.layout.tab().root.contains(pane) { return self.show_tab_pane(pane, window, cx) }
+            self.shown = Some(pane);
+        }
         self.layout.focus(pane);
         self.client.send(ClientMsg::Layout(LayoutOp::Focus { pane }));
         self.sync_views(window, cx);
@@ -919,12 +1007,12 @@ impl Waddle {
         self.send_layout(LayoutOp::Open {
             task: task.map(Path::to_path_buf),
             content,
-            area: Some(self.layout.area),
+            area: self.split_area(),
         });
     }
 
     fn split(&mut self, dir: Dir, _window: &mut Window, _cx: &mut Context<Self>) {
-        self.send_layout(LayoutOp::Split { dir, area: Some(self.layout.area) });
+        self.send_layout(LayoutOp::Split { dir, area: self.split_area() });
     }
 
     fn choose(&mut self, pane: u64, agent: Option<Agent>, _window: &mut Window, _cx: &mut Context<Self>) {
@@ -936,26 +1024,26 @@ impl Waddle {
     }
 
     fn add_terminal(&mut self, task: PathBuf, _window: &mut Window, _cx: &mut Context<Self>) {
-        self.send_layout(LayoutOp::AddTerminal { task, area: Some(self.layout.area) });
+        self.send_layout(LayoutOp::AddTerminal { task, area: self.split_area() });
     }
 
     fn add_pane(&mut self, task: PathBuf, _window: &mut Window, _cx: &mut Context<Self>) {
-        self.send_layout(LayoutOp::AddPane { task, area: Some(self.layout.area) });
+        self.send_layout(LayoutOp::AddPane { task, area: self.split_area() });
     }
 
     fn open_task(&mut self, task: PathBuf, _window: &mut Window, _cx: &mut Context<Self>) {
-        self.send_layout(LayoutOp::OpenTask { task, area: Some(self.layout.area) });
+        self.send_layout(LayoutOp::OpenTask { task, area: self.split_area() });
     }
 
     fn add_agent(&mut self, task: PathBuf, agent: Option<Agent>, _window: &mut Window, _cx: &mut Context<Self>) {
-        self.send_layout(LayoutOp::AddAgent { task, agent, area: Some(self.layout.area) });
+        self.send_layout(LayoutOp::AddAgent { task, agent, area: self.split_area() });
     }
 
     pub fn open_subagent(&mut self, session: &str, tool: &str, _window: &mut Window, _cx: &mut Context<Self>) {
         self.send_layout(LayoutOp::OpenSubagent {
             session: session.into(),
             tool: tool.into(),
-            area: Some(self.layout.area),
+            area: self.split_area(),
         });
     }
 
@@ -978,6 +1066,12 @@ impl Waddle {
             return cx.notify();
         }
         self.closing = None;
+        if self.tabbed && what == Closing::Pane {
+            let mut panes = Vec::new();
+            self.layout.tab().root.panes(&mut panes);
+            let i = panes.iter().position(|p| p.0 == self.layout.tab().focus).unwrap_or(0);
+            self.shown = panes.get(i + 1).or(i.checked_sub(1).and_then(|j| panes.get(j))).map(|p| p.0);
+        }
         self.send_layout(LayoutOp::Close { what });
         cx.notify();
     }
@@ -1249,7 +1343,7 @@ impl Waddle {
     }
 
     pub(crate) fn open_bot(&mut self, name: &str, _window: &mut Window, _cx: &mut Context<Self>) {
-        self.send_layout(LayoutOp::OpenBot { name: name.to_string(), area: Some(self.layout.area) });
+        self.send_layout(LayoutOp::OpenBot { name: name.to_string(), area: self.split_area() });
     }
 
     fn remove_bot(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {

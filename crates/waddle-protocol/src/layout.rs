@@ -140,6 +140,18 @@ impl Node {
         }
     }
 
+    /// Whether every split leaves both its halves at least `PANE_MIN_REMS` × `PANE_MIN_HEIGHT_REMS`
+    /// when the tree is drawn `w` × `h` rems. Each split counts as halving its space, as in `fit`,
+    /// so dragging a border never changes the answer.
+    pub fn fits(&self, w: f32, h: f32) -> bool {
+        let Node::Split { dir, first, second, .. } = self else { return true };
+        let (w, h) = match dir {
+            Dir::Right => (w / 2., h),
+            Dir::Down => (w, h / 2.),
+        };
+        w >= PANE_MIN_REMS && h >= PANE_MIN_HEIGHT_REMS && first.fits(w, h) && second.fits(w, h)
+    }
+
     fn rects(&self, r: Rect, out: &mut Vec<(u64, Rect)>) {
         match self {
             Node::Pane { id, .. } => out.push((*id, r)),
@@ -154,7 +166,7 @@ impl Node {
         }
     }
 
-    fn contains(&self, pane: u64) -> bool {
+    pub fn contains(&self, pane: u64) -> bool {
         match self {
             Node::Pane { id, .. } => *id == pane,
             Node::Split { first, second, .. } => first.contains(pane) || second.contains(pane),
@@ -492,6 +504,20 @@ mod tests {
         l.split_beside(b, Dir::Right, Content::Empty);
         let Node::Split { dir: Dir::Right, second, .. } = &l.tab().root else { panic!() };
         assert!(matches!(**second, Node::Split { dir: Dir::Down, .. }));
+    }
+
+    #[test]
+    fn fits_when_every_split_leaves_both_halves_the_minimum() {
+        let pane = |id| Node::Pane { id, content: Content::Empty };
+        let split = |dir, ratio, a, b| Node::Split { dir, ratio, first: Box::new(a), second: Box::new(b) };
+        // chat | (terminal / subagent)
+        let tree = split(Dir::Right, 0.5, pane(1), split(Dir::Down, 0.5, pane(2), pane(3)));
+        let rems = |px: f32| px / 16.;
+        assert!(tree.fits(rems(1600.), rems(900.)));
+        assert!(!tree.fits(rems(390.), rems(780.)), "phone portrait: halves narrower than 280 px");
+        assert!(!tree.fits(rems(844.), rems(360.)), "phone landscape: the split down leaves 180 px");
+        assert!(split(Dir::Right, 0.1, pane(1), pane(2)).fits(rems(1600.), rems(900.)), "a dragged border counts as halving");
+        assert!(pane(1).fits(rems(100.), rems(100.)));
     }
 
     #[test]
