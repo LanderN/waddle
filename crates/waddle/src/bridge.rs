@@ -598,9 +598,9 @@ impl Claude {
         claude
     }
 
-    /// Asks claude for the effort and permission mode it falls back to; `keep_line` logs the
-    /// answer as a `defaults` line. claude works these out from its flags, environment, settings
-    /// files and the model, so Waddle doesn't.
+    /// Asks claude for the effort and permission mode it falls back to, and its spinner verbs;
+    /// `keep_line` logs the answer as a `defaults` line. claude works these out from its flags,
+    /// environment, settings files and the model, so Waddle doesn't.
     fn ask_defaults(&mut self) {
         self.send(&json!({"type": "control_request", "request_id": DEFAULTS_REQUEST,
             "request": {"subtype": "get_settings"}}).to_string());
@@ -804,11 +804,13 @@ const DEFAULTS_REQUEST: &str = "waddle-defaults";
 
 fn keep_line(v: &Value, line: &str, tool: &mut Option<ToolInput>) -> Option<String> {
     match v["type"].as_str()? {
-        // The answer carries every settings file in full, `env` included: only the two values stay.
+        // The answer carries every settings file in full, `env` included: only the values Waddle
+        // shows stay.
         "control_response" if v["response"]["request_id"] == DEFAULTS_REQUEST => {
             let r = &v["response"]["response"];
             (v["response"]["subtype"] == "success").then(|| json!({"type": "waddle", "event": "defaults",
-                "effort": r["applied"]["effort"], "mode": r["effective"]["permissions"]["defaultMode"]}).to_string())
+                "effort": r["applied"]["effort"], "mode": r["effective"]["permissions"]["defaultMode"],
+                "spinner_verbs": r["effective"]["spinnerVerbs"]}).to_string())
         }
         // Partial messages keep what Waddle streams: text, the start of a thinking block, which
         // tool claude starts calling, and what that call works on once claude has written it. A
@@ -1426,12 +1428,13 @@ mod tests {
     }
 
     #[test]
-    fn keeps_only_effort_and_mode_of_claudes_settings() {
+    fn keeps_only_effort_mode_and_spinner_verbs_of_claudes_settings() {
         let answer = json!({"type": "control_response", "response": {"subtype": "success", "request_id": DEFAULTS_REQUEST,
             "response": {"applied": {"model": "claude-opus-5-5", "effort": "medium"},
-                "effective": {"env": {"TOKEN": "secret"}, "permissions": {"defaultMode": "auto"}}}}});
+                "effective": {"env": {"TOKEN": "secret"}, "permissions": {"defaultMode": "auto"},
+                    "spinnerVerbs": {"mode": "append", "verbs": ["Waddling"]}}}}});
         assert_eq!(keep_line(&answer, "", &mut None).as_deref(),
-            Some(r#"{"type":"waddle","event":"defaults","effort":"medium","mode":"auto"}"#));
+            Some(r#"{"type":"waddle","event":"defaults","effort":"medium","mode":"auto","spinner_verbs":{"mode":"append","verbs":["Waddling"]}}"#));
         let refused = json!({"type": "control_response", "response": {"subtype": "error", "request_id": DEFAULTS_REQUEST, "error": "no"}});
         assert_eq!(keep_line(&refused, "", &mut None), None);
     }

@@ -226,6 +226,8 @@ pub struct Transcript {
     init_mode: Option<String>,
     /// `permissions.defaultMode` of claude's merged settings, from the `defaults` line.
     settings_mode: Option<String>,
+    /// claude's `spinnerVerbs` setting, from the `defaults` line (see `spinner::verb`).
+    pub spinner_verbs: Value,
     pub cwd: Option<PathBuf>,
     pub commands: Vec<String>,
     pub touched: Option<usize>,
@@ -308,6 +310,7 @@ impl Transcript {
                 Some("defaults") => {
                     self.default_effort = v["effort"].as_str().map(String::from);
                     self.settings_mode = v["mode"].as_str().map(String::from);
+                    self.spinner_verbs = v["spinner_verbs"].clone();
                 }
                 Some("exited") => { self.started = None; self.awaiting_start = false; self.resume = None; self.end_compacting() }
                 Some("auto_resume") => {

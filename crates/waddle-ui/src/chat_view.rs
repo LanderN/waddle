@@ -20,6 +20,7 @@ use waddle_protocol::chat::{
     tool_summary, tool_target, user_message,
 };
 use waddle_protocol::model::Status;
+use waddle_protocol::spinner;
 use waddle_protocol::time;
 use waddle_protocol::timeline::{self, Group, Slot};
 use waddle_protocol::wire::ClientMsg;
@@ -816,7 +817,7 @@ impl ChatView {
     }
 
     /// What the working indicator says claude does: the block it is writing, else the latest call
-    /// it waits on since its last message.
+    /// it waits on since its last message, else the turn's spinner verb.
     fn phase(&self) -> String {
         let p = &self.transcript.partial;
         if self.agent.is_none() {
@@ -831,7 +832,7 @@ impl ChatView {
         let items = self.transcript.view(self.agent.as_deref());
         match timeline::running_call(items).map(|ix| &items[ix]) {
             Some(Item::Tool(t)) => tool_phase(&t.name, &tool_target(&t.name, &t.input)),
-            _ => "Working".into(),
+            _ => spinner::verb(&self.transcript.spinner_verbs, self.turn_started().unwrap_or_default()),
         }
     }
 
