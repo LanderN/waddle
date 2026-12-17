@@ -267,6 +267,12 @@ pub struct BotInfo {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Automation {
     pub bot: String,
+    /// The run's place among its file's runs, and its cron line as written; `SaveAutomation`
+    /// names the run by them.
+    #[serde(default)]
+    pub index: usize,
+    #[serde(default)]
+    pub cron: String,
     /// The cron line in plain words where it is simple, otherwise the line itself.
     pub schedule: String,
     /// The next run in seconds since the epoch; none when the line matches no date soon.

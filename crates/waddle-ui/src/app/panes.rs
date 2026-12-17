@@ -83,6 +83,7 @@ impl Render for Waddle {
             .or_else(|| self.removing_overlay(cx))
             .or_else(|| self.removing_bot_overlay(cx))
             .or_else(|| self.renaming_overlay(cx))
+            .or_else(|| self.automation_overlay(cx))
             .or_else(|| self.closing_overlay(cx))
             .or_else(|| self.image_overlay(cx));
         let over_w = rems(self.sidebar_width.clamp(theme::SIDEBAR_MIN.0, theme::SIDEBAR_MAX.0));

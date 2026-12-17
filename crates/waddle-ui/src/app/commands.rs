@@ -872,7 +872,7 @@ fn note(text: String) -> AnyElement {
 }
 
 /// A modal card: `title`, then `body`, then Cancel and the confirm button in its colour.
-fn dialog(
+pub(super) fn dialog(
     title: String,
     body: Option<AnyElement>,
     (confirm, confirm_bg): (&'static str, Hsla),

@@ -47,6 +47,33 @@ pub fn parse(text: &str) -> Result<Vec<Run>, String> {
     }).collect()
 }
 
+/// `text` with its `index`th run set to `cron` and `prompt`, the rest of the file as it was.
+/// Refuses a cron line that doesn't parse, an empty prompt, and a file whose `index`th run is no
+/// longer `old` (cron line as written, prompt) because it changed since it was read.
+pub fn rewrite(text: &str, index: usize, old: (&str, &str), cron: &str, prompt: &str) -> Result<String, String> {
+    let (cron, prompt) = (cron.trim(), prompt.trim());
+    Cron::parse(cron)?;
+    if prompt.is_empty() { return Err("the prompt is empty".into()) }
+    let runs = parse(text)?;
+    if !runs.get(index).is_some_and(|r| r.line == old.0 && r.prompt == old.1.trim()) {
+        return Err("changed since the list was read; nothing was saved".to_string());
+    }
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
+    let run = doc["run"].as_array_of_tables_mut().and_then(|r| r.get_mut(index)).expect("`parse` read this run");
+    // Only a changed field is rewritten, keeping its comment and the other one's formatting.
+    if cron != runs[index].line { set_value(run, "cron", cron.into()) }
+    if prompt != runs[index].prompt { set_value(run, "prompt", prompt.into()) }
+    Ok(doc.to_string())
+}
+
+/// Sets `key` in `table` to `value`, keeping the old value's comments and spacing.
+fn set_value(table: &mut toml_edit::Table, key: &str, mut value: toml_edit::Value) {
+    if let Some(old) = table.get(key).and_then(|i| i.as_value()) {
+        *value.decor_mut() = old.decor().clone();
+    }
+    table[key] = toml_edit::Item::Value(value);
+}
+
 /// The prompts due at `at`, joined by blank lines into one message.
 pub fn due(runs: &[Run], at: Minute) -> Option<String> {
     let prompts: Vec<&str> = runs.iter().filter(|r| r.cron.matches(at)).map(|r| r.prompt.as_str()).collect();
@@ -280,5 +307,27 @@ mod tests {
         assert!(parse("[[runs]]\ncron = \"0 9 * * *\"\nprompt = \"a\"\n").is_err());
         assert!(parse("[[run]]\ncron = \"30 8 * *\"\nprompt = \"x\"\n").is_err());
         assert!(parse("").unwrap().is_empty());
+    }
+
+    #[test]
+    fn rewrites_one_run_and_keeps_the_rest_of_the_file() {
+        let head = "# Daily runs\n[[run]]\ncron = \"30 8 * * 1-5\"   # weekdays\nprompt = \"\"\"\nMorning \\\nreview\n\"\"\"\n";
+        let file = format!("{head}\n[[run]]\ncron = \"0 18 * * *\"\nprompt = \"Evening\"\n");
+        let morning = ("30 8 * * 1-5", "Morning review");
+        let prompt = "Wrap up\n\nthe \"week\" \\ '''";
+        let out = rewrite(&file, 1, ("0 18 * * *", "Evening"), "0 19 * * 5", prompt).unwrap();
+        let runs = parse(&out).unwrap();
+        assert_eq!((runs[1].line.as_str(), runs[1].prompt.as_str()), ("0 19 * * 5", prompt));
+        assert!(out.starts_with(head), "{out}");
+
+        // Only the cron line changes: its comment stays, and the prompt as written.
+        let out = rewrite(&file, 0, morning, "45 8 * * 1-5", "Morning review").unwrap();
+        assert_eq!(out, file.replace("30 8", "45 8"));
+
+        // The run no longer is what was read: nothing is written.
+        assert!(rewrite(&file, 0, ("30 8 * * *", "Morning review"), "0 9 * * *", "x").unwrap_err().contains("changed"));
+        assert!(rewrite(&file, 2, morning, "0 9 * * *", "x").unwrap_err().contains("changed"));
+        assert!(rewrite(&file, 0, morning, "61 8 * * *", "x").is_err());
+        assert!(rewrite(&file, 0, morning, "0 9 * * *", "  ").is_err());
     }
 }

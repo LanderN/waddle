@@ -435,7 +435,7 @@ fn button_radius() -> Pixels {
 }
 
 /// A button at the bottom of the details.
-fn detail_button(id: &'static str, icon: IconName, label: &'static str, cx: &App) -> Button {
+pub(super) fn detail_button(id: impl Into<ElementId>, icon: IconName, label: &'static str, cx: &App) -> Button {
     let bg = theme::style().glass_hover.unwrap_or_else(|| theme::text().opacity(0.08));
     Button::new(id).small().rounded(button_radius())
         .custom(ButtonCustomVariant::new(cx).color(bg).foreground(theme::secondary()).hover(Hsla { a: (bg.a * 1.6).min(1.), ..bg }).hover_foreground(theme::text()).active(bg))

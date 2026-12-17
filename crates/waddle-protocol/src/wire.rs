@@ -176,6 +176,22 @@ pub enum ServerMsg {
     BotError {
         message: String,
     },
+    /// Reply to `CheckCron`: the line in plain words and its next run (seconds since the epoch;
+    /// none when it matches no date soon), or why it doesn't parse.
+    CronChecked {
+        cron: String,
+        #[serde(default)]
+        schedule: Option<String>,
+        #[serde(default)]
+        next_run: Option<i64>,
+        #[serde(default)]
+        error: Option<String>,
+    },
+    /// Reply to `SaveAutomation`: why nothing was written, or none once it was.
+    AutomationSaved {
+        #[serde(default)]
+        error: Option<String>,
+    },
     /// Application-level keepalive reply to `ClientMsg::Ping`.
     Pong,
 }
@@ -292,6 +308,20 @@ pub enum ClientMsg {
     },
     RemoveBot {
         name: String,
+    },
+    /// Reads a cron line for the Automations editor; answered with `CronChecked`.
+    CheckCron {
+        cron: String,
+    },
+    /// Sets bot `bot`'s run `index` (`Automation::index`) to `cron` and `prompt`, unless the run in
+    /// its `schedule.toml` no longer has `old_cron` and `old_prompt`. Answered with `AutomationSaved`.
+    SaveAutomation {
+        bot: String,
+        index: usize,
+        old_cron: String,
+        old_prompt: String,
+        cron: String,
+        prompt: String,
     },
     SetTheme {
         name: String,

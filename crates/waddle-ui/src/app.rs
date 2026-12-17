@@ -130,6 +130,8 @@ pub struct Waddle {
     /// The chat the rename dialog is for, and its field.
     renaming: Option<String>,
     rename_field: Entity<InputState>,
+    /// The scheduled prompt being edited in the Automations editor.
+    automation_edit: Option<automations::Edit>,
     settings_form: Option<settings::Form>,
     /// The families last asked of `HostHooks::fonts`.
     fonts_requested: Option<[String; 3]>,
@@ -391,6 +393,7 @@ impl Waddle {
             issue_task: None,
             issue_field,
             renaming: None,
+            automation_edit: None,
             rename_field,
             settings_form: None,
             fonts_requested: None,
@@ -426,6 +429,7 @@ impl Waddle {
             && !self.bot_open
             && self.issue_task.is_none()
             && self.renaming.is_none()
+            && self.automation_edit.is_none()
             && self.images.is_empty()
             && matches!(self.layout.focused().1, Content::Chat(_))
     }
@@ -601,6 +605,14 @@ impl Waddle {
                 self.image_view.show(self.images.first().map(|i| &**i));
                 self.sync_views(window, cx);
             }
+            ServerMsg::CronChecked { cron, schedule, next_run, error } => {
+                let reading = match error {
+                    Some(e) => Err(e),
+                    None => Ok((schedule.unwrap_or_default(), next_run)),
+                };
+                self.cron_checked(automations::Check { cron, reading }, cx);
+            }
+            ServerMsg::AutomationSaved { error } => self.automation_saved(error, window, cx),
             ServerMsg::BotError { message } => {
                 self.bot_open = true;
                 self.bot_error = Some(message);
@@ -747,6 +759,7 @@ impl Waddle {
             || self.removing.is_some()
             || self.removing_bot.is_some()
             || self.renaming.is_some()
+            || self.automation_edit.is_some()
     }
 
     /// Reconciles GPUI child views (`ChatView`, `TerminalView`) with `self.layout`.
@@ -1094,6 +1107,9 @@ impl Waddle {
         } else if self.renaming.is_some() {
             if k.key != "escape" { return }
             self.renaming(None, window, cx);
+        } else if self.automation_edit.is_some() {
+            if k.key != "escape" { return }
+            self.edit_automation(None, window, cx);
         } else if !self.images.is_empty() {
             if k.key == "escape" {
                 self.close_image(window, cx)

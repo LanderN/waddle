@@ -548,7 +548,7 @@ Four crates in one Cargo workspace (ADR-0004):
 | `forge.rs` | A task's repos' merge requests and pipelines, from `glab` or `gh`. |
 | `timer.rs` | `timer_command` from `settings.json`: runs it with `start <target>`, `stop` or `current` and parses `current`'s JSON line (see ADR-0007). |
 | `todos.rs`, `links.rs` | `waddle todo` and `todos.json`: every change is a read-modify-write under a `flock` on `todos.json.lock`, written through a temp file and a rename, so the CLI and the server don't drop each other's change. `links.rs` fetches the state of the todos' GitLab merge requests (`glab api graphql`) and Linear issues (the key goes to `curl` on stdin). |
-| `schedules.rs` | Bots' `schedule.toml`: cron lines, the matching of a local minute, the next matching minute, and the line in plain words for the Automations pane. |
+| `schedules.rs` | Bots' `schedule.toml`: cron lines, the matching of a local minute, the next matching minute, the line in plain words for the Automations pane, and the rewrite of one run that its editor saves. |
 | `chat.rs` | Reads a transcript into chat items: messages, thinking, tool calls with results, images and a subagent's prompt and messages (by `parent_tool_use_id`, under its Agent call; `view` gives a subagent's view its items), permission requests and questions with their answers or withdrawal, messages sent or queued and not yet taken in (until claude replays them), slash commands as typed, the running subagents and background shell commands (from `task_*` events; a command's output file from its Bash call's `backgroundOutputPath`), `/clear`, restarts, errors, compaction, system events, and anything else as a collapsed item; keeps claude's latest prompt suggestion until the next turn starts or claude starts, exits or restarts. |
 | `timeline.rs` | Which items sit on the chat's activity rail, which consecutive calls fold into one row, and a command's short result (test count, commit hash, failing line). |
 | `actions.rs` | Every action with its label and key: the keymap, menus, palette and hints read it. |
@@ -606,8 +606,12 @@ Automations pane beside the focused pane, or focuses it when it is open: every b
 prompts, on this machine and on remote machines, soonest first. Each shows the bot, the cron line
 in plain words where it is simple (`Weekdays 08:30`, `Every 15 minutes`) or as written, the next
 run in the client's local time (`Wed 08:30`, `in 12d` beyond the coming week) and the prompt's
-first line. Clicking one opens the bot's chat. The list follows the files at the start of each
-minute.
+first line. Its chat button opens the bot's chat. Clicking one opens its editor: the cron line,
+read back live by the server in plain words with its next run (or why it doesn't parse), and the
+prompt. Save rewrites only that run in the bot's `schedule.toml`, on the bot's machine, keeping the
+file's other runs, comments and formatting; the server refuses a line that doesn't parse, an empty
+prompt, or a run that changed in the file since the list was read, and writes nothing. The list
+follows the files at the start of each minute, and right after a save.
 
 ### Extending
 

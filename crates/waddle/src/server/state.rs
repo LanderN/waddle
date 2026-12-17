@@ -104,6 +104,8 @@ pub struct ServerState {
     todos: Vec<Todo>,
     link_states: HashMap<String, LinkState>,
     automations: Vec<Automation>,
+    /// Wakes the schedules loop to read the files again now, after a save.
+    schedules_saved: Arc<tokio::sync::Notify>,
     /// None while `timer_command` is not set (see `timer`).
     timer: Option<TimerState>,
     _dirty: Arc<AtomicBool>,
@@ -193,6 +195,7 @@ impl ServerState {
             }),
             link_states: HashMap::new(),
             automations: vec![],
+            schedules_saved: Arc::default(),
             timer: None,
             _dirty: dirty.clone(),
             transcripts: TranscriptHub::new(),
@@ -1294,6 +1297,28 @@ impl ServerState {
             }
             ClientMsg::RemoveBot { name } => {
                 self.remove_bot(shared, name);
+            }
+            ClientMsg::CheckCron { cron } => {
+                let (schedule, next_run, error) = match schedules::Cron::parse(cron.trim()) {
+                    Ok(c) => (Some(schedules::describe(cron.trim())), c.next_after(store::now_ms() as i64 / 1000), None),
+                    Err(e) => (None, None, Some(e)),
+                };
+                self.send_to(client, ServerMsg::CronChecked { cron, schedule, next_run, error });
+            }
+            ClientMsg::SaveAutomation { bot, index, old_cron, old_prompt, cron, prompt } => {
+                let folder = self.bot_folder(&bot);
+                let (shared, saved) = (shared.clone(), self.schedules_saved.clone());
+                self.rt.spawn(async move {
+                    let res = tokio::task::spawn_blocking(move || {
+                        let path = folder.ok_or(format!("no bot {bot}"))?.join(schedules::FILE);
+                        let text = machine::read(&path)?;
+                        let text = schedules::rewrite(&text, index, (&old_cron, &old_prompt), &cron, &prompt)
+                            .map_err(|e| format!("{}: {e}", path.display()))?;
+                        machine::write(&path, text.as_bytes())
+                    }).await.unwrap_or_else(|e| Err(e.to_string()));
+                    if res.is_ok() { saved.notify_one() }
+                    shared.lock().await.send_to(client, ServerMsg::AutomationSaved { error: res.err() });
+                });
             }
             ClientMsg::SetTodoStatus { id, status } => {
                 // Off the state lock: `mutate` waits for a CLI holding the file's lock.
@@ -2682,6 +2707,7 @@ fn spawn_background_loops(
     // 4c. Bots' scheduled prompts, read at start and at the start of every minute
     let st_sched = shared.clone();
     rt.spawn(async move {
+        let saved = st_sched.lock().await.schedules_saved.clone();
         // The last error each bot's schedule gave, so it shows once, not every minute.
         let mut errors: HashMap<String, String> = HashMap::new();
         // The last minute checked, counted from the epoch. The minute the server starts in is not,
@@ -2722,9 +2748,11 @@ fn spawn_background_loops(
                         if !due.is_empty() {
                             st.run_scheduled(&st_sched, &name, &due.join("\n\n"));
                         }
-                        for run in runs {
+                        for (index, run) in runs.into_iter().enumerate() {
                             automations.push(Automation {
                                 bot: name.clone(),
+                                index,
+                                cron: run.line.clone(),
                                 schedule: schedules::describe(&run.line),
                                 next_run: run.cron.next_after(secs),
                                 prompt: run.prompt,
@@ -2745,7 +2773,8 @@ fn spawn_background_loops(
             }
             drop(st);
             let now = store::now_ms();
-            tokio::time::sleep(Duration::from_millis(60_000 - now % 60_000 + 200)).await;
+            // A save reads the files again at once; `last` keeps that from running a minute twice.
+            let _ = tokio::time::timeout(Duration::from_millis(60_000 - now % 60_000 + 200), saved.notified()).await;
         }
     });
 
