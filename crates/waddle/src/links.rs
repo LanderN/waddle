@@ -125,6 +125,15 @@ fn linear_states(issues: &[Issue], data: &Value) -> HashMap<String, LinkState> {
     }).collect()
 }
 
+/// Linear's team keys, which tell an issue key in a task's name or branch from other
+/// `<letters>-<digits>` such as a merge request's; none without the API key or when Linear fails.
+pub fn teams() -> Option<Vec<String>> {
+    let v = linear("query { teams(first: 250) { nodes { key } } }")?;
+    let keys: Vec<String> = v["data"]["teams"]["nodes"].as_array()?.iter()
+        .filter_map(|t| t["key"].as_str().map(String::from)).collect();
+    (!keys.is_empty()).then_some(keys)
+}
+
 /// Posts a GraphQL query to Linear. The key goes to curl on stdin, out of the process list.
 fn linear(query: &str) -> Option<Value> {
     let key = std::fs::read_to_string(crate::store::config_dir().join("linear-api-key")).ok()?;

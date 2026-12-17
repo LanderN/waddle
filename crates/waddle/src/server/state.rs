@@ -103,6 +103,8 @@ pub struct ServerState {
     /// What the Todos pane shows (see `shown_todos`).
     todos: Vec<Todo>,
     link_states: HashMap<String, LinkState>,
+    /// See `links::teams`.
+    issue_teams: Vec<String>,
     automations: Vec<Automation>,
     /// Wakes the schedules loop to read the files again now, after a save.
     schedules_saved: Arc<tokio::sync::Notify>,
@@ -194,6 +196,7 @@ impl ServerState {
                 vec![]
             }),
             link_states: HashMap::new(),
+            issue_teams: Vec::new(),
             automations: vec![],
             schedules_saved: Arc::default(),
             timer: None,
@@ -275,6 +278,7 @@ impl ServerState {
             listed: self.listed,
             todos: self.todos.clone(),
             link_states: self.link_states.clone(),
+            issue_teams: self.issue_teams.clone(),
             automations: self.automations.clone(),
             timer: self.timer.clone(),
         }
@@ -2727,6 +2731,21 @@ fn spawn_background_loops(
             }
             drop(st);
             tokio::time::sleep(Duration::from_secs(120)).await;
+        }
+    });
+
+    // 4d. Linear's team keys (at start, then hourly). A failed fetch keeps the last list.
+    let st_teams = shared.clone();
+    rt.spawn(async move {
+        loop {
+            if let Some(teams) = tokio::task::spawn_blocking(links::teams).await.ok().flatten() {
+                let mut st = st_teams.lock().await;
+                if st.issue_teams != teams {
+                    st.issue_teams = teams.clone();
+                    st.broadcast(ServerMsg::IssueTeamsChanged { teams });
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(3600)).await;
         }
     });
 

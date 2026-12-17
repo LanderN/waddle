@@ -332,7 +332,7 @@ impl Waddle {
     /// The name a task's heading shows; `repos` are the task's (see `task_repos`).
     pub(super) fn heading_name(&self, task: &Path, repos: &[String]) -> names::TaskName {
         match task_slug(task, &self.home) {
-            Some(slug) => names::task_name(&slug, repos),
+            Some(slug) => names::task_name(&slug, repos, &self.issue_teams),
             None => names::TaskName { key: None, name: task_name(task, &self.home) },
         }
     }
@@ -454,7 +454,7 @@ impl Waddle {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme::text())
                     .child(r.repo.clone());
-                let branch = names::branch(r.branch.as_deref(), r.main && r.on_default, &slug, repo_names)
+                let branch = names::branch(r.branch.as_deref(), r.main && r.on_default, &slug, repo_names, &self.issue_teams)
                     .filter(|_| !narrow)
                     .map(|b| div().min_w_0().truncate().text_color(theme::faint()).child(b));
                 let id = SharedString::from(format!("mr-{}-{i}", task.display()));

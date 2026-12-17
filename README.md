@@ -126,7 +126,11 @@ on any tab (by its title), which it shows.
   coloured labels, elapsed time, start time and the tracker's links, as far as `current` prints
   them. The server asks `current` every 60 s and after each start or stop.
   A task's target is its hand-set issue, else the issue key one of its branches starts with after
-  the type prefix (`feature/cor-1616-…` → `COR-1616`), else the key its name starts with; a bot's
+  the type prefix (`feature/cor-1616-…` → `COR-1616`), else the key its name starts with. Such a
+  key counts only when its team is one of Linear's team keys, which the server fetches at start
+  and hourly with the API key in `~/.config/waddle/linear-api-key` (so `mr-3434-…` gives none);
+  without that list any `<letters>-<digits>` counts. The same rule takes the key out of the task's
+  name. A hand-set issue is kept whatever its team. A bot's
   is the first line of a `timer` file in its folder. A task with a target shows a faint outlined
   pill with the target under its heading; a click (or tap) starts the timer on it. While it runs,
   the pill turns green and adds the elapsed time, and a running bot shows a green pill with the

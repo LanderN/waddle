@@ -72,6 +72,13 @@ pub fn is_issue_key(label: &str) -> bool {
         !team.is_empty() && team.bytes().all(|b| b.is_ascii_uppercase()) && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
+/// Whether `key`'s team (before the dash, any case) is one of `teams`, Linear's team keys; any team
+/// when the list is unknown (empty).
+pub fn known_team(key: &str, teams: &[String]) -> bool {
+    let team = key.split_once('-').map_or(key, |(team, _)| team);
+    teams.is_empty() || teams.iter().any(|t| t.eq_ignore_ascii_case(team))
+}
+
 /// `~` for `home`, for display.
 pub fn tilde(path: &Path, home: &Path) -> String {
     match path.strip_prefix(home) {
@@ -126,6 +133,8 @@ mod tests {
         assert_eq!(parse_utc("2026-12-09T15:59:59.707344+00:00"), parse_utc("2026-12-09T16:59:59+01:00"));
         assert_eq!(hm(3600 + 5 * 60 + 59), "1:05");
         assert!(is_issue_key("COR-623") && !is_issue_key("Support") && !is_issue_key("COR-") && !is_issue_key("cor-1"));
+        let teams = vec!["COR".to_string()];
+        assert!(known_team("cor-623", &teams) && !known_team("MR-3434", &teams) && known_team("MR-3434", &[]));
         assert_eq!(slug("  Fix the Core's boot!  "), "fix-the-core-s-boot");
         assert_eq!(tilde(Path::new("/home/a/dev/x"), Path::new("/home/a")), "~/dev/x");
     }

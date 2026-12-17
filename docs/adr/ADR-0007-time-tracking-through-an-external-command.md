@@ -32,7 +32,13 @@ lookup.
   as an error in the window that asked.
 - A task's target is its hand-set issue (`.issue` in the task folder, set by `waddle task issue`
   or the card's popup), else the issue key one of its branches starts with after the type prefix
-  (`feature/cor-1616-…` → `COR-1616`), else the key its slug starts with. Clients work this out
-  from what they already have (branches from the review lines, the slug), so only the hand-set
-  issue travels in `TaskInfo`. Hand-set issues are kept for tasks on this machine only.
+  (`feature/cor-1616-…` → `COR-1616`), else the key its slug starts with. A branch or slug key
+  counts only when its team is one of Linear's team keys, so a merge request number
+  (`mr-3434-…`) is not taken for an issue. The server fetches the team keys from Linear with the
+  API key it already reads for todo links, at start and hourly, and sends them to clients
+  (`issue_teams` in the snapshot, `IssueTeamsChanged`); the tracker command can't list them, and
+  its contract stays as it is. Without the list (no API key, Linear unreachable) any
+  `<letters>-<digits>` counts. A hand-set issue is accepted whatever its team. Clients work the
+  target out from what they already have (branches from the review lines, the slug, the team
+  keys), so only the hand-set issue travels in `TaskInfo`. Hand-set issues are kept for tasks on this machine only.
 - A bot's target is the first line of a `timer` file in its folder, read like its `subtitle`.

@@ -83,6 +83,9 @@ pub struct Waddle {
     automations: Vec<Automation>,
     /// The time tracker's state; none when the server has no `timer_command`.
     timer: Option<TimerState>,
+    /// Linear's team keys, which issue keys in task names and branches must start with (see
+    /// `names`); empty when the server doesn't know them.
+    issue_teams: Vec<String>,
     /// Context window per model, learned from any session's transcript. See `Transcript::share_window`.
     context_windows: HashMap<String, u64>,
     /// The task the remove dialog is for, and what its folder holds besides links (see
@@ -377,6 +380,7 @@ impl Waddle {
             link_states: HashMap::new(),
             automations: vec![],
             timer: None,
+            issue_teams: Vec::new(),
             todo_view: Default::default(),
             closing: None,
             images: vec![],
@@ -577,6 +581,10 @@ impl Waddle {
                 self.timer = timer;
                 cx.notify();
             }
+            ServerMsg::IssueTeamsChanged { teams } => {
+                self.issue_teams = teams;
+                cx.notify();
+            }
             ServerMsg::Notify { session, title, body } => {
                 let looking = window.is_window_active() && self.selected().as_deref() == Some(session.as_str());
                 if !looking && self.settings.notifications {
@@ -677,6 +685,7 @@ impl Waddle {
         self.link_states = snap.link_states;
         self.automations = snap.automations;
         self.timer = snap.timer;
+        self.issue_teams = snap.issue_teams;
         self.apply_fonts(cx);
         self.reconcile_new_task();
         self.reconcile_bot_form();

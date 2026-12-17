@@ -36,7 +36,7 @@ impl Waddle {
     pub(super) fn task_target(&self, task: &Path) -> Option<String> {
         let issue = self.tasks.iter().find(|t| t.path == task).and_then(|t| t.issue.as_deref());
         let branches = self.reviews.get(task).into_iter().flatten().filter_map(|r| r.branch.as_deref());
-        names::timer_target(issue, branches, &sidebar::task_slug(task, &self.home).unwrap_or_default())
+        names::timer_target(issue, branches, &sidebar::task_slug(task, &self.home).unwrap_or_default(), &self.issue_teams)
     }
 
     /// The running timer when its target is `target`.

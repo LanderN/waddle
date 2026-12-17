@@ -53,6 +53,9 @@ pub struct Snapshot {
     /// The time tracker's state; none when `timer_command` is not set.
     #[serde(default)]
     pub timer: Option<TimerState>,
+    /// Linear's team keys (see `time::known_team`); empty when unknown.
+    #[serde(default)]
+    pub issue_teams: Vec<String>,
 }
 
 /// Server-to-client WebSocket messages.
@@ -109,6 +112,9 @@ pub enum ServerMsg {
     },
     TimerChanged {
         timer: Option<TimerState>,
+    },
+    IssueTeamsChanged {
+        teams: Vec<String>,
     },
     /// Status transition worth notifying if the client isn't actively viewing `session`.
     Notify {
