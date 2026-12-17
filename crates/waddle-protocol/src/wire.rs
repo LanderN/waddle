@@ -328,6 +328,10 @@ pub enum ClientMsg {
     SetFonts {
         fonts: Fonts,
     },
+    /// Sets `SharedSettings::chat_width`.
+    SetChatWidth {
+        width: Option<u32>,
+    },
     /// Starts the time tracker's timer on `target`, through `timer_command`.
     StartTimer {
         target: String,

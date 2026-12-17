@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 pub use waddle_protocol::model::Session;
-use waddle_protocol::model::Fonts;
+use waddle_protocol::model::{Fonts, SharedSettings};
 
 pub fn home() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".into()))
@@ -47,6 +47,19 @@ pub fn fonts(settings: &serde_json::Value) -> Fonts {
         terminal_size: size("terminal_font_size", d.terminal_size),
     }
     .clean()
+}
+
+/// `chat_width` from `settings` (see `SharedSettings::chat_width`); a missing or unreadable one
+/// keeps the default.
+pub fn chat_width(settings: &serde_json::Value) -> Option<u32> {
+    match &settings["chat_width"] {
+        v if v == "full" => None,
+        v => v.as_u64().filter(|w| *w > 0).map(|w| w as u32).or(SharedSettings::default().chat_width),
+    }
+}
+
+pub fn save_chat_width(width: Option<u32>) -> Result<(), String> {
+    save_setting("chat_width", width.map_or("full".into(), Into::into))
 }
 
 pub fn save_fonts(f: &Fonts) -> Result<(), String> {
@@ -149,4 +162,16 @@ pub fn tilde_with_home(path: &Path, home: &Path) -> String {
 /// `~` for the home folder, for display.
 pub fn tilde(path: &Path) -> String {
     tilde_with_home(path, &home())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn chat_width_reads_px_or_full_and_defaults_otherwise() {
+        let read = |v: serde_json::Value| super::chat_width(&serde_json::json!({ "chat_width": v }));
+        assert_eq!(read(800.into()), Some(800));
+        assert_eq!(read("full".into()), None);
+        assert_eq!(read(serde_json::Value::Null), Some(960));
+        assert_eq!(read("wide".into()), Some(960));
+    }
 }

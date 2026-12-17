@@ -91,8 +91,11 @@ pub struct ChatView {
     pick: usize,
     /// Images pasted into the composer: mime type and bytes.
     attachments: Vec<(String, Vec<u8>)>,
-    /// The pane's width in rems (see `theme::width_probe`).
+    /// The content column's width in rems: the pane's, capped by the Chat width setting (see
+    /// `theme::width_probe`).
     width: std::rc::Rc<std::cell::Cell<f32>>,
+    /// The Chat width the rows were last laid out for (see `SharedSettings::chat_width`).
+    chat_width: Option<u32>,
     /// Whether the background commands' panel is open (see `background`).
     background_open: bool,
     /// Whether the live todos panel above the composer is open (see `todos`).
@@ -159,7 +162,7 @@ impl ChatView {
         });
         input.update(cx, |s, cx| s.focus(window, cx));
         ChatView { session, agent, app, client, transcript, transcript_offset: 0, history_start: 0, raw: Vec::new(), history_pending: false, scroller, input, open: HashSet::new(), open_calls: HashSet::new(), slots: Vec::new(), picked: HashMap::new(), pick: 0,
-            other: HashMap::new(), question_at: HashMap::new(), markdown: HashMap::new(), images: HashMap::new(), md_images: Default::default(), attachments: vec![], width: Default::default(), background_open: false, todos_open: false, outputs: HashMap::new(),
+            other: HashMap::new(), question_at: HashMap::new(), markdown: HashMap::new(), images: HashMap::new(), md_images: Default::default(), attachments: vec![], width: Default::default(), chat_width: None, background_open: false, todos_open: false, outputs: HashMap::new(),
             applied_title: None, selected_repo: None, _tick: tick, _subscription: subscription }
     }
 
@@ -1180,9 +1183,15 @@ impl Render for ChatView {
             let placeholder = placeholder.to_string();
             self.input.update(cx, |s, cx| s.set_placeholder(placeholder, window, cx));
         }
+        let chat_width = self.app.upgrade().and_then(|a| a.read(cx).settings.chat_width);
+        if chat_width != self.chat_width {
+            self.chat_width = chat_width;
+            self.scroller.update(cx, |s, cx| s.remeasure(cx));
+        }
+        let cap = chat_width.map(|w| rems(w as f32 / theme::REM));
         let entity = cx.entity().downgrade();
         let chat = div().relative().size_full().flex().flex_col().min_h_0()
-            .child(theme::width_probe(self.width.clone(), cx.entity_id()));
+            .child(column(div().relative(), cap).child(theme::width_probe(self.width.clone(), cx.entity_id())));
         // A subagent's view is read-only: no composer and none of its keys.
         let chat = if self.agent.is_some() { chat } else {
             chat.on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
@@ -1206,12 +1215,22 @@ impl Render for ChatView {
                         .unwrap_or_else(|_| div().into_any_element())
                 })
                 // Each item spaces itself (see `row`), from the theme's roles.
-                .with_row_style(StyleRefinement::default().p_0())
+                .with_row_style(column(StyleRefinement::default().p_0(), cap))
                 .size_full())
                 .children(theme::edge_fade(theme::pane()).into_iter().flatten()))
-            .when(ended, |d| d.child(self.ended_line(cx)))
-            .when(self.agent.is_none(), |d| d.children(self.subagents(status, cx)).children(self.todos(working, cx)).children(self.background(cx)).child(self.composer(working, window, cx)))
+            .child(column(div(), cap).flex().flex_col()
+                .when(ended, |d| d.child(self.ended_line(cx)))
+                .when(self.agent.is_none(), |d| d.children(self.subagents(status, cx)).children(self.todos(working, cx)).children(self.background(cx)).child(self.composer(working, window, cx))))
             .into_any_element()
+    }
+}
+
+/// `e` as the chat's content column: the pane's width, at most `cap`, centred.
+fn column<E: Styled>(e: E, cap: Option<Rems>) -> E {
+    let e = e.w_full();
+    match cap {
+        Some(cap) => e.max_w(cap).mx_auto(),
+        None => e,
     }
 }
 

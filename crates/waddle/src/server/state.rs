@@ -140,6 +140,7 @@ impl ServerState {
             project_roots: strings(&raw_settings["project_roots"]),
             timer_command: strings(&raw_settings["timer_command"]),
             fonts: store::fonts(&raw_settings),
+            chat_width: store::chat_width(&raw_settings),
         };
         let term_theme = resolve_terminal_theme(&themes, &active_theme);
         let ended_flag = dirty.clone();
@@ -1367,6 +1368,16 @@ impl ServerState {
                         self.send_to(client, ServerMsg::Error { message: format!("settings: {e}") });
                     }
                     self.settings.fonts = fonts;
+                    let settings = self.settings.clone();
+                    self.broadcast(ServerMsg::SettingsChanged { settings });
+                }
+            }
+            ClientMsg::SetChatWidth { width } => {
+                if self.settings.chat_width != width {
+                    if let Err(e) = store::save_chat_width(width) {
+                        self.send_to(client, ServerMsg::Error { message: format!("settings: {e}") });
+                    }
+                    self.settings.chat_width = width;
                     let settings = self.settings.clone();
                     self.broadcast(ServerMsg::SettingsChanged { settings });
                 }

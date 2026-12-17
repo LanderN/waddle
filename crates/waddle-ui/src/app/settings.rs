@@ -33,6 +33,9 @@ const THEME_CARD: Rems = r(110.);
 const THEME_SWATCH: Rems = r(56.);
 const FIELD_WIDE: Rems = r(320.);
 
+/// The Chat width choices, in px at 100% zoom.
+const CHAT_WIDTHS: [(Option<u32>, &str); 4] = [(None, "Full"), (Some(960), "960"), (Some(800), "800"), (Some(720), "720")];
+
 /// The most font names a font field's list shows.
 const FONT_LIST_MAX: usize = 200;
 const FONT_LIST_H: f32 = 320.;
@@ -71,6 +74,13 @@ impl Waddle {
                 .child(Button::new("zoom-reset").outline().h(CONTROL).label("Reset")
                     .on_click(cx.listener(|this, _, window, cx| this.run(Act::ZoomReset, Target::Focused, window, cx)))),
         ));
+        let width = self.settings.chat_width;
+        column = column.child(row("Chat width", None, segmented(
+            "chat-width",
+            CHAT_WIDTHS.into_iter().map(|(w, label)| (label, w == width, cx.listener(move |this, _, _, _| {
+                this.client.send(ClientMsg::SetChatWidth { width: w });
+            }))).collect(),
+        )));
         if let Some(form) = &self.settings_form {
             let f = &self.settings.fonts;
             column = column

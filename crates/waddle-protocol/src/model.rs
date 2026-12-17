@@ -536,6 +536,10 @@ pub struct SharedSettings {
     pub timer_command: Vec<String>,
     #[serde(default)]
     pub fonts: Fonts,
+    /// The widest a chat view's content gets, in px at 100% zoom, centred in a wider pane; none
+    /// for the whole pane (`chat_width` in `settings.json`, `"full"` for none).
+    #[serde(default = "default_chat_width")]
+    pub chat_width: Option<u32>,
 }
 
 /// The font families clients draw with, and the code and terminal sizes in whole px at 100% zoom
@@ -586,12 +590,16 @@ fn default_true() -> bool {
     true
 }
 
+fn default_chat_width() -> Option<u32> {
+    Some(960)
+}
+
 impl Default for SharedSettings {
     fn default() -> Self {
         Self { agent: Agent::Claude, mode: None, notifications: true, last_projects: BTreeMap::new(),
             recent_projects: BTreeMap::new(), agent_cli: false, auto_resume: true,
             terminal_right_click_to_pane: false, project_roots: vec![], timer_command: vec![],
-            fonts: Fonts::default() }
+            fonts: Fonts::default(), chat_width: default_chat_width() }
     }
 }
 

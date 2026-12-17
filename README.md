@@ -443,7 +443,7 @@ on any tab (by its title), which it shows.
   Linear issue's state, using the API key in `~/.config/waddle/linear-api-key` (without it,
   Linear links show no state), refreshed every 2 minutes.
 - **Settings**: the gear button at the bottom of the sidebar, or *Settings* in the palette, opens
-  the Settings pane beside the focused pane: the theme, zoom, fonts (see Fonts), default agent and permission mode,
+  the Settings pane beside the focused pane: the theme, zoom, chat width (see Chat width), fonts (see Fonts), default agent and permission mode,
   agent CLI, auto-resume, project folders (`project_roots`; *+ Add folder* opens the system's folder
   picker when the server runs on the same machine, else a field), the timer command
   (`timer_command`, split on spaces; empty turns time tracking off) and, in the browser, push
@@ -466,6 +466,12 @@ on any tab (by its title), which it shows.
   typed name. Every window draws with the families by name and falls back to its default font for
   one it lacks; the browser fetches the server's files for them from `/api/fonts` (falling back to
   sans-serif, monospace, and the code font for the terminal) and fetches again when they change.
+- **Chat width**: *Chat width* in Settings (Full, 960, 800 or 720 px at 100% zoom; 960 by default,
+  kept as `chat_width` in `settings.json`, `"full"` for Full) caps the chat view's content: in a
+  wider pane the transcript, the subagent list, the todos and background-task pills and panels, the
+  composer and the footer under it share one centred column of that width, which images and the
+  composer's chips are laid out for. The pane header and the scrollbar stay at the pane's edges.
+  Subagent views and bot chats follow it; a CLI chat's terminal does not.
 - **Window**: it first opens at 80% of the display, centred, then where you left it (`window` in
   `settings.json`), moved back onto the display if that changed. Wayland does not let a program
   place its window, so there only the size comes back.
