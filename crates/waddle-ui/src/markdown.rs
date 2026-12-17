@@ -197,11 +197,12 @@ fn runs(lang: Option<&str>) -> bool {
     lang.is_none_or(|l| ["sh", "bash", "shell", "zsh", "fish", "console"].iter().any(|s| l.eq_ignore_ascii_case(s)))
 }
 
-/// What Run types for a block in `lang`: its code, in a `console` block without each line's `$ `.
+/// What Run types for a block in `lang`: its code; in a `console` block only the lines after a
+/// `$ ` prompt, the rest being output.
 fn run_text(lang: Option<&str>, code: &str) -> String {
     let code = code.trim_end_matches('\n');
     if !lang.is_some_and(|l| l.eq_ignore_ascii_case("console")) { return code.to_string() }
-    code.lines().map(|l| l.strip_prefix("$ ").unwrap_or(l)).collect::<Vec<_>>().join("\n")
+    code.lines().filter_map(|l| l.strip_prefix("$ ")).collect::<Vec<_>>().join("\n")
 }
 
 /// Turns a paragraph that holds only images Waddle can load into an `IMAGES` node.
@@ -358,7 +359,7 @@ mod tests {
     }
 
     #[test]
-    fn run_goes_on_shell_code_and_drops_console_prompts() {
+    fn run_goes_on_shell_code_and_runs_only_console_prompts() {
         for lang in [None, Some("sh"), Some("Bash"), Some("shell"), Some("zsh"), Some("fish"), Some("console")] {
             assert!(runs(lang), "{lang:?}");
         }
@@ -366,6 +367,7 @@ mod tests {
         assert!(!runs(Some("python")));
         assert_eq!(run_text(None, "echo hi\n"), "echo hi");
         assert_eq!(run_text(Some("bash"), "$ echo hi"), "$ echo hi");
-        assert_eq!(run_text(Some("console"), "$ cd /tmp\n$ ls\nout\n"), "cd /tmp\nls\nout");
+        assert_eq!(run_text(Some("console"), "$ cd /tmp\n$ ls\nout\n"), "cd /tmp\nls");
+        assert_eq!(run_text(Some("console"), "$ echo hi\nhi\n$ pwd\n/tmp"), "echo hi\npwd");
     }
 }

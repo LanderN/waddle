@@ -144,7 +144,7 @@ on any tab (by its title), which it shows.
   fixed height. A block in `sh`, `bash`, `shell`, `zsh`, `fish` or `console`, or with no language,
   also has a Run button: it splits a terminal beside the chat, in the chat's task and folder (on
   the chat's machine), running an interactive fish (the login shell where fish is missing), focuses
-  it and types the block into it with `hc send`; a `console` block loses each line's `$ ` prompt. A paragraph of only images (`![alt](src)`) shows each image in a card with its
+  it and types the block into it with `hc send`; a `console` block types only its lines after a `$ ` prompt, without it. A paragraph of only images (`![alt](src)`) shows each image in a card with its
   alt text, scaled to the pane, and a click opens it in the image viewer. `src` is an http(s) URL, a
   `file://` URL, an absolute path or a path relative to the chat's folder. The desktop window reads
   paths itself when the server runs on its machine; otherwise, and in the browser, paths load
