@@ -28,6 +28,10 @@ pub struct OptionChoices {
     pub models: Vec<(Option<String>, String)>,
     pub efforts: Vec<(Option<String>, String)>,
     pub modes: Vec<(Option<String>, String)>,
+    /// What the agent runs at while `effort` / `mode` is unset, when it says; set only while they
+    /// are (see `with_defaults`).
+    pub default_effort: Option<String>,
+    pub default_mode: Option<String>,
 }
 
 fn from_static(list: &[(Option<&str>, &str)]) -> Vec<(Option<String>, String)> {
@@ -49,6 +53,8 @@ impl OptionChoices {
             models: from_static(agent.models()),
             efforts: from_static(agent.efforts()),
             modes: from_static(agent.modes()),
+            default_effort: None,
+            default_mode: None,
         }
     }
 
@@ -95,8 +101,36 @@ impl OptionChoices {
             }
             modes
         };
-        Self { agent, model, effort, mode, models, efforts, modes }
+        Self { agent, model, effort, mode, models, efforts, modes, default_effort: None, default_mode: None }
     }
+
+    /// Takes the effort and permission mode the agent reports it runs at while the chat picked
+    /// none. The unset effort entry names its effort; the unset mode entry is left alone, since
+    /// picking it switches claude to its `default` mode, not to the reported one.
+    pub fn with_defaults(mut self, effort: Option<&str>, mode: Option<&str>) -> Self {
+        if self.effort.is_none()
+            && let Some(effort) = effort
+        {
+            let label = label_of(&self.efforts, effort);
+            if let Some((_, l)) = self.efforts.iter_mut().find(|(v, _)| v.is_none()) {
+                *l = format!("Default ({label})");
+            }
+            self.default_effort = Some(effort.into());
+        }
+        // claude's `default` mode is the list's own unset entry.
+        self.default_mode = mode.filter(|m| *m != "default" && self.mode.is_none()).map(String::from);
+        self
+    }
+
+    /// The mode in force: the picked one, else the reported default.
+    fn effective_mode(&self) -> Option<&str> {
+        self.mode.as_deref().or(self.default_mode.as_deref())
+    }
+}
+
+/// `value`'s label in `list`, else a label made from the value itself.
+fn label_of(list: &[(Option<String>, String)], value: &str) -> String {
+    list.iter().find(|(v, _)| v.as_deref() == Some(value)).map(|(_, l)| l.clone()).unwrap_or_else(|| model_label(value))
 }
 
 /// Renders the composer card: image thumbnails, textarea with paste support, and the toolbar
@@ -367,6 +401,11 @@ fn short_mode_label(label: &str) -> String {
     }
 }
 
+fn short_if(compact: bool, label: String) -> String {
+    if compact { short_mode_label(&label) } else { label }
+}
+
+/// The chips' labels. An unset effort or mode the agent reported reads `<label> · default`.
 fn chip_texts(choices: &OptionChoices, compact: bool) -> [String; 3] {
     let label = |list: &[(Option<String>, String)], value: &Option<String>| -> String {
         list.iter()
@@ -375,12 +414,15 @@ fn chip_texts(choices: &OptionChoices, compact: bool) -> [String; 3] {
             .or_else(|| value.as_deref().map(model_label))
             .unwrap_or_default()
     };
-    let mode = label(&choices.modes, &choices.mode);
-    [
-        label(&choices.models, &choices.model),
-        label(&choices.efforts, &choices.effort),
-        if compact { short_mode_label(&mode) } else { mode },
-    ]
+    let effort = match &choices.default_effort {
+        Some(d) => format!("{} · default", label_of(&choices.efforts, d)),
+        _ => label(&choices.efforts, &choices.effort),
+    };
+    let mode = match &choices.default_mode {
+        Some(d) => format!("{} · default", short_if(compact, label_of(&choices.modes, d))),
+        _ => short_if(compact, label(&choices.modes, &choices.mode)),
+    };
+    [label(&choices.models, &choices.model), effort, mode]
 }
 
 /// What the toolbar shows, see `fit_chips`. Index 0 is Model, 1 Effort, 2 Mode.
@@ -446,7 +488,8 @@ fn options(
     on_pick: impl Fn(SessionOption, Option<String>, &mut App) + Clone + 'static,
 ) -> Vec<AnyElement> {
     let [model, effort, mode] = texts;
-    let bypass = Agent::is_bypass_mode(choices.mode.as_deref());
+    let bypass = Agent::is_bypass_mode(choices.effective_mode());
+    let current_mode = choices.effective_mode().map(String::from);
     let mode_icon = if bypass {
         Icon::new(IconName::ShieldAlert).text_color(theme::warning())
     } else {
@@ -455,7 +498,7 @@ fn options(
     let items = [
         (SessionOption::Model, "model", Some(crate::agent_icon(choices.agent)), model, choices.models, choices.model, false, false),
         (SessionOption::Effort, "effort", layout.icon_only[1].then(|| Icon::new(IconName::Brain)), effort, choices.efforts, choices.effort, true, false),
-        (SessionOption::Mode, "mode", Some(mode_icon), mode, choices.modes, choices.mode, !bypass, bypass),
+        (SessionOption::Mode, "mode", Some(mode_icon), mode, choices.modes, current_mode, !bypass, bypass),
     ];
     let glass = theme::style().glass;
     items
@@ -745,6 +788,22 @@ mod tests {
                 (Some("bypass-permissions".into()), "Bypass permissions".into()),
             ]
         );
+    }
+
+    #[test]
+    fn unset_effort_and_mode_show_what_claude_reports() {
+        let unset = OptionChoices::from_agent(Agent::Claude, None, None, None).with_defaults(Some("medium"), Some("auto"));
+        assert_eq!(unset.efforts[0], (None, "Default (Medium)".into()));
+        assert_eq!(unset.modes[0], (None, "Ask before edits".into()));
+        assert_eq!(super::chip_texts(&unset, false)[1..], ["Medium · default".to_string(), "Auto mode · default".into()]);
+
+        let picked = OptionChoices::from_agent(Agent::Claude, None, Some("high".into()), Some("plan".into()))
+            .with_defaults(Some("medium"), Some("auto"));
+        assert_eq!(picked.efforts[0], (None, "Default effort".into()));
+        assert_eq!(super::chip_texts(&picked, false)[1..], ["High".to_string(), "Plan mode".into()]);
+
+        let unknown = OptionChoices::from_agent(Agent::Claude, None, None, None).with_defaults(None, Some("default"));
+        assert_eq!(super::chip_texts(&unknown, false)[1..], ["Default effort".to_string(), "Ask before edits".into()]);
     }
 
     #[test]

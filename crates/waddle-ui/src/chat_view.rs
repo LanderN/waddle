@@ -1256,7 +1256,7 @@ impl ChatView {
             &self.transcript.models,
             &self.transcript.efforts,
             &self.transcript.modes,
-        ))
+        ).with_defaults(self.transcript.default_effort.as_deref(), self.transcript.default_mode()))
     }
 
     /// While subagents run: a row for the chat itself in its state's colour, then two lines per

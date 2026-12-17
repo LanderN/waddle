@@ -214,6 +214,13 @@ pub struct Transcript {
     pub models: Vec<(String, String)>,
     pub efforts: Vec<(String, String)>,
     pub modes: Vec<(String, String)>,
+    /// What claude runs at when the chat picked no effort, from the bridge's `defaults` line.
+    pub default_effort: Option<String>,
+    /// The permission mode claude reported in its latest `init` since it started, or Waddle last
+    /// switched it to.
+    init_mode: Option<String>,
+    /// `permissions.defaultMode` of claude's merged settings, from the `defaults` line.
+    settings_mode: Option<String>,
     pub cwd: Option<PathBuf>,
     pub commands: Vec<String>,
     pub touched: Option<usize>,
@@ -281,7 +288,17 @@ impl Transcript {
                 self.agent = a;
             }
             match v["event"].as_str() {
-                Some("started" | "restarted") => { self.started = None; self.awaiting_start = true; self.resume = None }
+                Some("started" | "restarted") => {
+                    self.started = None;
+                    self.awaiting_start = true;
+                    self.resume = None;
+                    self.init_mode = None;
+                }
+                Some("mode") => self.init_mode = v["mode"].as_str().map(String::from),
+                Some("defaults") => {
+                    self.default_effort = v["effort"].as_str().map(String::from);
+                    self.settings_mode = v["mode"].as_str().map(String::from);
+                }
                 Some("exited") => { self.started = None; self.awaiting_start = false; self.resume = None }
                 Some("auto_resume") => {
                     self.resume = v["at"].as_i64();
@@ -419,6 +436,7 @@ impl Transcript {
                             self.agent = a;
                         }
                         self.model = v["model"].as_str().map(String::from);
+                        self.init_mode = v["permissionMode"].as_str().map(String::from);
                         self.cwd = v["cwd"].as_str().map(PathBuf::from);
                         let cmds: Vec<String> = v["slash_commands"].as_array().into_iter().flatten()
                             .filter_map(|c| c.as_str().map(String::from)).collect();
@@ -555,7 +573,7 @@ impl Transcript {
                     self.outbox.retain(|o| o.uuid != uuid);
                 }
             }
-            Some("waddle") if v["event"] == "auto_resume" || v["event"] == "capabilities" => {}
+            Some("waddle") if matches!(v["event"].as_str(), Some("auto_resume" | "capabilities" | "defaults" | "mode")) => {}
             Some("waddle") if v["event"] == "title" => {
                 if let Some(title) = v["title"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
                     self.title = Some(title.to_string());
@@ -587,6 +605,12 @@ impl Transcript {
             Some(kind) => self.fold(kind, v),
             None => self.fold("line", v),
         }
+    }
+
+    /// The permission mode claude runs in when the chat picked none: its latest `init`'s, else its
+    /// settings' default.
+    pub fn default_mode(&self) -> Option<&str> {
+        self.init_mode.as_deref().or(self.settings_mode.as_deref())
     }
 
     fn apply_config_options(&mut self, options: &Value) {
@@ -1505,6 +1529,24 @@ mod tests {
         second.share_window(&mut windows);
         second.add(&reply(7));
         assert_eq!(second.context, Some((7, 1000)));
+    }
+
+    #[test]
+    fn default_mode_prefers_the_latest_init_over_settings() {
+        let mut t = Transcript::default();
+        assert_eq!(t.default_mode(), None);
+        t.add(&json!({"type": "waddle", "event": "started", "queue": true}));
+        t.add(&json!({"type": "waddle", "event": "defaults", "effort": "medium", "mode": "acceptEdits"}));
+        assert_eq!(t.default_effort.as_deref(), Some("medium"));
+        assert_eq!(t.default_mode(), Some("acceptEdits"));
+        t.add(&json!({"type": "system", "subtype": "init", "permissionMode": "auto"}));
+        assert_eq!(t.default_mode(), Some("auto"));
+        t.add(&json!({"type": "waddle", "event": "defaults", "effort": "high", "mode": "acceptEdits"}));
+        assert_eq!(t.default_mode(), Some("auto"));
+        assert_eq!(t.default_effort.as_deref(), Some("high"));
+        t.add(&json!({"type": "waddle", "event": "restarted"}));
+        assert_eq!(t.default_mode(), Some("acceptEdits"));
+        assert!(t.items.iter().all(|i| !matches!(i, Item::Folded { .. })));
     }
 
     #[test]

@@ -366,12 +366,16 @@ fn run_claude(mut args: Args) -> ! {
                 }
                 if v["type"] == "control_request" && v["request"]["subtype"] == "set_permission_mode" {
                     args.mode = crate::agent::Agent::Claude.normalize_mode(v["request"]["mode"].as_str());
+                    writeln!(log, "{}", json!({"type": "waddle", "event": "mode", "mode": v["request"]["mode"]})).ok();
                 }
                 if v["type"] == "control_response" || v["type"] == "user" {
                     status("working");
                     turn_running = true;
                 }
                 claude.send(&v.to_string());
+                if v["type"] == "control_request" && matches!(v["request"]["subtype"].as_str(), Some("set_model" | "apply_flag_settings")) {
+                    claude.ask_defaults();
+                }
             }
             Event::Interrupt => {
                 // Not SIGINT: the command's processes run with it ignored.
@@ -426,6 +430,7 @@ fn run_claude(mut args: Args) -> ! {
                     }
                     Some("result") => {
                         turn_running = false;
+                        claude.ask_defaults();
                         let on = store::settings()["auto_resume"].as_bool() != Some(false);
                         if let Some((at, token)) = auto.turn_ended(on) {
                             writeln!(log, "{}", json!({"type": "waddle", "event": "auto_resume", "at": at})).ok();
@@ -587,7 +592,17 @@ impl Claude {
             }
             tx.send(Event::Exited(generation)).ok();
         });
-        Claude { child, stdin }
+        let mut claude = Claude { child, stdin };
+        claude.ask_defaults();
+        claude
+    }
+
+    /// Asks claude for the effort and permission mode it falls back to; `keep_line` logs the
+    /// answer as a `defaults` line. claude works these out from its flags, environment, settings
+    /// files and the model, so Waddle doesn't.
+    fn ask_defaults(&mut self) {
+        self.send(&json!({"type": "control_request", "request_id": DEFAULTS_REQUEST,
+            "request": {"subtype": "get_settings"}}).to_string());
     }
 
     fn send(&mut self, line: &str) {
@@ -784,8 +799,16 @@ pub(crate) fn release(queue: &mut Vec<Value>) -> Option<(Value, Vec<String>)> {
 /// which become small `delta` lines (Waddle shows them until the whole block arrives) or, for the
 /// partial-message events Waddle doesn't stream, nothing, and `ui_invalidate`, which is dropped.
 /// `tool` follows the input of the tool call claude is writing.
+const DEFAULTS_REQUEST: &str = "waddle-defaults";
+
 fn keep_line(v: &Value, line: &str, tool: &mut Option<ToolInput>) -> Option<String> {
     match v["type"].as_str()? {
+        // The answer carries every settings file in full, `env` included: only the two values stay.
+        "control_response" if v["response"]["request_id"] == DEFAULTS_REQUEST => {
+            let r = &v["response"]["response"];
+            (v["response"]["subtype"] == "success").then(|| json!({"type": "waddle", "event": "defaults",
+                "effort": r["applied"]["effort"], "mode": r["effective"]["permissions"]["defaultMode"]}).to_string())
+        }
         // Partial messages keep what Waddle streams: text, the start of a thinking block, which
         // tool claude starts calling, and what that call works on once claude has written it. A
         // subagent's partials are not forwarded by claude.
@@ -1399,6 +1422,17 @@ mod tests {
         keep(start("Agent"));
         assert_eq!(keep(input(r#"{"subagent_type": "Explore", "description": "Fix bridge"#)), None);
         assert_eq!(keep(input(r#" start", "prompt": "Go."}"#)).as_deref(), Some(r#"{"type":"delta","target":"Fix bridge start"}"#));
+    }
+
+    #[test]
+    fn keeps_only_effort_and_mode_of_claudes_settings() {
+        let answer = json!({"type": "control_response", "response": {"subtype": "success", "request_id": DEFAULTS_REQUEST,
+            "response": {"applied": {"model": "claude-opus-5-5", "effort": "medium"},
+                "effective": {"env": {"TOKEN": "secret"}, "permissions": {"defaultMode": "auto"}}}}});
+        assert_eq!(keep_line(&answer, "", &mut None).as_deref(),
+            Some(r#"{"type":"waddle","event":"defaults","effort":"medium","mode":"auto"}"#));
+        let refused = json!({"type": "control_response", "response": {"subtype": "error", "request_id": DEFAULTS_REQUEST, "error": "no"}});
+        assert_eq!(keep_line(&refused, "", &mut None), None);
     }
 
     #[test]
