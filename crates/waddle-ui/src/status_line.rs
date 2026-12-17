@@ -505,7 +505,7 @@ pub fn git_footer(
                 .child(git_counts(active, compact)),
         );
 
-    let pop_w = if touch { rems(20.) } else { rems(25.) };
+    let pop_w = if touch { rems(20.) } else { rems(34.) };
     let pop = Popover::new("git-status-popover")
         .anchor(Anchor::BottomLeft)
         .trigger(trigger)
@@ -769,18 +769,20 @@ fn file_row(code: &str, path: &str, added: u32, deleted: u32, color: Hsla) -> Di
         .text_size(theme::TEXT_NOTE)
         .child(div().w(rems(0.9)).flex_none().font_weight(FontWeight::SEMIBOLD).text_color(color).child(code.to_string()))
         .child(
+            // The folder gives way first, with an ellipsis, so the file name stays readable.
             div()
                 .flex_1()
                 .min_w_0()
-                .truncate()
+                .overflow_hidden()
                 .flex()
-                .child(div().text_color(theme::faint()).child(dir))
-                .child(div().text_color(theme::text()).child(name)),
+                .child(div().min_w_0().truncate().text_color(theme::faint()).child(dir))
+                .child(div().flex_none().text_color(theme::text()).child(name)),
         )
         .when(added > 0 || deleted > 0, |d| {
             d.child(
                 div()
                     .flex_none()
+                    .ml(theme::ICON_GAP)
                     .flex()
                     .items_center()
                     .gap(px(3.))
