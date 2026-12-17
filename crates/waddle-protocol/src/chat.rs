@@ -321,11 +321,14 @@ impl Transcript {
             && let Some(at) = at {
             self.cache_at = Some(at);
         }
-        if matches!(v["type"].as_str(), Some("delta" | "user" | "assistant"))
+        // The server's stand-in for an Agent call (and its result) before a transcript's tail: it
+        // tells nothing about the turn running now.
+        let carried = v["carried"] == true;
+        if matches!(v["type"].as_str(), Some("delta" | "user" | "assistant")) && !carried
             || v["type"] == "waddle" && matches!(v["event"].as_str(), Some("started" | "exited" | "restarted")) {
             self.suggestion = None
         }
-        let main = v["parent_tool_use_id"].is_null();
+        let main = v["parent_tool_use_id"].is_null() && !carried;
         match v["type"].as_str() {
             Some("result") => self.turn_ended = true,
             Some("delta" | "user" | "assistant") if main => self.turn_ended = false,
@@ -495,7 +498,10 @@ impl Transcript {
                         let tool = tool.as_str();
                         match subtype {
                             "task_started" => {
-                                if v["task_type"] == "local_bash" && let Some(task) = v["task_id"].as_str() {
+                                // The server carries a running task's start in front of a tail: once the page
+                                // holding it loaded, it arrives twice.
+                                if v["task_type"] == "local_bash" && let Some(task) = v["task_id"].as_str()
+                                    && !self.shells.iter().any(|c| c.task == task) {
                                     let command = self.tool_mut(tool).and_then(|t| t.input["command"].as_str().map(String::from));
                                     self.shells.push(Shell {
                                         task: task.into(),
@@ -508,7 +514,7 @@ impl Transcript {
                                 }
                                 let (Some(task), false) = (v["task_id"].as_str(), tool.is_empty()) else { return };
                                 self.tasks.insert(task.into(), tool.into());
-                                if v["task_type"] == "local_agent" && let Some(t) = self.tool_mut(tool) {
+                                if v["task_type"] == "local_agent" && let Some(t) = self.tool_mut(tool) && t.run.is_none() {
                                     t.run = Some(Run {
                                         kind: v["subagent_type"].as_str().unwrap_or("agent").into(),
                                         activity: None,
@@ -702,8 +708,8 @@ impl Transcript {
             }
             return;
         }
-        if parent.is_none() { self.limit = None }
-        if parent.is_none() {
+        if parent.is_none() && v["carried"] != true {
+            self.limit = None;
             self.partial = Partial::default();
             // claude labels the messages it makes up itself (errors, command output) `<synthetic>`.
             if let Some(model) = v["message"]["model"].as_str().filter(|m| *m != "<synthetic>") { self.model = Some(model.into()) }
@@ -729,6 +735,8 @@ impl Transcript {
                     Item::Thinking { text }
                 }
                 Some("tool_use") if parent.is_some() && block["name"] == "SubagentHandback" => continue,
+                // A call the server carried in front of a tail, and the page holding it loaded since.
+                Some("tool_use") if block["id"].as_str().is_some_and(|id| self.tools.contains_key(id)) => continue,
                 Some("tool_use") => {
                     let mut t = Tool {
                         id: block["id"].as_str().unwrap_or("").into(),
