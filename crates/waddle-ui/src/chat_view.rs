@@ -15,7 +15,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use waddle_protocol::agent::Agent;
 use waddle_protocol::chat::{
-    Answer, ImageBytes, ImageKind, Item, Outgoing, PartialKind, Run, Todo, TodoStatus, Tool, Transcript,
+    Answer, BASH_MODE, ImageBytes, ImageKind, Item, Outgoing, PartialKind, Run, Todo, TodoStatus, Tool, Transcript,
     image_message, is_file_tool, parse_todos, todo_summary, tokens,
     tool_summary, tool_target, user_message,
 };
@@ -999,7 +999,8 @@ impl ChatView {
                     else if command && tool.result.is_some() { dot_icon(IconName::Check, Some(theme::success())) }
                     else { dot_icon(look.icon, None) };
                 let summary = command.then(|| timeline::command_summary(tool)).flatten();
-                let excerpt = (command && failed).then(|| tool.result.as_deref().and_then(timeline::error_excerpt)).flatten();
+                let excerpt = (command && failed)
+                    .then(|| timeline::error_excerpt(&format!("{}\n{}", tool.result.as_deref().unwrap_or(""), tool.stderr))).flatten();
                 let header = div().flex().items_center().gap(theme::ICON_GAP)
                     .child(tool_head(tool, ix, entity, live.is_some(), cwd, &home, touch).flex_1().min_w_0()
                         .when_some(summary, |d, s| d.child(right_el(s, if failed { theme::error() } else { theme::faint() }))))
@@ -2033,7 +2034,10 @@ fn tool_body(tool: &Tool, ix: usize, cx: &App) -> Div {
     let is_todo = !parse_todos(&tool.name, &tool.input).is_empty();
     if let Some(out) = tool.result.as_ref().filter(|o| !o.is_empty() && (!is_todo || tool.is_error)) {
         body = body.child(div().h(px(1.)).bg(rail_colour()))
-            .child(mono_selectable(("tool-output", ix), clip(out, 40), if tool.is_error { theme::error() } else { theme::faint() }));
+            .child(mono_selectable(("tool-output", ix), clip(out, 40), if tool.is_error && tool.id != BASH_MODE { theme::error() } else { theme::faint() }));
+    }
+    if !tool.stderr.is_empty() {
+        body = body.child(div().h(px(1.)).bg(rail_colour())).child(mono_selectable(("tool-stderr", ix), clip(&tool.stderr, 40), theme::error()));
     }
     body
 }
@@ -2224,7 +2228,7 @@ mod tests {
     fn subagent_activity_names_the_latest_call_without_running() {
         use serde_json::{Value, json};
         use waddle_protocol::chat::{Item, Run, Tool};
-        let tool = |name: &str, input: Value, children: Vec<Item>| Tool { id: String::new(), name: name.into(), input, result: None,
+        let tool = |name: &str, input: Value, children: Vec<Item>| Tool { id: String::new(), name: name.into(), input, result: None, stderr: String::new(),
             is_error: false, images: vec![], children, run: None, denied: None, patch: Value::Null, duration_ms: None };
         let run = Run { kind: "general-purpose".into(), activity: Some("Running Check the branch".into()), tokens: 0, started: None };
         assert_eq!(super::subagent_activity(&tool("Agent", json!({}), vec![]), &run).as_deref(), Some("Check the branch"));

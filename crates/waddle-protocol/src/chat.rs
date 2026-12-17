@@ -118,6 +118,8 @@ pub struct Tool {
     pub name: String,
     pub input: Value,
     pub result: Option<String>,
+    /// A `!` command's stderr (see `Transcript::add_bash_mode`); claude's own calls give theirs in `result`.
+    pub stderr: String,
     pub is_error: bool,
     pub images: Vec<ImageBytes>,
     /// A subagent's own messages, for an Agent/Task call: its prompt, then what it wrote and ran.
@@ -694,7 +696,8 @@ impl Transcript {
                         id: block["id"].as_str().unwrap_or("").into(),
                         name: block["name"].as_str().unwrap_or("?").into(),
                         input: block["input"].clone(),
-                        result: None, is_error: false, images: vec![], children: vec![], run: None, denied: None, patch: Value::Null, duration_ms: None,
+                        result: None, stderr: String::new(), is_error: false, images: vec![], children: vec![], run: None, denied: None,
+                        patch: Value::Null, duration_ms: None,
                     };
                     if is_agent_name(&t.name) && let Some(prompt) = t.input["prompt"].as_str() {
                         t.children.push(Item::User { text: prompt.into(), images: vec![] });
@@ -926,6 +929,7 @@ impl Transcript {
         }
         let text = text.trim().to_string();
         if text.is_empty() && images.is_empty() { return }
+        if text.starts_with("<bash-") { return self.add_bash_mode(&text) }
         if let Some(out) = tag(&text, "local-command-stdout") {
             if !out.trim().is_empty() { self.items.push(Item::Note(out.trim().into())) }
             return;
@@ -954,7 +958,37 @@ impl Transcript {
 
 const RETRYING: &str = "Retrying API call";
 
+/// The id of a `!` command's row, which has no tool call behind it.
+pub const BASH_MODE: &str = "bash-mode";
+
 impl Transcript {
+    /// A command the owner ran with `!` in claude's CLI (or the chat's composer): its
+    /// `<bash-input>` message becomes a Bash row, and the `<bash-stdout>`/`<bash-stderr>` message
+    /// after it (one message in claude's own API request) gives the row its output.
+    fn add_bash_mode(&mut self, text: &str) {
+        if let Some(command) = tag(text, "bash-input") {
+            self.items.push(Item::Tool(Tool {
+                id: BASH_MODE.into(), name: "Bash".into(), input: serde_json::json!({"command": unescape(command.trim())}),
+                result: None, stderr: String::new(), is_error: false, images: vec![], children: vec![], run: None, denied: None,
+                patch: Value::Null, duration_ms: None,
+            }));
+        }
+        if !text.contains("<bash-stdout>") && !text.contains("<bash-stderr>") { return }
+        let out = |name| unescape(tag(text, name).unwrap_or("").trim_end());
+        let (stdout, stderr) = (out("bash-stdout"), out("bash-stderr"));
+        let failed = tag(text, "bash-exit-code").is_some_and(|c| c.trim() != "0") || stdout.is_empty() && !stderr.is_empty();
+        let open = self.items.iter().rposition(|i| matches!(i, Item::Tool(t) if t.id == BASH_MODE && t.result.is_none()));
+        let i = open.unwrap_or_else(|| {
+            self.add_bash_mode("<bash-input></bash-input>");
+            self.items.len() - 1
+        });
+        if let Item::Tool(t) = &mut self.items[i] {
+            (t.result, t.stderr, t.is_error) = (Some(stdout), stderr, failed);
+        }
+        self.touch(i);
+    }
+
+
     /// The description of the subagent a failed `<task-notification>` block reports, when the
     /// subagent's last message was a usage limit.
     fn limit_stopped(&self, block: &str) -> Option<String> {
@@ -979,6 +1013,11 @@ pub fn usage_limit(v: &Value) -> Option<Option<i64>> {
 fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     let (_, rest) = text.split_once(&format!("<{name}>"))?;
     rest.split_once(&format!("</{name}>")).map(|(inside, _)| inside)
+}
+
+/// Text claude escaped for its tags (`&amp;`, `&lt;`, `&gt;`) as it was.
+fn unescape(text: &str) -> String {
+    text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&")
 }
 
 fn note(subtype: &str, v: &Value) -> String {
@@ -1516,6 +1555,29 @@ mod tests {
         let [Item::Folded { label, body }, Item::User { text, .. }] = t.items.as_slice() else { panic!("{} items", t.items.len()) };
         assert_eq!((label.as_str(), body.as_str(), text.as_str()),
             ("Running scheduled task · Dec 17 9:13am", "Check the console log", "Check the console log"));
+    }
+
+    #[test]
+    fn bash_mode_messages_become_ran_rows() {
+        let mut t = Transcript::new();
+        let user = |content: Value| json!({"type": "user", "message": {"role": "user", "content": content}});
+        // As claude's CLI stores a `!` command: its input, then its output.
+        t.add(&user(json!("<bash-input> aws sso login</bash-input>")));
+        t.add(&user(json!("<bash-stdout>Logged in &amp; ready</bash-stdout><bash-stderr>warning: slow</bash-stderr>")));
+        // As one message with an exit code, claude escaping the command too.
+        t.add(&user(json!([{"type": "text", "text": "<bash-input>false &amp;&amp; echo &lt;x&gt;</bash-input>"},
+            {"type": "text", "text": "<bash-stdout></bash-stdout><bash-stderr></bash-stderr><bash-exit-code>1</bash-exit-code>"}])));
+        t.add(&user(json!("<bash-input>ls nope</bash-input>")));
+        t.add(&user(json!("<bash-stdout></bash-stdout><bash-stderr>ls: nope: No such file</bash-stderr>")));
+        let rows: Vec<_> = t.items.iter().map(|i| match i {
+            Item::Tool(t) => (t.name.as_str(), t.input["command"].as_str().unwrap(), t.result.as_deref(), t.stderr.as_str(), t.is_error),
+            _ => panic!("not a tool row"),
+        }).collect();
+        assert_eq!(rows, [
+            ("Bash", "aws sso login", Some("Logged in & ready"), "warning: slow", false),
+            ("Bash", "false && echo <x>", Some(""), "", true),
+            ("Bash", "ls nope", Some(""), "ls: nope: No such file", true),
+        ]);
     }
 
     #[test]

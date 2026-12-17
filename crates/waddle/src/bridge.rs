@@ -952,7 +952,7 @@ fn chat_line(entry: &Value) -> Option<Value> {
         return Some(json!({"type": "system", "subtype": "scheduled_task_fire", "content": entry["content"], "prompt": entry["prompt"]}));
     }
     let kind = entry["type"].as_str().filter(|k| matches!(*k, "user" | "assistant"))?;
-    if let Some(text) = entry["message"]["content"].as_str().filter(|t| t.starts_with('<')) {
+    if let Some(text) = entry["message"]["content"].as_str().filter(|t| t.starts_with('<') && !t.starts_with("<bash-")) {
         let tag = |name: &str| text.split_once(&format!("<{name}>"))
             .and_then(|(_, rest)| rest.split_once(&format!("</{name}>"))).map(|(inner, _)| inner.trim());
         let command = format!("{} {}", tag("command-name")?, tag("command-args").unwrap_or_default());
@@ -1147,7 +1147,9 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(20));
         let mut cleared = user("Thanks".into());
         cleared["session_id"] = "c1".into();
-        std::fs::write(claude_transcript(&config, cwd, "c2"), entry(20, cleared)).unwrap();
+            let bash = [entry(21, user("<bash-input> git status</bash-input>".into())),
+            entry(22, user("<bash-stdout>clean</bash-stdout><bash-stderr></bash-stderr>".into()))];
+        std::fs::write(claude_transcript(&config, cwd, "c2"), [entry(20, cleared), bash.join("\n")].join("\n")).unwrap();
 
         let chat = format!("{}\n{}\n",
             json!({"type": "waddle", "event": "started", "queue": true, "written_at": "2026-12-16T10:00:00Z"}),
@@ -1160,7 +1162,7 @@ mod tests {
         assert_eq!(lines[1], json!({"type": "user", "message": {"role": "user", "content": "Fix the build"},
             "parent_tool_use_id": null, "session_id": "c1", "uuid": "u14"}));
         assert_eq!(lines[3]["tool_use_result"], json!({"stdout": "ok"}));
-        assert_eq!(lines.len(), 7);
+        assert_eq!(lines.len(), 9);
 
         let mut t = Transcript::new();
         for line in &lines { t.add(line) }
@@ -1172,7 +1174,7 @@ mod tests {
             _ => "other".into(),
         }).collect();
         assert_eq!(drawn, ["> /model opus", "> Fix the build", "Looking.", "Bash ok", "Fixed.",
-            "Running scheduled task · Dec 16 11:00am: Check the build", "> Thanks"]);
+            "Running scheduled task · Dec 16 11:00am: Check the build", "> Thanks", "Bash clean"]);
         std::fs::remove_dir_all(&config).unwrap();
     }
 
