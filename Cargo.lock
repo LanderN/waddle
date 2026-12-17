@@ -8506,6 +8506,7 @@ dependencies = [
  "image",
  "js-sys",
  "libc",
+ "markdown",
  "percent-encoding",
  "serde",
  "serde_json",

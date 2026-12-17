@@ -77,7 +77,7 @@ pub(crate) fn terminal_menu(mut menu: PopupMenu, app: &WeakEntity<Waddle>, addre
     fill_menu(menu.separator(), app, &vec![item(Act::ClosePane)])
 }
 
-pub(super) fn item_row(label: impl Into<SharedString>, key: Option<String>, touch: bool) -> Div {
+pub(crate) fn item_row(label: impl Into<SharedString>, key: Option<String>, touch: bool) -> Div {
     div()
         .w_full()
         .h(if touch { theme::TOUCH } else { theme::ROW })

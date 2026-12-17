@@ -35,6 +35,7 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable};
 
+use crate::chat_menu;
 use crate::diff_view;
 use crate::markdown;
 use crate::platform;
@@ -909,7 +910,17 @@ impl ChatView {
         div().flex().flex_col().children(text).children(indicator).into_any_element()
     }
 
+    /// `item_el` with the transcript's right-click menu (see `chat_menu`).
     fn item_row(&mut self, ix: usize, working: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let row = self.item_el(ix, working, window, cx);
+        // A group's head row stands for all its calls, so it copies none of them whole.
+        let head = matches!(self.slots.get(ix), Some(Slot::Head { .. }));
+        let source = self.transcript.view(self.agent.as_deref()).get(ix).filter(|_| !head).and_then(copy_source);
+        let view = self.markdown.get(&ix).map(|(_, state, _)| state.clone());
+        chat_menu::wrap(row, source, view)
+    }
+
+    fn item_el(&mut self, ix: usize, working: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let home = self.home(cx);
         let touch = platform::is_touch(cx);
         let bubble_room = self.image_room(BUBBLE, 2. * theme::PANEL_PAD.0);
@@ -1725,7 +1736,7 @@ fn cached_markdown(
         }
         return TextView::new(state).selectable(true);
     }
-    let state = cx.new(|cx| TextViewState::markdown(text, cx));
+    let state = cx.new(|cx| TextViewState::markdown(text, cx).hit_testable(true));
     let sub = cx.observe(&state, |_, _, cx| cx.notify());
     let view = TextView::new(&state).selectable(true);
     cache.insert(ix, (text.to_string(), state, sub));
@@ -1800,14 +1811,35 @@ fn tool_input(id: (&'static str, usize), name: &str, input: &Value, hunks: &[Hun
     if !todos.is_empty() {
         return body.child(todo_list(&todos));
     }
-    let text = match name {
+    body.child(mono_selectable(id, clip(&input_text(name, input), 40), theme::secondary()))
+}
+
+/// A call's input as its card shows it: a command or prompt as written, else the JSON.
+fn input_text(name: &str, input: &Value) -> String {
+    match name {
         "Bash" => str_of(&input["command"]),
         "run_command" => str_of(&input["CommandLine"]),
         "Agent" | "Task" => str_of(&input["prompt"]),
         "invoke_subagent" => str_of(&input["Prompt"]),
         _ => serde_json::to_string_pretty(input).unwrap_or_default(),
+    }
+}
+
+/// What the menu's last Copy item copies from a transcript row, and its label.
+fn copy_source(item: &Item) -> Option<(&'static str, String)> {
+    let text = match item {
+        Item::User { text, .. } | Item::Assistant { text, .. } | Item::Thinking { text } | Item::Message { text, .. }
+        | Item::Info(text) | Item::Notice(text) | Item::Note(text) => text.clone(),
+        Item::Folded { body, .. } => body.clone(),
+        Item::Tool(tool) => {
+            let output = [tool.result.as_deref().unwrap_or(""), &tool.stderr];
+            let text = std::iter::once(input_text(&tool.name, &tool.input).as_str()).chain(output)
+                .map(str::trim_end).filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
+            return (!text.is_empty()).then_some(("Copy call and output", text));
+        }
+        _ => return None,
     };
-    body.child(mono_selectable(id, clip(&text, 40), theme::secondary()))
+    (!text.is_empty()).then_some(("Copy message", text))
 }
 
 /// A message's buttons: on desktop over the message's bottom right corner while the pointer is on

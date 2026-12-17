@@ -35,7 +35,7 @@ the reload, but a chat's bridge keeps its old code until the chat is ended and r
 ## Use
 
 Every action is reachable with the mouse: the "⋯" menu of each pane header (or a right-click on
-it), the right-click menu of each terminal pane, the right-click menu of each sidebar row (a long press on touch), the buttons at the top of
+it), the right-click menu of each terminal pane, the right-click menu of the chat transcript, the right-click menu of each sidebar row (a long press on touch), the buttons at the top of
 the sidebar, and the command palette (Search, or `ctrl+shift+p` from anywhere, a text field or
 terminal included). Menus and the palette show each action's key on the right. Typing in the
 palette also finds every task (by name, repo, branch or issue key), which it opens, and every pane
@@ -145,6 +145,9 @@ on any tab (by its title), which it shows.
   each) in the image viewer of the windows looking at the calling chat (`WADDLE_SESSION`), or of
   every window when none is; closing one shows the next. It exits 1 with the reason when there is
   no server or window, or a file is missing or not such an image.
+- **Chat right-click menu**: a right-click on the transcript (a long press off text on touch) offers
+  Copy (the selection), Copy link or Copy code when the pointer is on a link or a code block, Copy
+  message (a tool call's row: Copy call and output) and, on markdown, Select message.
 - **Markdown in chats**: code blocks, tables and quotes sit in cards; each code block has its
   language and a Copy button, scrolls sideways instead of wrapping, and scrolls inside itself past a
   fixed height. A block in `sh`, `bash`, `shell`, `zsh`, `fish` or `console`, or with no language,
@@ -594,6 +597,7 @@ Four crates in one Cargo workspace (ADR-0004):
 | `app.rs`, `app/` | The GPUI view root in `waddle-ui`: renders tasks, sessions, and terminals from server snapshots and streams, forwarding user actions over WebSocket. `sidebar.rs`, `panes.rs` (panes, headers, border drags), `commands.rs` (running actions, menus, the palette and theme picker), `new_task.rs` (the New task modal and pending rows), `todos.rs` and `automations.rs` (the Todos and Automations panes). |
 | `markdown.rs` | The chat view's markdown look over gpui-kit's `TextView` (cards, code block bar) and the block plugin that draws image-only paragraphs with the chat's image element, loading their files and URLs. |
 | `composer.rs` | Shared composer card for `chat_view.rs` and `new_task.rs`: image thumbnails, paste, file drop and `+` attach menu, model/effort/permission-mode dropdowns, and send/stop button. |
+| `chat_menu.rs` | The chat transcript's right-click menu: what each item copies, and the link or code block under the pointer, found from the markdown source offset `TextViewState` hit-tests. |
 | `chat_view.rs` | One chat, or read-only a subagent's: messages (markdown, see `markdown.rs`) with Copy and Edit, the activity rail with thinking and tool calls (runs folded by `timeline.rs`), diffs, images (they shrink with the pane; a click opens one large, closed by Esc, a click outside or the close button), permission and question cards, the running subagents and the background commands' pill and panel above the composer, composer with a menu of claude's slash commands and claude's suggested next message as its placeholder. Loads older history a page at a time when its top row comes into view. |
 | `tool_view.rs` | How tool calls read in the chat, after tcode's: a verb and argument per call, and each edit's hunks (claude's `structuredPatch`, else the call's input). |
 | `diff_view.rs` | An edit's hunks as a diff: line-number gutter, removed and added lines tinted, text highlighted with gpui-component's highlighter by the file's extension (`tree-sitter` on native, `syntect` on `wasm32`). |
