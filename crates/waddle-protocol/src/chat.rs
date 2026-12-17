@@ -847,8 +847,10 @@ impl Transcript {
             return;
         }
         let (mut text, mut images) = (String::new(), vec![]);
+        let mut skip = if v["isReplay"] == true && !in_subagent { self.shown_alone(content) } else { 0 };
         for block in content.as_array().into_iter().flatten() {
             match block["type"].as_str() {
+                Some("text") if skip > 0 => skip -= 1,
                 Some("text") => {
                     if !text.is_empty() { text.push('\n') }
                     text += block["text"].as_str().unwrap_or("");
@@ -895,6 +897,18 @@ impl Transcript {
         } else if !text.is_empty() || !images.is_empty() {
             self.push_user(text, images);
         }
+    }
+
+    /// claude starts a turn with several queued messages by replaying each but the last alone,
+    /// then the last with every message's text as its own block: how many of a replay's leading
+    /// text blocks are the lone replays that end the items, so each text shows once.
+    fn shown_alone(&self, content: &Value) -> usize {
+        let blocks: Vec<&str> = content.as_array().into_iter().flatten()
+            .filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).map(str::trim).collect();
+        (1..blocks.len()).rev().find(|&n| self.items.len() >= n
+            && self.items[self.items.len() - n..].iter().zip(&blocks[..n])
+                .all(|(item, block)| matches!(item, Item::User { text, .. } if text == block)))
+            .unwrap_or(0)
     }
 
     fn push_limit(&mut self, resets: Option<i64>) {
@@ -1602,6 +1616,26 @@ mod tests {
         for path in ["/home/lander/Quick Use Manual 2026 (1).docx", "/home/lander/x.docx", "/tmp/a b.log", "/", "read it"] {
             assert!(!looks_like_command(path), "{path} should not be a command");
         }
+    }
+
+    /// Two messages claude still holds when a turn ends: it replays the first alone, then the
+    /// second's uuid with both texts (claude 2.1.351). Each shows once, and neither stays pending.
+    #[test]
+    fn merged_replay_shows_each_message_once() {
+        let mut t = Transcript::new();
+        let text = |s: &str| json!([{"type": "text", "text": s}]);
+        for (uuid, s) in [("a", "Say: apple"), ("b", "Say: banana")] {
+            t.add(&json!({"type": "waddle", "event": "sent", "uuid": uuid, "message": {"role": "user", "content": text(s)}}));
+        }
+        t.add(&json!({"type": "user", "message": {"role": "user", "content": text("Say: apple")},
+            "parent_tool_use_id": null, "uuid": "a", "isReplay": true}));
+        t.add(&json!({"type": "system", "subtype": "init"}));
+        t.add(&json!({"type": "user", "message": {"role": "user", "content": [
+            {"type": "text", "text": "Say: apple\n"}, {"type": "text", "text": "Say: banana"}]},
+            "parent_tool_use_id": null, "uuid": "b", "isReplay": true}));
+        let users: Vec<_> = t.items.iter().filter_map(|i| match i { Item::User { text, .. } => Some(text.as_str()), _ => None }).collect();
+        assert_eq!(users, ["Say: apple", "Say: banana"]);
+        assert!(t.outbox.is_empty());
     }
 
     #[test]
