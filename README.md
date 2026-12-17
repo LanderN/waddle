@@ -170,8 +170,8 @@ on any tab (by its title), which it shows.
 - **Other machines**: while hc is connected to another machine (`hc machine add`), New task and New
   bot also offer it (with the agents installed on that machine's `PATH`), and the task's or bot's
   folder, worktrees, chats and terminals are all on that machine; its sidebar heading or bot tile
-  carries the machine's name (ADR-0003). Its terminals outside its tasks are listed under Terminals
-  with its machine tag, and *Shell* can open a shell in its home directory. The machine needs
+  carries a server icon with the machine's name as its tooltip (ADR-0003). Its terminals outside its
+  tasks are listed under Terminals with that icon, and *Shell* can open a shell in its home directory. The machine needs
   `waddle` built for it on hc's `PATH` there, as new as this one; Waddle lists its tasks, bots,
   sessions and installed agents every 10 seconds through it (routing metadata edits back to that
   machine's `sessions.json` or live `waddle serve`), and shows the error when that fails. Empty panes

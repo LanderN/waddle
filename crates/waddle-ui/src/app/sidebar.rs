@@ -138,7 +138,7 @@ impl Waddle {
                         .map(|a| Some((a, Target::Session(s.id.clone())))),
                 );
                 let id = s.id.clone();
-                let badge = (s.agent != Agent::Claude).then(|| s.agent.short());
+                let badge = (s.agent != Agent::Claude).then(|| tag(s.agent.short().into()).into_any_element());
                 rows.push(self.row(
                     format!("chat-{}", s.id),
                     selected.as_deref() == Some(&s.id),
@@ -427,7 +427,7 @@ impl Waddle {
                     .text_color(theme::text())
                     .child(text),
             )
-            .when_some(time::split_machine(task).0, |d, m| d.child(tag(m.to_string())))
+            .when_some(time::split_machine(task).0, |d, m| d.child(machine_mark(format!("{key}-machine"), m.to_string())))
             .child(theme::status_dot(status))
             .when(touch && editing, |d| d.child(self.issue_popover(task, "issue", cx)))
             .when_some(issue.filter(|_| !touch), |d, label| {
@@ -705,28 +705,16 @@ impl Waddle {
         let subtitle = bot.subtitle.clone().map(|s| {
             div().flex_1().min_w_0().truncate().child(s)
         });
-        let machine_tag = machine.map(|m| {
-            div()
-                .flex_none()
-                .max_w_full()
-                .truncate()
-                .px(theme::TIGHT_GAP)
-                .rounded(theme::RADIUS_SM)
-                .border_1()
-                .border_color(theme::divider())
-                .child(m)
-        });
-        let sub_line = (subtitle.is_some() || machine_tag.is_some()).then(|| {
+        let machine_mark = machine.map(|m| machine_mark(format!("bot-{n}-machine"), m));
+        let sub_line = subtitle.map(|subtitle| {
             div()
                 .flex()
                 .items_center()
-                .gap(theme::TIGHT_GAP)
                 .min_w_0()
                 .opacity(dim)
                 .text_size(BOT_SUBTITLE)
                 .text_color(theme::faint())
-                .children(subtitle)
-                .children(machine_tag)
+                .child(subtitle)
         });
         let start = bot.timer.clone().filter(|_| self.timer.is_some() && !touch && !on_timer);
         let actions = start.map(|t| {
@@ -771,11 +759,19 @@ impl Waddle {
                     .gap(px(1.))
                     .child(
                         div()
-                            .truncate()
+                            .flex()
+                            .items_center()
+                            .gap(theme::TIGHT_GAP)
+                            .min_w_0()
                             .opacity(dim)
-                            .text_size(theme::TEXT_NOTE)
-                            .text_color(if on { theme::text() } else { theme::secondary() })
-                            .child(name),
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(theme::TEXT_NOTE)
+                                    .text_color(if on { theme::text() } else { theme::secondary() })
+                                    .child(name),
+                            )
+                            .children(machine_mark),
                     )
                     .children(sub_line)
                     .when_some(running, |d, r| {
@@ -834,7 +830,9 @@ impl Waddle {
 
     fn terminal_row(&self, t: &TerminalInfo, task: Option<(PathBuf, &[String])>, shown: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
         let name = self.terminal_title(&t.address, cx);
-        let badge = task.is_none().then(|| t.machine()).flatten();
+        let badge = task.is_none().then(|| t.machine()).flatten().map(|m| {
+            machine_mark(format!("term-{}-machine", t.address), m.into()).into_any_element()
+        });
         let place = match &task {
             Some((task, repos)) => names::place(t.cwd.strip_prefix(task).ok().map(|p| p.to_string_lossy().to_string()), repos),
             None => Some(match time::split_machine(&t.cwd) {
@@ -873,7 +871,7 @@ impl Waddle {
         in_card: bool,
         status: Status,
         title: StyledText,
-        badge: Option<&str>,
+        badge: Option<AnyElement>,
         right: Option<String>,
         note: Option<String>,
         items: MenuItems,
@@ -925,7 +923,7 @@ impl Waddle {
                                     .text_color(if on || waiting { theme::text() } else { theme::secondary() })
                                     .child(title),
                             )
-                            .when_some(badge, |d, b| d.child(tag(b.into())))
+                            .children(badge)
                             .when_some(right, |d, r| d.child(div().flex_none().text_xs().text_color(theme::faint()).child(r))),
                     )
                     .when_some(note, |d, n| d.child(div().truncate().text_xs().text_color(theme::faint()).child(n))),
@@ -1038,6 +1036,19 @@ fn mr_pill(line: SharedString, number: u64, state: State) -> impl IntoElement {
         .child(Icon::new(icon).size(theme::ICON_XS))
         .child(number.to_string())
         .tooltip(move |window, cx| Tooltip::new(state.label()).build(window, cx))
+}
+
+/// The mark of a task, bot or terminal on another machine: a server icon, the machine's name as its
+/// tooltip.
+fn machine_mark(id: String, machine: String) -> impl IntoElement {
+    div()
+        .id(SharedString::from(id))
+        .flex_none()
+        .flex()
+        .items_center()
+        .text_color(theme::faint())
+        .child(Icon::new(IconName::Server).size(theme::ICON_XS))
+        .tooltip(move |window, cx| Tooltip::new(machine.clone()).build(window, cx))
 }
 
 fn tag(text: String) -> impl IntoElement {
