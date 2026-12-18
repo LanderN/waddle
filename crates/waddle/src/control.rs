@@ -15,7 +15,7 @@
 //!   dialog does and replies, once its chat is made, with one JSON line: `Created`, or
 //!   `{"error":"…"}`.
 //! - `waddle chat new` (`{"op":"new_chat","session":…,"chat":NewChat}`): adds a chat to the
-//!   session's task as "+ agent" does, opens it beside the session's pane and replies with one
+//!   session's task as "New pane" does, opens it beside the session's pane and replies with one
 //!   JSON line: `Opened`, or `{"error":"…"}`.
 //! - `waddle task remove` (`{"op":"remove_task","task":…,"session":…,"trash_leftovers":bool}`):
 //!   removes the task (its folder, else the session's task) as Remove task does and replies with
@@ -98,7 +98,7 @@ pub struct Created {
 }
 
 /// A chat for `waddle serve` to add to the caller's task and open beside the caller's pane.
-/// `None` takes the default of "+ agent" on a task card.
+/// `None` takes the default of "New pane" on a task card.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewChat {
     #[serde(default)]

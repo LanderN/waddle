@@ -2355,7 +2355,7 @@ impl ServerState {
         self.broadcast(ServerMsg::ReviewsChanged { task: dir.to_path_buf(), repos: vec![] });
     }
 
-    /// Adds a chat to session `caller`'s task as "+ agent" on a task card does, in the task folder,
+    /// Adds a chat to session `caller`'s task as "New pane" on a task card does, in the task folder,
     /// and shows it beside the caller's pane as `place_split` does. With a prompt it starts with
     /// that as its first message.
     fn open_chat(&mut self, shared: &SharedState, caller: &str, chat: control::NewChat) -> Result<control::Opened, String> {
@@ -3379,14 +3379,9 @@ fn title_of(line: &str) -> String {
             .unwrap_or_default(),
         _ => line.to_string(),
     };
-    let first: String = text
-        .lines()
-        .find(|l| !l.trim().is_empty())
-        .unwrap_or("")
-        .trim()
-        .chars()
-        .take(60)
-        .collect();
+    let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+    // The row truncates the title to its width; a cut here only keeps a pasted wall of text out.
+    let first: String = if line.chars().count() > 200 { line.chars().take(199).collect::<String>() + "…" } else { line.to_string() };
     if first.is_empty() { "Image".into() } else { first }
 }
 

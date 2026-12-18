@@ -97,7 +97,7 @@ impl Waddle {
         let agents: Vec<Agent> = if self.available_agents.is_empty() { Agent::ALL.to_vec() } else { self.available_agents.clone() };
         let agent = self.settings.agent;
         column = column.child(section("Agents"))
-            .child(row("Default agent", Some("Used by New task and + agent."), segmented(
+            .child(row("Default agent", Some("Used by New task and New pane."), segmented(
                 "agent",
                 agents.into_iter().map(|a| (a.label(), a == agent, cx.listener(move |this, _, _, _| {
                     this.client.send(ClientMsg::SetAgent { agent: a });
