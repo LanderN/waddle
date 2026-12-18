@@ -6,7 +6,6 @@ use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
-use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -24,7 +23,6 @@ const fn r(px: f32) -> Rems {
     Rems(px / theme::REM)
 }
 
-const COLUMN: Rems = r(720.);
 const ROW_MIN: Rems = r(52.);
 const SECTION_TOP: Rems = r(22.);
 const FIELD: Rems = r(200.);
@@ -57,7 +55,7 @@ impl Form {
 
 impl Waddle {
     pub(super) fn settings_pane(&self, pane: u64, cx: &mut Context<Self>) -> AnyElement {
-        let mut column = div().w_full().max_w(COLUMN).px(theme::CARD_PAD).pb(theme::CARD_PAD).flex().flex_col();
+        let mut column = div().flex().flex_col();
         column = column.child(section("Size and fonts"));
         column = column.child(row(
             "Zoom",
@@ -120,10 +118,7 @@ impl Waddle {
                     .on_click(cx.listener(|this, _: &bool, window, cx| this.run(Act::TogglePush, Target::Focused, window, cx)))));
         }
 
-        div().id(("settings", pane as usize)).size_full().overflow_y_scrollbar()
-            .flex().justify_center()
-            .child(column)
-            .into_any_element()
+        ui::column_pane(("settings", pane as usize), column).into_any_element()
     }
 
     /// A font family field with a list of the system's families matching what it holds.

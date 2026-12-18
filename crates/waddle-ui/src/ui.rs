@@ -2,6 +2,7 @@
 //! and card surfaces, buttons, pills, fields, segmented choices, steppers and menu rows.
 
 use gpui_kit::assets::IconName;
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::prelude::*;
@@ -16,6 +17,8 @@ const fn r(px: f32) -> Rems {
 /// The height of a form control: fields, field buttons, segmented choices, steppers.
 pub const CONTROL: Rems = r(34.);
 const FIELD: Rems = r(200.);
+/// The widest a `column_pane`'s column grows.
+const COLUMN: Rems = r(720.);
 const STEP_VALUE: Rems = r(52.);
 
 /// `e` rounded by `r`, filled with `fill`, in the rim, with the top highlight. Call it after adding
@@ -130,6 +133,13 @@ pub fn stepper(id: &'static str, value: String, minus: impl Fn(&ClickEvent, &mut
         .child(side(0, "−", Box::new(minus)))
         .child(div().min_w(STEP_VALUE).flex().justify_center().text_sm().font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(value))
         .child(side(1, "+", Box::new(plus))), theme::CAPSULE)
+}
+
+/// A pane that scrolls `column` (a flex column) centred, at most `COLUMN` wide: Settings,
+/// Automations.
+pub fn column_pane(id: impl Into<ElementId>, column: Div) -> impl IntoElement {
+    div().id(id).size_full().overflow_y_scrollbar().flex().justify_center()
+        .child(column.w_full().max_w(COLUMN).px(theme::CARD_PAD).pb(theme::CARD_PAD))
 }
 
 /// A menu row: icon, label, and the key hint on the right.

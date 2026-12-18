@@ -69,12 +69,10 @@ impl Waddle {
         let heading = div().flex_none().flex().items_center().px(theme::TIGHT_GAP).text_xs().text_color(theme::faint())
             .child(div().flex_1().child(format!("Automations · {}", self.automations.len())))
             .child(new);
-        let list = div().flex().flex_col().gap(theme::CARD_GAP).p(theme::TIGHT_GAP).rounded(theme::RADIUS_LG).bg(theme::sidebar())
+        let list = div().mt(theme::PANEL_PAD).flex().flex_col().gap(theme::CARD_GAP).p(theme::TIGHT_GAP).rounded(theme::RADIUS_LG).bg(theme::sidebar())
             .child(heading)
             .children(self.automations.iter().enumerate().map(|(i, a)| self.automation_card(i, a, now, cx)));
-        div().id(("automations", pane as usize)).size_full().overflow_y_scrollbar().p(theme::PANEL_PAD)
-            .child(list)
-            .into_any_element()
+        ui::column_pane(("automations", pane as usize), div().flex().flex_col().child(list)).into_any_element()
     }
 
     fn automation_card(&self, i: usize, automation: &Automation, now: i64, cx: &mut Context<Self>) -> AnyElement {
