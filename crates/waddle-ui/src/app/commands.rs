@@ -255,7 +255,7 @@ impl Waddle {
             Act::OpenFolder => if let (Some(t), Some(open)) = (task, self.hooks.open_dir.clone())
                 && waddle_protocol::time::split_machine(&t).0.is_none()
             {
-                (open.open)("files", &t);
+                (open.open)("files", &t, None);
             },
             Act::AddAgent => if let Some(t) = task
                 && self.has_any_agent_on(waddle_protocol::time::split_machine(&t).0)

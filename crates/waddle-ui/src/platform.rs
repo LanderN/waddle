@@ -15,8 +15,11 @@ pub struct OpenTarget {
     pub label: String,
 }
 
-/// Runs a target (id) on a folder.
-pub type OpenFn = Arc<dyn Fn(&str, &Path) + Send + Sync>;
+/// A line in a file, and optionally a column in it.
+pub type Line = (u32, Option<u32>);
+
+/// Runs a target (id) on a folder or file; an editor puts the cursor at the line when given one.
+pub type OpenFn = Arc<dyn Fn(&str, &Path, Option<Line>) + Send + Sync>;
 
 /// The programs on this machine that open a folder, and how to run one (target id, folder).
 #[derive(Clone)]

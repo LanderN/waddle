@@ -326,7 +326,7 @@ fn open_menu(mut menu: PopupMenu, folders: &Folders, dir: &Path) -> PopupMenu {
             })
             .checked(id == folders.current)
             .on_click(move |_, _, cx| {
-                open(id, &dir);
+                open(id, &dir, None);
                 pick(id, cx);
             }),
         );
@@ -359,7 +359,7 @@ fn open_button(id: &'static str, dir: &Path, folders: &Folders, touch: bool) -> 
                 .child(div().flex().items_center().gap(theme::TIGHT_GAP).child(target_icon(current)).child("Open"))
                 .tooltip(SharedString::from(format!("Open in {}", current.label)))
                 .on_click(move |_, _, cx| {
-                    open(current_id, &run_dir);
+                    open(current_id, &run_dir, None);
                     pick(current_id, cx);
                 }),
         )

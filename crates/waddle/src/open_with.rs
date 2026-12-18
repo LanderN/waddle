@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use waddle_ui::platform::{OpenDir, OpenTarget};
+use waddle_ui::platform::{Line, OpenDir, OpenTarget};
 
 use crate::{forge, store};
 
@@ -20,15 +20,23 @@ pub fn open_dir() -> OpenDir {
         commands.push((id, command.to_string()));
         targets.push(OpenTarget { id, label: label.to_string() });
     }
-    let open = move |id: &str, dir: &Path| match commands.iter().find(|(i, _)| *i == id) {
-        Some((_, command)) => spawn(command, dir),
-        None => forge::open(&dir.to_string_lossy()),
+    let open = move |id: &str, path: &Path, line: Option<Line>| match commands.iter().find(|(i, _)| *i == id) {
+        Some((_, command)) => spawn(command, &editor_args(id, path, line)),
+        None => forge::open(&path.to_string_lossy()),
     };
     OpenDir { targets, open: std::sync::Arc::new(open) }
 }
 
-fn spawn(command: &str, dir: &Path) {
-    if let Ok(mut child) = Command::new(command).arg(dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+/// `code -g <file>:<line>[:<col>]`, `zed <file>:<line>[:<col>]`, or just the path without a line.
+fn editor_args(id: &str, path: &Path, line: Option<Line>) -> Vec<String> {
+    let path = path.to_string_lossy().into_owned();
+    let Some((line, col)) = line else { return vec![path] };
+    let at = match col { Some(col) => format!("{path}:{line}:{col}"), None => format!("{path}:{line}") };
+    if id == "vscode" { vec!["-g".into(), at] } else { vec![at] }
+}
+
+fn spawn(command: &str, args: &[String]) {
+    if let Ok(mut child) = Command::new(command).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
         std::thread::spawn(move || child.wait());
     }
 }
@@ -62,4 +70,19 @@ fn data_dirs() -> Vec<PathBuf> {
     let system = if system.is_empty() { "/usr/local/share:/usr/share".to_string() } else { system };
     dirs.extend(system.split(':').filter(|d| !d.is_empty()).map(PathBuf::from));
     dirs
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::editor_args;
+
+    #[test]
+    fn editors_open_files_at_a_line() {
+        let file = Path::new("/w/src/a.rs");
+        assert_eq!(editor_args("vscode", file, Some((42, Some(5)))), ["-g", "/w/src/a.rs:42:5"]);
+        assert_eq!(editor_args("zed", file, Some((42, None))), ["/w/src/a.rs:42"]);
+        assert_eq!(editor_args("vscode", file, None), ["/w/src/a.rs"]);
+    }
 }

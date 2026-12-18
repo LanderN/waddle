@@ -1611,6 +1611,13 @@ impl Waddle {
         cx.notify();
     }
 
+    /// Opens a file with the program the folder buttons last opened with, at `line` in an editor.
+    pub(crate) fn open_file(&self, path: &Path, line: Option<crate::platform::Line>) {
+        if let Some(open) = &self.hooks.open_dir {
+            (open.open)(&self.open_target, path, line);
+        }
+    }
+
     fn tab_task(&self) -> Option<PathBuf> {
         self.layout.tab().task.clone().filter(|t| !self.is_bot_dir(t))
     }
