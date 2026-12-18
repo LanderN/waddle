@@ -1,6 +1,6 @@
 //! How the chat view draws markdown: gpui-kit's `TextView` with code blocks, tables and quotes as
-//! cards, a language, Copy and (on shell code) Run capsule on each code block, and paragraphs that hold only images
-//! drawn with the chat's own image element (see `chat_view::image_el`).
+//! cards, a language, Copy and (on shell code) Run capsule on each code block, paragraphs that hold only images
+//! drawn with the chat's own image element (see `chat_view::image_el`), and images inside text loaded the same way.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -17,7 +17,7 @@ use gpui_kit::*;
 use waddle_protocol::chat::{ImageBytes, ImageKind};
 
 use crate::app::Waddle;
-use crate::chat_view::{CachedImage, ChatView, image_el};
+use crate::chat_view::{CachedImage, ChatView, cached_image, image_el};
 use crate::{theme, ui};
 
 /// The largest image a markdown image may be; `waddle show` takes the same.
@@ -36,17 +36,18 @@ pub struct Server {
 impl Global for Server {}
 
 /// A markdown image's source.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Source {
     Url(String),
     /// Relative to the chat's folder unless absolute.
     Path(PathBuf),
 }
 
-/// The sources Waddle loads itself: http(s) URLs, `file://` URLs and paths. Other schemes
-/// (`data:` and the like) stay with `TextView`.
+/// The sources Waddle loads itself: http(s), `data:` and `file://` URLs and paths. Other schemes
+/// stay with `TextView`. `data:` is here because `dress`'s image source replaces `TextView`'s own
+/// decoding of it.
 pub fn source(src: &str) -> Option<Source> {
-    if src.starts_with("http://") || src.starts_with("https://") {
+    if src.starts_with("http://") || src.starts_with("https://") || src.starts_with("data:") {
         return Some(Source::Url(src.to_string()));
     }
     let path = match src.strip_prefix("file://") {
@@ -240,7 +241,13 @@ pub struct Context {
 pub fn dress(view: TextView, ctx: &Context) -> TextView {
     let (images, cwd, room, app, chat) = (ctx.images.clone(), ctx.cwd.clone(), ctx.room, ctx.app.clone(), ctx.chat.clone());
     let (session, bar_app) = (ctx.session.clone(), app.clone());
+    let (inline_images, inline_cwd, inline_chat) = (images.clone(), cwd.clone(), chat.clone());
     view.style(style())
+        .image_source(move |uri| {
+            let Some(target) = source(uri).and_then(|s| resolve(s, inline_cwd.as_deref())) else { return uri.clone().into() };
+            let (images, chat) = (inline_images.clone(), inline_chat.clone());
+            ImageSource::Custom(Arc::new(move |window, cx| inline_image(&target, &images, &chat, window, cx)))
+        })
         .code_block_actions(move |block, window, cx| code_bar(block, &session, &bar_app, window, cx))
         .markdown_block_parser(parse_images)
         .markdown_block_renderer(IMAGES, move |node, window, cx| {
@@ -260,7 +267,7 @@ fn image_card(alt: String, target: Option<Source>, images: &Images, room: Rems, 
         .bg(theme::card()).border_1().border_color(theme::edge()).rounded(theme::RADIUS_XL);
     let caption = |text: String| div().px(theme::TIGHT_GAP).text_xs().text_color(theme::faint()).child(text);
     let Some(target) = target else { return card.child(caption(format!("Can't load {alt}"))) };
-    let key = match &target { Source::Url(u) => u.clone(), Source::Path(p) => p.to_string_lossy().into_owned() };
+    let key = key(&target);
     let mut cache = images.0.lock().unwrap();
     let ImageCache { loads, decoded } = &mut *cache;
     match loads.get(&key) {
@@ -272,17 +279,47 @@ fn image_card(alt: String, target: Option<Source>, images: &Images, room: Rems, 
         Some(Load::Failed) => card.child(caption(format!("Can't load {}", if alt.is_empty() { &key } else { &alt }))),
         Some(Load::Pending) => card.child(caption(alt)),
         None => {
-            loads.insert(key.clone(), Load::Pending);
-            let (images, chat) = (images.clone(), chat.clone());
-            let load = fetch(target, cx);
-            cx.spawn(async move |cx| {
-                let result = load.await.map_or(Load::Failed, Load::Ready);
-                images.0.lock().unwrap().loads.insert(key, result);
-                chat.update(cx, |_, cx| cx.notify()).ok();
-            }).detach();
+            start_load(key, target, loads, images, chat, cx);
             card.child(caption(alt))
         }
     }
+}
+
+/// An image inside text, for `TextView`'s `img`: None while it loads, an error (its alt text
+/// shows) when it can't.
+fn inline_image(target: &Source, images: &Images, chat: &WeakEntity<ChatView>, window: &mut Window, cx: &mut App)
+    -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
+    let key = key(target);
+    let mut cache = images.0.lock().unwrap();
+    let ImageCache { loads, decoded } = &mut *cache;
+    let image = match loads.get(&key) {
+        Some(Load::Ready(bytes)) => cached_image(decoded, bytes).0,
+        Some(Load::Failed) => return Some(Err(ImageCacheError::Asset(format!("Can't load {key}").into()))),
+        Some(Load::Pending) => return None,
+        None => {
+            start_load(key, target.clone(), loads, images, chat, cx);
+            return None;
+        }
+    };
+    drop(cache);
+    image.use_render_image(window, cx).map(Ok)
+}
+
+fn key(target: &Source) -> String {
+    match target { Source::Url(u) => u.clone(), Source::Path(p) => p.to_string_lossy().into_owned() }
+}
+
+/// Loads `target` into `images` under `key`; the chat redraws when it is there.
+fn start_load(key: String, target: Source, loads: &mut HashMap<String, Load>, images: &Images,
+    chat: &WeakEntity<ChatView>, cx: &mut App) {
+    loads.insert(key.clone(), Load::Pending);
+    let (images, chat) = (images.clone(), chat.clone());
+    let load = fetch(target, cx);
+    cx.spawn(async move |cx| {
+        let result = load.await.map_or(Load::Failed, Load::Ready);
+        images.0.lock().unwrap().loads.insert(key, result);
+        chat.update(cx, |_, cx| cx.notify()).ok();
+    }).detach();
 }
 
 /// Loads `target` (absolute): a path from the disk when the server runs here, else from the
@@ -292,6 +329,7 @@ fn fetch(target: Source, cx: &mut App) -> Task<Option<ImageBytes>> {
     let url = match target {
         Source::Path(path) if local => return cx.background_spawn(async move { std::fs::read(path).ok().and_then(image_bytes) }),
         Source::Path(path) => image_url(&url, &path),
+        Source::Url(url) if url.starts_with("data:") => return Task::ready(data_url(&url)),
         Source::Url(url) => url,
     };
     let http = cx.http_client();
@@ -302,6 +340,14 @@ fn fetch(target: Source, cx: &mut App) -> Task<Option<ImageBytes>> {
         res.body_mut().take(MAX_IMAGE as u64 + 1).read_to_end(&mut bytes).await.ok()?;
         image_bytes(bytes)
     })
+}
+
+/// The image a `data:<type>;base64,<data>` URL holds.
+fn data_url(url: &str) -> Option<ImageBytes> {
+    use base64::Engine as _;
+    let (meta, data) = url.strip_prefix("data:")?.split_once(',')?;
+    if !meta.ends_with(";base64") { return None }
+    image_bytes(base64::engine::general_purpose::STANDARD.decode(data.trim()).ok()?)
 }
 
 fn image_bytes(bytes: Vec<u8>) -> Option<ImageBytes> {
@@ -319,7 +365,7 @@ pub fn image_url(server: &str, path: &Path) -> String {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{Source, image_url, resolve, run_text, runs, source};
+    use super::{Source, data_url, image_url, resolve, run_text, runs, source};
 
     #[test]
     fn sources_resolve_against_the_chat_folder() {
@@ -331,8 +377,15 @@ mod tests {
         assert_eq!(path("file://localhost/tmp/a.png"), Some(Source::Path(PathBuf::from("/tmp/a.png"))));
         assert_eq!(path("https://x.org/a.png"), Some(Source::Url("https://x.org/a.png".into())));
         assert_eq!(resolve(source("img/chart.png").unwrap(), None), None);
-        assert_eq!(source("data:image/png;base64,AAAA"), None);
+        assert_eq!(path("data:image/png;base64,AAAA"), Some(Source::Url("data:image/png;base64,AAAA".into())));
         assert_eq!(source("mailto:a@b.c"), None);
+    }
+
+    #[test]
+    fn data_urls_hold_their_image() {
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+        assert!(data_url(&format!("data:image/png;base64,{png}")).is_some());
+        assert!(data_url(&format!("data:image/png,{png}")).is_none());
     }
 
     #[test]

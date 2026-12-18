@@ -160,7 +160,8 @@ on any tab (by its title), which it shows.
   also has a Run button: it splits a terminal beside the chat, in the chat's task and folder (on
   the chat's machine), running an interactive fish (the login shell where fish is missing), focuses
   it and types the block into it with `hc send`; a `console` block types only its lines after a `$ ` prompt, without it. A paragraph of only images (`![alt](src)`) shows each image in a card with its
-  alt text, scaled to the pane, and a click opens it in the image viewer. `src` is an http(s) URL, a
+  alt text, scaled to the pane, and a click opens it in the image viewer; an image inside text shows
+  in the line at its own size, up to the text's width. `src` is an http(s), `data:` (base64) or
   `file://` URL, an absolute path or a path relative to the chat's folder. The desktop window reads
   paths itself when the server runs on its machine; otherwise, and in the browser, paths load
   from the server's `/api/image?path=<absolute path>`, which serves any PNG, JPEG, GIF or WebP file
@@ -616,7 +617,7 @@ Four crates in one Cargo workspace (ADR-0004):
 | `timeline.rs` | Which items sit on the chat's activity rail, which consecutive calls fold into one row, and a command's short result (test count, commit hash, failing line). |
 | `actions.rs` | Every action with its label and key: the keymap, menus, palette and hints read it. |
 | `app.rs`, `app/` | The GPUI view root in `waddle-ui`: renders tasks, sessions, and terminals from server snapshots and streams, forwarding user actions over WebSocket. `sidebar.rs`, `panes.rs` (panes, headers, border drags), `commands.rs` (running actions, menus, the palette), `new_task.rs` (the New task modal and pending rows), `todos.rs` (the Todos pane), `automations.rs` and `settings.rs` (the Automations and Settings modals). |
-| `markdown.rs` | The chat view's markdown look over gpui-kit's `TextView` (cards, code block bar) and the block plugin that draws image-only paragraphs with the chat's image element, loading their files and URLs. |
+| `markdown.rs` | The chat view's markdown look over gpui-kit's `TextView` (cards, code block bar) and the block plugin that draws image-only paragraphs with the chat's image element, loading their files and URLs, and the same loading for images inside text. |
 | `composer.rs` | Shared composer card for `chat_view.rs` and `new_task.rs`: image thumbnails, paste, file drop and `+` attach menu, model/effort/permission-mode dropdowns, and send/stop button. |
 | `chat_menu.rs` | The chat transcript's right-click menu: what each item copies, and the link or code block under the pointer, found from the markdown source offset `TextViewState` hit-tests. |
 | `chat_view.rs` | One chat, or read-only a subagent's: messages (markdown, see `markdown.rs`) with Copy and Edit, the activity rail with thinking and tool calls (runs folded by `timeline.rs`), diffs, images (they shrink with the pane; a click opens one large, closed by Esc, a click outside or the close button), permission and question cards, the running subagents and the background commands' pill and panel above the composer, composer with a menu of claude's slash commands and claude's suggested next message as its placeholder. Loads older history a page at a time when its top row comes into view. |

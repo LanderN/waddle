@@ -2344,7 +2344,7 @@ pub(crate) fn to_gpui_image(img_bytes: &ImageBytes) -> Arc<Image> {
     Arc::new(Image::from_bytes(format, img_bytes.bytes.to_vec()))
 }
 
-fn cached_image(cache: &mut HashMap<usize, CachedImage>, img_bytes: &ImageBytes) -> (Arc<Image>, Option<(u32, u32)>) {
+pub(crate) fn cached_image(cache: &mut HashMap<usize, CachedImage>, img_bytes: &ImageBytes) -> (Arc<Image>, Option<(u32, u32)>) {
     let key = Arc::as_ptr(&img_bytes.bytes) as *const () as usize;
     if let Some(hit) = cache.get(&key)
         && Arc::ptr_eq(&hit.src, &img_bytes.bytes)
