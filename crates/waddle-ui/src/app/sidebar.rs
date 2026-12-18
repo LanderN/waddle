@@ -384,13 +384,21 @@ impl Waddle {
         let group = SharedString::from(format!("task-{key}"));
         let colour = badge_colour(&slug);
         let letter = name.name.chars().next().unwrap_or('?').to_uppercase().to_string();
-        let text = match &name.key {
-            Some(k) => StyledText::new(format!("{k} {}", name.name)).with_highlights([(
-                0..k.len(),
-                HighlightStyle { color: Some(theme::faint()), font_weight: Some(FontWeight::MEDIUM), ..Default::default() },
-            )]),
-            None => StyledText::new(name.name),
-        };
+        let issue_key = name.key.map(|k| {
+            let url = names::issue_url(&k, &self.issue_teams, self.linear_url_key.as_deref());
+            div()
+                .id(SharedString::from(format!("{key}-issue")))
+                .flex_none()
+                .text_color(theme::faint())
+                .font_weight(FontWeight::MEDIUM)
+                .child(k)
+                .when_some(url, |d, url| {
+                    d.cursor_pointer().hover(|s| s.underline()).on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        cx.open_url(&url);
+                    })
+                })
+        });
         let weak = cx.entity().downgrade();
         div()
             .id(group.clone())
@@ -423,11 +431,13 @@ impl Waddle {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
+                    .flex()
+                    .gap(theme::TIGHT_GAP)
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme::text())
-                    .child(text),
+                    .children(issue_key)
+                    .child(div().min_w_0().truncate().child(name.name)),
             )
             .when_some(time::split_machine(task).0, |d, m| d.child(machine_mark(format!("{key}-machine"), m.to_string())))
             .child(theme::status_dot(status))

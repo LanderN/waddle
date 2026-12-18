@@ -38,7 +38,8 @@ lookup.
   counts only when its team is one of Linear's team keys, so a merge request number
   (`mr-3434-…`) is not taken for an issue. The server fetches the team keys from Linear with the
   API key it already reads for todo links, at start and hourly, and sends them to clients
-  (`issue_teams` in the snapshot, `IssueTeamsChanged`); the tracker command can't list them, and
+  with the workspace's URL key for issue links (`issue_teams` and `linear_url_key` in the
+  snapshot, `IssueTeamsChanged`); the tracker command can't list them, and
   its contract stays as it is. Without the list (no API key, Linear unreachable) any
   `<letters>-<digits>` counts. A hand-set issue is accepted whatever its team. Clients work the
   target out from what they already have (branches from the review lines, the slug, the team

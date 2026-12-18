@@ -86,6 +86,8 @@ pub struct Waddle {
     /// Linear's team keys, which issue keys in task names and branches must start with (see
     /// `names`); empty when the server doesn't know them.
     issue_teams: Vec<String>,
+    /// The Linear workspace's URL key, which issue links need (see `names::issue_url`).
+    linear_url_key: Option<String>,
     /// Context window per model, learned from any session's transcript. See `Transcript::share_window`.
     context_windows: HashMap<String, u64>,
     /// The task the remove dialog is for, and what its folder holds besides links (see
@@ -385,6 +387,7 @@ impl Waddle {
             automations: vec![],
             timer: None,
             issue_teams: Vec::new(),
+            linear_url_key: None,
             todo_view: Default::default(),
             closing: None,
             images: vec![],
@@ -585,8 +588,9 @@ impl Waddle {
                 self.timer = timer;
                 cx.notify();
             }
-            ServerMsg::IssueTeamsChanged { teams } => {
+            ServerMsg::IssueTeamsChanged { teams, url_key } => {
                 self.issue_teams = teams;
+                self.linear_url_key = url_key;
                 cx.notify();
             }
             ServerMsg::Notify { session, title, body } => {
@@ -690,6 +694,7 @@ impl Waddle {
         self.automations = snap.automations;
         self.timer = snap.timer;
         self.issue_teams = snap.issue_teams;
+        self.linear_url_key = snap.linear_url_key;
         self.apply_fonts(cx);
         self.reconcile_new_task();
         self.reconcile_bot_form();

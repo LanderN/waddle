@@ -137,7 +137,8 @@ on any tab (by its title), which it shows.
   key counts only when its team is one of Linear's team keys, which the server fetches at start
   and hourly with the API key in `~/.config/waddle/linear-api-key` (so `mr-3434-…` gives none);
   without that list any `<letters>-<digits>` counts. The same rule takes the key out of the task's
-  name. A hand-set issue is kept whatever its team. A bot's
+  name, where a click on it opens the issue in Linear once the same query has given the
+  workspace's URL key. A hand-set issue is kept whatever its team. A bot's
   is the first line of a `timer` file in its folder. A task with a target shows a faint outlined
   pill with the target under its heading; a click (or tap) starts the timer on it. While it runs,
   the pill turns green and adds the elapsed time, and a running bot shows a green pill with the

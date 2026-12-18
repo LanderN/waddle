@@ -56,6 +56,9 @@ pub struct Snapshot {
     /// Linear's team keys (see `time::known_team`); empty when unknown.
     #[serde(default)]
     pub issue_teams: Vec<String>,
+    /// The Linear workspace's URL key (`linear.app/<key>/…`); none when unknown.
+    #[serde(default)]
+    pub linear_url_key: Option<String>,
 }
 
 /// Server-to-client WebSocket messages.
@@ -115,6 +118,8 @@ pub enum ServerMsg {
     },
     IssueTeamsChanged {
         teams: Vec<String>,
+        #[serde(default)]
+        url_key: Option<String>,
     },
     /// Status transition worth notifying if the client isn't actively viewing `session`.
     Notify {

@@ -111,6 +111,7 @@ pub struct ServerState {
     link_states: HashMap<String, LinkState>,
     /// See `links::teams`.
     issue_teams: Vec<String>,
+    linear_url_key: Option<String>,
     /// Bots' scheduled prompts.
     automations: Vec<Automation>,
     /// Wakes the schedules loop to read the files again now, after a save.
@@ -212,6 +213,7 @@ impl ServerState {
             }),
             link_states: HashMap::new(),
             issue_teams: Vec::new(),
+            linear_url_key: None,
             automations: vec![],
             schedules_saved: Arc::default(),
             task_automations: vec![],
@@ -298,6 +300,7 @@ impl ServerState {
             todos: self.todos.clone(),
             link_states: self.link_states.clone(),
             issue_teams: self.issue_teams.clone(),
+            linear_url_key: self.linear_url_key.clone(),
             automations: self.all_automations(),
             timer: self.timer.clone(),
         }
@@ -2893,15 +2896,16 @@ fn spawn_background_loops(
         }
     });
 
-    // 4d. Linear's team keys (at start, then hourly). A failed fetch keeps the last list.
+    // 4d. Linear's team keys and workspace URL key (at start, then hourly). A failed fetch keeps the last list.
     let st_teams = shared.clone();
     rt.spawn(async move {
         loop {
-            if let Some(teams) = tokio::task::spawn_blocking(links::teams).await.ok().flatten() {
+            if let Some((teams, url_key)) = tokio::task::spawn_blocking(links::teams).await.ok().flatten() {
                 let mut st = st_teams.lock().await;
-                if st.issue_teams != teams {
+                if st.issue_teams != teams || st.linear_url_key != url_key {
                     st.issue_teams = teams.clone();
-                    st.broadcast(ServerMsg::IssueTeamsChanged { teams });
+                    st.linear_url_key = url_key.clone();
+                    st.broadcast(ServerMsg::IssueTeamsChanged { teams, url_key });
                 }
             }
             tokio::time::sleep(Duration::from_secs(3600)).await;

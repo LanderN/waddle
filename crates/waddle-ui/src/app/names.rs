@@ -70,6 +70,13 @@ fn branch_key(branch: &str, teams: &[String]) -> Option<String> {
     (n > 0 && ends_word && time::known_team(&rest[..letters], teams)).then(|| rest[..letters + 1 + n].to_uppercase())
 }
 
+/// The issue's page in Linear, when the workspace's URL key is known and `key`'s team is one of
+/// Linear's (not merely any team, as while the list is unknown).
+pub fn issue_url(key: &str, teams: &[String], url_key: Option<&str>) -> Option<String> {
+    let url_key = url_key.filter(|_| !teams.is_empty() && time::known_team(key, teams))?;
+    Some(format!("https://linear.app/{url_key}/issue/{key}"))
+}
+
 /// A row's folder within its task, unless it is the task's only repo.
 pub fn place(place: Option<String>, repos: &[String]) -> Option<String> {
     place.filter(|p| !matches!(repos, [only] if only == p))
@@ -168,5 +175,9 @@ mod tests {
         assert_eq!(timer_target(None, ["fix/mr-12-x"], "mr-3434-y", &teams), None);
         assert_eq!(timer_target(None, ["fix/mr-12-x"], "cor-623-y", &teams).as_deref(), Some("COR-623"));
         assert_eq!(timer_target(Some("MR-1"), [], "x", &teams).as_deref(), Some("MR-1"));
+        assert_eq!(issue_url("COR-623", &teams, Some("basalte")).as_deref(), Some("https://linear.app/basalte/issue/COR-623"));
+        assert_eq!(issue_url("COR-623", &teams, None), None);
+        assert_eq!(issue_url("COR-623", &[], Some("basalte")), None);
+        assert_eq!(issue_url("MR-1", &teams, Some("basalte")), None);
     }
 }

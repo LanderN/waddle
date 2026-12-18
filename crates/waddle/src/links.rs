@@ -126,12 +126,17 @@ fn linear_states(issues: &[Issue], data: &Value) -> HashMap<String, LinkState> {
 }
 
 /// Linear's team keys, which tell an issue key in a task's name or branch from other
-/// `<letters>-<digits>` such as a merge request's; none without the API key or when Linear fails.
-pub fn teams() -> Option<Vec<String>> {
-    let v = linear("query { teams(first: 250) { nodes { key } } }")?;
-    let keys: Vec<String> = v["data"]["teams"]["nodes"].as_array()?.iter()
+/// `<letters>-<digits>` such as a merge request's, and the workspace's URL key, which issue links
+/// start with; none without the API key or when Linear fails.
+pub fn teams() -> Option<(Vec<String>, Option<String>)> {
+    teams_reply(&linear("query { teams(first: 250) { nodes { key } } organization { urlKey } }")?["data"])
+}
+
+fn teams_reply(data: &Value) -> Option<(Vec<String>, Option<String>)> {
+    let keys: Vec<String> = data["teams"]["nodes"].as_array()?.iter()
         .filter_map(|t| t["key"].as_str().map(String::from)).collect();
-    (!keys.is_empty()).then_some(keys)
+    let url_key = data["organization"]["urlKey"].as_str().map(String::from);
+    (!keys.is_empty()).then_some((keys, url_key))
 }
 
 /// Posts a GraphQL query to Linear. The key goes to curl on stdin, out of the process list.
@@ -184,5 +189,8 @@ mod tests {
         let data = serde_json::json!({"i0": {"state": {"name": "In Progress", "type": "started", "color": "#f2c94c"}}});
         assert_eq!(linear_states(&issues, &data)[&urls[2]],
             LinkState::Issue { kind: "started".into(), name: "In Progress".into(), color: "#f2c94c".into() });
+
+        let data = serde_json::json!({"teams": {"nodes": [{"key": "COR"}]}, "organization": {"urlKey": "basalte"}});
+        assert_eq!(teams_reply(&data), Some((vec!["COR".to_string()], Some("basalte".to_string()))));
     }
 }
