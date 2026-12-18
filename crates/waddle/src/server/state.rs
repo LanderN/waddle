@@ -2912,19 +2912,20 @@ fn spawn_background_loops(
                         Err(_) if machine::split(&path).0.is_some() || !path.exists() => Ok(None),
                         Err(e) => Err(e),
                     };
-                    (name, schedule)
+                    (name, machine::split(&folder).0.is_none(), schedule)
                 }).collect::<Vec<_>>()
             }).await.unwrap_or_default();
             let mut st = st_sched.lock().await;
             let mut automations = vec![];
-            for (name, schedule) in read {
+            for (name, local, schedule) in read {
                 match schedule {
                     Ok(runs) => {
                         errors.remove(&name);
                         let runs = runs.unwrap_or_default();
                         let due: Vec<String> = minutes.iter().rev().filter_map(|&m| schedules::due(&runs, m)).collect();
                         // One message, so a second prompt doesn't reach a bot the first is still starting.
-                        if !due.is_empty() {
+                        // A bot on another machine gets its runs from its own server.
+                        if local && !due.is_empty() {
                             st.run_scheduled(&st_sched, &name, &due.join("\n\n"));
                         }
                         for (index, run) in runs.into_iter().enumerate() {

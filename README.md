@@ -647,8 +647,8 @@ cron = "30 8 * * 1-5"   # minute hour day-of-month month day-of-week, in the ser
 prompt = "Morning review"
 ```
 
-The server reads every bot's file at the start of each minute and sends the prompts due then, joined
-into one message: after the running turn, or as the first message when the bot isn't running. A
+The server reads every bot's file at the start of each minute and sends its own bots the prompts
+due then, joined into one message (a bot on another machine gets them from that machine's server): after the running turn, or as the first message when the bot isn't running. A
 bot waiting on a permission or question refuses it, and the window shows hc's error. Minutes a slow
 read held up are checked late; a run that falls while the server is down, or more than five minutes
 back, is skipped. Times are wall-clock minutes, so a run in the hour daylight saving skips doesn't
