@@ -13,6 +13,11 @@ Practical notes for working in this repository. For architecture, module respons
 - `templates/bot/AGENTS.md` and `templates/bot/CLAUDE.md` are templates copied into new bot folders, not instructions for this repo.
 - Keep `README.md` and the relevant ADR in `docs/adr/` updated in the same change when behavior, CLI flags, settings keys, or wire protocols change.
 
+## UI
+
+- Waddle has one look (`crates/waddle-ui/src/theme.rs`); there are no themes.
+- Build views from the shared controls in `crates/waddle-ui/src/ui.rs` (glass and card surfaces, panels, buttons, pills, fields, segmented choices, steppers, menu rows). When one doesn't fit, extend it rather than adding a near-duplicate in the view.
+
 ## Building and testing
 
 - **Native tests:** `cargo test`

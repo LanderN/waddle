@@ -1,7 +1,7 @@
 //! The window's layout and main area: the active tab's panes, headers, menus, and border drags.
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu};
 use gpui_kit::component::popover::{Popover, PopoverState};
 use gpui_kit::component::{Icon, Sizable};
@@ -12,7 +12,7 @@ use waddle_protocol::wire::LayoutOp;
 
 use super::{Waddle, Target};
 use crate::actions::Act;
-use crate::theme;
+use crate::{theme, ui};
 
 #[derive(Clone)]
 struct Border(Vec<bool>);
@@ -191,10 +191,7 @@ impl Render for Waddle {
 
 /// A pane header's buttons, in one glass capsule.
 fn header_buttons(buttons: Vec<AnyElement>) -> AnyElement {
-    div().relative().flex_none().flex().items_center().gap(theme::ROW_GAP).px(theme::TIGHT_GAP).py(theme::ROW_GAP)
-        .rounded_full().bg(theme::glass()).border_1().border_color(theme::divider())
-        .children(buttons)
-        .child(theme::highlight(theme::CAPSULE))
+    ui::glass(div().flex_none().flex().items_center().gap(theme::ROW_GAP).px(theme::TIGHT_GAP).py(theme::ROW_GAP).children(buttons), theme::CAPSULE)
         .into_any_element()
 }
 
@@ -263,10 +260,9 @@ impl Waddle {
                     .text_color(theme::text()).flex().justify_center().child(key.clone()))
                 .child(div().text_color(theme::secondary()).child(label.to_string()))
         }));
-        let card = div().p(theme::CARD_PAD).flex().flex_col().gap(theme::SECTION_GAP).rounded(theme::RADIUS_XL)
-            .border_1().border_color(theme::divider()).bg(theme::surface()).shadow(theme::shadow())
+        let card = ui::panel(div().p(theme::CARD_PAD).flex().flex_col().gap(theme::SECTION_GAP)
             .child(div().text_size(theme::TEXT_NOTE).text_color(theme::faint()).font_family(theme::font_mono()).child("ctrl+b"))
-            .child(div().flex().gap(theme::HINT_GAP).child(column(&rows[..half])).child(column(&rows[half..])));
+            .child(div().flex().gap(theme::HINT_GAP).child(column(&rows[..half])).child(column(&rows[half..]))), theme::surface());
         Some(div().id("prefix-sheet").absolute().inset_0().occlude().flex().items_center().justify_center()
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| { this.prefix = false; cx.notify() }))
             .child(card).into_any_element())
@@ -317,11 +313,10 @@ impl Waddle {
                 _ => format!("{n} {}", s.label()),
             };
             let c = theme::status_colour(s);
-            div().flex_none().px(theme::ICON_GAP).rounded_full().bg(c.opacity(0.18)).text_xs().text_color(c).whitespace_nowrap().child(text)
+            ui::pill(c).child(text)
         });
-        let trigger = Button::new("pane-selector").ghost().w_full().justify_start()
+        let trigger = ui::ghost_button(Button::new("pane-selector")).w_full().justify_start()
             .h(if touch { theme::TOUCH_SM } else { theme::CHIP }).px(theme::TIGHT_GAP)
-            .rounded(px(999.))
             .child(div().w_full().min_w_0().flex().items_center().gap(theme::TIGHT_GAP)
                 .child(div().min_w_0().truncate().text_color(theme::secondary()).child(rows[at].title.clone()))
                 .child(Icon::new(IconName::ChevronDown).size(theme::ICON_SM).text_color(theme::faint()))
@@ -497,10 +492,9 @@ impl Waddle {
             }
             buttons.push(self.header_button(id, Act::ClosePane, IconName::Close, None, cx));
         }
-        buttons.push(Button::new(("pane-menu", id as usize)).ghost()
+        buttons.push(ui::ghost_button(Button::new(("pane-menu", id as usize)))
             .when(!touch, |b| b.xsmall())
             .when(touch, |b| b.size(theme::TOUCH_SM))
-            .rounded(px(999.))
             .icon(Icon::new(IconName::Ellipsis).size(if touch { theme::ICON_LG } else { theme::ICON_SM }))
             .dropdown_menu(move |menu, _, _| super::commands::fill_menu(menu, &weak, &items))
             .into_any_element());
@@ -610,15 +604,12 @@ impl Waddle {
                 Act::ChooseCodex => crate::agent_icon(Agent::Codex),
                 _ => Icon::new(IconName::SquareTerminal),
             };
-            super::commands::lit_row(SharedString::from(format!("{act:?}-{pane}")), false, theme::glass_hover())
-                .h(theme::FOOT).items_center()
-                .relative().border_1().border_color(theme::divider()).text_color(theme::text())
-                .bg(theme::glass())
-                .child(theme::highlight(theme::CAPSULE))
+            ui::glass(ui::lit_row(SharedString::from(format!("{act:?}-{pane}")), false, theme::glass_hover())
+                .h(theme::FOOT).items_center().text_color(theme::text())
                 .on_click(cx.listener(move |this, _, window, cx| this.run(act, Target::Pane(pane), window, cx)))
                 .child(icon.size(theme::ICON_LG).text_color(theme::secondary()))
                 .child(div().flex_1().min_w_0().truncate().child(crate::actions::action(act).label))
-                .when(!touch, |d| d.child(super::commands::hint(n.to_string())))
+                .when(!touch, |d| d.child(ui::hint(n.to_string()))), theme::CAPSULE)
         };
         let rows: Vec<_> = self.chooser_options().into_iter().enumerate().map(|(i, act)| row(i + 1, act, cx)).collect();
         div().size_full().p(theme::CONTENT_PAD).flex().flex_col().gap(theme::SECTION_GAP).items_center().justify_center()
@@ -633,9 +624,8 @@ impl Waddle {
         let touch = crate::platform::is_touch(cx);
         let a = crate::actions::action(act);
         let tip = format!("{}{}", label.unwrap_or(a.label), a.key.map(|k| format!("  {}", crate::actions::hint(k))).unwrap_or_default());
-        Button::new(SharedString::from(format!("{act:?}-{pane}"))).ghost()
+        ui::ghost_button(Button::new(SharedString::from(format!("{act:?}-{pane}"))))
             .when(!touch, |b| b.xsmall())
-            .rounded(px(999.))
             .when(touch, |b| b.size(theme::TOUCH_SM))
             .icon(Icon::new(icon).size(if touch { theme::ICON_LG } else { theme::ICON_SM }).text_color(theme::faint()))
             .tooltip(tip)

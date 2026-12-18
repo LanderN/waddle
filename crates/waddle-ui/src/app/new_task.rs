@@ -3,7 +3,7 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState, OutdentInline, TextareaState};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::scroll::ScrollableElement;
@@ -15,7 +15,7 @@ use waddle_protocol::model::{ProjectInfo, SessionOption};
 use waddle_protocol::wire::ClientMsg;
 
 use super::Waddle;
-use super::commands::list_row;
+use crate::ui::{self, list_row};
 use crate::composer::{self, OptionChoices};
 use crate::theme;
 
@@ -458,6 +458,7 @@ impl Waddle {
             &form.images,
             Some(choices),
             window,
+            cx,
             form.width.get() - 2. * if touch { theme::CONTENT_PAD.0 } else { theme::CARD_PAD.0 } - 2. / theme::REM,
             touch,
             touch,
@@ -537,11 +538,6 @@ impl Waddle {
             .flex_col()
             .gap(theme::SECTION_GAP)
             .p(if touch { theme::CONTENT_PAD } else { theme::CARD_PAD })
-            .rounded(theme::RADIUS_XL)
-            .border_1()
-            .border_color(theme::divider())
-            .bg(theme::pane())
-            .shadow(theme::shadow())
             .child(theme::width_probe(form.width.clone(), cx.entity_id()))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
@@ -618,7 +614,7 @@ impl Waddle {
                 .justify_center()
                 .bg(theme::scrim())
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_new_task(window, cx)))
-                .child(card)
+                .child(ui::panel(card, theme::pane()))
                 .into_any_element(),
         )
     }
@@ -814,8 +810,7 @@ impl Waddle {
                 )
         });
 
-        let trigger = Button::new("project-picker-trigger")
-            .ghost()
+        let trigger = ui::ghost_button(Button::new("project-picker-trigger"))
             .h(if touch { theme::TOUCH_SM } else { theme::LINE })
             .px(if touch { theme::CONTENT_PAD } else { theme::ROW_PAD_X })
             .rounded(px(theme::RADIUS_LG.0 * theme::REM))

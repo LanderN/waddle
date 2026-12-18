@@ -2,7 +2,7 @@
 //! quota) and the git branch/status footer row under the composer (with changed-files popover).
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonRounded, ButtonVariants};
+use gpui_kit::component::button::{Button, ButtonRounded};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::progress::ProgressCircle;
@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::platform::{self, OpenDir, OpenTarget};
-use crate::theme;
+use crate::{theme, ui};
 
 const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MAX_POPOVER_FILES: usize = 60;
@@ -121,8 +121,7 @@ pub fn context_ring(
         .value(pct)
         .color(ring_color)
         .size(if touch { theme::ICON_LG } else { theme::ICON });
-    let btn = Button::new("ctx-ring-btn")
-        .ghost()
+    let btn = ui::ghost_button(Button::new("ctx-ring-btn"))
         .when(!touch, |b| b.xsmall())
         .when(touch, |b| b.size(theme::TOUCH_SM))
         .icon(ring);
@@ -342,25 +341,17 @@ fn open_button(id: &'static str, dir: &Path, folders: &Folders, touch: bool) -> 
     let current = targets.iter().find(|t| t.id == folders.current).unwrap_or(&targets[0]);
     let (open, pick, current_id, run_dir) = (folders.open.open.clone(), folders.pick.clone(), current.id, dir.to_path_buf());
     let (menu_folders, menu_dir) = (folders.clone(), dir.to_path_buf());
-    // As the task cards' timer pill: `divider` vanishes on the popover.
-    let edge = theme::faint().opacity(0.4);
     let part = |suffix: &str| {
-        Button::new(SharedString::from(format!("{id}-{suffix}"))).ghost().xsmall().rounded(ButtonRounded::None)
+        ui::ghost_button(Button::new(SharedString::from(format!("{id}-{suffix}")))).xsmall().rounded(ButtonRounded::None)
             .text_color(theme::secondary())
             .when(touch, |b| b.h_full())
     };
-    let radius = theme::CAPSULE;
-    div()
-        .relative()
+    let button = div()
         .flex_none()
         .flex()
         .items_center()
         .when(touch, |d| d.h(theme::ROW))
-        .rounded(radius)
-        .border_1()
-        .border_color(edge)
         .overflow_hidden()
-        .bg(theme::glass())
         .child(
             part("open")
                 .px(theme::ICON_GAP)
@@ -372,14 +363,14 @@ fn open_button(id: &'static str, dir: &Path, folders: &Folders, touch: bool) -> 
                     pick(current_id, cx);
                 }),
         )
-        .child(div().w(px(1.)).h_full().bg(edge))
+        .child(div().w(px(1.)).h_full().bg(theme::edge()))
         .child(
             part("with")
                 .when(touch, |b| b.px(theme::ICON_GAP))
                 .icon(Icon::new(IconName::ChevronDown).size(theme::ICON_XS))
                 .dropdown_menu(move |menu, _, _| open_menu(menu, &menu_folders, &menu_dir)),
-        )
-        .child(theme::highlight(radius))
+        );
+    ui::glass(button, theme::CAPSULE)
 }
 
 /// A folder (`shown`, ~-shortened) cut in the middle, so its last component stays readable,
@@ -477,18 +468,8 @@ pub fn git_footer(
                     .child(branch),
             )
             .child(
-                div()
-                    .flex_none()
-                    .px(px(5.))
-                    .h(rems(1.1))
-                    .rounded(theme::CAPSULE)
-                    .border_1()
-                    .border_color(theme::divider())
+                ui::outline_pill(theme::divider())
                     .bg(theme::surface())
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .text_size(theme::TEXT_TINY)
                     .text_color(theme::secondary())
                     .when_some(hidden_dot, |d, col| d.child(dot(col)))
                     .child(format!("+{}", repos.len() - 1))
@@ -522,8 +503,7 @@ pub fn git_footer(
         }
     }
 
-    let trigger = Button::new("git-footer-trigger")
-        .ghost()
+    let trigger = ui::ghost_button(Button::new("git-footer-trigger"))
         .xsmall()
         .w_full()
         .h(if touch { theme::TOUCH_SM } else { theme::CHIP })

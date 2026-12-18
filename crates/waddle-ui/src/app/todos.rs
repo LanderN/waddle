@@ -19,7 +19,7 @@ use waddle_protocol::todo::{LinkState, Todo, TodoStatus, link_label};
 use waddle_protocol::wire::ClientMsg;
 
 use super::Waddle;
-use crate::{platform, theme};
+use crate::{platform, theme, ui};
 
 /// From this pane width, in rems, the details show beside the list.
 const SPLIT_MIN: f32 = 760. / theme::REM;
@@ -92,13 +92,7 @@ impl Waddle {
         let closed = self.todos.len() - open;
         let toggle = (closed > 0).then(|| {
             let label = if self.todo_view.closed { "Hide closed".to_string() } else { format!("Closed · {closed}") };
-            let radius = theme::CAPSULE;
-            let hover = theme::glass_hover();
-            div().id("todos-closed").relative().flex_none().px(theme::ICON_GAP).py(theme::ROW_GAP)
-                .rounded(radius).text_xs().text_color(theme::faint()).cursor_pointer()
-                .bg(theme::glass()).text_color(theme::secondary()).child(theme::highlight(radius))
-                .hover(move |s| s.bg(hover).text_color(theme::text()))
-                .child(label)
+            ui::glass_button(Button::new("todos-closed"), cx).xsmall().label(label)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.todo_view.closed = !this.todo_view.closed;
                     cx.notify();
@@ -132,8 +126,8 @@ impl Waddle {
         }
         let detail = match selected {
             Some(todo) => self.todo_detail(todo, false, cx),
-            None => detail_card().items_center().justify_center().text_sm().text_color(theme::faint())
-                .child("No todo selected").into_any_element(),
+            None => ui::card(detail_card().items_center().justify_center().text_sm().text_color(theme::faint())
+                .child("No todo selected"), theme::card_radius()).into_any_element(),
         };
         body.flex_row().child(left.flex_none().w(relative(0.4)).h_full()).child(detail).into_any_element()
     }
@@ -147,7 +141,6 @@ impl Waddle {
 
     /// A tab per open status with its count; a todo dropped on one moves there.
     fn todo_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
-        let on_bg = theme::glass_hover();
         let radius = theme::CAPSULE;
         let tabs = TodoStatus::OPEN.map(|status| {
             let on = status == self.todo_view.tab;
@@ -156,7 +149,7 @@ impl Waddle {
                 .flex().items_center().justify_center().gap(theme::ICON_GAP).h(theme::CHIP).px(theme::TIGHT_GAP)
                 .rounded(radius).text_xs().cursor_pointer()
                 .text_color(if on { theme::text() } else { theme::faint() })
-                .when(on, |d| d.bg(on_bg).child(theme::highlight(radius)))
+                .when(on, |d| d.bg(theme::glass_hover()).child(theme::highlight(radius)))
                 .hover(|s| s.text_color(theme::secondary()))
                 .child(status_mark(status))
                 .child(div().min_w_0().truncate().child(status.title()))
@@ -169,11 +162,7 @@ impl Waddle {
                     cx.notify();
                 }))
         });
-        let outer = theme::CAPSULE;
-        div().relative().flex_none().flex().gap(theme::ROW_GAP).p(theme::ROW_GAP).rounded(outer)
-            .bg(theme::glass()).border_1().border_color(theme::divider())
-            .children(tabs)
-            .child(theme::highlight(outer))
+        ui::glass(div().flex_none().flex().gap(theme::ROW_GAP).p(theme::ROW_GAP).children(tabs), theme::CAPSULE)
             .into_any_element()
     }
 
@@ -191,17 +180,12 @@ impl Waddle {
         let more = todo.links.len().saturating_sub(shown);
         let pills = div().flex_1().min_w_0().flex().gap(theme::ROW_GAP).overflow_hidden()
             .children(todo.links.iter().take(shown).enumerate().map(|(i, url)| self.link_pill(&id, i, url, false)))
-            .when(more > 0, |d| d.child(pill_box(theme::faint()).child(format!("+{more}"))));
-        let (sel_id, radius) = (id.clone(), theme::card_radius());
-        let hover = theme::card_hover();
-        div().id(SharedString::from(format!("todo-{id}"))).relative().flex_none().flex().flex_col().gap(theme::ROW_GAP)
-            .px(theme::CARD_ROW_PAD_X).py(theme::CARD_ROW_PAD_Y).rounded(radius).border_1().border_color(transparent_black())
+            .when(more > 0, |d| d.child(ui::pill(theme::faint()).child(format!("+{more}"))));
+        let sel_id = id.clone();
+        let row = div().id(SharedString::from(format!("todo-{id}"))).flex_none().flex().flex_col().gap(theme::ROW_GAP)
+            .px(theme::CARD_ROW_PAD_X).py(theme::CARD_ROW_PAD_Y).rounded(theme::card_radius()).border_1().border_color(transparent_black())
             .cursor_pointer()
-            .map(|d| if on {
-                d.bg(theme::card()).border_color(theme::divider()).child(theme::highlight(radius))
-            } else {
-                d.hover(move |s| s.bg(hover))
-            })
+            .when(!on, |d| d.hover(|s| s.bg(theme::card_hover())))
             .child(div().text_sm().text_color(theme::text()).line_clamp(2).child(todo.title.clone()))
             .children(note)
             .child(div().flex().items_center().gap(theme::ICON_GAP)
@@ -215,8 +199,8 @@ impl Waddle {
                 this.todo_view.selected = Some(sel_id.clone());
                 this.todo_view.detail = !split;
                 cx.notify();
-            }))
-            .into_any_element()
+            }));
+        if on { ui::card(row, theme::card_radius()).into_any_element() } else { row.into_any_element() }
     }
 
     /// The last week's closed todos, newest first.
@@ -281,12 +265,12 @@ impl Waddle {
                 .child(TextView::markdown(SharedString::from(format!("todo-notes-{id}")), d).selectable(true))
         });
         let (talk_id, talk_title) = (id.clone(), todo.title.clone());
-        let mut buttons = vec![detail_button("todo-chat", IconName::MessageSquare, "Chat", cx)
+        let mut buttons = vec![ui::small_button("todo-chat", IconName::MessageSquare, "Chat", cx)
             .on_click(cx.listener(move |this, _, window, cx| this.talk_about(&talk_id, &talk_title, window, cx)))];
         if todo.status.is_open() {
             for (key, icon, text, status) in [("todo-done", IconName::Check, "Done", TodoStatus::Done), ("todo-cancel", IconName::Close, "Cancel", TodoStatus::Canceled)] {
                 let id = id.clone();
-                buttons.push(detail_button(key, icon, text, cx).on_click(cx.listener(move |this, _, _, cx| this.set_todo_status(&id, status, cx))));
+                buttons.push(ui::small_button(key, icon, text, cx).on_click(cx.listener(move |this, _, _, cx| this.set_todo_status(&id, status, cx))));
             }
         }
         let content = div().id(SharedString::from(format!("todo-detail-{id}"))).flex_1().min_h_0().overflow_y_scrollbar()
@@ -297,9 +281,9 @@ impl Waddle {
             .children(waiting)
             .when_some(links, |d, l| d.child(label("LINKS")).child(l))
             .when_some(notes, |d, n| d.child(label("NOTES")).child(n));
-        detail_card()
+        ui::card(detail_card()
             .child(content)
-            .child(div().flex_none().flex().flex_wrap().gap(theme::ICON_GAP).pt(theme::ICON_GAP).children(buttons))
+            .child(div().flex_none().flex().flex_wrap().gap(theme::ICON_GAP).pt(theme::ICON_GAP).children(buttons)), theme::card_radius())
             .into_any_element()
     }
 
@@ -308,7 +292,7 @@ impl Waddle {
         let colour = status_colour(todo.status);
         let weak = cx.entity().downgrade();
         let (id, current) = (todo.id.clone(), todo.status);
-        Button::new("todo-status").xsmall().rounded(button_radius())
+        ui::ghost_button(Button::new("todo-status")).xsmall()
             .custom(ButtonCustomVariant::new(cx).color(colour.opacity(0.14)).foreground(colour).hover(colour.opacity(0.24)).active(colour.opacity(0.3)))
             .child(div().flex().items_center().gap(theme::TIGHT_GAP)
                 .child(status_mark(todo.status))
@@ -357,7 +341,7 @@ impl Waddle {
             None => (None, theme::secondary(), None),
         };
         let url = url.to_string();
-        pill_box(color).id(SharedString::from(format!("todo-link-{todo}-{i}"))).cursor_pointer()
+        ui::pill(color).id(SharedString::from(format!("todo-link-{todo}-{i}"))).cursor_pointer()
             .when(!full, |d| d.max_w(PILL_MAX))
             .hover(move |s| s.bg(color.opacity(0.24)))
             .children(icon.map(|i| Icon::new(i).size(theme::ICON_XS)))
@@ -410,33 +394,9 @@ impl Waddle {
     }
 }
 
-/// The details' panel.
+/// The details' panel, without its card (see `ui::card`).
 fn detail_card() -> Stateful<Div> {
-    let radius = theme::card_radius();
-    div().id("todo-detail").relative().flex_1().min_w_0().h_full().flex().flex_col()
-        .px(theme::CONTENT_PAD).py(theme::PANEL_PAD).rounded(radius)
-        .bg(theme::card()).border_1().border_color(theme::divider())
-        .child(theme::highlight(radius))
-}
-
-/// A small pill tinted with `color`, for links and the `+N` after them.
-fn pill_box(color: Hsla) -> Div {
-    div().flex_none().flex().items_center().gap(theme::ROW_GAP).h(theme::META_LINE).px(theme::ICON_GAP)
-        .rounded(theme::CAPSULE).bg(color.opacity(0.13)).text_xs().text_color(color).overflow_hidden()
-}
-
-/// A button's corner radius: a capsule.
-fn button_radius() -> Pixels {
-    px(theme::CAPSULE.0 * theme::REM)
-}
-
-/// A button at the bottom of the details.
-pub(super) fn detail_button(id: impl Into<ElementId>, icon: IconName, label: &'static str, cx: &App) -> Button {
-    let bg = theme::glass_hover();
-    Button::new(id).small().rounded(button_radius())
-        .custom(ButtonCustomVariant::new(cx).color(bg).foreground(theme::secondary()).hover(Hsla { a: (bg.a * 1.6).min(1.), ..bg }).hover_foreground(theme::text()).active(bg))
-        .icon(Icon::new(icon).size(theme::ICON_XS))
-        .label(label)
+    div().id("todo-detail").flex_1().min_w_0().h_full().flex().flex_col().px(theme::CONTENT_PAD).py(theme::PANEL_PAD)
 }
 
 /// The index of the chat a todo goes to, from each chat's (is a bot, can take text): the first

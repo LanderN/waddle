@@ -9,7 +9,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use markdown::mdast::Node;
 
-use crate::app::item_row;
+use crate::ui::item_row;
 
 /// `row` with the menu. `source` is the row's text as Copy message copies it; `view` its
 /// markdown, which finds the link or code block under the pointer.

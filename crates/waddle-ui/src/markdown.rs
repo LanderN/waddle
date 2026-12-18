@@ -18,7 +18,7 @@ use waddle_protocol::chat::{ImageBytes, ImageKind};
 
 use crate::app::Waddle;
 use crate::chat_view::{CachedImage, ChatView, image_el};
-use crate::theme;
+use crate::{theme, ui};
 
 /// The largest image a markdown image may be; `waddle show` takes the same.
 const MAX_IMAGE: usize = 20 << 20;
@@ -114,7 +114,7 @@ pub fn style() -> TextViewStyle {
         // Rows keep their rules (the border colour); columns go without.
         .with_table_cell(StyleRefinement::default().border_color(transparent_black()))
         .with_table_row_hover(theme::glass())
-        .with_inline_code_style(StyleRefinement::default().bg(theme::glass_hover()).rounded(rems(999.)).px(rems(0.4)))
+        .with_inline_code_style(StyleRefinement::default().bg(theme::glass_hover()).rounded(theme::CAPSULE).px(rems(0.4)))
         // One border colour per box, so the quote card has the bar and no rim.
         .with_blockquote_style(lit(StyleRefinement::default().bg(card).rounded(radius)).border_l_2().border_color(theme::info().opacity(0.6))
             .text_color(theme::text()).py(theme::ICON_GAP).px(theme::PANEL_PAD))
@@ -130,9 +130,9 @@ const CODE_MAX: Rems = Rems(30.);
 fn code_bar(block: &CodeBlock, session: &str, app: &WeakEntity<Waddle>, window: &mut Window, cx: &mut App) -> Div {
     let code = block.code().to_string();
     let lang = block.lang().filter(|l| !l.is_empty());
-    let capsule = || div().h(theme::PILL).px(theme::ICON_GAP).flex().items_center().rounded(rems(999.))
+    let capsule = || div().h(theme::PILL).px(theme::ICON_GAP).flex().items_center().rounded(theme::CAPSULE)
         .text_xs().text_color(theme::secondary());
-    let button = |id: &'static str| capsule().id(id).bg(theme::glass()).border_1().border_color(theme::edge())
+    let button = |id: &'static str| ui::glass(capsule().id(id), theme::CAPSULE)
         .cursor_pointer().hover(|s| s.bg(theme::glass_hover()).text_color(theme::text()));
     let run = runs(lang.as_deref()).then(|| {
         let (text, session, app) = (run_text(lang.as_deref(), &code), session.to_string(), app.clone());

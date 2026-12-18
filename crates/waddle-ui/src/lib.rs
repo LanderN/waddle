@@ -16,6 +16,7 @@ pub mod terminal_links;
 pub mod terminal_view;
 pub mod theme;
 pub mod tool_view;
+pub mod ui;
 
 use gpui_kit::component::Icon;
 use gpui_kit::*;

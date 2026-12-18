@@ -30,7 +30,7 @@ use crate::app::Waddle;
 use crate::client::Client;
 use crate::composer::{self, OptionChoices};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable};
@@ -39,7 +39,7 @@ use crate::chat_menu;
 use crate::diff_view;
 use crate::markdown;
 use crate::platform;
-use crate::theme;
+use crate::{theme, ui};
 use crate::tool_view::{self, Hunk};
 
 /// Claude Code's own words to Claude when the owner says No to a tool call.
@@ -679,16 +679,7 @@ impl ChatView {
         let other = self.other_input(ix, cur, window, cx);
         let other_row = div().min_w_0().flex().gap(theme::ICON_GAP).items_center().px(theme::ICON_GAP)
             .child(key((opts.len() + 1).to_string()))
-            .child(div().min_w_0().flex_1()
-                .capture_any_mouse_down({
-                    let other = other.clone();
-                    move |ev, _, cx| {
-                        if ev.button == MouseButton::Left {
-                            crate::platform::apply_web_text_input_config(&other.read(cx).text_input_configuration());
-                        }
-                    }
-                })
-                .child(Input::new(&other)));
+            .child(ui::field(Input::new(&other), other.read(cx).text_input_configuration(), theme::CAPSULE).min_w_0().flex_1());
 
         let (rid, inp) = (request_id.to_string(), input.clone());
         let (e_send, e_skip) = (entity.clone(), entity.clone());
@@ -696,17 +687,17 @@ impl ChatView {
         let send = done == count || cur + 1 == count;
         let foot = div().flex().gap(theme::ICON_GAP).items_center()
             .child(div().flex_1().text_xs().text_color(theme::faint()).child(format!("{done} of {count} answered")))
-            .child(pill(("skip", ix), "Skip", theme::surface(), touch, move |w, cx| {
+            .child(button(("skip", ix), "Skip", None, touch, move |w, cx| {
                 e_skip.update(cx, |this, cx| this.answer(&rid2, &inp2, false, None, w, cx)).ok();
             }))
             .child(if !send {
-                pill(("next-question", ix), "Next", theme::primary(), touch, { let e = entity.clone(); move |_, cx| {
+                button(("next-question", ix), "Next", Some(theme::primary()), touch, { let e = entity.clone(); move |_, cx| {
                     e.update(cx, |this, cx| { this.question_at.insert(ix, cur + 1); cx.notify() }).ok();
                 }})
             } else if done < count {
-                pill(("send-answers", ix), "Send answers", theme::primary(), touch, |_, _| {}).opacity(0.4).cursor_default()
+                button(("send-answers", ix), "Send answers", Some(theme::primary()), touch, |_, _| {}).opacity(0.4).cursor_default()
             } else {
-                pill(("send-answers", ix), "Send answers", theme::primary(), touch, move |_, cx| {
+                button(("send-answers", ix), "Send answers", Some(theme::primary()), touch, move |_, cx| {
                     e_send.update(cx, |this, cx| this.answer_questions(ix, &rid, &inp, cx)).ok();
                 })
             });
@@ -1027,7 +1018,7 @@ impl ChatView {
                 let (app, session, tool_id) = (self.app.clone(), self.session.clone(), tool.id.clone());
                 let steps_list = open.then(|| div().pt(theme::TIGHT_GAP).flex().flex_col()
                     .children(tool.children.iter().filter_map(|c| match c { Item::Tool(t) => Some(t), _ => None }).map(|t| step_line(t, cwd, &home)))
-                    .when(self.agent.is_none(), |d| d.child(div().pt(theme::TIGHT_GAP).flex().child(Button::new(("open-subagent", ix)).ghost()
+                    .when(self.agent.is_none(), |d| d.child(div().pt(theme::TIGHT_GAP).flex().child(ui::ghost_button(Button::new(("open-subagent", ix)))
                         .when(!touch, |b| b.xsmall())
                         .when(touch, |b| b.h(theme::TOUCH_SM).px(theme::ROW_PAD_X))
                         .label("Open")
@@ -1076,7 +1067,7 @@ impl ChatView {
                     .child(tool_head(tool, ix, entity, live.is_some(), cwd, &home, touch).flex_1().min_w_0()
                         .when_some(summary, |d, s| d.child(right_el(s, if failed { theme::error() } else { theme::faint() }))))
                     .children(live.flatten().map(run_time))
-                    .when(foreground, |d| d.child(Button::new(("background-tool", ix)).ghost()
+                    .when(foreground, |d| d.child(ui::ghost_button(Button::new(("background-tool", ix)))
                         .when(!touch, |b| b.xsmall())
                         .when(touch, |b| b.h(theme::TOUCH_SM).px(theme::ROW_PAD_X))
                         .label("Background")
@@ -1106,9 +1097,9 @@ impl ChatView {
                                 let opt_id = str_of(&o["optionId"]);
                                 let kind = str_of(&o["kind"]);
                                 let label = str_of(&o["name"]);
-                                let bg = if kind == "allow_once" { theme::primary() } else { theme::surface() };
+                                let fill = (kind == "allow_once").then(theme::primary);
                                 let (e, rid) = (e.clone(), request_id.clone());
-                                button(("acp-opt", ix * 16 + oi), label.into(), bg, touch, move |window, cx| {
+                                button(("acp-opt", ix * 16 + oi), label, fill, touch, move |window, cx| {
                                     e.update(cx, |this, cx| this.answer_acp(&rid, &opt_id, &kind, window, cx)).ok();
                                 })
                             }));
@@ -1121,10 +1112,10 @@ impl ChatView {
                         }
                     };
                     div().min_w_0().w_full().flex().flex_wrap().gap(theme::ICON_GAP).items_center()
-                        .child(button(("allow", ix), if noted { format!("Yes, and tell {agent_name} what to do next").into() } else { "Yes".into() },
-                            theme::primary(), touch, mk(true, false)))
-                        .when_some(rules.as_ref(), |d, r| d.child(button(("always", ix), always_label(r, &home), theme::surface(), touch, mk(true, true))))
-                        .child(button(("deny", ix), "No".into(), theme::surface(), touch, mk(false, false)))
+                        .child(button(("allow", ix), if noted { format!("Yes, and tell {agent_name} what to do next") } else { "Yes".into() },
+                            Some(theme::primary()), touch, mk(true, false)))
+                        .when_some(rules.as_ref(), |d, r| d.child(button(("always", ix), always_label(r, &home), None, touch, mk(true, true))))
+                        .child(button(("deny", ix), "No", None, touch, mk(false, false)))
                 };
                 let card = div().p(theme::PANEL_PAD).rounded(theme::RADIUS).border_1()
                     .border_color(if pending { theme::warning() } else { theme::divider() })
@@ -1178,7 +1169,7 @@ impl ChatView {
                 };
                 rail_row(links, touch, Some(dot_icon(IconName::Clock, Some(theme::warning()))), false, rail_line(touch).text_color(theme::warning())
                     .child(text)
-                    .when(resume.is_some(), |d| d.child(Button::new(("limit-cancel", ix)).ghost()
+                    .when(resume.is_some(), |d| d.child(ui::ghost_button(Button::new(("limit-cancel", ix)))
                         .when(!touch, |b| b.xsmall())
                         .when(touch, |b| b.h(theme::TOUCH_SM).px(theme::ICON_GAP))
                         .label("Cancel")
@@ -1450,7 +1441,7 @@ impl ChatView {
                     .child(div().flex_1().min_w_0().truncate().text_sm().font_weight(FontWeight::MEDIUM).text_color(theme::text())
                         .child(c.description.clone()))
                     .children(c.started.map(|s| div().flex_none().text_xs().text_color(theme::faint()).child(elapsed(now - s))))
-                    .child(Button::new(("stop-background", i)).ghost()
+                    .child(ui::ghost_button(Button::new(("stop-background", i)))
                         .when(!touch, |b| b.xsmall())
                         .when(touch, |b| b.h(theme::TOUCH_SM).px(theme::ROW_PAD_X))
                         .label("Stop")
@@ -1496,7 +1487,7 @@ impl ChatView {
         div().px(theme::CONTENT_PAD).pt(theme::TIGHT_GAP).flex().items_center().justify_center().gap(theme::ICON_GAP)
             .text_xs().text_color(theme::faint())
             .child("Session ended")
-            .child(Button::new("resume").ghost()
+            .child(ui::ghost_button(Button::new("resume"))
                 .when(!touch, |b| b.xsmall())
                 .when(touch, |b| b.h(theme::TOUCH_SM).px(theme::ROW_PAD_X))
                 .label("Resume").on_click(cx.listener(|this, _, _, cx| {
@@ -1597,6 +1588,7 @@ impl ChatView {
             &self.attachments,
             choices,
             window,
+            cx,
             pane_w - 2. * theme::CONTENT_PAD.0,
             compact,
             touch,
@@ -1692,7 +1684,7 @@ fn outgoing(
     let imgs: Vec<_> = o.images.iter().map(|img| image_el(img, images, app.clone(), room, rem)).collect();
     let label = |text: &'static str| div().text_xs().text_color(theme::faint()).child(text);
     let qbtn = |id: (&'static str, usize), icon: IconName, text: &'static str| {
-        Button::new(id).ghost()
+        ui::ghost_button(Button::new(id))
             .when(!touch, |b| b.xsmall())
             .when(touch, |b| b.h(theme::TOUCH_SM).px(theme::ICON_GAP))
             .icon(icon)
@@ -1883,7 +1875,7 @@ fn copy_action(ix: usize, text: String, touch: bool, window: &mut Window, cx: &m
 }
 
 fn action(id: (&'static str, usize), icon: IconName, tooltip: &'static str, touch: bool, on_click: impl Fn(&mut Window, &mut App) + 'static) -> Button {
-    Button::new(id).ghost()
+    ui::ghost_button(Button::new(id))
         .when(!touch, |b| b.xsmall())
         .when(touch, |b| b.size(theme::ROW))
         .icon(icon).tooltip(tooltip).on_click(move |_, window, cx| on_click(window, cx))
@@ -2380,31 +2372,9 @@ pub(crate) fn image_el(
         .child(el.object_fit(ObjectFit::Contain))
 }
 
-/// A text button whose label may wrap.
-fn button(id: impl Into<ElementId>, label: SharedString, bg: Hsla, touch: bool, on_click: impl Fn(&mut Window, &mut App) + 'static) -> Stateful<Div> {
-    let fg = if bg == theme::primary() { theme::pane() } else { theme::text() };
-    div().id(id).min_w_0().max_w_full()
-        .min_h(if touch { theme::TOUCH } else { theme::CHIP })
-        .px(if touch { theme::CONTENT_PAD } else { theme::ROW_PAD_X })
-        .py(if touch { theme::ROW_PAD_Y } else { theme::TIGHT_GAP })
-        .flex().flex_col().justify_center().rounded(theme::RADIUS_SM)
-        .bg(bg).text_color(fg).text_sm().font_weight(FontWeight::MEDIUM).cursor_pointer()
-        .hover(|s| s.opacity(0.85))
-        .on_click(move |_, window, cx| on_click(window, cx))
-        .child(div().min_w_0().child(label))
-}
-
-/// A small text button.
-pub fn pill(id: impl Into<ElementId>, label: &'static str, bg: Hsla, touch: bool, on_click: impl Fn(&mut Window, &mut App) + 'static) -> Stateful<Div> {
-    let fg = if bg == theme::primary() { theme::pane() } else { theme::text() };
-    div().id(id).flex_none()
-        .h(if touch { theme::TOUCH } else { theme::CHIP })
-        .px(if touch { theme::CONTENT_PAD } else { theme::ROW_PAD_X })
-        .flex().items_center().justify_center().rounded(theme::RADIUS_SM)
-        .bg(bg).text_color(fg).text_sm().font_weight(FontWeight::MEDIUM).cursor_pointer()
-        .hover(|s| s.opacity(0.85))
-        .on_click(move |_, window, cx| on_click(window, cx))
-        .child(label)
+/// A `ui::text_button` that runs `on_click`.
+fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, fill: Option<Hsla>, touch: bool, on_click: impl Fn(&mut Window, &mut App) + 'static) -> Stateful<Div> {
+    ui::text_button(id, label, fill, touch).on_click(move |_, window, cx| on_click(window, cx))
 }
 
 /// The " (Recommended)" suffix AskUserQuestion puts on the option it recommends. The answer

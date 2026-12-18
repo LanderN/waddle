@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::popover::{Popover, PopoverState};
 use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::prelude::*;
@@ -15,7 +15,7 @@ use waddle_protocol::model::{Heavy, Limit, Power, Resources, Status, Usage};
 use waddle_protocol::time;
 
 use crate::app::Waddle;
-use crate::{platform, theme};
+use crate::{platform, theme, ui};
 
 const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const BAR_H: Pixels = px(4.);
@@ -117,7 +117,7 @@ fn dim() -> Hsla {
 
 /// A clickable part of the status strip holding `content`.
 fn slot(id: &'static str, touch: bool, content: Div) -> Button {
-    Button::new(id).ghost().xsmall().h(if touch { theme::TOUCH_SM } else { theme::CHIP }).px(INSET)
+    ui::ghost_button(Button::new(id)).xsmall().h(if touch { theme::TOUCH_SM } else { theme::CHIP }).px(INSET)
         .text_size(theme::TEXT_NOTE).text_color(theme::secondary()).child(content)
 }
 
@@ -204,7 +204,7 @@ fn cell(label: String, reading: Option<Reading>) -> Div {
 /// One clickable part of the grid holding rows of two cells each.
 fn meters(id: &'static str, rows: Vec<[Div; 2]>, cell_h: Rems) -> Button {
     let n = rows.len() as f32;
-    Button::new(id).ghost().w_full().h(Rems(cell_h.0 * n)).px(INSET).text_size(theme::TEXT_TINY).text_color(theme::secondary())
+    ui::ghost_button(Button::new(id)).w_full().h(Rems(cell_h.0 * n)).px(INSET).text_size(theme::TEXT_TINY).text_color(theme::secondary())
         .child(div().w_full().flex().flex_col().font_weight(FontWeight::MEDIUM)
             .children(rows.into_iter().map(|[a, b]| div().h(cell_h).flex().items_center().gap(GRID_GAP).child(a).child(b))))
 }

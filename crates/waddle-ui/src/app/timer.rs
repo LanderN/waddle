@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{Icon, Sizable};
@@ -16,7 +16,7 @@ use waddle_protocol::time;
 use waddle_protocol::wire::ClientMsg;
 
 use super::{Waddle, names, sidebar};
-use crate::{platform, theme};
+use crate::{platform, theme, ui};
 
 /// The running timer's colour and its tint behind the strip and pills.
 fn run() -> Hsla {
@@ -91,13 +91,12 @@ impl Waddle {
             .items_center()
             .gap(theme::ICON_GAP)
             // A capsule inset from the sidebar's edges; a running timer tints it.
-            .relative().mx(theme::LIST_PAD).mt(theme::LIST_PAD).rounded_full().border_1()
-            .when(running, |d| d.border_color(run().opacity(0.25)))
-            .when(!running, |d| d.bg(theme::glass()).border_color(theme::divider()))
-            .child(theme::highlight(theme::CAPSULE))
+            .mx(theme::LIST_PAD).mt(theme::LIST_PAD)
             .text_size(theme::TEXT_NOTE)
             .font_weight(FontWeight::MEDIUM)
             .whitespace_nowrap();
+        let strip = ui::surface(strip, theme::CAPSULE, if running { transparent_black() } else { theme::glass() })
+            .when(running, |d| d.border_color(run().opacity(0.25)));
         let Some(r) = &timer.running else {
             let dim = theme::faint().opacity(0.6);
             return Some(
@@ -110,14 +109,12 @@ impl Waddle {
         };
         let key = time::is_issue_key(&r.target);
         let size = if touch { theme::TOUCH_SM } else { theme::LINE };
-        let trigger = Button::new("timer-details-trigger")
-            .ghost()
+        // Its hover fills the strip, a capsule too.
+        let trigger = ui::ghost_button(Button::new("timer-details-trigger"))
             .w_full()
             .h(h)
             .pl(theme::ROW_PAD_X)
             .pr(theme::TIGHT_GAP)
-            // Its hover fills the strip, so it takes the strip's shape.
-            .rounded_full()
             .text_size(theme::TEXT_NOTE)
             .child(
                 div()
@@ -163,22 +160,12 @@ impl Waddle {
         )
     }
 
-    /// The base of a timer pill: an outlined capsule that stops the click from reaching the row.
-    fn pill_base(id: SharedString, on_click: impl Fn(&mut Waddle) + 'static, cx: &mut Context<Self>) -> Stateful<Div> {
-        div()
+    /// The base of a timer pill: an outline pill in `colour` that stops the click from reaching
+    /// the row.
+    fn pill_base(id: SharedString, colour: Hsla, on_click: impl Fn(&mut Waddle) + 'static, cx: &mut Context<Self>) -> Stateful<Div> {
+        ui::outline_pill(colour)
             .id(id.clone())
             .group(id)
-            .flex_none()
-            .h(theme::PILL)
-            .pl(theme::TIGHT_GAP)
-            .pr(theme::ICON_GAP)
-            .flex()
-            .items_center()
-            .gap(theme::TIGHT_GAP)
-            .rounded_full()
-            .border_1()
-            .text_size(theme::TEXT_TINY)
-            .font_weight(FontWeight::MEDIUM)
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
@@ -190,10 +177,8 @@ impl Waddle {
     /// stops it.
     pub(super) fn timer_pill(&self, id: String, r: &RunningTimer, label: bool, cx: &mut Context<Self>) -> AnyElement {
         let group = SharedString::from(id);
-        Self::pill_base(group.clone(), |this| this.stop_timer(), cx)
-            .border_color(run())
+        Self::pill_base(group.clone(), run(), |this| this.stop_timer(), cx)
             .bg(run_bg(0.14))
-            .text_color(run())
             .hover(|s| s.bg(run_bg(0.22)))
             // Swaps the icons with visibility, not display: gpui sees a group hover only while
             // painting, so a child that `group_hover` turns from hidden to shown is painted
@@ -221,9 +206,8 @@ impl Waddle {
     /// The quiet pill of a task's timer target while its timer isn't running. A click starts it.
     pub(super) fn idle_pill(&self, id: String, target: String, cx: &mut Context<Self>) -> AnyElement {
         let start = target.clone();
-        Self::pill_base(SharedString::from(id), move |this| this.start_timer(start.clone()), cx)
-            // `divider` would vanish on a card as light as it.
-            .border_color(theme::faint().opacity(0.4))
+        // `divider` would vanish on a card as light as it.
+        Self::pill_base(SharedString::from(id), theme::faint().opacity(0.4), move |this| this.start_timer(start.clone()), cx)
             .text_color(theme::faint())
             .hover(|s| s.border_color(theme::faint()).text_color(theme::secondary()))
             .child(Icon::new(IconName::Timer).size(theme::ICON_XS))
@@ -233,8 +217,7 @@ impl Waddle {
 
     /// The hover button that starts the timer on `target`.
     pub(super) fn start_button(&self, id: String, target: String, cx: &mut Context<Self>) -> impl IntoElement {
-        Button::new(SharedString::from(id))
-            .ghost()
+        ui::ghost_button(Button::new(SharedString::from(id)))
             .xsmall()
             .icon(Icon::new(IconName::Timer).size(theme::ICON_SM).text_color(theme::faint()))
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -254,8 +237,7 @@ impl Waddle {
         Popover::new(SharedString::from(format!("issue-{key}")))
             .open(self.issue_task.as_ref() == Some(&task))
             .trigger(
-                Button::new(SharedString::from(format!("issue-link-{key}")))
-                    .ghost()
+                ui::ghost_button(Button::new(SharedString::from(format!("issue-link-{key}"))))
                     .when(!touch, |b| b.xsmall())
                     .when(touch, |b| b.small())
                     .text_xs()
@@ -266,7 +248,7 @@ impl Waddle {
                 let task = open.then(|| task.clone());
                 weak.update(cx, |this, cx| this.editing_issue(task, window, cx)).ok();
             })
-            .content(move |_, _, _| {
+            .content(move |_, _, cx| {
                 let weak = weak2.clone();
                 div()
                     .w(theme::POPOVER)
@@ -274,35 +256,17 @@ impl Waddle {
                     .flex_col()
                     .gap(theme::TIGHT_GAP)
                     .child(
-                        div()
-                            .capture_any_mouse_down({
-                                let field = field.clone();
-                                move |ev, _, cx| {
-                                    if ev.button == MouseButton::Left {
-                                        platform::apply_web_text_input_config(&field.read(cx).text_input_configuration());
-                                    }
-                                }
-                            })
-                            .child(Input::new(&field).when(!touch, |i| i.small())),
+                        ui::field(Input::new(&field).when(!touch, |i| i.small()), field.read(cx).text_input_configuration(), theme::CAPSULE),
                     )
                     .when(set, |d| {
                         d.child(
-                            div()
-                                .id("issue-clear")
-                                .flex_none()
-                                .h(if touch { theme::TOUCH_SM } else { theme::META_LINE })
-                                .px(theme::TIGHT_GAP)
-                                .flex()
-                                .items_center()
-                                .rounded(theme::RADIUS_SM)
-                                .cursor_pointer()
-                                .text_xs()
-                                .text_color(theme::secondary())
-                                .hover(|s| s.bg(theme::selected()).text_color(theme::text()))
+                            ui::ghost_button(Button::new("issue-clear"))
+                                .when(!touch, |b| b.xsmall())
+                                .when(touch, |b| b.small())
+                                .label("Clear")
                                 .on_click(move |_, window, cx| {
                                     weak.update(cx, |this, cx| this.save_issue(true, window, cx)).ok();
-                                })
-                                .child("Clear"),
+                                }),
                         )
                     })
             })

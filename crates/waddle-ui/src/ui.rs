@@ -1,0 +1,179 @@
+//! The controls every view builds from, in Waddle's look (`theme` holds its values): rimmed glass
+//! and card surfaces, buttons, pills, fields, segmented choices, steppers and menu rows.
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{Icon, Sizable};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+use crate::{platform, theme};
+
+const fn r(px: f32) -> Rems {
+    Rems(px / theme::REM)
+}
+
+/// The height of a form control: fields, field buttons, segmented choices, steppers.
+pub const CONTROL: Rems = r(34.);
+const FIELD: Rems = r(200.);
+const STEP_VALUE: Rems = r(52.);
+
+/// `e` rounded by `r`, filled with `fill`, in the rim, with the top highlight. Call it after adding
+/// `e`'s children: the highlight goes last.
+pub fn surface<E: Styled + ParentElement>(e: E, r: Rems, fill: Hsla) -> E {
+    e.relative().rounded(r).bg(fill).border_1().border_color(theme::edge()).child(theme::highlight(r))
+}
+
+/// A floating `surface` with the panel radius and shadow: dialogs, the palette, the New task form.
+pub fn panel<E: Styled + ParentElement>(e: E, fill: Hsla) -> E {
+    surface(e.shadow(theme::panel_shadow()), theme::panel_radius(), fill)
+}
+
+/// A glass `surface`: capsules, controls, inset panels.
+pub fn glass<E: Styled + ParentElement>(e: E, r: Rems) -> E {
+    surface(e, r, theme::glass())
+}
+
+/// A card `surface`: code blocks, images, a selected todo, the details panel.
+pub fn card<E: Styled + ParentElement>(e: E, r: Rems) -> E {
+    surface(e, r, theme::card())
+}
+
+/// A glass capsule button, brightening under the pointer.
+pub fn glass_button(b: Button, cx: &App) -> Button {
+    glass(
+        b.custom(ButtonCustomVariant::new(cx).color(theme::glass()).foreground(theme::text())
+            .hover(theme::glass_hover()).hover_foreground(theme::text()).active(theme::glass_hover())),
+        theme::CAPSULE,
+    )
+}
+
+/// A small `glass_button` with an icon and a label.
+pub fn small_button(id: impl Into<ElementId>, icon: IconName, label: &'static str, cx: &App) -> Button {
+    glass_button(Button::new(id), cx).small().icon(Icon::new(icon).size(theme::ICON_XS)).label(label)
+}
+
+/// A capsule button with no fill until the pointer is over it.
+pub fn ghost_button(b: Button) -> Button {
+    b.ghost().rounded(px(theme::CAPSULE.0 * theme::REM))
+}
+
+/// A text button whose label may wrap: glass, or filled with `fill` (text in `pane`).
+pub fn text_button(id: impl Into<ElementId>, label: impl Into<SharedString>, fill: Option<Hsla>, touch: bool) -> Stateful<Div> {
+    let d = div().id(id).min_w_0().max_w_full()
+        .min_h(if touch { theme::TOUCH } else { theme::CHIP })
+        .px(if touch { theme::CONTENT_PAD } else { theme::ROW_PAD_X })
+        .py(if touch { theme::ROW_PAD_Y } else { theme::TIGHT_GAP })
+        .flex().flex_col().justify_center().text_sm().font_weight(FontWeight::MEDIUM).cursor_pointer()
+        .child(div().min_w_0().child(label.into()));
+    match fill {
+        Some(fill) => d.rounded(theme::CAPSULE).bg(fill).text_color(theme::pane()).hover(|s| s.opacity(0.9)),
+        None => glass(d.text_color(theme::text()).hover(|s| s.bg(theme::glass_hover())), theme::CAPSULE),
+    }
+}
+
+/// A field-shaped glass button with a caret, for a dropdown of choices.
+pub fn field_button(id: impl Into<ElementId>, label: &str, cx: &App) -> Button {
+    glass_button(Button::new(id), cx).h(CONTROL).min_w(FIELD).child(div().w_full().flex().items_center().justify_between().gap(theme::ICON_GAP)
+        .child(div().truncate().text_sm().text_color(theme::text()).child(label.to_string()))
+        .child(Icon::new(IconName::ChevronDown).size(theme::ICON_SM).text_color(theme::faint())))
+}
+
+/// A text field (an `Input` or `Textarea`) in glass inside the rim, rounded by `r`; the focus ring
+/// stays. A click gives the web client's text input `config` (its state's
+/// `text_input_configuration()`).
+pub fn field(input: impl Styled + IntoElement, config: TextInputConfiguration, r: Rems) -> Div {
+    div().relative()
+        .capture_any_mouse_down(move |ev, _, _| {
+            if ev.button == MouseButton::Left { platform::apply_web_text_input_config(&config) }
+        })
+        .child(input.rounded(r).bg(theme::glass()).border_color(theme::edge()))
+        .child(theme::highlight(r))
+}
+
+/// A small capsule tinted with `colour`: links, a status count.
+pub fn pill(colour: Hsla) -> Div {
+    div().flex_none().flex().items_center().gap(theme::ROW_GAP).h(theme::META_LINE).px(theme::ICON_GAP)
+        .rounded(theme::CAPSULE).bg(colour.opacity(0.13)).text_xs().text_color(colour).whitespace_nowrap().overflow_hidden()
+}
+
+/// A small capsule outlined in `colour`, usually an icon and a few words: a merge request, a timer,
+/// what an automation makes.
+pub fn outline_pill(colour: Hsla) -> Div {
+    div().flex_none().h(theme::PILL).pl(theme::TIGHT_GAP).pr(theme::ICON_GAP).flex().items_center().gap(theme::TIGHT_GAP)
+        .rounded(theme::CAPSULE).border_1().border_color(colour).text_color(colour)
+        .text_size(theme::TEXT_TINY).font_weight(FontWeight::MEDIUM).whitespace_nowrap()
+}
+
+/// Options side by side in one glass capsule, the current one raised as a capsule of its own.
+pub fn segmented<S: Into<SharedString>>(id: &'static str, options: Vec<(S, bool, impl Fn(&ClickEvent, &mut Window, &mut App) + 'static)>) -> Div {
+    let segments = options.into_iter().enumerate().map(|(i, (label, on, click))| {
+        div().id((id, i)).h_full().px(theme::PANEL_PAD).flex().items_center().text_sm().cursor_pointer().rounded_full()
+            .map(|d| if on { d.bg(theme::glass_hover()).text_color(theme::text()) } else { d.text_color(theme::secondary()) })
+            .hover(|s| s.text_color(theme::text()))
+            .on_click(click)
+            .child(label.into())
+    });
+    glass(div().flex().h(CONTROL).overflow_hidden().p(px(3.)).gap(px(2.)).children(segments), theme::CAPSULE)
+}
+
+type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// A value between − and + buttons.
+pub fn stepper(id: &'static str, value: String, minus: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    plus: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Div {
+    let side = |i: usize, label: &'static str, click: Click| div().id((id, i)).w(CONTROL).h_full().flex().items_center().justify_center()
+        .text_color(theme::secondary()).cursor_pointer().rounded_full()
+        .hover(|s| s.text_color(theme::text()).bg(theme::glass_hover()))
+        .on_click(click).child(label);
+    glass(div().flex().items_center().h(CONTROL)
+        .child(side(0, "−", Box::new(minus)))
+        .child(div().min_w(STEP_VALUE).flex().justify_center().text_sm().font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(value))
+        .child(side(1, "+", Box::new(plus))), theme::CAPSULE)
+}
+
+/// A menu row: icon, label, and the key hint on the right.
+pub fn item_row(icon: Icon, label: impl Into<SharedString>, key: Option<String>, touch: bool) -> Div {
+    div()
+        .w_full()
+        .h(if touch { theme::TOUCH } else { theme::ROW })
+        .px(theme::MENU_ROW_PAD_X)
+        .flex()
+        .items_center()
+        .gap(theme::HINT_GAP)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(theme::ICON_GAP)
+                .child(icon.size(theme::ICON_SM).flex_none().text_color(theme::secondary()))
+                .child(div().min_w_0().truncate().text_color(theme::text()).child(label.into())),
+        )
+        .when_some(key, |d, h| d.child(hint(h)))
+}
+
+/// A clickable list row, filled while `on` or under the pointer.
+pub fn list_row(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
+    lit_row(id, on, theme::selected())
+}
+
+/// A `list_row` lit with `lit`.
+pub fn lit_row(id: impl Into<ElementId>, on: bool, lit: Hsla) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .px(theme::ROW_PAD_X)
+        .rounded(theme::CAPSULE)
+        .flex()
+        .gap(theme::ICON_GAP)
+        .cursor_pointer()
+        .when(on, |d| d.bg(lit))
+        .hover(|s| s.bg(lit))
+}
+
+/// A key hint.
+pub fn hint(key: impl Into<SharedString>) -> Div {
+    div().flex_none().text_size(theme::TEXT_NOTE).text_color(theme::faint()).child(key.into())
+}

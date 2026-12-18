@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
@@ -19,7 +19,8 @@ use waddle_protocol::layout::Content;
 use waddle_protocol::model::{BotInfo, Pipeline, Review, ReviewState as State, SessionView, Status, TerminalInfo};
 use waddle_protocol::time;
 
-use super::commands::{MenuItems, fill_menu, hint, item_row, list_row, lit_row};
+use super::commands::{MenuItems, fill_menu};
+use crate::ui::{self, hint, item_row, list_row, lit_row};
 use super::{Waddle, Target, names};
 use crate::actions::{self, Act};
 use crate::{platform, theme};
@@ -79,17 +80,12 @@ impl Waddle {
             let on = active_task.as_ref() == Some(task);
             let card_bg = if on { theme::card_on() } else { theme::card() };
             let mut card = div()
-                .relative()
                 .flex_none()
                 .flex()
                 .flex_col()
                 .mx(theme::LIST_PAD)
                 .mt(theme::LIST_PAD)
                 .mb(theme::CARD_GAP)
-                .bg(card_bg)
-                .border_1()
-                .border_color(if on { theme::card_on_edge() } else { theme::divider() })
-                .rounded(theme::card_radius())
                 .when(!on, |d| d.hover(|s| s.bg(theme::card_hover())))
                 .child(self.task_heading(task, &repos, status, if on { card_bg } else { theme::card_hover() }, cx));
             let mut lines = self.review_lines(task, &repos, platform::is_touch(cx), width.0 < theme::SIDEBAR_NARROW.0);
@@ -171,7 +167,8 @@ impl Waddle {
                         .children(rows),
                 );
             }
-            list = list.child(card.child(theme::highlight(theme::card_radius())));
+            let card = ui::surface(card, theme::card_radius(), card_bg);
+            list = list.child(if on { card.border_color(theme::card_on_edge()) } else { card });
         }
         list = list.children(self.pending_rows(cx));
         let loose: Vec<&TerminalInfo> = self
@@ -206,8 +203,7 @@ impl Waddle {
             .gap(theme::ROW_GAP)
             .px(crate::sidebar_footer::EDGE)
             .child(
-                Button::new("automations")
-                    .ghost()
+                ui::ghost_button(Button::new("automations"))
                     .when(!touch, |b| b.small())
                     .when(touch, |b| b.size(theme::TOUCH_SM))
                     .icon(IconName::CalendarClock)
@@ -217,8 +213,7 @@ impl Waddle {
             .child(div().flex_1())
             .child(div().px(theme::ICON_GAP).text_size(theme::TEXT_NOTE).text_color(theme::faint()).whitespace_nowrap().child(crate::sidebar_footer::clock()))
             .child(
-                Button::new("settings")
-                    .ghost()
+                ui::ghost_button(Button::new("settings"))
                     .when(!touch, |b| b.small())
                     .when(touch, |b| b.size(theme::TOUCH_SM))
                     .icon(IconName::Settings)
@@ -233,24 +228,21 @@ impl Waddle {
             .px(theme::LIST_PAD)
             .pt(theme::ICON_GAP)
             .pb(theme::LIST_PAD)
-            .relative().mx(theme::LIST_PAD).mb(theme::LIST_PAD).rounded(theme::card_radius()).bg(theme::glass())
-            .child(theme::highlight(theme::card_radius()))
+            .mx(theme::LIST_PAD)
+            .mb(theme::LIST_PAD)
             .child(self.sidebar_footer(cx))
             .child(icons);
         let panel = div()
             .flex()
             .flex_col()
-            .bg(theme::sidebar())
             .children(self.timer_strip(cx))
             .child(top)
             .child(list)
-            .child(bottom);
+            .child(ui::glass(bottom, theme::card_radius()));
         let outer = div().w(width).max_w_full().flex_none().flex();
         // Floats inset from the window edges; the pane area's own padding spaces its right side.
         outer.pl(theme::PANE_GAP).py(theme::PANE_GAP).child(
-            panel.relative().flex_1().min_w_0().border_1().border_color(theme::edge())
-                .rounded(theme::panel_radius()).shadow(theme::panel_shadow())
-                .child(theme::highlight(theme::panel_radius())),
+            ui::panel(panel.flex_1().min_w_0(), theme::sidebar()),
         )
     }
 
@@ -306,22 +298,20 @@ impl Waddle {
     /// its key hint first.
     fn search_row(&self, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let touch = platform::is_touch(cx);
-        lit_row("search", false, top_hover())
-            .relative()
+        let row = lit_row("search", false, theme::glass_hover())
             .flex_1()
             .min_w_0()
             .h(if touch { theme::TOUCH } else { theme::ROW })
             .items_center()
             .text_sm()
             .text_color(theme::secondary())
-            .bg(theme::glass()).border_1().border_color(theme::edge())
-            .child(theme::highlight(theme::CAPSULE))
             .on_click(cx.listener(|this, _, window, cx| this.run(Act::Palette, Target::Focused, window, cx)))
             .child(Icon::new(IconName::Search).size(theme::ICON))
             .child(div().flex_1().min_w_0().truncate().child("Search"))
             .when(!touch && !narrow, |d| {
                 d.when_some(actions::action(Act::Palette).key.map(actions::hint), |d, h| d.child(hint(h)))
-            })
+            });
+        ui::glass(row, theme::CAPSULE)
     }
 
     /// The name a task's heading shows; `repos` are the task's (see `task_repos`).
@@ -523,8 +513,7 @@ impl Waddle {
         let popover = Popover::new("new-bot")
             .open(self.bot_open)
             .trigger(
-                Button::new("new-bot-button")
-                    .ghost()
+                ui::ghost_button(Button::new("new-bot-button"))
                     .when(!touch, |b| b.xsmall())
                     .when(touch, |b| b.size(theme::TOUCH_SM))
                     .icon(Icon::new(IconName::Plus).size(if touch { theme::ICON_LG } else { theme::ICON_SM }).text_color(theme::faint()))
@@ -533,7 +522,7 @@ impl Waddle {
             .on_open_change(move |open, window, cx| {
                 weak.update(cx, |this, cx| this.adding_bot(*open, window, cx)).ok();
             })
-            .content(move |_, _, _| {
+            .content(move |_, _, cx| {
                 let show_machines = machines.len() > 1 || (machines.len() == 1 && machines[0].is_some());
                 let machine_pills = show_machines.then(|| {
                     div().flex().flex_wrap().gap(theme::TIGHT_GAP).children(machines.iter().enumerate().map(|(i, m)| {
@@ -601,16 +590,7 @@ impl Waddle {
                     .children(machine_pills)
                     .children(pills)
                     .child(
-                        div()
-                            .capture_any_mouse_down({
-                                let field = field.clone();
-                                move |ev, _, cx| {
-                                    if ev.button == MouseButton::Left {
-                                        crate::platform::apply_web_text_input_config(&field.read(cx).text_input_configuration());
-                                    }
-                                }
-                            })
-                            .child(Input::new(&field).when(!touch, |i| i.small())),
+                        ui::field(Input::new(&field).when(!touch, |i| i.small()), field.read(cx).text_input_configuration(), theme::CAPSULE),
                     )
                     .when_some(error.clone(), |d, e| d.child(div().text_xs().text_color(theme::error()).child(e)))
             });
@@ -970,7 +950,7 @@ fn terminals_badge(id: String, app: WeakEntity<Waddle>, terminals: &[(String, St
         .font_weight(FontWeight::NORMAL)
         .text_color(theme::secondary())
         .child(terminals.len().to_string());
-    let button = Button::new(SharedString::from(id)).ghost().h_auto().p_0().rounded_full().child(pill);
+    let button = ui::ghost_button(Button::new(SharedString::from(id))).h_auto().p_0().rounded_full().child(pill);
     if let [(address, _, _)] = terminals {
         let target = Target::Terminal(address.clone(), None);
         return button
@@ -1034,18 +1014,8 @@ fn mr_pill(line: SharedString, number: u64, state: State) -> impl IntoElement {
         State::Merged => (IconName::GitMerge, theme::mr_merged()),
         State::Closed => (IconName::GitPullRequestClosed, theme::mr_closed()),
     };
-    div()
+    ui::outline_pill(colour)
         .id(SharedString::from(format!("{line}-pill")))
-        .flex_none()
-        .h(theme::PILL)
-        .px(theme::TIGHT_GAP)
-        .flex()
-        .items_center()
-        .gap(theme::TIGHT_GAP)
-        .rounded_full()
-        .border_1()
-        .border_color(colour)
-        .text_color(colour)
         .child(Icon::new(icon).size(theme::ICON_XS))
         .child(number.to_string())
         .tooltip(move |window, cx| Tooltip::new(state.label()).build(window, cx))
@@ -1065,15 +1035,7 @@ fn machine_mark(id: String, machine: String) -> impl IntoElement {
 }
 
 fn tag(text: String) -> impl IntoElement {
-    div()
-        .flex_none()
-        .px(theme::TIGHT_GAP)
-        .rounded(theme::RADIUS_SM)
-        .border_1()
-        .border_color(theme::divider())
-        .text_size(theme::TEXT_TINY)
-        .text_color(theme::secondary())
-        .child(text)
+    ui::outline_pill(theme::divider()).px(theme::TIGHT_GAP).text_color(theme::secondary()).child(text)
 }
 
 pub(super) fn task_name(task: &Path, home: &Path) -> String {
@@ -1105,21 +1067,12 @@ fn title(repo: Option<&str>, rest: String) -> StyledText {
     }
 }
 
-/// The fill the sidebar's top row controls take on hover.
-fn top_hover() -> Hsla {
-    theme::glass_hover()
-}
-
 /// A round icon button in the sidebar's top row. It hovers like the Search field next to it.
 fn top_button(id: &'static str, icon: IconName, tooltip: &'static str, cx: &App) -> Button {
-    Button::new(id)
-        .custom(ButtonCustomVariant::new(cx).color(theme::glass()).foreground(theme::secondary()).hover(top_hover()).hover_foreground(theme::secondary()).active(top_hover()))
+    ui::glass_button(Button::new(id), cx)
         .flex_none()
         .icon(Icon::new(icon).size(theme::ICON))
         .size(if platform::is_touch(cx) { theme::TOUCH } else { theme::ROW })
-        .rounded(px(999.))
-        .relative().border_1().border_color(theme::edge())
-        .child(theme::highlight(theme::CAPSULE))
         .tooltip(tooltip)
 }
 

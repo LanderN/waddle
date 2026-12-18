@@ -18,6 +18,7 @@ use waddle_protocol::wire::{ClientMsg, LayoutOp};
 use super::Waddle;
 use crate::actions::{self, Act};
 use crate::theme;
+use crate::ui::{self, hint, item_row, list_row};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Target {
@@ -75,49 +76,6 @@ pub(crate) fn terminal_menu(mut menu: PopupMenu, app: &WeakEntity<Waddle>, addre
             }),
     );
     fill_menu(menu.separator(), app, &vec![item(Act::ClosePane)])
-}
-
-/// A menu row: icon, label, and the key hint on the right.
-pub(crate) fn item_row(icon: Icon, label: impl Into<SharedString>, key: Option<String>, touch: bool) -> Div {
-    div()
-        .w_full()
-        .h(if touch { theme::TOUCH } else { theme::ROW })
-        .px(theme::MENU_ROW_PAD_X)
-        .flex()
-        .items_center()
-        .gap(theme::HINT_GAP)
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .gap(theme::ICON_GAP)
-                .child(icon.size(theme::ICON_SM).flex_none().text_color(theme::secondary()))
-                .child(div().min_w_0().truncate().text_color(theme::text()).child(label.into())),
-        )
-        .when_some(key, |d, h| d.child(hint(h)))
-}
-
-pub(super) fn list_row(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
-    lit_row(id, on, theme::selected())
-}
-
-pub(super) fn lit_row(id: impl Into<ElementId>, on: bool, lit: Hsla) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex_none()
-        .px(theme::ROW_PAD_X)
-        .rounded(theme::CAPSULE)
-        .flex()
-        .gap(theme::ICON_GAP)
-        .cursor_pointer()
-        .when(on, |d| d.bg(lit))
-        .hover(|s| s.bg(lit))
-}
-
-pub(super) fn hint(key: impl Into<SharedString>) -> Div {
-    div().flex_none().text_size(theme::TEXT_NOTE).text_color(theme::faint()).child(key.into())
 }
 
 pub struct Picker {
@@ -634,15 +592,8 @@ impl Waddle {
             Renaming::Task(_) => "Rename task",
         };
         let touch = crate::platform::is_touch(cx);
-        let field = self.rename_field.clone();
-        let input = div()
-            .capture_any_mouse_down(move |ev, _, cx| {
-                if ev.button == MouseButton::Left {
-                    crate::platform::apply_web_text_input_config(&field.read(cx).text_input_configuration());
-                }
-            })
-            .child(Input::new(&self.rename_field))
-            .into_any_element();
+        let config = self.rename_field.read(cx).text_input_configuration();
+        let input = ui::field(Input::new(&self.rename_field), config, theme::CAPSULE).into_any_element();
         Some(dialog(
             heading.into(),
             Some(input),
@@ -824,12 +775,7 @@ impl Waddle {
             .max_h_full()
             .flex()
             .flex_col()
-            .rounded(theme::RADIUS_XL)
-            .border_1()
-            .border_color(theme::divider())
-            .bg(theme::surface())
             .overflow_hidden()
-            .shadow(theme::shadow())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .capture_key_down(cx.listener(Self::picker_key))
             .child(
@@ -853,6 +799,7 @@ impl Waddle {
                     ),
             )
             .child(div().relative().min_h_0().flex().flex_col().child(list).child(theme::scrollbar(&p.scroll)));
+        let card = ui::panel(card, theme::surface());
         Some(
             div()
                 .id("picker-scrim")
@@ -903,37 +850,16 @@ pub(super) fn dialog_with(
     on_confirm: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_cancel: impl Fn(&(), &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let button = |id: &'static str, label: &'static str, bg: Hsla, fg: Hsla| {
-        div()
-            .id(id)
-            .h(if touch { theme::TOUCH } else { theme::ROW })
-            .px(if touch { theme::CONTENT_PAD } else { theme::ROW_PAD_X })
-            .rounded(theme::CAPSULE)
-            .flex()
-            .items_center()
-            .cursor_pointer()
-            .bg(bg)
-            .text_color(fg)
-            .text_sm()
-            .hover(|s| s.opacity(0.9))
-            .child(label)
-    };
     let cancel = std::rc::Rc::new(on_cancel);
     let cancel2 = cancel.clone();
     let card = div()
         .id("dialog")
-        .relative()
         .w_full()
         .max_w(theme::DIALOG)
         .p(if touch { theme::CONTENT_PAD } else { theme::CARD_PAD })
         .flex()
         .flex_col()
         .gap(theme::SECTION_GAP)
-        .rounded(theme::panel_radius())
-        .border_1()
-        .border_color(theme::edge())
-        .bg(theme::surface())
-        .shadow(theme::panel_shadow())
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(title))
         .children(body)
@@ -945,12 +871,11 @@ pub(super) fn dialog_with(
                 .justify_end()
                 .gap(theme::ICON_GAP)
                 .when_some(left, |d, left| d.child(left).child(div().flex_1()))
-                .child(button("dialog-cancel", cancel_label, theme::glass(), theme::text())
-                    .relative().border_1().border_color(theme::edge()).child(theme::highlight(theme::CAPSULE))
+                .child(ui::text_button("dialog-cancel", cancel_label, None, touch)
                     .on_click(move |_, window, cx| cancel2(&(), window, cx)))
-                .child(button("dialog-confirm", confirm, confirm_bg, theme::pane()).on_click(on_confirm)),
-        )
-        .child(theme::highlight(theme::panel_radius()));
+                .child(ui::text_button("dialog-confirm", confirm, Some(confirm_bg), touch).on_click(on_confirm)),
+        );
+    let card = ui::panel(card, theme::surface());
     div()
         .id("dialog-scrim")
         .absolute()

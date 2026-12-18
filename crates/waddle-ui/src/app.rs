@@ -38,7 +38,7 @@ mod timer;
 mod todos;
 
 pub use commands::Target;
-pub(crate) use commands::{item_row, terminal_menu};
+pub(crate) use commands::terminal_menu;
 
 pub struct Waddle {
     pub(crate) client: Client,

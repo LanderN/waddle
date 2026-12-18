@@ -3,7 +3,7 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, Sizable};
-use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement;
@@ -17,7 +17,8 @@ use waddle_protocol::wire::ClientMsg;
 
 use super::{Target, Waddle};
 use crate::actions::Act;
-use crate::theme;
+use crate::{theme, ui};
+use crate::ui::CONTROL;
 
 const fn r(px: f32) -> Rems {
     Rems(px / theme::REM)
@@ -26,9 +27,7 @@ const fn r(px: f32) -> Rems {
 const COLUMN: Rems = r(720.);
 const ROW_MIN: Rems = r(52.);
 const SECTION_TOP: Rems = r(22.);
-pub(super) const CONTROL: Rems = r(34.);
 const FIELD: Rems = r(200.);
-const STEP_VALUE: Rems = r(52.);
 const FIELD_WIDE: Rems = r(320.);
 
 /// The Chat width choices, in px at 100% zoom.
@@ -64,14 +63,14 @@ impl Waddle {
             "Zoom",
             Some("Everything: terminals, panels, text."),
             div().flex().items_center().gap(theme::ICON_GAP)
-                .child(stepper("zoom", format!("{:.0}%", theme::scale() * 100.),
+                .child(ui::stepper("zoom", format!("{:.0}%", theme::scale() * 100.),
                     cx.listener(|this, _, window, cx| this.run(Act::ZoomOut, Target::Focused, window, cx)),
                     cx.listener(|this, _, window, cx| this.run(Act::ZoomIn, Target::Focused, window, cx))))
-                .child(control_button(Button::new("zoom-reset"), cx).h(CONTROL).label("Reset")
+                .child(ui::glass_button(Button::new("zoom-reset"), cx).h(CONTROL).label("Reset")
                     .on_click(cx.listener(|this, _, window, cx| this.run(Act::ZoomReset, Target::Focused, window, cx)))),
         ));
         let width = self.settings.chat_width;
-        column = column.child(row("Chat width", None, segmented(
+        column = column.child(row("Chat width", None, ui::segmented(
             "chat-width",
             CHAT_WIDTHS.into_iter().map(|(w, label)| (label, w == width, cx.listener(move |this, _, _, _| {
                 this.client.send(ClientMsg::SetChatWidth { width: w });
@@ -93,7 +92,7 @@ impl Waddle {
         let agents: Vec<Agent> = if self.available_agents.is_empty() { Agent::ALL.to_vec() } else { self.available_agents.clone() };
         let agent = self.settings.agent;
         column = column.child(section("Agents"))
-            .child(row("Default agent", Some("Used by New task and New pane."), segmented(
+            .child(row("Default agent", Some("Used by New task and New pane."), ui::segmented(
                 "agent",
                 agents.into_iter().map(|a| (a.label(), a == agent, cx.listener(move |this, _, _, _| {
                     this.client.send(ClientMsg::SetAgent { agent: a });
@@ -112,7 +111,7 @@ impl Waddle {
                 .child(row("Project folders", Some("Where New task looks for repos."), self.folder_chips(form, cx)))
                 .child(section("Time tracking"))
                 .child(row("Timer command", Some("Runs with start, stop and current."),
-                    div().w(FIELD_WIDE).font_family(theme::font_mono()).child(Input::new(&form.timer).h(CONTROL))));
+                    div().w(FIELD_WIDE).font_family(theme::font_mono()).child(ui::field(Input::new(&form.timer).h(CONTROL), form.timer.read(cx).text_input_configuration(), theme::CAPSULE))));
         }
 
         if let Some(push) = &self.hooks.push {
@@ -136,7 +135,7 @@ impl Waddle {
         // A field holding a whole name lists every family, to pick another.
         let names = if names.len() <= 1 { form.font_names.iter().take(FONT_LIST_MAX).cloned().collect() } else { names };
         let weak = cx.entity().downgrade();
-        let list = Button::new(("font-list", which as usize)).ghost().h(CONTROL)
+        let list = ui::ghost_button(Button::new(("font-list", which as usize))).h(CONTROL)
             .child(Icon::new(IconName::ChevronDown).size(theme::ICON_SM).text_color(theme::faint()))
             .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
                 menu = menu.scrollable(true).max_h(px(FONT_LIST_H));
@@ -150,15 +149,15 @@ impl Waddle {
                 }
                 menu
             });
-        control_box(div().w(FIELD_WIDE).flex().items_center()
+        ui::glass(div().w(FIELD_WIDE).flex().items_center()
             .when(which != FontField::Ui, |d| d.font_family(theme::font_mono()))
             .child(div().flex_1().min_w_0().child(Input::new(&state).appearance(false).h(CONTROL)))
-            .child(list))
+            .child(list), theme::CAPSULE)
     }
 
     /// A font size between − and + buttons, a px at a time.
     fn size_stepper(&self, id: &'static str, size: f32, field: fn(&mut Fonts) -> &mut f32, cx: &mut Context<Self>) -> Div {
-        stepper(id, format!("{size:.0}"),
+        ui::stepper(id, format!("{size:.0}"),
             cx.listener(move |this, _, _, _| this.save_fonts(|f| *field(f) -= 1.)),
             cx.listener(move |this, _, _, _| this.save_fonts(|f| *field(f) += 1.)))
     }
@@ -186,7 +185,7 @@ impl Waddle {
                     .on_click(cx.listener(move |this, _, _, _| this.client.send(ClientMsg::SetProjectRoots { roots: rest.clone() }))))
         });
         let add = if form.adding_folder {
-            div().w(FIELD).font_family(theme::font_mono()).child(Input::new(&form.folder).small()).into_any_element()
+            div().w(FIELD).font_family(theme::font_mono()).child(ui::field(Input::new(&form.folder).small(), form.folder.read(cx).text_input_configuration(), theme::CAPSULE)).into_any_element()
         } else {
             chip().id("add-folder").cursor_pointer().text_color(theme::faint()).hover(|s| s.text_color(theme::text()))
                 .child("+ Add folder")
@@ -316,7 +315,7 @@ impl Waddle {
         let current = agent.normalize_mode(self.settings.mode.as_deref());
         let label = agent.modes().iter().find(|(v, _)| v.map(String::from) == current).map_or("Default", |(_, l)| l);
         let weak = cx.entity().downgrade();
-        field_button("mode", label, cx).dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+        ui::field_button("mode", label, cx).dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
             for (value, label) in agent.modes() {
                 let weak = weak.clone();
                 let mode = value.map(String::from);
@@ -394,52 +393,3 @@ fn row(label: &str, description: Option<&str>, control: impl IntoElement) -> Div
         .child(div().flex_none().max_w(relative(0.7)).flex().justify_end().child(control))
 }
 
-type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
-
-/// A control's box: a glass capsule inside the rim. Add the children first: the highlight goes last.
-pub(super) fn control_box(d: Div) -> Div {
-    d.relative().rounded_full().bg(theme::glass()).border_1().border_color(theme::edge())
-        .child(theme::highlight(theme::CAPSULE))
-}
-
-/// A button shaped as a control (see `control_box`).
-pub(super) fn control_button(button: Button, cx: &App) -> Button {
-    button
-        .custom(ButtonCustomVariant::new(cx).color(theme::glass()).foreground(theme::text()).hover_foreground(theme::text())
-            .hover(theme::glass_hover()).active(theme::glass_hover()))
-        .relative().rounded(px(999.)).border_1().border_color(theme::edge())
-        .child(theme::highlight(theme::CAPSULE))
-}
-
-/// Options side by side in one rim, the current one raised; the segments sit inside the capsule as
-/// capsules of their own.
-pub(super) fn segmented<S: Into<SharedString>>(id: &'static str, options: Vec<(S, bool, impl Fn(&ClickEvent, &mut Window, &mut App) + 'static)>) -> Div {
-    let segments = options.into_iter().enumerate().map(|(i, (label, on, click))| {
-        div().id((id, i)).h_full().px(theme::PANEL_PAD).flex().items_center().text_sm().cursor_pointer().rounded_full()
-            .map(|d| if on { d.bg(theme::glass_hover()).text_color(theme::text()) } else { d.text_color(theme::secondary()) })
-            .hover(|s| s.text_color(theme::text()))
-            .on_click(click)
-            .child(label.into())
-    });
-    control_box(div().flex().h(CONTROL).overflow_hidden().p(px(3.)).gap(px(2.)).children(segments))
-}
-
-/// A value between − and + buttons.
-pub(super) fn stepper(id: &'static str, value: String, minus: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    plus: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Div {
-    let side = |i: usize, label: &'static str, click: Click| div().id((id, i)).w(CONTROL).h_full().flex().items_center().justify_center()
-        .text_color(theme::secondary()).cursor_pointer().rounded_full()
-        .hover(|s| s.text_color(theme::text()).bg(theme::glass_hover()))
-        .on_click(click).child(label);
-    control_box(div().flex().items_center().h(CONTROL)
-        .child(side(0, "−", Box::new(minus)))
-        .child(div().min_w(STEP_VALUE).flex().justify_center().text_sm().font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(value))
-        .child(side(1, "+", Box::new(plus))))
-}
-
-/// A field-shaped button with a caret, for a dropdown of choices.
-pub(super) fn field_button(id: &'static str, label: &str, cx: &App) -> Button {
-    control_button(Button::new(id), cx).h(CONTROL).min_w(FIELD).child(div().w_full().flex().items_center().justify_between().gap(theme::ICON_GAP)
-        .child(div().truncate().text_sm().text_color(theme::text()).child(label.to_string()))
-        .child(Icon::new(IconName::ChevronDown).size(theme::ICON_SM).text_color(theme::faint())))
-}

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
@@ -18,7 +18,7 @@ use waddle_protocol::chat::{model_label, sniff_image_mime};
 use waddle_protocol::model::SessionOption;
 
 use crate::platform::{self, Upload};
-use crate::theme;
+use crate::{theme, ui};
 
 pub struct OptionChoices {
     pub agent: Agent,
@@ -144,6 +144,7 @@ pub fn card(
     images: &[(String, Vec<u8>)],
     choices: Option<OptionChoices>,
     window: &Window,
+    cx: &App,
     outer_w: f32,
     compact: bool,
     touch: bool,
@@ -154,7 +155,7 @@ pub fn card(
     on_error: impl Fn(String, &mut App) + Clone + 'static,
     on_option: impl Fn(SessionOption, Option<String>, &mut App) + Clone + 'static,
     upload: Option<Upload>,
-) -> impl IntoElement {
+) -> Div {
     let thumbs = images.iter().enumerate().map(|(i, (mime, bytes))| {
         let on_remove = on_remove_image.clone();
         thumbnail(mime, bytes, id_prefix, i, touch, move |_, _, cx| on_remove(i, cx))
@@ -163,11 +164,9 @@ pub fn card(
         let pick_cb = on_images.clone();
         let paste_cb = on_images.clone();
         let err_cb = on_error.clone();
-        Button::new(SharedString::from(format!("{id_prefix}-attach")))
-            .ghost()
+        ui::glass_button(Button::new(SharedString::from(format!("{id_prefix}-attach"))), cx)
             .when(!touch, |b| b.xsmall())
             .when(touch, |b| b.size(theme::TOUCH_SM))
-            .rounded(px(999.)).bg(theme::glass())
             .icon(
                 Icon::new(IconName::Plus)
                     .size(if touch { theme::ICON_LG } else { theme::ICON })
@@ -193,7 +192,7 @@ pub fn card(
             let texts = chip_texts(&c, compact);
             let row_w = outer_w - 2. * theme::PANEL_PAD.0 - 2. / theme::REM;
             let layout = fit_chips(row_w, &texts, touch, extra_right.is_some(), window);
-            (options(id_prefix, c, texts, layout, touch, on_option), layout.ring)
+            (options(id_prefix, c, texts, layout, touch, on_option, cx), layout.ring)
         }
         None => (Vec::new(), true),
     };
@@ -204,8 +203,6 @@ pub fn card(
         .gap(theme::TIGHT_GAP)
         .px(theme::PANEL_PAD)
         .py(theme::ICON_GAP)
-        .border_1()
-        .relative().rounded(theme::panel_radius()).border_color(theme::edge()).bg(theme::glass())
         .drag_over::<ExternalPaths>(|s, _, _, _| s.border_color(theme::primary()))
         .on_drop({
             let input = input.clone();
@@ -260,7 +257,8 @@ pub fn card(
                 .when_some(extra_right.filter(|_| ring), |d, el| d.child(div().flex_none().mr(theme::ICON_GAP).child(el)))
                 .child(action),
         )
-        .child(theme::highlight(theme::panel_radius()));
+;
+    let composer_box = ui::glass(composer_box, theme::panel_radius());
     #[cfg(target_family = "wasm")]
     let composer_box = {
         let input = input.clone();
@@ -481,6 +479,7 @@ fn options(
     layout: ChipLayout,
     touch: bool,
     on_pick: impl Fn(SessionOption, Option<String>, &mut App) + Clone + 'static,
+    cx: &App,
 ) -> Vec<AnyElement> {
     let [model, effort, mode] = texts;
     let bypass = Agent::is_bypass_mode(choices.effective_mode());
@@ -502,13 +501,11 @@ fn options(
         .map(|(i, (option, kind, icon, text, list, current, muted, warn))| {
             let icons_only = layout.icon_only[i];
             let on_pick = on_pick.clone();
-            let mut button = Button::new(SharedString::from(format!("{id_prefix}-{kind}")))
-                .ghost()
+            let mut button = ui::glass_button(Button::new(SharedString::from(format!("{id_prefix}-{kind}"))), cx)
                 .xsmall()
                 .when(touch && icons_only, |b| b.size(theme::TOUCH_SM))
                 .when(touch && !icons_only, |b| b.h(theme::TOUCH_SM))
-                .when(!icons_only, |b| b.px(theme::CHIP_PAD_X))
-                .rounded(px(999.)).bg(theme::glass());
+                .when(!icons_only, |b| b.px(theme::CHIP_PAD_X));
             if let Some(icon) = icon {
                 button = button.icon(icon);
             }
