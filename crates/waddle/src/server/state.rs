@@ -2256,15 +2256,7 @@ impl ServerState {
                 Ok(dir) => {
                     st.pending.retain(|p| p.id != id);
                     st.emit_pending();
-                    if let (Some(m), _) = machine::split(&dir)
-                        && let Some(Ok(listing)) = st.listings.get_mut(m)
-                    {
-                        listing.tasks.push((dir.clone(), vec![]));
-                    }
-                    st.load_folders();
-                    st.reviews.insert(dir.clone(), vec![]);
-                    st.emit_tasks();
-                    st.broadcast(ServerMsg::ReviewsChanged { task: dir.clone(), repos: vec![] });
+                    st.add_task(&dir);
                     if let Some(area) = area {
                         st.layout.area = area;
                     }
@@ -2290,6 +2282,19 @@ impl ServerState {
                 }
             }
         });
+    }
+
+    /// Shows a task folder just made, before the next folder scan finds it.
+    fn add_task(&mut self, dir: &Path) {
+        if let (Some(m), _) = machine::split(dir)
+            && let Some(Ok(listing)) = self.listings.get_mut(m)
+        {
+            listing.tasks.push((dir.to_path_buf(), vec![]));
+        }
+        self.load_folders();
+        self.reviews.insert(dir.to_path_buf(), vec![]);
+        self.emit_tasks();
+        self.broadcast(ServerMsg::ReviewsChanged { task: dir.to_path_buf(), repos: vec![] });
     }
 
     /// Adds a chat to session `caller`'s task as "+ agent" on a task card does, in the task folder,
