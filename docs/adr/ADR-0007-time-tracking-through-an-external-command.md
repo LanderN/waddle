@@ -31,8 +31,10 @@ lookup.
   `current` keeps the last state and is only logged; a failed `start` or `stop` shows its message
   as an error in the window that asked.
 - A task's target is its hand-set issue (`.issue` in the task folder, set by `waddle task issue`
-  or the card's popup), else the issue key one of its branches starts with after the type prefix
-  (`feature/cor-1616-…` → `COR-1616`), else the key its slug starts with. A branch or slug key
+  or the card's popup), else the key its slug starts with, else the issue key one of its branches
+  starts with after the type prefix (`feature/cor-1616-…` → `COR-1616`). The slug's key comes
+  first because it names the issue the task was made for; a branch can be another issue's work
+  the task picks up (a rebase, a review), and the card's title shows the slug's key. A branch or slug key
   counts only when its team is one of Linear's team keys, so a merge request number
   (`mr-3434-…`) is not taken for an issue. The server fetches the team keys from Linear with the
   API key it already reads for todo links, at start and hourly, and sends them to clients

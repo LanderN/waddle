@@ -50,12 +50,13 @@ pub fn branch(branch: Option<&str>, main_default: bool, slug: &str, repos: &[Str
     (!main_default && last != slug && last != split(slug, repos, teams).1).then(|| branch.to_string())
 }
 
-/// A task's timer target: the one set by hand, else the issue key one of its branches names, else
-/// the key its slug starts with.
+/// A task's timer target: the one set by hand, else the key its slug starts with, else the issue
+/// key one of its branches names. The slug's key is the one the task was made for; a branch can be
+/// another issue's work the task picks up (a rebase, a review).
 pub fn timer_target<'a>(issue: Option<&str>, branches: impl IntoIterator<Item = &'a str>, slug: &str, teams: &[String]) -> Option<String> {
     issue.map(String::from)
-        .or_else(|| branches.into_iter().find_map(|b| branch_key(b, teams)))
         .or_else(|| ticket_key(slug, teams).map(str::to_uppercase))
+        .or_else(|| branches.into_iter().find_map(|b| branch_key(b, teams)))
 }
 
 /// The issue key a branch starts with after its type prefix, uppercased:
@@ -143,16 +144,17 @@ mod tests {
     }
 
     #[test]
-    fn a_timer_target_is_the_hand_set_one_else_a_branch_key_else_the_slug_key() {
+    fn a_timer_target_is_the_hand_set_one_else_the_slug_key_else_a_branch_key() {
         let slug = "cor-623-core-super-swupdate-install";
         assert_eq!(timer_target(Some("Support"), ["feature/cor-1616-x"], slug, &[]).as_deref(), Some("Support"));
-        assert_eq!(timer_target(None, ["main", "feature/cor-1616-swupdate-install"], slug, &[]).as_deref(), Some("COR-1616"));
+        assert_eq!(timer_target(None, ["main", "feature/cor-1616-swupdate-install"], slug, &[]).as_deref(), Some("COR-623"));
+        assert_eq!(timer_target(None, ["main", "feature/cor-1616-swupdate-install"], "waddle-swupdate", &[]).as_deref(), Some("COR-1616"));
         assert_eq!(timer_target(None, ["fix/COR-7"], "waddle-bot-subtitles", &[]).as_deref(), Some("COR-7"));
         assert_eq!(timer_target(None, ["cor-8.x"], "waddle-bot-subtitles", &[]).as_deref(), Some("COR-8"));
         assert_eq!(timer_target(None, ["feature/cor-16x", "feature/cor-", "feature/bot-subtitles"], slug, &[]).as_deref(), Some("COR-623"));
         assert_eq!(timer_target(None, ["feature/a/cor-9-x"], "waddle-bot-subtitles", &[]), None);
         assert_eq!(timer_target(None, [], "waddle-bot-subtitles", &[]), None);
-        assert_eq!(timer_target(None, ["fix/mr-12-x"], "mr-3434-core-plus-measurement", &[]).as_deref(), Some("MR-12"));
+        assert_eq!(timer_target(None, ["fix/mr-12-x"], "mr-3434-core-plus-measurement", &[]).as_deref(), Some("MR-3434"));
     }
 
     #[test]
