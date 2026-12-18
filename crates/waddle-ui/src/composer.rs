@@ -427,16 +427,16 @@ struct ChipLayout {
 }
 
 /// The layouts from roomiest to tightest: Effort, Mode and Model go icon-only in that order, then
-/// Effort, Mode and the context ring are dropped in that order. A chip is never truncated.
+/// Effort, Mode, the context ring and Model are dropped in that order. A chip is never truncated.
 fn chip_layout(step: usize) -> ChipLayout {
     ChipLayout {
         icon_only: [step >= 3, step >= 1, step >= 2],
-        shown: [true, step < 4, step < 5],
+        shown: [step < 7, step < 4, step < 5],
         ring: step < 6,
     }
 }
 
-const CHIP_STEPS: usize = 7;
+const CHIP_STEPS: usize = 8;
 
 /// The first layout whose estimated width fits `row_w` (rems). The estimate measures each label
 /// with the UI font at the button text size (`text-xs`) and adds the button's padding, icon and
@@ -799,5 +799,8 @@ mod tests {
         assert_eq!(order[3].icon_only, [true, true, true]);
         assert!(order[3].shown == [true; 3] && order[4].shown == [true, false, true]);
         assert!(order[5].shown == [true, false, false] && order[5].ring && !order[6].ring);
+        assert!(order[6].shown == [true, false, false] && order[7].shown == [false; 3]);
+        // Room for little more than `+` and the action button: no chip may push the button out.
+        assert_eq!(at(2. * crate::theme::BAR.0 + 1.).shown, [false; 3]);
     }
 }
