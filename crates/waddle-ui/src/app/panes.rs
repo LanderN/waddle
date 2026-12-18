@@ -189,15 +189,12 @@ impl Render for Waddle {
     }
 }
 
-/// A pane header's buttons, in one glass capsule when the theme has glass.
-fn header_buttons(style: &theme::Style, buttons: Vec<AnyElement>) -> AnyElement {
-    let Some(glass) = style.glass else {
-        return div().flex_none().flex().items_center().gap(theme::TIGHT_GAP).children(buttons).into_any_element();
-    };
+/// A pane header's buttons, in one glass capsule.
+fn header_buttons(buttons: Vec<AnyElement>) -> AnyElement {
     div().relative().flex_none().flex().items_center().gap(theme::ROW_GAP).px(theme::TIGHT_GAP).py(theme::ROW_GAP)
-        .rounded_full().bg(glass).border_1().border_color(theme::divider())
+        .rounded_full().bg(theme::glass()).border_1().border_color(theme::divider())
         .children(buttons)
-        .children(theme::highlight(theme::capsule(theme::RADIUS)))
+        .child(theme::highlight(theme::CAPSULE))
         .into_any_element()
 }
 
@@ -324,7 +321,7 @@ impl Waddle {
         });
         let trigger = Button::new("pane-selector").ghost().w_full().justify_start()
             .h(if touch { theme::TOUCH_SM } else { theme::CHIP }).px(theme::TIGHT_GAP)
-            .when(theme::style().capsules, |b| b.rounded(px(999.)))
+            .rounded(px(999.))
             .child(div().w_full().min_w_0().flex().items_center().gap(theme::TIGHT_GAP)
                 .child(div().min_w_0().truncate().text_color(theme::secondary()).child(rows[at].title.clone()))
                 .child(Icon::new(IconName::ChevronDown).size(theme::ICON_SM).text_color(theme::faint()))
@@ -473,7 +470,6 @@ impl Waddle {
             Content::Automations => self.automations_pane(id, cx),
             Content::Settings => self.settings_pane(id, cx),
         };
-        let style = theme::style();
         let items = self.pane_menu(id, content);
         let weak = cx.entity().downgrade();
         let (items2, weak2) = (items.clone(), weak.clone());
@@ -504,7 +500,7 @@ impl Waddle {
         buttons.push(Button::new(("pane-menu", id as usize)).ghost()
             .when(!touch, |b| b.xsmall())
             .when(touch, |b| b.size(theme::TOUCH_SM))
-            .when(style.capsules, |b| b.rounded(px(999.)))
+            .rounded(px(999.))
             .icon(Icon::new(IconName::Ellipsis).size(if touch { theme::ICON_LG } else { theme::ICON_SM }))
             .dropdown_menu(move |menu, _, _| super::commands::fill_menu(menu, &weak, &items))
             .into_any_element());
@@ -517,7 +513,7 @@ impl Waddle {
         };
         let header = div().id(("header", id as usize)).group(SharedString::from(format!("header-{id}"))).relative()
             .h(if touch { theme::TOUCH } else { theme::ROW }).flex_none().pl(if corner { theme::TIGHT_GAP } else { theme::PANEL_PAD }).pr(theme::TIGHT_GAP)
-            .flex().items_center().gap(theme::TIGHT_GAP).when(style.glass.is_none(), |d| d.border_b_1().border_color(theme::divider()))
+            .flex().items_center().gap(theme::TIGHT_GAP)
             .text_sm().text_color(theme::faint())
             .child(theme::width_probe(width, cx.entity_id()))
             .when(movable, |d| d.child(grip))
@@ -548,7 +544,7 @@ impl Waddle {
                 })
                 .children(todo_count))
             .children(todo_toggle)
-            .child(header_buttons(&style, buttons))
+            .child(header_buttons(buttons))
             .context_menu(move |menu, _, _| super::commands::fill_menu(menu, &weak2, &items2));
         let preview = self.drop_at.filter(|d| d.0 == id).map(|(_, zone)| {
             let half = relative(0.5);
@@ -561,12 +557,7 @@ impl Waddle {
                 Drop::Bottom => area.left_0().right_0().bottom_0().h(half),
             }
         });
-        let edge = match style.edge {
-            Some(e) if focused => Hsla { a: (e.a * 2.).min(1.), ..e },
-            Some(e) => e,
-            None if focused => theme::faint(),
-            None => theme::divider(),
-        };
+        let edge = if focused { theme::edge().opacity(2.) } else { theme::edge() };
         div().id(("pane", id as usize)).relative().size_full().flex().flex_col().rounded(theme::panel_radius()).bg(theme::pane())
             .border_1().border_color(edge).shadow(theme::panel_shadow()).overflow_hidden()
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
@@ -596,7 +587,7 @@ impl Waddle {
             .child(header)
             .child(div().flex_1().min_h_0().child(body))
             .children(preview)
-            .children(theme::highlight(theme::panel_radius()))
+            .child(theme::highlight(theme::panel_radius()))
     }
 
 
@@ -619,12 +610,11 @@ impl Waddle {
                 Act::ChooseCodex => crate::agent_icon(Agent::Codex),
                 _ => Icon::new(IconName::SquareTerminal),
             };
-            let style = theme::style();
-            super::commands::lit_row(SharedString::from(format!("{act:?}-{pane}")), false, style.glass_hover.unwrap_or_else(theme::selected))
+            super::commands::lit_row(SharedString::from(format!("{act:?}-{pane}")), false, theme::glass_hover())
                 .h(theme::FOOT).items_center()
                 .relative().border_1().border_color(theme::divider()).text_color(theme::text())
-                .when_some(style.glass, |d, glass| d.bg(glass))
-                .children(theme::highlight(theme::capsule(theme::RADIUS)))
+                .bg(theme::glass())
+                .child(theme::highlight(theme::CAPSULE))
                 .on_click(cx.listener(move |this, _, window, cx| this.run(act, Target::Pane(pane), window, cx)))
                 .child(icon.size(theme::ICON_LG).text_color(theme::secondary()))
                 .child(div().flex_1().min_w_0().truncate().child(crate::actions::action(act).label))
@@ -645,7 +635,7 @@ impl Waddle {
         let tip = format!("{}{}", label.unwrap_or(a.label), a.key.map(|k| format!("  {}", crate::actions::hint(k))).unwrap_or_default());
         Button::new(SharedString::from(format!("{act:?}-{pane}"))).ghost()
             .when(!touch, |b| b.xsmall())
-            .when(theme::style().capsules, |b| b.rounded(px(999.)))
+            .rounded(px(999.))
             .when(touch, |b| b.size(theme::TOUCH_SM))
             .icon(Icon::new(icon).size(if touch { theme::ICON_LG } else { theme::ICON_SM }).text_color(theme::faint()))
             .tooltip(tip)

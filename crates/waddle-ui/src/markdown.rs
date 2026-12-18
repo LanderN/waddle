@@ -72,18 +72,11 @@ pub fn resolve(source: Source, cwd: Option<&Path>) -> Option<Source> {
     }
 }
 
-/// The text views' style: the theme's colours, cards for code, tables and quotes.
+/// The text views' style: Waddle's colours, cards for code, tables and quotes.
 pub fn style() -> TextViewStyle {
-    let st = theme::style();
-    let glass = st.glass.is_some();
-    let edge = st.edge.unwrap_or_else(theme::divider);
-    let card = st.card.unwrap_or_else(theme::surface);
-    let radius = if glass { theme::RADIUS_XL } else { theme::RADIUS };
+    let (edge, card, radius) = (theme::edge(), theme::card(), theme::RADIUS_XL);
     // A 1px inset line along the top, as the timeline's glass cards have.
-    let lit = |s: StyleRefinement| match st.highlight.filter(|_| glass) {
-        Some(c) => s.shadow(vec![BoxShadow { color: c, offset: point(px(0.), px(1.)), blur_radius: px(0.), spread_radius: px(0.), inset: true }]),
-        None => s,
-    };
+    let lit = |s: StyleRefinement| s.shadow(vec![BoxShadow { color: theme::highlight_colour(), offset: point(px(0.), px(1.)), blur_radius: px(0.), spread_radius: px(0.), inset: true }]);
     let framed = || lit(StyleRefinement::default().bg(card).border_1().border_color(edge).rounded(radius));
 
     // Unwrapped lines keep their width in a flex row (a block child is cut to the box), so the
@@ -116,16 +109,16 @@ pub fn style() -> TextViewStyle {
         })
         .with_code_block(code)
         .with_table(table)
-        .with_table_head(StyleRefinement::default().bg(glass_fill()).text_color(theme::secondary())
+        .with_table_head(StyleRefinement::default().bg(theme::glass()).text_color(theme::secondary())
             .font_weight(FontWeight::SEMIBOLD).text_size(theme::TEXT_NOTE))
         // Rows keep their rules (the border colour); columns go without.
         .with_table_cell(StyleRefinement::default().border_color(transparent_black()))
-        .with_table_row_hover(glass_fill())
-        .with_inline_code_style(StyleRefinement::default().bg(glass_hover()).rounded(rems(999.)).px(rems(0.4)))
+        .with_table_row_hover(theme::glass())
+        .with_inline_code_style(StyleRefinement::default().bg(theme::glass_hover()).rounded(rems(999.)).px(rems(0.4)))
         // One border colour per box, so the quote card has the bar and no rim.
         .with_blockquote_style(lit(StyleRefinement::default().bg(card).rounded(radius)).border_l_2().border_color(theme::info().opacity(0.6))
             .text_color(theme::text()).py(theme::ICON_GAP).px(theme::PANEL_PAD))
-        .with_dark(theme::pane().l < 0.5)
+        .with_dark(true)
 }
 
 /// Room above a code block's first line for its bar.
@@ -133,22 +126,14 @@ const CODE_BAR: Rems = Rems(2.2);
 /// How tall a code block grows before it scrolls.
 const CODE_MAX: Rems = Rems(30.);
 
-fn glass_fill() -> Hsla {
-    theme::style().glass.unwrap_or_else(|| theme::text().opacity(0.04))
-}
-
-fn glass_hover() -> Hsla {
-    theme::style().glass_hover.unwrap_or_else(|| theme::text().opacity(0.08))
-}
-
 /// A code block's bar: its language, a Copy button, and on shell code a Run button.
 fn code_bar(block: &CodeBlock, session: &str, app: &WeakEntity<Waddle>, window: &mut Window, cx: &mut App) -> Div {
     let code = block.code().to_string();
     let lang = block.lang().filter(|l| !l.is_empty());
     let capsule = || div().h(theme::PILL).px(theme::ICON_GAP).flex().items_center().rounded(rems(999.))
         .text_xs().text_color(theme::secondary());
-    let button = |id: &'static str| capsule().id(id).bg(glass_fill()).border_1().border_color(theme::style().edge.unwrap_or_else(theme::divider))
-        .cursor_pointer().hover(|s| s.bg(glass_hover()).text_color(theme::text()));
+    let button = |id: &'static str| capsule().id(id).bg(theme::glass()).border_1().border_color(theme::edge())
+        .cursor_pointer().hover(|s| s.bg(theme::glass_hover()).text_color(theme::text()));
     let run = runs(lang.as_deref()).then(|| {
         let (text, session, app) = (run_text(lang.as_deref(), &code), session.to_string(), app.clone());
         button("run").on_click(move |_, _, cx| { app.update(cx, |a, _| a.run_code(session.clone(), text.clone())).ok(); }).child("Run")
@@ -161,7 +146,7 @@ fn code_bar(block: &CodeBlock, session: &str, app: &WeakEntity<Waddle>, window: 
         .when(done, |d| d.text_color(theme::success()).child(Icon::new(IconName::Check).size(rems(0.75))))
         .child(if done { "Copied" } else { "Copy" });
     div().flex().gap(theme::TIGHT_GAP)
-        .children(lang.map(|l| capsule().bg(glass_hover()).child(l)))
+        .children(lang.map(|l| capsule().bg(theme::glass_hover()).child(l)))
         .child(copy)
         .children(run)
 }
@@ -272,9 +257,7 @@ fn image_card(alt: String, target: Option<Source>, images: &Images, room: Rems, 
     chat: &WeakEntity<ChatView>, window: &mut Window, cx: &mut App) -> Div {
     let pad = theme::TIGHT_GAP;
     let card = div().flex_none().max_w_full().p(pad).flex().flex_col().gap(theme::TIGHT_GAP)
-        .bg(theme::style().card.unwrap_or_else(theme::surface)).border_1()
-        .border_color(theme::style().edge.unwrap_or_else(theme::divider))
-        .rounded(if theme::style().glass.is_some() { theme::RADIUS_XL } else { theme::RADIUS });
+        .bg(theme::card()).border_1().border_color(theme::edge()).rounded(theme::RADIUS_XL);
     let caption = |text: String| div().px(theme::TIGHT_GAP).text_xs().text_color(theme::faint()).child(text);
     let Some(target) = target else { return card.child(caption(format!("Can't load {alt}"))) };
     let key = match &target { Source::Url(u) => u.clone(), Source::Path(p) => p.to_string_lossy().into_owned() };

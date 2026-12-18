@@ -29,8 +29,6 @@ const SECTION_TOP: Rems = r(22.);
 pub(super) const CONTROL: Rems = r(34.);
 const FIELD: Rems = r(200.);
 const STEP_VALUE: Rems = r(52.);
-const THEME_CARD: Rems = r(110.);
-const THEME_SWATCH: Rems = r(56.);
 const FIELD_WIDE: Rems = r(320.);
 
 /// The Chat width choices, in px at 100% zoom.
@@ -61,8 +59,6 @@ impl Form {
 impl Waddle {
     pub(super) fn settings_pane(&self, pane: u64, cx: &mut Context<Self>) -> AnyElement {
         let mut column = div().w_full().max_w(COLUMN).px(theme::CARD_PAD).pb(theme::CARD_PAD).flex().flex_col();
-        column = column.child(section("Appearance")).child(row("Theme", None, self.theme_cards(cx)));
-
         column = column.child(section("Size and fonts"));
         column = column.child(row(
             "Zoom",
@@ -129,28 +125,6 @@ impl Waddle {
             .flex().justify_center()
             .child(column)
             .into_any_element()
-    }
-
-    /// A card per theme the server has, with its window, sidebar and pane colours; a click applies it.
-    fn theme_cards(&self, cx: &mut Context<Self>) -> Div {
-        let active = theme::active().name.clone();
-        div().flex().flex_wrap().justify_end().gap(theme::ICON_GAP).children(self.themes.iter().enumerate().map(|(i, def)| {
-            let t = theme::preview(def);
-            let on = t.name == active;
-            let edge = t.style.edge.unwrap_or(t.colors.divider);
-            let radius = Rems(t.style.panel_radius.min(9.) / theme::REM);
-            let name = def.name.clone();
-            div().id(("theme", i)).w(THEME_CARD).flex().flex_col().overflow_hidden().rounded(theme::RADIUS_LG)
-                .border_1().border_color(if on { theme::primary() } else { theme::divider() }).cursor_pointer()
-                .hover(|s| s.border_color(theme::faint()))
-                .child(div().h(THEME_SWATCH).flex().gap(theme::TIGHT_GAP).p(theme::SUBLINE_GAP + theme::ROW_GAP)
-                    .bg(t.style.window.unwrap_or(t.colors.sidebar))
-                    .child(div().flex_1().rounded(radius).bg(t.colors.sidebar))
-                    .child(div().flex_1().rounded(radius).bg(t.colors.pane).border_1().border_color(edge)))
-                .child(div().px(theme::CARD_ROW_PAD_X).py(theme::CARD_ROW_PAD_Y).border_t_1().border_color(theme::divider())
-                    .text_xs().text_color(theme::text()).truncate().child(def.name.clone()))
-                .on_click(cx.listener(move |this, _, _, _| this.client.send(ClientMsg::SetTheme { name: name.clone() })))
-        }))
     }
 
     /// A font family field with a list of the system's families matching what it holds.
@@ -385,11 +359,8 @@ impl FontField {
 
 /// A terminal line and a chat line with inline code, in the fonts and sizes they get.
 fn font_preview() -> Div {
-    let t = theme::active();
-    let (bg, fg, green, yellow) = match &t.terminal {
-        Some(term) => (theme::c(term.background), theme::c(term.foreground), theme::c(term.ansi[2]), theme::c(term.ansi[3])),
-        None => (theme::pane(), theme::text(), theme::success(), theme::warning()),
-    };
+    let t = &theme::TERMINAL;
+    let (bg, fg, green, yellow) = (theme::c(t.background), theme::c(t.foreground), theme::c(t.ansi[2]), theme::c(t.ansi[3]));
     let line = || div().flex().whitespace_nowrap();
     let terminal = div().px(theme::PANEL_PAD).py(theme::PANEL_PAD).flex().flex_col().bg(bg).text_color(fg)
         .font_family(theme::font_term()).text_size(theme::terminal_font_size()).line_height(relative(1.4))
@@ -425,57 +396,40 @@ fn row(label: &str, description: Option<&str>, control: impl IntoElement) -> Div
 
 type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
-/// A control's box: in a glass theme a glass capsule with the theme's rim, else a surface box with
-/// a divider rim. Add the children first: the glass highlight goes last.
+/// A control's box: a glass capsule inside the rim. Add the children first: the highlight goes last.
 pub(super) fn control_box(d: Div) -> Div {
-    let style = theme::style();
-    match style.glass {
-        Some(glass) => d.relative().rounded_full().bg(glass).border_1().border_color(style.edge.unwrap_or_else(theme::divider))
-            .children(theme::highlight(Rems(999.))),
-        None => d.rounded(theme::RADIUS).border_1().border_color(theme::divider()).bg(theme::surface()),
-    }
+    d.relative().rounded_full().bg(theme::glass()).border_1().border_color(theme::edge())
+        .child(theme::highlight(theme::CAPSULE))
 }
 
-/// A button shaped as a control (see `control_box`): an outline button outside a glass theme.
+/// A button shaped as a control (see `control_box`).
 pub(super) fn control_button(button: Button, cx: &App) -> Button {
-    let style = theme::style();
-    match (style.glass, style.glass_hover) {
-        (Some(glass), Some(hover)) => button
-            .custom(ButtonCustomVariant::new(cx).color(glass).foreground(theme::text()).hover_foreground(theme::text()).hover(hover).active(hover))
-            .relative().rounded(px(999.)).border_1().border_color(style.edge.unwrap_or_else(theme::divider))
-            .children(theme::highlight(Rems(999.))),
-        _ => button.outline(),
-    }
+    button
+        .custom(ButtonCustomVariant::new(cx).color(theme::glass()).foreground(theme::text()).hover_foreground(theme::text())
+            .hover(theme::glass_hover()).active(theme::glass_hover()))
+        .relative().rounded(px(999.)).border_1().border_color(theme::edge())
+        .child(theme::highlight(theme::CAPSULE))
 }
 
-/// Options side by side in one rim, the current one raised.
+/// Options side by side in one rim, the current one raised; the segments sit inside the capsule as
+/// capsules of their own.
 pub(super) fn segmented<S: Into<SharedString>>(id: &'static str, options: Vec<(S, bool, impl Fn(&ClickEvent, &mut Window, &mut App) + 'static)>) -> Div {
-    let style = theme::style();
-    let raised = style.glass_hover.unwrap_or_else(theme::selected);
     let segments = options.into_iter().enumerate().map(|(i, (label, on, click))| {
-        div().id((id, i)).h_full().px(theme::PANEL_PAD).flex().items_center().text_sm().cursor_pointer()
-            .when(style.glass.is_some(), |d| d.rounded_full())
-            .map(|d| if on { d.bg(raised).text_color(theme::text()) } else { d.text_color(theme::secondary()) })
+        div().id((id, i)).h_full().px(theme::PANEL_PAD).flex().items_center().text_sm().cursor_pointer().rounded_full()
+            .map(|d| if on { d.bg(theme::glass_hover()).text_color(theme::text()) } else { d.text_color(theme::secondary()) })
             .hover(|s| s.text_color(theme::text()))
             .on_click(click)
             .child(label.into())
     });
-    let d = div().flex().h(CONTROL).overflow_hidden().children(segments);
-    // Glass segments sit inside the capsule as capsules of their own.
-    control_box(if style.glass.is_some() { d.p(px(3.)).gap(px(2.)) } else { d })
+    control_box(div().flex().h(CONTROL).overflow_hidden().p(px(3.)).gap(px(2.)).children(segments))
 }
 
 /// A value between − and + buttons.
 pub(super) fn stepper(id: &'static str, value: String, minus: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     plus: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Div {
-    let style = theme::style();
     let side = |i: usize, label: &'static str, click: Click| div().id((id, i)).w(CONTROL).h_full().flex().items_center().justify_center()
-        .text_color(theme::secondary()).cursor_pointer()
-        .when(style.glass.is_some(), |d| d.rounded_full())
-        .hover(|s| match style.glass_hover {
-            Some(hover) => s.text_color(theme::text()).bg(hover),
-            None => s.text_color(theme::text()),
-        })
+        .text_color(theme::secondary()).cursor_pointer().rounded_full()
+        .hover(|s| s.text_color(theme::text()).bg(theme::glass_hover()))
         .on_click(click).child(label);
     control_box(div().flex().items_center().h(CONTROL)
         .child(side(0, "−", Box::new(minus)))

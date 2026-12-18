@@ -38,7 +38,7 @@ pub struct TermFrame {
     pub rows: u16,
     pub title: String,
     pub closed: bool,
-    /// True when `rows_patch` replaces the entire viewport (attach, resize, scroll, theme change).
+    /// True when `rows_patch` replaces the entire viewport (attach, resize, scroll).
     pub full: bool,
     /// `(col, row)` when the cursor is visible in the viewport.
     pub cursor: Option<(u16, u16)>,

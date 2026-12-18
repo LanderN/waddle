@@ -9,7 +9,7 @@ use crate::agent::Agent;
 use crate::layout::{Content, Dir, Drop, Layout};
 use crate::model::{
     Automation, BotInfo, Closing, Fonts, TaskAutomation, MachineStatus, PendingTask, ProbesSnapshot, ProjectInfo, RepoStatus,
-    SessionOption, SessionView, SharedSettings, TaskInfo, TerminalInfo, ThemeDef, TimerState,
+    SessionOption, SessionView, SharedSettings, TaskInfo, TerminalInfo, TimerState,
 };
 use crate::terminal::{
     TermFrame, TermKeyEvent, TermMods, TermMouseAction, TermMouseButton, TermPointer, TermSelect,
@@ -35,8 +35,6 @@ pub struct Snapshot {
     pub bots: Vec<BotInfo>,
     pub pending_tasks: Vec<PendingTask>,
     pub probes: ProbesSnapshot,
-    pub themes: Vec<ThemeDef>,
-    pub active_theme: String,
     pub settings: SharedSettings,
     #[serde(default)]
     pub available_agents: Vec<Agent>,
@@ -96,10 +94,6 @@ pub enum ServerMsg {
     },
     ProbesChanged {
         probes: Box<ProbesSnapshot>,
-    },
-    ThemeChanged {
-        active: String,
-        themes: Vec<ThemeDef>,
     },
     SettingsChanged {
         settings: SharedSettings,
@@ -365,9 +359,6 @@ pub enum ClientMsg {
     },
     /// Starts a run of task automation `name` now.
     RunAutomation {
-        name: String,
-    },
-    SetTheme {
         name: String,
     },
     /// Picks whether new chats run in Waddle's chat or the agent's own CLI.

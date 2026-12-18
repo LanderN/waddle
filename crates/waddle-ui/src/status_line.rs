@@ -335,14 +335,13 @@ fn open_menu(mut menu: PopupMenu, folders: &Folders, dir: &Path) -> PopupMenu {
     menu
 }
 
-/// `[icon] Open | ⌄`, outlined (a capsule in a capsule theme): the main part opens `dir` in the
+/// `[icon] Open | ⌄`, an outlined glass capsule: the main part opens `dir` in the
 /// remembered program, the chevron opens `open_menu`.
 fn open_button(id: &'static str, dir: &Path, folders: &Folders, touch: bool) -> Div {
     let targets = &folders.open.targets;
     let current = targets.iter().find(|t| t.id == folders.current).unwrap_or(&targets[0]);
     let (open, pick, current_id, run_dir) = (folders.open.open.clone(), folders.pick.clone(), current.id, dir.to_path_buf());
     let (menu_folders, menu_dir) = (folders.clone(), dir.to_path_buf());
-    let style = theme::style();
     // As the task cards' timer pill: `divider` vanishes on the popover.
     let edge = theme::faint().opacity(0.4);
     let part = |suffix: &str| {
@@ -350,7 +349,7 @@ fn open_button(id: &'static str, dir: &Path, folders: &Folders, touch: bool) -> 
             .text_color(theme::secondary())
             .when(touch, |b| b.h_full())
     };
-    let radius = theme::capsule(theme::RADIUS_SM);
+    let radius = theme::CAPSULE;
     div()
         .relative()
         .flex_none()
@@ -361,7 +360,7 @@ fn open_button(id: &'static str, dir: &Path, folders: &Folders, touch: bool) -> 
         .border_1()
         .border_color(edge)
         .overflow_hidden()
-        .when_some(style.glass, |d, glass| d.bg(glass))
+        .bg(theme::glass())
         .child(
             part("open")
                 .px(theme::ICON_GAP)
@@ -380,7 +379,7 @@ fn open_button(id: &'static str, dir: &Path, folders: &Folders, touch: bool) -> 
                 .icon(Icon::new(IconName::ChevronDown).size(theme::ICON_XS))
                 .dropdown_menu(move |menu, _, _| open_menu(menu, &menu_folders, &menu_dir)),
         )
-        .children(style.glass.and_then(|_| theme::highlight(radius)))
+        .child(theme::highlight(radius))
 }
 
 /// A folder (`shown`, ~-shortened) cut in the middle, so its last component stays readable,
@@ -482,7 +481,7 @@ pub fn git_footer(
                     .flex_none()
                     .px(px(5.))
                     .h(rems(1.1))
-                    .rounded(theme::capsule(theme::RADIUS_SM))
+                    .rounded(theme::CAPSULE)
                     .border_1()
                     .border_color(theme::divider())
                     .bg(theme::surface())
@@ -503,7 +502,7 @@ pub fn git_footer(
                     .min_w_0()
                     .px(px(5.))
                     .py(px(1.))
-                    .rounded(theme::capsule(theme::RADIUS_SM))
+                    .rounded(theme::CAPSULE)
                     .when(i == idx, |d| d.bg(theme::surface()).border_1().border_color(theme::divider()))
                     .flex()
                     .items_center()
@@ -571,7 +570,7 @@ fn git_counts(repo: &RepoStatus, compact: bool) -> Div {
         row = row.child(
             div()
                 .px(px(5.))
-                .rounded(theme::capsule(theme::RADIUS_SM))
+                .rounded(theme::CAPSULE)
                 .bg(theme::error().opacity(0.16))
                 .text_color(theme::error())
                 .child(format!("{n} conflict{}", if n == 1 { "" } else { "s" })),

@@ -13,7 +13,7 @@ use waddle_protocol::chat::{ImageBytes, ImageKind};
 use waddle_protocol::layout::{Content, Dir, Layout};
 use waddle_protocol::model::{
     Automation, BotInfo, Closing, MachineStatus, PendingTask, ProbesSnapshot, ProjectInfo, RepoStatus, Session,
-    SessionOption, SessionView, SharedSettings, Status, TaskInfo, TerminalInfo, ThemeDef, TimerState,
+    SessionOption, SessionView, SharedSettings, Status, TaskInfo, TerminalInfo, TimerState,
 };
 use waddle_protocol::terminal::{TermKeyEvent, TermMods};
 use waddle_protocol::todo::{LinkState, Todo};
@@ -72,8 +72,6 @@ pub struct Waddle {
     /// Decoded `BotInfo::avatar` by bot name; a bot missing here gets the letter avatar.
     avatars: HashMap<String, Arc<Image>>,
     pending: Vec<PendingTask>,
-    themes: Vec<ThemeDef>,
-    active_theme: String,
     pub(crate) settings: SharedSettings,
     pub(crate) available_agents: Vec<Agent>,
     pub(crate) probes: ProbesSnapshot,
@@ -159,7 +157,7 @@ impl Waddle {
         let initial_scale = (hooks.load_pref)("ui_scale")
             .and_then(|s| s.parse::<f32>().ok())
             .unwrap_or(1.0);
-        theme::install_default(initial_scale, cx);
+        theme::install(initial_scale, cx);
         cx.set_global(crate::markdown::Server { url: hooks.server_url.clone(), local: hooks.local_server });
         let sidebar = (hooks.load_pref)("sidebar")
             .and_then(|s| s.parse::<bool>().ok())
@@ -360,8 +358,6 @@ impl Waddle {
             bots: vec![],
             avatars: HashMap::new(),
             pending: vec![],
-            themes: vec![],
-            active_theme: "Paseo Dark".into(),
             settings: SharedSettings::default(),
             available_agents: vec![],
             probes: ProbesSnapshot::default(),
@@ -560,12 +556,6 @@ impl Waddle {
                 }
                 cx.notify();
             }
-            ServerMsg::ThemeChanged { active, themes } => {
-                self.active_theme = active;
-                self.themes = themes;
-                theme::apply_server_theme(&self.active_theme, &self.themes, cx);
-                cx.notify();
-            }
             ServerMsg::SettingsChanged { settings } => {
                 self.settings = settings;
                 self.apply_fonts(cx);
@@ -685,8 +675,6 @@ impl Waddle {
         self.set_bots(snap.bots);
         self.pending = snap.pending_tasks;
         self.probes = snap.probes;
-        self.themes = snap.themes;
-        self.active_theme = snap.active_theme;
         self.settings = snap.settings;
         self.available_agents = snap.available_agents;
         self.todos = snap.todos;
@@ -698,7 +686,6 @@ impl Waddle {
         self.apply_fonts(cx);
         self.reconcile_new_task();
         self.reconcile_bot_form();
-        theme::apply_server_theme(&self.active_theme, &self.themes, cx);
         self.set_layout(snap.layout);
         self.layout_rev = snap.layout_rev;
         self.set_terminals(snap.terminals);
@@ -1635,10 +1622,6 @@ impl Waddle {
             }
         }
         theme::reapply(cx);
-    }
-
-    fn theme_names(&self) -> Vec<String> {
-        self.themes.iter().map(|t| t.name.clone()).collect()
     }
 }
 

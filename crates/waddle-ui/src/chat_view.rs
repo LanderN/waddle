@@ -975,7 +975,7 @@ impl ChatView {
                     bubble()
                         .children(imgs)
                         .children(body)
-                        .children(glass_highlight(theme::card_radius())))
+                        .child(theme::highlight(theme::card_radius())))
                     .when(!text.is_empty(), |d| d.child(message_actions(touch)
                         .child(copy_action(ix, copy, touch, window, cx))
                         .when(self.agent.is_none(), |d| d.child(action(("edit", ix), IconName::Pencil, "Edit", touch, move |window, cx| {
@@ -1293,10 +1293,10 @@ impl Render for ChatView {
                     entity.update(cx, |this, cx| this.item_row(ix, working, _window, cx))
                         .unwrap_or_else(|_| div().into_any_element())
                 })
-                // Each item spaces itself (see `row`), from the theme's roles.
+                // Each item spaces itself (see `row`), from `theme`'s roles.
                 .with_row_style(column(StyleRefinement::default().p_0(), cap))
                 .size_full())
-                .children(theme::edge_fade(theme::pane()).into_iter().flatten()))
+                .children(theme::edge_fade(theme::pane())))
             .child(column(div(), cap).flex().flex_col()
                 .when(ended, |d| d.child(self.ended_line(cx)))
                 .when(self.agent.is_none(), |d| d.children(self.subagents(cx)).children(self.todos(working, cx)).children(self.background(cx)).child(self.composer(working, window, cx))))
@@ -1734,7 +1734,7 @@ fn outgoing(
         .child(bubble().opacity(0.6)
             .children(imgs)
             .when(!o.text.is_empty(), |d| d.child(text(&o.text)))
-            .children(glass_highlight(theme::card_radius())))
+            .child(theme::highlight(theme::card_radius())))
         .child(footer)
 }
 
@@ -1868,7 +1868,7 @@ fn message_actions(touch: bool) -> Div {
         div().flex().gap(theme::ICON_GAP).opacity(0.75)
     } else {
         div().absolute().bottom(theme::TIGHT_GAP).right(theme::CONTENT_PAD).flex().gap(theme::TIGHT_GAP).p(px(1.))
-            .rounded(theme::RADIUS_SM).border_1().border_color(edge()).bg(theme::pane())
+            .rounded(theme::RADIUS_SM).border_1().border_color(theme::edge()).bg(theme::pane())
             .invisible().group_hover("message", |s| s.visible())
     }
 }
@@ -1907,7 +1907,7 @@ struct Links {
 }
 
 fn rail_colour() -> Hsla {
-    if theme::style().glass.is_some() { edge() } else { theme::divider() }
+    theme::edge()
 }
 
 /// Height of a rail row's first line, and of the box its dot is centred in: taller on touch,
@@ -2038,7 +2038,7 @@ fn orbit(size: Rems) -> impl IntoElement {
 
 fn dot_ring(colour: Option<Hsla>) -> Div {
     div().size(RAIL_DOT).rounded_full().border_1().border_color(colour.unwrap_or_else(rail_colour))
-        .bg(theme::style().glass.unwrap_or_else(theme::pane)).flex().items_center().justify_center()
+        .bg(theme::glass()).flex().items_center().justify_center()
 }
 
 /// A small filled dot, for thinking and folded lines.
@@ -2156,10 +2156,7 @@ fn progress(todos: &[Todo]) -> Div {
 /// The box an expanded call's input, output or diff sits in.
 fn card() -> Div {
     let d = div().p(theme::ICON_GAP).rounded(theme::RADIUS_SM);
-    match theme::style().glass {
-        Some(_) => d.bg(black().opacity(0.14)).border_1().border_color(edge()),
-        None => d.bg(theme::sidebar()),
-    }
+    d.bg(black().opacity(0.14)).border_1().border_color(theme::edge())
 }
 
 /// Lines added and removed: "+3 −1".
@@ -2254,20 +2251,12 @@ fn clip(text: &str, lines: usize) -> String {
 /// A user bubble's share of the message column (see `item_row`).
 const BUBBLE: f32 = 0.85;
 
-/// The owner's message bubble. A glass theme tints it with the accent, rims it and gives it a tail
-/// at the bottom right; end it with `glass_highlight(theme::card_radius())`.
+/// The owner's message bubble, tinted with the accent, rimmed, with a tail at the bottom right; end
+/// it with `theme::highlight(theme::card_radius())`.
 fn bubble() -> Div {
     let d = div().max_w(relative(BUBBLE)).px(theme::PANEL_PAD).py(theme::ICON_GAP).flex().flex_col().gap(theme::ICON_GAP);
-    match theme::style().glass {
-        None => d.rounded(theme::RADIUS).bg(theme::bubble()),
-        Some(_) => d.relative().rounded(theme::card_radius()).rounded_br(theme::RADIUS)
-            .bg(theme::primary().opacity(0.16)).border_1().border_color(theme::primary().opacity(0.3)),
-    }
-}
-
-/// The theme's top highlight, only in a glass theme.
-fn glass_highlight(r: Rems) -> Option<Div> {
-    theme::style().glass.and_then(|_| theme::highlight(r))
+    d.relative().rounded(theme::card_radius()).rounded_br(theme::RADIUS)
+        .bg(theme::primary().opacity(0.16)).border_1().border_color(theme::primary().opacity(0.3))
 }
 
 /// Who sent a message, as its row shows them.
@@ -2322,16 +2311,13 @@ fn peer_row(peer: &Peer, at: Option<i64>, body: impl IntoElement) -> Div {
         .children(peer.kind.map(|k| div().flex_none().text_color(theme::faint()).child(k)))
         .children(time.map(|t| div().flex_none().text_color(theme::faint()).child(t)));
     let bubble = div().max_w(relative(BUBBLE)).min_w_0().px(theme::PANEL_PAD).py(theme::ICON_GAP).flex().flex_col().gap(theme::ICON_GAP);
-    let bubble = match theme::style().glass {
-        None => bubble.rounded(theme::RADIUS).bg(theme::sidebar()).border_1().border_color(theme::divider()),
-        Some(_) => bubble.relative().rounded(theme::card_radius()).rounded_bl(theme::RADIUS)
-            .bg(white().opacity(0.05)).border_1().border_color(edge()),
-    };
+    let bubble = bubble.relative().rounded(theme::card_radius()).rounded_bl(theme::RADIUS)
+        .bg(white().opacity(0.05)).border_1().border_color(theme::edge());
     div().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).flex().flex_col().gap(theme::TIGHT_GAP)
         .child(head)
         .child(div().flex().items_end().gap(theme::ICON_GAP)
             .child(avatar_el(&peer.avatar))
-            .child(bubble.child(body).children(glass_highlight(theme::card_radius()))))
+            .child(bubble.child(body).child(theme::highlight(theme::card_radius()))))
 }
 
 fn avatar_el(avatar: &Avatar) -> AnyElement {
@@ -2340,14 +2326,9 @@ fn avatar_el(avatar: &Avatar) -> AnyElement {
         Avatar::Image(image) => d.child(img(image.clone()).size_full().rounded_full().object_fit(ObjectFit::Cover)),
         Avatar::Letter(name) => d.bg(theme::name_colour(name)).text_xs().font_weight(FontWeight::BOLD).text_color(white())
             .child(name.chars().next().unwrap_or('?').to_uppercase().to_string()),
-        Avatar::Icon(icon) => d.bg(theme::sidebar()).border_1().border_color(edge())
+        Avatar::Icon(icon) => d.bg(theme::sidebar()).border_1().border_color(theme::edge())
             .child(Icon::new(*icon).size(theme::ICON_XS).text_color(theme::secondary())),
     }.into_any_element()
-}
-
-/// A glass card's rim.
-fn edge() -> Hsla {
-    theme::style().edge.unwrap_or_else(theme::divider)
 }
 
 /// An image at its own size, scaled down to fit `room` and the caps, keeping its aspect ratio

@@ -378,13 +378,12 @@ impl Waddle {
 
     fn runs_tab(&self, runs: &[AutomationRun], cx: &mut Context<Self>) -> Div {
         let now = platform::now_secs();
-        let style = theme::style();
-        let hover = style.glass_hover.unwrap_or_else(theme::selected);
+        let hover = theme::glass_hover();
         let rows = runs.iter().enumerate().map(|(i, r)| {
             let task = r.task.clone().filter(|t| self.tasks.iter().any(|x| x.path == *t));
             let note = r.note.clone().or_else(|| (r.cleaned && task.is_none()).then(|| "removed".into()));
             div().id(("automation-run", i)).flex().items_center().gap(theme::ICON_GAP).px(theme::ROW_PAD_X).py(theme::ROW_GAP)
-                .rounded(theme::capsule(theme::RADIUS_SM)).text_sm()
+                .rounded(theme::CAPSULE).text_sm()
                 .child(run_dot(r.outcome))
                 .child(div().w(theme::DIALOG / 6.).flex_none().text_color(outcome_colour(r.outcome)).child(r.outcome.label()))
                 .child(div().flex_none().text_color(theme::text()).child(when(r.at, now)))
@@ -397,11 +396,7 @@ impl Waddle {
                     })))
         });
         let list = div().id("automation-runs").max_h(theme::DIALOG / 1.25).overflow_y_scrollbar().flex().flex_col()
-            .border_1().p(theme::ROW_GAP)
-            .map(|d| match style.glass {
-                Some(glass) => d.rounded(theme::card_radius()).bg(glass).border_color(style.edge.unwrap_or_else(theme::divider)).p(theme::TIGHT_GAP),
-                None => d.rounded(theme::RADIUS).bg(theme::pane()).border_color(theme::divider()),
-            })
+            .border_1().rounded(theme::card_radius()).bg(theme::glass()).border_color(theme::edge()).p(theme::TIGHT_GAP)
             .children(rows)
             .when(runs.is_empty(), |d| d.child(div().p(theme::ROW_PAD_X).text_sm().text_color(theme::faint()).child("No runs yet")));
         div().flex().flex_col().gap(theme::ROW_GAP).child(list)
@@ -530,20 +525,17 @@ fn textarea(state: &Entity<TextareaState>, cx: &App) -> Div {
     }).child(glass_field(Textarea::new(state), theme::card_radius()))
 }
 
-/// A text field as the theme's other controls in a glass theme: glass inside the theme's rim,
-/// rounded by `radius`, focus ring kept.
+/// A text field as the other controls: glass inside the rim, rounded by `radius`, focus ring kept.
 fn glass_field(field: impl Styled + IntoElement, radius: Rems) -> Div {
-    let style = theme::style();
-    let Some(glass) = style.glass else { return div().child(field) };
     div().relative()
-        .child(field.rounded(radius).bg(glass).border_color(style.edge.unwrap_or_else(theme::divider)))
-        .children(theme::highlight(radius))
+        .child(field.rounded(radius).bg(theme::glass()).border_color(theme::edge()))
+        .child(theme::highlight(radius))
 }
 
 /// What each run does, in a capsule: makes a task, or continues a bot's chat.
 fn kind_chip(icon: IconName, text: String, task: bool) -> Div {
     div().min_w_0().flex().items_center().gap(theme::ROW_GAP).h(theme::META_LINE).px(theme::ROW_PAD_X)
-        .rounded(theme::capsule(theme::RADIUS_SM)).border_1().border_color(theme::divider())
+        .rounded(theme::CAPSULE).border_1().border_color(theme::divider())
         .text_xs().text_color(if task { theme::text() } else { theme::secondary() })
         .child(Icon::new(icon).size(theme::ICON_XS))
         .child(div().truncate().child(text))

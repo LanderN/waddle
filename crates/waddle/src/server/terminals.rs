@@ -23,7 +23,7 @@ use waddle_protocol::terminal::{
     TermMouseAction, TermMouseButton, TermPointer, TermSelect, TermSpan,
 };
 use waddle_protocol::wire::ServerMsg;
-use serde_json::Value;
+use waddle_ui::theme::TERMINAL;
 use tokio::sync::mpsc::UnboundedSender;
 
 use super::term_images::{self, CELL, ClientImages, Placed};
@@ -33,43 +33,6 @@ const SCROLLBACK: usize = 20 << 20;
 
 pub type ClientId = u64;
 pub type ClientSink = UnboundedSender<ServerMsg>;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TerminalPalette {
-    pub background: u32,
-    pub foreground: u32,
-    pub selection: u32,
-    pub cursor: u32,
-    pub ansi: [u32; 16],
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TerminalTheme {
-    pub pane: u32,
-    pub text: u32,
-    pub palette: Option<TerminalPalette>,
-}
-
-impl TerminalTheme {
-    pub fn from_theme_json(v: &Value, default_pane: u32, default_text: u32) -> Self {
-        let hex = |x: &Value| -> Option<u32> {
-            let s = x.as_str()?.strip_prefix('#')?;
-            (s.len() == 6).then(|| u32::from_str_radix(s, 16).ok()).flatten()
-        };
-        let pane = v.get("pane").and_then(hex).unwrap_or(default_pane);
-        let text = v.get("text").and_then(hex).unwrap_or(default_text);
-        let t = &v["terminal"];
-        let ansi: Vec<u32> = t["ansi"].as_array().into_iter().flatten().filter_map(hex).collect();
-        let palette = (|| Some(TerminalPalette {
-            background: hex(&t["background"])?,
-            foreground: hex(&t["foreground"])?,
-            selection: hex(&t["selection"])?,
-            cursor: hex(&t["cursor"])?,
-            ansi: ansi.try_into().ok()?,
-        }))();
-        Self { pane, text, palette }
-    }
-}
 
 enum TermCmd {
     Subscribe { client: ClientId, sink: ClientSink, cols: u16, rows: u16 },
@@ -82,7 +45,6 @@ enum TermCmd {
     Select { client: ClientId, step: TermSelect, pointer: TermPointer },
     SelectAll,
     Mouse { client: ClientId, action: TermMouseAction, button: Option<TermMouseButton>, mods: TermMods, pointer: TermPointer },
-    SetTheme(TerminalTheme),
     Shutdown,
 }
 
@@ -97,22 +59,13 @@ struct TermHandle {
 
 pub struct TerminalHub {
     terms: HashMap<String, TermHandle>,
-    theme: TerminalTheme,
     on_ended: Arc<dyn Fn() + Send + Sync>,
     rt: tokio::runtime::Handle,
 }
 
 impl TerminalHub {
-    pub fn new(theme: TerminalTheme, on_ended: Arc<dyn Fn() + Send + Sync>, rt: tokio::runtime::Handle) -> Self {
-        Self { terms: HashMap::new(), theme, on_ended, rt }
-    }
-
-    pub fn set_theme(&mut self, theme: TerminalTheme) {
-        if self.theme == theme { return }
-        self.theme = theme.clone();
-        for h in self.terms.values() {
-            h.cmd.try_send(TermCmd::SetTheme(theme.clone())).ok();
-        }
+    pub fn new(on_ended: Arc<dyn Fn() + Send + Sync>, rt: tokio::runtime::Handle) -> Self {
+        Self { terms: HashMap::new(), on_ended, rt }
     }
 
     pub fn attach(&mut self, address: String, client: ClientId, sink: ClientSink, cols: u16, rows: u16) {
@@ -127,7 +80,6 @@ impl TerminalHub {
                 address,
                 cols,
                 rows,
-                self.theme.clone(),
                 rx,
                 attached.clone(),
                 closed.clone(),
@@ -228,7 +180,6 @@ fn spawn_terminal_actor(
     address: String,
     initial_cols: u16,
     initial_rows: u16,
-    mut theme: TerminalTheme,
     cmd_rx: async_channel::Receiver<TermCmd>,
     attached_flag: Arc<AtomicBool>,
     closed_flag: Arc<AtomicBool>,
@@ -257,7 +208,7 @@ fn spawn_terminal_actor(
         // Buttons pressed in the program, for its drag reports.
         let mut pressed: Vec<TermMouseButton> = Vec::new();
 
-        apply_theme(&mut term, base_palette, &theme);
+        apply_colours(&mut term, base_palette);
 
         let mut title = String::new();
         let mut size = (initial_cols, initial_rows);
@@ -281,7 +232,6 @@ fn spawn_terminal_actor(
         let emit_address = address.clone();
         let emit_frame = move |term: &mut Terminal,
                           viewer: &mut Viewer,
-                          theme: &TerminalTheme,
                           last_rows: &mut Vec<Vec<TermSpan>>,
                           subscribers: &mut HashMap<ClientId, ClientSink>,
                           size: (u16, u16),
@@ -289,7 +239,7 @@ fn spawn_terminal_actor(
                           closed: bool,
                           full: bool,
                           only: Option<ClientId>| {
-            let Snap { rows, cursor, wrapped, selection, images } = snapshot(term, viewer, theme);
+            let Snap { rows, cursor, wrapped, selection, images } = snapshot(term, viewer);
             let rows_patch: Vec<(u16, Vec<TermSpan>)> = if full || rows.len() != last_rows.len() {
                 rows.iter().enumerate().map(|(i, r)| (i as u16, r.clone())).collect()
             } else {
@@ -393,7 +343,7 @@ fn spawn_terminal_actor(
                         }
                         let closed = closed_flag.load(Ordering::Relaxed);
                         emit_frame(
-                            &mut term, &mut viewer, &theme,
+                            &mut term, &mut viewer,
                             &mut last_rows, &mut subscribers, size, &title, closed, resized, None,
                         );
                     }
@@ -413,12 +363,12 @@ fn spawn_terminal_actor(
                             let closed = closed_flag.load(Ordering::Relaxed);
                             if resized {
                                 emit_frame(
-                                    &mut term, &mut viewer, &theme,
+                                    &mut term, &mut viewer,
                                     &mut last_rows, &mut subscribers, size, &title, closed, true, None,
                                 );
                             } else {
                                 emit_frame(
-                                    &mut term, &mut viewer, &theme,
+                                    &mut term, &mut viewer,
                                     &mut last_rows, &mut subscribers, size, &title, closed, true, Some(client),
                                 );
                             }
@@ -438,7 +388,7 @@ fn spawn_terminal_actor(
                                 if clear_selection(&term) {
                                     let closed = closed_flag.load(Ordering::Relaxed);
                                     emit_frame(
-                                        &mut term, &mut viewer, &theme,
+                                        &mut term, &mut viewer,
                                         &mut last_rows, &mut subscribers, size, &title, closed, false, None,
                                     );
                                 }
@@ -459,7 +409,7 @@ fn spawn_terminal_actor(
                                 if clear_selection(&term) {
                                     let closed = closed_flag.load(Ordering::Relaxed);
                                     emit_frame(
-                                        &mut term, &mut viewer, &theme,
+                                        &mut term, &mut viewer,
                                         &mut last_rows, &mut subscribers, size, &title, closed, false, None,
                                     );
                                 }
@@ -473,7 +423,7 @@ fn spawn_terminal_actor(
                                 if let Some(a) = &attach { a.resize(cols, rows) }
                                 let closed = closed_flag.load(Ordering::Relaxed);
                                 emit_frame(
-                                    &mut term, &mut viewer, &theme,
+                                    &mut term, &mut viewer,
                                     &mut last_rows, &mut subscribers, size, &title, closed, true, None,
                                 );
                             }
@@ -491,7 +441,7 @@ fn spawn_terminal_actor(
                                 term.scroll_viewport(ScrollViewport::Delta(delta as isize));
                                 let closed = closed_flag.load(Ordering::Relaxed);
                                 emit_frame(
-                                    &mut term, &mut viewer, &theme,
+                                    &mut term, &mut viewer,
                                     &mut last_rows, &mut subscribers, size, &title, closed, true, None,
                                 );
                             }
@@ -522,7 +472,7 @@ fn spawn_terminal_actor(
                             }
                             let closed = closed_flag.load(Ordering::Relaxed);
                             emit_frame(
-                                &mut term, &mut viewer, &theme,
+                                &mut term, &mut viewer,
                                 &mut last_rows, &mut subscribers, size, &title, closed, false, None,
                             );
                         }
@@ -532,7 +482,7 @@ fn spawn_terminal_actor(
                             }
                             let closed = closed_flag.load(Ordering::Relaxed);
                             emit_frame(
-                                &mut term, &mut viewer, &theme,
+                                &mut term, &mut viewer,
                                 &mut last_rows, &mut subscribers, size, &title, closed, false, None,
                             );
                         }
@@ -550,19 +500,10 @@ fn spawn_terminal_actor(
                             if action == TermMouseAction::Press && !wheel && clear_selection(&term) {
                                 let closed = closed_flag.load(Ordering::Relaxed);
                                 emit_frame(
-                                    &mut term, &mut viewer, &theme,
+                                    &mut term, &mut viewer,
                                     &mut last_rows, &mut subscribers, size, &title, closed, false, None,
                                 );
                             }
-                        }
-                        TermCmd::SetTheme(next_theme) => {
-                            theme = next_theme;
-                            apply_theme(&mut term, base_palette, &theme);
-                            let closed = closed_flag.load(Ordering::Relaxed);
-                            emit_frame(
-                                &mut term, &mut viewer, &theme,
-                                &mut last_rows, &mut subscribers, size, &title, closed, true, None,
-                            );
                         }
                     },
                 }
@@ -579,17 +520,16 @@ fn to_proto_rgb(c: RgbColor) -> Rgb {
     Rgb { r: c.r, g: c.g, b: c.b }
 }
 
-fn apply_theme(term: &mut Terminal, base_palette: Option<Palette>, theme: &TerminalTheme) {
-    let pane = to_rgb(theme.pane);
+/// Gives `term` Waddle's terminal colours.
+fn apply_colours(term: &mut Terminal, base_palette: Option<Palette>) {
+    let tc = &TERMINAL;
     let palette = base_palette.map(|mut p| {
-        if let Some(tc) = &theme.palette {
-            for (i, c) in tc.ansi.iter().enumerate() { p.0[i] = to_rgb(*c) }
-        }
+        for (i, c) in tc.ansi.iter().enumerate() { p.0[i] = to_rgb(*c) }
         p
     });
-    term.set_default_bg_color(Some(theme.palette.as_ref().map_or(pane, |tc| to_rgb(tc.background)))).ok();
-    term.set_default_fg_color(theme.palette.as_ref().map(|tc| to_rgb(tc.foreground))).ok();
-    term.set_default_cursor_color(theme.palette.as_ref().map(|tc| to_rgb(tc.cursor))).ok();
+    term.set_default_bg_color(Some(to_rgb(tc.background))).ok();
+    term.set_default_fg_color(Some(to_rgb(tc.foreground))).ok();
+    term.set_default_cursor_color(Some(to_rgb(tc.cursor))).ok();
     term.set_default_color_palette(palette).ok();
 }
 
@@ -627,14 +567,14 @@ impl Viewer {
 /// A kitty graphics Unicode placeholder: the cell shows part of an image instead of text.
 const IMAGE_PLACEHOLDER: char = '\u{10EEEE}';
 
-fn snapshot(term: &Terminal, viewer: &mut Viewer, theme: &TerminalTheme) -> Snap {
+fn snapshot(term: &Terminal, viewer: &mut Viewer) -> Snap {
     let mut out = Snap::default();
     let Snap { rows, cursor, wrapped, selection, images } = &mut out;
     let Viewer { render, rows_it, cells_it, images_it, .. } = viewer;
     let Ok(snap) = render.update(term) else { return out };
     let colors = snap.colors().ok();
-    let default_fg = colors.as_ref().map(|c| to_proto_rgb(c.foreground)).unwrap_or_else(|| to_proto_rgb(to_rgb(theme.text)));
-    let default_bg = colors.as_ref().map(|c| to_proto_rgb(c.background)).unwrap_or_else(|| to_proto_rgb(to_rgb(theme.pane)));
+    let default_fg = colors.as_ref().map(|c| to_proto_rgb(c.foreground)).unwrap_or_else(|| to_proto_rgb(to_rgb(TERMINAL.foreground)));
+    let default_bg = colors.as_ref().map(|c| to_proto_rgb(c.background)).unwrap_or_else(|| to_proto_rgb(to_rgb(TERMINAL.background)));
     if let Ok(c) = snap.cursor()
         && c.visible && let Some(v) = c.viewport
     {
@@ -989,7 +929,7 @@ mod tests {
         use waddle_protocol::wire::ServerMsg;
 
         use super::super::term_images::{self, CELL};
-        use super::{HashMap, TerminalTheme, Viewer, snapshot};
+        use super::{HashMap, Viewer, snapshot};
 
         let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
         let mut png = Vec::new();
@@ -1004,11 +944,10 @@ mod tests {
         t.vt_write(format!("\x1b_Ga=T,U=1,q=2,f=100,i=7,c=2,r=2;{}\x1b\\", b64(&png)).as_bytes());
         t.vt_write("\x1b[38;5;7m\u{10EEEE}\u{305}\u{305}\u{10EEEE}\u{305}\u{30D}\r\n\u{10EEEE}\u{30D}\u{305}\u{10EEEE}\u{30D}\u{30D}".as_bytes());
 
-        let theme = TerminalTheme { pane: 0, text: 0xffffff, palette: None };
         let mut v = Viewer::new().unwrap();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let subscribers = HashMap::from([(1, tx)]);
-        let snap = snapshot(&t, &mut v, &theme);
+        let snap = snapshot(&t, &mut v);
         assert!(snap.rows.iter().flatten().all(|s| s.text.trim().is_empty()), "placeholders draw no glyphs");
         let (placements, _) = v.images.frame(&t, "t", snap.images, &subscribers, None, true);
         let placements = placements.unwrap();
@@ -1022,7 +961,7 @@ mod tests {
         let info = decoded.read_info().unwrap();
         assert_eq!((info.info().width, info.info().height), (4, 4));
 
-        let snap = snapshot(&t, &mut v, &theme);
+        let snap = snapshot(&t, &mut v);
         let (placements, _) = v.images.frame(&t, "t", snap.images, &subscribers, None, false);
         assert_eq!(placements, None, "unchanged placements are not resent");
         assert!(rx.try_recv().is_err(), "the image is sent once");

@@ -1,5 +1,5 @@
 //! Authoritative Waddle server state: owns sessions, synced layout, hc terminals, tasks, bots,
-//! merge-request reviews, probes, themes, transcripts, and server-side ghostty-vt terminals.
+//! merge-request reviews, probes, transcripts, and server-side ghostty-vt terminals.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -12,7 +12,7 @@ use waddle_protocol::chat::image_message;
 use waddle_protocol::layout::{Content, Dir, Layout};
 use waddle_protocol::model::{
     Automation, BotInfo, Closing, MachineStatus, PendingTask, ProbesSnapshot, ProjectInfo, RepoStatus, Session,
-    SessionOption, SessionView, SharedSettings, Split, Status, TaskInfo, TerminalInfo, ThemeDef, TimerState,
+    SessionOption, SessionView, SharedSettings, Split, Status, TaskInfo, TerminalInfo, TimerState,
     notify_event,
 };
 use waddle_protocol::wire::{ClientMsg, LayoutOp, ServerMsg, Snapshot};
@@ -20,17 +20,11 @@ use serde_json::Value;
 use tokio::sync::{Mutex, mpsc};
 
 use crate::push::PushHub;
-use crate::server::terminals::{ClientId, ClientSink, TerminalHub, TerminalTheme};
+use crate::server::terminals::{ClientId, ClientSink, TerminalHub};
 use crate::server::transcripts::{TranscriptHub, read_background_tail, transcript_path};
 use crate::control::TaskField;
 use crate::{automations, bots, bridge, control, forge, hc, layout, links, machine, planner, probes, projects, schedules, store, timer, titles, todos};
 use waddle_protocol::todo::{LinkState, Todo};
-
-const SHIPPED_THEMES: [(&str, &str); 3] = [
-    ("Paseo Dark", include_str!("../../../../themes/paseo-dark.json")),
-    ("Catppuccin Mocha", include_str!("../../../../themes/catppuccin-mocha.json")),
-    ("Liquid", include_str!("../../../../themes/liquid.json")),
-];
 
 mod auto_runs;
 
@@ -103,8 +97,6 @@ pub struct ServerState {
     pending: Vec<PendingTask>,
     next_pending: u64,
     probes: ProbesSnapshot,
-    themes: Vec<ThemeDef>,
-    active_theme: String,
     settings: SharedSettings,
     /// What the Todos pane shows (see `shown_todos`).
     todos: Vec<Todo>,
@@ -135,13 +127,7 @@ pub struct ServerState {
 impl ServerState {
     pub fn new(rt: tokio::runtime::Handle, push: PushHub) -> SharedState {
         let dirty = Arc::new(AtomicBool::new(true));
-        let themes = load_themes();
         let raw_settings = store::settings();
-        let active_theme = raw_settings["theme"]
-            .as_str()
-            .filter(|n| themes.iter().any(|t| t.name == *n))
-            .unwrap_or("Paseo Dark")
-            .to_string();
         let last_projects = projects_per_machine(&raw_settings["last_projects"]);
         let recent_projects = projects_per_machine(&raw_settings["recent_projects"]);
         let settings = SharedSettings {
@@ -162,10 +148,8 @@ impl ServerState {
             fonts: store::fonts(&raw_settings),
             chat_width: store::chat_width(&raw_settings),
         };
-        let term_theme = resolve_terminal_theme(&themes, &active_theme);
         let ended_flag = dirty.clone();
         let term_hub = TerminalHub::new(
-            term_theme,
             Arc::new(move || ended_flag.store(true, Ordering::Relaxed)),
             rt.clone(),
         );
@@ -204,8 +188,6 @@ impl ServerState {
             pending: vec![],
             next_pending: 0,
             probes: ProbesSnapshot::default(),
-            themes,
-            active_theme,
             settings,
             todos: shown_todos().unwrap_or_else(|e| {
                 eprintln!("waddle serve: todos: {e}");
@@ -292,8 +274,6 @@ impl ServerState {
             bots: self.bots.clone(),
             pending_tasks: self.pending.clone(),
             probes: self.probes.clone(),
-            themes: self.themes.clone(),
-            active_theme: self.active_theme.clone(),
             settings: self.settings.clone(),
             available_agents: crate::agent::installed(),
             listed: self.listed,
@@ -1456,22 +1436,6 @@ impl ServerState {
                     self.settings.chat_width = width;
                     let settings = self.settings.clone();
                     self.broadcast(ServerMsg::SettingsChanged { settings });
-                }
-            }
-            ClientMsg::SetTheme { name } => {
-                self.themes = load_themes();
-                if self.themes.iter().any(|t| t.name == name) {
-                    self.active_theme = name.clone();
-                    let _ = store::save_setting("theme", name.into());
-                    let tt = resolve_terminal_theme(&self.themes, &self.active_theme);
-                    self.term_hub.set_theme(tt);
-                    let msg = ServerMsg::ThemeChanged {
-                        active: self.active_theme.clone(),
-                        themes: self.themes.clone(),
-                    };
-                    self.broadcast(msg);
-                } else {
-                    self.send_to(client, ServerMsg::Error { message: format!("no theme {name}") });
                 }
             }
             ClientMsg::SubscribeTranscript { session, from_offset, agent } => {
@@ -3294,48 +3258,6 @@ fn merge_bots(local: Vec<BotInfo>, mut remote: Vec<(&str, &[BotInfo])>) -> (Vec<
 /// The strings in a `settings.json` array; none for anything else.
 fn strings(v: &Value) -> Vec<String> {
     v.as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect()
-}
-
-fn load_themes() -> Vec<ThemeDef> {
-    let mut map: HashMap<String, Value> = HashMap::new();
-    for (name, raw) in SHIPPED_THEMES {
-        if let Ok(v) = serde_json::from_str::<Value>(raw) {
-            map.insert(name.to_string(), v);
-        }
-    }
-    let dir = store::config_dir().join("themes");
-    for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("json") { continue }
-        let Some(name) = path.file_stem().and_then(|s| s.to_str()).map(String::from) else { continue };
-        if let Ok(text) = std::fs::read_to_string(&path)
-            && let Ok(v) = serde_json::from_str::<Value>(&text)
-        {
-            map.insert(name, v);
-        }
-    }
-    let mut out: Vec<ThemeDef> = map.into_iter().map(|(name, json)| ThemeDef { name, json }).collect();
-    out.sort_by(|a, b| a.name.cmp(&b.name));
-    out
-}
-
-fn resolve_terminal_theme(themes: &[ThemeDef], active: &str) -> TerminalTheme {
-    let default_v: Value = serde_json::from_str(SHIPPED_THEMES[0].1).unwrap_or_default();
-    let hex = |v: &Value, k: &str, fb: u32| -> u32 {
-        v.get(k)
-            .and_then(|x| x.as_str())
-            .and_then(|s| s.strip_prefix('#'))
-            .and_then(|s| u32::from_str_radix(s, 16).ok())
-            .unwrap_or(fb)
-    };
-    let default_pane = hex(&default_v, "pane", 0x0d1016);
-    let default_text = hex(&default_v, "text", 0xd8dee9);
-    let v = themes
-        .iter()
-        .find(|t| t.name == active)
-        .map(|t| &t.json)
-        .unwrap_or(&default_v);
-    TerminalTheme::from_theme_json(v, default_pane, default_text)
 }
 
 fn session_activity_ms(s: &Session) -> u64 {

@@ -46,4 +46,4 @@ watchexec=(watchexec)
 command -v watchexec >/dev/null || watchexec=(nix run nixpkgs#watchexec --)
 cd "$root"
 exec "${watchexec[@]}" --shell=none -o queue -d 1s \
-  -w crates -w Cargo.toml -w Cargo.lock -w themes -w templates -- "$root/scripts/dev.sh" --reload
+  -w crates -w Cargo.toml -w Cargo.lock -w templates -- "$root/scripts/dev.sh" --reload

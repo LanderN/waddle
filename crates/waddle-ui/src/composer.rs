@@ -159,7 +159,6 @@ pub fn card(
         let on_remove = on_remove_image.clone();
         thumbnail(mime, bytes, id_prefix, i, touch, move |_, _, cx| on_remove(i, cx))
     });
-    let style_glass = theme::style().glass;
     let attach = {
         let pick_cb = on_images.clone();
         let paste_cb = on_images.clone();
@@ -168,7 +167,7 @@ pub fn card(
             .ghost()
             .when(!touch, |b| b.xsmall())
             .when(touch, |b| b.size(theme::TOUCH_SM))
-            .when_some(style_glass, |b, glass| b.rounded(px(999.)).bg(glass))
+            .rounded(px(999.)).bg(theme::glass())
             .icon(
                 Icon::new(IconName::Plus)
                     .size(if touch { theme::ICON_LG } else { theme::ICON })
@@ -193,13 +192,12 @@ pub fn card(
         Some(c) => {
             let texts = chip_texts(&c, compact);
             let row_w = outer_w - 2. * theme::PANEL_PAD.0 - 2. / theme::REM;
-            let layout = fit_chips(row_w, &texts, theme::style().glass.is_some(), touch, extra_right.is_some(), window);
+            let layout = fit_chips(row_w, &texts, touch, extra_right.is_some(), window);
             (options(id_prefix, c, texts, layout, touch, on_option), layout.ring)
         }
         None => (Vec::new(), true),
     };
     let paste_cb = on_images.clone();
-    let style = theme::style();
     let composer_box = div()
         .flex()
         .flex_col()
@@ -207,10 +205,7 @@ pub fn card(
         .px(theme::PANEL_PAD)
         .py(theme::ICON_GAP)
         .border_1()
-        .map(|d| match style.glass {
-            None => d.rounded(theme::RADIUS_XL).border_color(theme::divider()).bg(theme::surface()),
-            Some(glass) => d.relative().rounded(theme::panel_radius()).border_color(style.edge.unwrap_or_else(theme::divider)).bg(glass),
-        })
+        .relative().rounded(theme::panel_radius()).border_color(theme::edge()).bg(theme::glass())
         .drag_over::<ExternalPaths>(|s, _, _, _| s.border_color(theme::primary()))
         .on_drop({
             let input = input.clone();
@@ -265,7 +260,7 @@ pub fn card(
                 .when_some(extra_right.filter(|_| ring), |d, el| d.child(div().flex_none().mr(theme::ICON_GAP).child(el)))
                 .child(action),
         )
-        .children(style.glass.and_then(|_| theme::highlight(theme::panel_radius())));
+        .child(theme::highlight(theme::panel_radius()));
     #[cfg(target_family = "wasm")]
     let composer_box = {
         let input = input.clone();
@@ -448,15 +443,15 @@ const CHIP_STEPS: usize = 7;
 /// The first layout whose estimated width fits `row_w` (rems). The estimate measures each label
 /// with the UI font at the button text size (`text-xs`) and adds the button's padding, icon and
 /// gap; the `+`, action button and (when `has_ring`) context ring are always counted.
-fn fit_chips(row_w: f32, texts: &[String; 3], glass: bool, touch: bool, has_ring: bool, window: &Window) -> ChipLayout {
+fn fit_chips(row_w: f32, texts: &[String; 3], touch: bool, has_ring: bool, window: &Window) -> ChipLayout {
     let measure = |t: &str| theme::text_width(t, Rems(0.75), window);
     let widths = texts.each_ref().map(|t| measure(t));
-    chip_layout_for(row_w, widths, glass, touch, has_ring)
+    chip_layout_for(row_w, widths, touch, has_ring)
 }
 
-fn chip_layout_for(row_w: f32, text_w: [f32; 3], glass: bool, touch: bool, has_ring: bool) -> ChipLayout {
+fn chip_layout_for(row_w: f32, text_w: [f32; 3], touch: bool, has_ring: bool) -> ChipLayout {
     let gap = theme::TIGHT_GAP.0;
-    let pad = if glass && !touch { theme::ICON_GAP.0 } else { theme::TIGHT_GAP.0 };
+    let pad = if touch { theme::TIGHT_GAP.0 } else { theme::ICON_GAP.0 };
     let label_pad = theme::CHIP_PAD_X.0;
     let icon = if touch { theme::ICON_LG.0 } else { theme::ICON.0 };
     let button = if touch { theme::TOUCH_SM.0 } else { theme::BAR.0 };
@@ -500,7 +495,6 @@ fn options(
         (SessionOption::Effort, "effort", layout.icon_only[1].then(|| Icon::new(IconName::Brain)), effort, choices.efforts, choices.effort, true, false),
         (SessionOption::Mode, "mode", Some(mode_icon), mode, choices.modes, current_mode, !bypass, bypass),
     ];
-    let glass = theme::style().glass;
     items
         .into_iter()
         .enumerate()
@@ -514,7 +508,7 @@ fn options(
                 .when(touch && icons_only, |b| b.size(theme::TOUCH_SM))
                 .when(touch && !icons_only, |b| b.h(theme::TOUCH_SM))
                 .when(!icons_only, |b| b.px(theme::CHIP_PAD_X))
-                .when_some(glass, |b, glass| b.rounded(px(999.)).bg(glass));
+                .rounded(px(999.)).bg(theme::glass());
             if let Some(icon) = icon {
                 button = button.icon(icon);
             }
@@ -809,7 +803,7 @@ mod tests {
     #[test]
     fn chips_go_icon_only_then_drop_as_room_shrinks() {
         let texts = [9., 3., 5.];
-        let at = |w| chip_layout_for(w, texts, true, false, true);
+        let at = |w| chip_layout_for(w, texts, false, true);
         assert_eq!(at(100.), chip_layout(0));
         let mut prev = 0;
         for w in (0..100).rev() {

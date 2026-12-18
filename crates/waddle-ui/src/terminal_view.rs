@@ -909,7 +909,7 @@ fn paint(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let sel_bg = theme::active().terminal.as_ref().map_or_else(theme::selected, |t| theme::c(t.selection));
+    let sel_bg = theme::c(theme::TERMINAL.selection);
 
     paint_images(b, images, TermImageLayer::BelowBackground, cell, window);
     for (y, spans) in rows.iter().enumerate() {
@@ -957,14 +957,14 @@ fn paint(
     for range in selection {
         window.paint_quad(fill(cells(range), sel_bg.opacity(0.45)));
     }
-    let link_color = theme::active().terminal.as_ref().map_or_else(theme::text, |t| theme::c(t.foreground));
+    let link_color = theme::c(theme::TERMINAL.foreground);
     for range in link {
         let at = cells(range);
         window.paint_quad(fill(Bounds::new(point(at.origin.x, at.bottom() - px(1.)), size(at.size.width, px(1.))), link_color));
     }
     if let Some((x, y, focused)) = cursor {
         let at = Bounds::new(point(b.origin.x + cell.width * f32::from(x), b.origin.y + cell.height * f32::from(y)), cell);
-        let color = theme::active().terminal.as_ref().map_or_else(theme::text, |t| theme::c(t.cursor));
+        let color = theme::c(theme::TERMINAL.cursor);
         if focused {
             window.paint_quad(fill(at, color.opacity(0.7)));
         } else {

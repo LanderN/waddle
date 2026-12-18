@@ -30,8 +30,8 @@ On macOS, `scripts/install-macos.sh [binary]` builds `~/Applications/Waddle.app`
 (`target/debug/waddle` unless given another), started with the `PATH` of the shell that ran the script. Rerun it after
 rebuilding or changing `PATH`. It needs `rsvg-convert` (`brew install librsvg`) for the icon.
 
-While developing, `scripts/dev.sh` rebuilds (through `heavy-build`) on every change to the source,
-themes or templates and, when the build succeeds, replaces the window of this checkout's build with
+While developing, `scripts/dev.sh` rebuilds (through `heavy-build`) on every change to the source
+or templates and, when the build succeeds, replaces the window of this checkout's build with
 the new one (started when none runs). A failed build leaves the old window running. Chats survive
 the reload, but a chat's bridge keeps its old code until the chat is ended and resumed. It uses
 `watchexec`, through `nix run` when it is not installed.
@@ -185,7 +185,7 @@ on any tab (by its title), which it shows.
   names are unique across all connected machines. A `waddle split` there is placed
   when a chat runs it, not from a plain shell.
 - **Panes**: Herdr's keys, behind the `ctrl+b` prefix: `v` / `-` split right / down, `h/j/k/l` (or arrows) move focus, `x` close the pane, `X` close the task's tab, `a` a new
-  empty pane in the task, `t` the theme picker, `z` zoom (the focused pane fills the task's view until
+  empty pane in the task, `z` zoom (the focused pane fills the task's view until
   `z` again or focus moves; the others keep running; not kept across restarts), `r` resize mode
   (`h/j/k/l` move the pane's borders, any other key ends it), `1`–`9` the task at that place.
   While the prefix waits for its key, a sheet in the window's centre lists every key behind it;
@@ -491,18 +491,13 @@ on any tab (by its title), which it shows.
   Linear issue's state, using the API key in `~/.config/waddle/linear-api-key` (without it,
   Linear links show no state), refreshed every 2 minutes.
 - **Settings**: the gear button at the bottom of the sidebar, or *Settings* in the palette, opens
-  the Settings pane beside the focused pane: the theme, zoom, chat width (see Chat width), fonts (see Fonts), default agent and permission mode,
+  the Settings pane beside the focused pane: zoom, chat width (see Chat width), fonts (see Fonts), default agent and permission mode,
   agent CLI, auto-resume, project folders (`project_roots`; *+ Add folder* opens the system's folder
   picker when the server runs on the same machine, else a field), the timer command
   (`timer_command`, split on spaces; empty turns time tracking off) and, in the browser, push
   notifications. A change applies at once and is kept in `settings.json` (zoom per window, see Size).
-- **Themes**: a theme's card in Settings, or *Theme…* in the palette (or `ctrl+b t`), picks one; it
-  applies at once and is kept as `theme` in `~/.config/waddle/settings.json`. Paseo Dark (the default),
-  Catppuccin Mocha and Liquid are built in; a JSON file in `~/.config/waddle/themes/<name>.json` adds one
-  (see `theme.rs` for the roles; a role it leaves out comes from Paseo Dark), or replaces a built-in
-  one of the same name. Its optional `style` object sets shapes and effects: corner radii, capsule
-  controls, panel rims, highlights and shadows, glass controls, a floating sidebar and a glass chat view (see `Style`
-  in `theme.rs`); without one a theme keeps Paseo Dark's shapes.
+- **Look**: Waddle has one look, built in (`theme.rs`): grey glass panels on a darker window, a
+  floating sidebar, capsule controls and a glass chat view.
 - **Size**: Zoom in (`ctrl+=`), Zoom out (`ctrl+-`) and Reset zoom (`ctrl+0`), in Settings and
   the palette, scale the whole window, terminals included, in steps of 0.1. The scale is kept as
   `ui_scale` in `settings.json` (1.0 by default).
@@ -612,7 +607,7 @@ Four crates in one Cargo workspace (ADR-0004):
 | `chat.rs` | Reads a transcript into chat items: messages, thinking, tool calls with results, images and a subagent's prompt and messages (by `parent_tool_use_id`, under its Agent call; `view` gives a subagent's view its items), permission requests and questions with their answers or withdrawal, messages sent or queued and not yet taken in (until claude replays them) and those claude never took in before it exited or restarted (until a `dropped` line), slash commands as typed, `!` commands as Bash rows, the running subagents and background shell commands (from `task_*` events; a command's output file from its Bash call's `backgroundOutputPath`), `/clear`, restarts, errors, compaction, system events, and anything else as a collapsed item; keeps claude's latest prompt suggestion until the next turn starts or claude starts, exits or restarts. |
 | `timeline.rs` | Which items sit on the chat's activity rail, which consecutive calls fold into one row, and a command's short result (test count, commit hash, failing line). |
 | `actions.rs` | Every action with its label and key: the keymap, menus, palette and hints read it. |
-| `app.rs`, `app/` | The GPUI view root in `waddle-ui`: renders tasks, sessions, and terminals from server snapshots and streams, forwarding user actions over WebSocket. `sidebar.rs`, `panes.rs` (panes, headers, border drags), `commands.rs` (running actions, menus, the palette and theme picker), `new_task.rs` (the New task modal and pending rows), `todos.rs` and `automations.rs` (the Todos and Automations panes). |
+| `app.rs`, `app/` | The GPUI view root in `waddle-ui`: renders tasks, sessions, and terminals from server snapshots and streams, forwarding user actions over WebSocket. `sidebar.rs`, `panes.rs` (panes, headers, border drags), `commands.rs` (running actions, menus, the palette), `new_task.rs` (the New task modal and pending rows), `todos.rs` and `automations.rs` (the Todos and Automations panes). |
 | `markdown.rs` | The chat view's markdown look over gpui-kit's `TextView` (cards, code block bar) and the block plugin that draws image-only paragraphs with the chat's image element, loading their files and URLs. |
 | `composer.rs` | Shared composer card for `chat_view.rs` and `new_task.rs`: image thumbnails, paste, file drop and `+` attach menu, model/effort/permission-mode dropdowns, and send/stop button. |
 | `chat_menu.rs` | The chat transcript's right-click menu: what each item copies, and the link or code block under the pointer, found from the markdown source offset `TextViewState` hit-tests. |
@@ -623,7 +618,7 @@ Four crates in one Cargo workspace (ADR-0004):
 | `bots.rs` | Bot folders, their avatars (sent in `BotInfo` as base64), and the template in `templates/bot/`. |
 | `notify.rs` | Desktop notifications on a session's status changes, through `notify-send`. |
 | `push.rs` | Web Push (VAPID + `aes128gcm` + Declarative Web Push payloads) persisted in `web-push.json`, pruning expired `404`/`410` endpoints. |
-| `theme.rs`, `themes/` | Themes: colour roles from JSON, the active one, and the gpui-component theme made from it; the UI scale and every size, in rems of the scaled base: one spacing scale (2–24 px) and the roles every view uses (row padding, gaps, panel and card padding). |
+| `theme.rs` | Waddle's look: its colour roles, terminal colours, radii, highlight and shadow, and the gpui-component theme made from them; the UI scale and every size, in rems of the scaled base: one spacing scale (2–24 px) and the roles every view uses (row padding, gaps, panel and card padding). |
 | `placement.rs` | Where the window opens, and saving where it is. |
 
 Messages go in through hc (`hc send`), so Waddle and other agents use the same path; output

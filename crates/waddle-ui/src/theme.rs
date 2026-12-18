@@ -1,17 +1,13 @@
-//! Waddle's look: the active theme's colour roles, font families, and the gpui-component theme
-//! made from them. Themes are delivered by `waddle serve` as `ThemeDef` JSON values.
+//! Waddle's look: its colour roles, font families, and the gpui-component theme made from them.
 
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, RwLock};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{LazyLock, RwLock};
 
 use gpui_kit::component::scroll::ScrollbarMode;
 use gpui_kit::component::{Theme as ComponentTheme, ThemeMode};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, BoxShadow, EntityId, Hsla, IntoElement, Pixels, Rems, canvas, point, px, rgb};
-use waddle_protocol::model::{Status, ThemeDef};
-use serde_json::Value;
-
-const SHIPPED_DEFAULT: &str = include_str!("../../../themes/paseo-dark.json");
+use waddle_protocol::model::Status;
 
 static UI_FONT: LazyLock<RwLock<String>> = LazyLock::new(|| RwLock::new("Inter".into()));
 static MONO_FONT: LazyLock<RwLock<String>> = LazyLock::new(|| RwLock::new("MonaspiceNe Nerd Font Mono".into()));
@@ -51,45 +47,68 @@ pub fn code_size() -> Rems {
 }
 
 macro_rules! roles {
-    ($($role:ident: $what:literal),* $(,)?) => {
-        #[derive(Clone, Copy, Debug, PartialEq)]
-        pub struct Colors { $(pub $role: Hsla),* }
-
-        impl Colors {
-            fn blank() -> Colors { Colors { $($role: Hsla::default()),* } }
-
-            fn read(v: &Value, base: &Colors) -> Colors {
-                Colors { $($role: v.get(stringify!($role)).and_then(hex).map(c).unwrap_or(base.$role)),* }
-            }
-        }
-
-        $(#[doc = $what] pub fn $role() -> Hsla { ACTIVE.read().unwrap().colors.$role })*
+    ($($role:ident = $hex:literal: $what:literal),* $(,)?) => {
+        $(#[doc = $what] pub fn $role() -> Hsla { c($hex) })*
     };
 }
 
 roles! {
-    sidebar: "The sidebar's background.",
-    pane: "A pane's background.",
-    surface: "Raised things: composer, inputs, cards, menus.",
-    code: "Code and inline code.",
-    selected: "A selected or hovered row.",
-    bubble: "The owner's messages.",
-    divider: "Borders and dividers.",
-    text: "Primary text.",
-    secondary: "Labels and project names.",
-    faint: "Times and hints.",
-    success: "Passed, an idle agent.",
-    warning: "Running pipelines, a working agent.",
-    info: "Running tool calls, a finished turn not yet opened.",
-    ok: "A task badge colour.",
-    error: "Failures and errors, an agent waiting on the owner.",
-    primary: "Primary buttons; their text is `pane`.",
-    mr_open: "An open merge request's pill.",
-    mr_merged: "A merged merge request's pill.",
-    mr_closed: "A closed merge request's pill.",
-    mr_draft: "A draft merge request's pill.",
+    sidebar = 0x353538: "The sidebar's background.",
+    pane = 0x37373a: "A pane's background.",
+    surface = 0x3d3d41: "Raised things: composer, inputs, cards, menus.",
+    code = 0x303033: "Code and inline code.",
+    selected = 0x4b4b4e: "A selected or hovered row.",
+    divider = 0x434346: "Borders and dividers.",
+    text = 0xf2f2f4: "Primary text.",
+    secondary = 0xc4c4cc: "Labels and project names.",
+    faint = 0x8e8e98: "Times and hints.",
+    success = 0x6fe0a8: "Passed, an idle agent.",
+    warning = 0xffc47a: "Running pipelines, a working agent.",
+    info = 0x8fb4ff: "Running tool calls, a finished turn not yet opened.",
+    ok = 0x6fe0a8: "A task badge colour.",
+    error = 0xff8fa3: "Failures and errors, an agent waiting on the owner.",
+    primary = 0x8fb4ff: "Primary buttons; their text is `pane`.",
+    mr_open = 0x6fe0a8: "An open merge request's pill.",
+    mr_merged = 0x8fb4ff: "A merged merge request's pill.",
+    mr_closed = 0xff8fa3: "A closed merge request's pill.",
+    mr_draft = 0xa4a3a8: "A draft merge request's pill.",
+    window = 0x2b2b2e: "The window behind the sidebar and panes.",
+    card = 0x3f3f42: "A task card's background.",
+    card_hover = 0x454548: "A task card under the pointer.",
+    card_on = 0x494d59: "The card of the active tab's task.",
 }
 
+/// `#rrggbbaa`.
+fn rgba(n: u32) -> Hsla {
+    gpui_kit::rgba(n).into()
+}
+
+/// The 1px rim of panels, cards and glass controls.
+pub fn edge() -> Hsla {
+    rgba(0xffffff1f)
+}
+
+/// The inside top line of panels, cards and glass controls (see `highlight`).
+pub fn highlight_colour() -> Hsla {
+    rgba(0xffffff24)
+}
+
+/// The fill of glass controls.
+pub fn glass() -> Hsla {
+    rgba(0xffffff0d)
+}
+
+/// A glass control under the pointer.
+pub fn glass_hover() -> Hsla {
+    rgba(0xffffff1f)
+}
+
+/// The rim of the active tab's task card.
+pub fn card_on_edge() -> Hsla {
+    rgba(0x8fb4ff59)
+}
+
+/// The terminal's colours, as `0xrrggbb`; the server's terminals draw with them too.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TerminalColors {
     pub background: u32,
@@ -99,210 +118,59 @@ pub struct TerminalColors {
     pub ansi: [u32; 16],
 }
 
-/// A theme's optional `style` block: shapes and effects on top of the colour roles. Every
-/// field's default is the look themes had before they could set it, so a theme without a block
-/// keeps that look. Colours here take `#rrggbbaa` too.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Style {
-    /// The window behind the sidebar and panes; the sidebar colour when unset.
-    pub window: Option<Hsla>,
-    /// Corner radius of panes, and of the sidebar when it floats (see `glass`), in px.
-    pub panel_radius: f32,
-    /// Corner radius of task cards, in px.
-    pub card_radius: f32,
-    /// Rows, bot tiles, avatars, task badges and the chooser's buttons are fully rounded.
-    pub capsules: bool,
-    /// The 1px rim of panes and the floating sidebar; panes use `divider` (`faint` when focused)
-    /// when unset.
-    pub edge: Option<Hsla>,
-    /// A 1px line along the inside top of panels, cards and glass controls, standing in for an
-    /// inset highlight (GPUI has no inset shadow).
-    pub highlight: Option<Hsla>,
-    /// Panes and the floating sidebar cast a soft drop shadow.
-    pub shadow: bool,
-    /// The fill of glass controls. Setting it also floats the sidebar as a panel inset from the
-    /// window edges, drops the dividers between its sections, sets the timer strip and footer
-    /// in their own inset panels, groups each pane header's buttons in one capsule with no
-    /// line under the header, and gives a chat an accent-tinted bubble, tool calls in frosted
-    /// cards, informational lines on capsules and a frosted composer with capsule controls.
-    pub glass: Option<Hsla>,
-    /// A glass control under the pointer.
-    pub glass_hover: Option<Hsla>,
-    /// A task card's background; `pane` when unset.
-    pub card: Option<Hsla>,
-    /// A task card under the pointer; no change when unset.
-    pub card_hover: Option<Hsla>,
-    /// The card of the active tab's task, and its rim; not marked when unset.
-    pub card_on: Option<Hsla>,
-    pub card_on_edge: Option<Hsla>,
-    /// How far, in px, a chat's transcript fades out at its top and bottom edges. Terminals don't
-    /// fade: their first and last rows (a TUI's header, a prompt, a status line) would stay dimmed.
-    pub edge_fade: f32,
-}
+pub const TERMINAL: TerminalColors = TerminalColors {
+    background: 0x37373a,
+    foreground: 0xdcdce2,
+    selection: 0x4a4e65,
+    cursor: 0xf2f2f4,
+    ansi: [
+        0x2b2b2e, 0xff8fa3, 0x6fe0a8, 0xffc47a, 0x8fb4ff, 0xd6a8ff, 0x7fdbe0, 0xc4c4cc,
+        0x5a5a62, 0xffa8b8, 0x8ff0bf, 0xffd59e, 0xa9c6ff, 0xe2c0ff, 0x9de8ec, 0xf2f2f4,
+    ],
+};
 
-impl Default for Style {
-    fn default() -> Style {
-        Style {
-            window: None,
-            panel_radius: RADIUS.0 * REM,
-            card_radius: RADIUS_LG.0 * REM,
-            capsules: false,
-            edge: None,
-            highlight: None,
-            shadow: false,
-            glass: None,
-            glass_hover: None,
-            card: None,
-            card_hover: None,
-            card_on: None,
-            card_on_edge: None,
-            edge_fade: 0.,
-        }
-    }
-}
+/// Fully rounded.
+pub const CAPSULE: Rems = Rems(999.);
 
-impl Style {
-    fn read(v: &Value) -> Style {
-        let d = Style::default();
-        let colour = |k: &str| v.get(k).and_then(colour);
-        let num = |k: &str, or: f32| v.get(k).and_then(Value::as_f64).map_or(or, |n| n as f32);
-        Style {
-            window: colour("window"),
-            panel_radius: num("panel_radius", d.panel_radius),
-            card_radius: num("card_radius", d.card_radius),
-            capsules: v.get("capsules").and_then(Value::as_bool).unwrap_or(d.capsules),
-            edge: colour("edge"),
-            highlight: colour("highlight"),
-            shadow: v.get("shadow").and_then(Value::as_bool).unwrap_or(d.shadow),
-            glass: colour("glass"),
-            glass_hover: colour("glass_hover"),
-            card: colour("card"),
-            card_hover: colour("card_hover"),
-            card_on: colour("card_on"),
-            card_on_edge: colour("card_on_edge"),
-            edge_fade: num("edge_fade", d.edge_fade),
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct Theme {
-    pub name: String,
-    pub colors: Colors,
-    pub terminal: Option<TerminalColors>,
-    pub style: Style,
-}
-
-static DEFAULT: LazyLock<Theme> = LazyLock::new(|| {
-    let v: Value = serde_json::from_str(SHIPPED_DEFAULT).expect("shipped theme");
-    read("Paseo Dark", &v, &Theme { name: String::new(), colors: Colors::blank(), terminal: None, style: Style::default() })
-});
-static ACTIVE: LazyLock<RwLock<Arc<Theme>>> = LazyLock::new(|| RwLock::new(Arc::new(DEFAULT.clone())));
-static GENERATION: AtomicU64 = AtomicU64::new(0);
-
-fn hex(v: &Value) -> Option<u32> {
-    let s = v.as_str()?.strip_prefix('#')?;
-    (s.len() == 6).then(|| u32::from_str_radix(s, 16).ok()).flatten()
-}
-
-/// `#rrggbb` or `#rrggbbaa`.
-fn colour(v: &Value) -> Option<Hsla> {
-    let s = v.as_str()?.strip_prefix('#')?;
-    let n = u32::from_str_radix(s, 16).ok()?;
-    match s.len() {
-        6 => Some(c(n)),
-        8 => Some(gpui_kit::rgba(n).into()),
-        _ => None,
-    }
-}
-
-fn read(name: &str, v: &Value, base: &Theme) -> Theme {
-    let t = &v["terminal"];
-    let ansi: Vec<u32> = t["ansi"].as_array().into_iter().flatten().filter_map(hex).collect();
-    let terminal = (|| Some(TerminalColors {
-        background: hex(&t["background"])?,
-        foreground: hex(&t["foreground"])?,
-        selection: hex(&t["selection"])?,
-        cursor: hex(&t["cursor"])?,
-        ansi: ansi.try_into().ok()?,
-    }))();
-    Theme { name: name.to_string(), colors: Colors::read(v, &base.colors), terminal, style: Style::read(&v["style"]) }
-}
-
-/// `def` read as `apply_server_theme` would, without applying it: for a theme's preview.
-pub fn preview(def: &ThemeDef) -> Theme {
-    read(&def.name, &def.json, &DEFAULT)
-}
-
-pub fn active() -> Arc<Theme> {
-    ACTIVE.read().unwrap().clone()
-}
-
-pub fn style() -> Style {
-    ACTIVE.read().unwrap().style.clone()
-}
-
-/// The window behind the sidebar and panes.
-pub fn window() -> Hsla {
-    style().window.unwrap_or_else(sidebar)
-}
-
-/// `r`, or fully rounded when the theme draws capsules.
-pub fn capsule(r: Rems) -> Rems {
-    if style().capsules { Rems(999.) } else { r }
-}
-
+/// Corner radius of panes, the sidebar, the composer and dialogs.
 pub fn panel_radius() -> Rems {
-    Rems(style().panel_radius / REM)
+    r(20.)
 }
 
+/// Corner radius of task cards and other cards.
 pub fn card_radius() -> Rems {
-    Rems(style().card_radius / REM)
+    r(18.)
 }
 
-/// The theme's top highlight, as the last child of a `relative()` element with corner radius `r`:
-/// a top border that follows the rounded corners and thins out down them, like an inset shadow.
-/// None without a highlight.
-pub fn highlight(r: Rems) -> Option<gpui_kit::Div> {
-    let colour = style().highlight?;
-    Some(gpui_kit::div().absolute().inset_0().rounded(r).border_t_1().border_color(colour))
+/// The top highlight, as the last child of a `relative()` element with corner radius `r`: a top
+/// border that follows the rounded corners and thins out down them, like an inset shadow (GPUI has
+/// no inset shadow).
+pub fn highlight(r: Rems) -> gpui_kit::Div {
+    gpui_kit::div().absolute().inset_0().rounded(r).border_t_1().border_color(highlight_colour())
 }
 
-/// A panel's drop shadow when the theme has one.
+/// A panel's drop shadow.
 pub fn panel_shadow() -> Vec<BoxShadow> {
-    if !style().shadow { return vec![] }
     vec![BoxShadow { color: gpui_kit::hsla(0., 0., 0., 0.35), offset: point(px(0.), px(12.)), blur_radius: px(40.), spread_radius: px(0.), inset: false }]
 }
 
-/// Gradients over the top and bottom `edge_fade` px of a scrolling area whose background is
-/// `bg`, so its content fades out at the edges (GPUI has no mask). None when the theme doesn't fade.
-pub fn edge_fade(bg: Hsla) -> Option<[gpui_kit::Div; 2]> {
-    let h = style().edge_fade;
-    if h <= 0. { return None }
+/// How far, in px, a chat's transcript fades out at its top and bottom edges. Terminals don't
+/// fade: their first and last rows (a TUI's header, a prompt, a status line) would stay dimmed.
+const EDGE_FADE: f32 = 18.;
+
+/// Gradients over the top and bottom `EDGE_FADE` px of a scrolling area whose background is `bg`,
+/// so its content fades out at the edges (GPUI has no mask).
+pub fn edge_fade(bg: Hsla) -> [gpui_kit::Div; 2] {
     use gpui_kit::{linear_color_stop, linear_gradient};
-    let fade = |angle| gpui_kit::div().absolute().left_0().right_0().h(px(h))
+    let fade = |angle| gpui_kit::div().absolute().left_0().right_0().h(px(EDGE_FADE))
         .bg(linear_gradient(angle, linear_color_stop(bg, 0.), linear_color_stop(bg.opacity(0.), 1.)));
-    Some([fade(180.).top_0(), fade(0.).bottom_0()])
+    [fade(180.).top_0(), fade(0.).bottom_0()]
 }
 
-pub fn generation() -> u64 {
-    GENERATION.load(Ordering::Relaxed)
-}
-
-/// Applies the default theme and `initial_scale` at window startup before the server snapshot arrives.
-pub fn install_default(initial_scale: f32, cx: &mut App) {
+/// Applies the look and `initial_scale` at window startup.
+pub fn install(initial_scale: f32, cx: &mut App) {
     SCALE.store(clamp_scale(initial_scale).to_bits(), Ordering::Relaxed);
-    apply(DEFAULT.clone(), cx);
-}
-
-/// Applies the active theme from server-supplied `ThemeDef`s.
-pub fn apply_server_theme(active_name: &str, defs: &[ThemeDef], cx: &mut App) {
-    let theme = defs
-        .iter()
-        .find(|d| d.name == active_name)
-        .map(|d| read(&d.name, &d.json, &DEFAULT))
-        .unwrap_or_else(|| DEFAULT.clone());
-    apply(theme, cx);
+    apply(cx);
 }
 
 static SCALE: AtomicU32 = AtomicU32::new(1.0_f32.to_bits());
@@ -315,9 +183,9 @@ fn clamp_scale(scale: f32) -> f32 {
     scale.clamp(0.7, 2.0)
 }
 
-/// Applies the active theme again, after a font change.
+/// Applies the look again, after a font change.
 pub fn reapply(cx: &mut App) {
-    apply((*active()).clone(), cx);
+    apply(cx);
     cx.refresh_windows();
 }
 
@@ -325,7 +193,7 @@ pub fn reapply(cx: &mut App) {
 pub fn set_scale(scale: f32, cx: &mut App) -> f32 {
     let s = (clamp_scale(scale) * 100.).round() / 100.;
     SCALE.store(s.to_bits(), Ordering::Relaxed);
-    apply((*active()).clone(), cx);
+    apply(cx);
     s
 }
 
@@ -359,14 +227,9 @@ pub fn status_dot(s: Status) -> gpui_kit::Div {
     }
 }
 
-fn apply(theme: Theme, cx: &mut App) {
-    *ACTIVE.write().unwrap() = Arc::new(theme);
-    GENERATION.fetch_add(1, Ordering::Relaxed);
-    #[cfg(target_family = "wasm")]
-    sync_web_chrome(sidebar());
-    let mode = if pane().l < 0.5 { ThemeMode::Dark } else { ThemeMode::Light };
+fn apply(cx: &mut App) {
     // Switch mode first; `Theme::update` loads the mode's palette if `t.mode` changes inside it.
-    ComponentTheme::change(mode, None, cx);
+    ComponentTheme::change(ThemeMode::Dark, None, cx);
     ComponentTheme::update(cx, |t| {
         t.font_family = font_ui().into();
         t.font_size = px(REM * scale());
@@ -401,7 +264,6 @@ fn apply(theme: Theme, cx: &mut App) {
         k.list_active_border = primary();
         k.list_hover = selected();
         k.scrollbar = gpui_kit::transparent_black();
-        // Text at low alpha reads on light and dark themes alike.
         k.scrollbar_thumb = text().opacity(0.25);
         k.scrollbar_thumb_hover = text().opacity(0.4);
         k.selection = primary().opacity(0.28);
@@ -416,25 +278,6 @@ fn apply(theme: Theme, cx: &mut App) {
         k.warning = warning();
         k.success = success();
     });
-}
-
-#[cfg(target_family = "wasm")]
-fn sync_web_chrome(color: Hsla) {
-    use wasm_bindgen::JsCast;
-    let rgba = color.to_rgb();
-    let hex = format!(
-        "#{:02x}{:02x}{:02x}",
-        (rgba.r.clamp(0., 1.) * 255.).round() as u8,
-        (rgba.g.clamp(0., 1.) * 255.).round() as u8,
-        (rgba.b.clamp(0., 1.) * 255.).round() as u8,
-    );
-    let Some(doc) = web_sys::window().and_then(|w| w.document()) else { return };
-    if let Some(root) = doc.document_element().and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok()) {
-        let _ = root.style().set_property("--waddle-chrome", &hex);
-    }
-    if let Ok(Some(meta)) = doc.query_selector("meta[name='theme-color']") {
-        let _ = meta.set_attribute("content", &hex);
-    }
 }
 
 pub fn scrim() -> Hsla {

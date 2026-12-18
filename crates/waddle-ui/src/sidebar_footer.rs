@@ -137,7 +137,7 @@ fn popover(
     Popover::new(id).anchor(anchor).trigger(trigger).content(move |_, window, cx| content(window, cx))
 }
 
-/// A thin bar filling its slot: `frac` of it in `colour` on the theme's track.
+/// A thin bar filling its slot: `frac` of it in `colour` on its track.
 fn bar(frac: f64, colour: Hsla, h: Pixels) -> Div {
     div().h(h).rounded_full().bg(theme::selected()).flex()
         .child(div().h_full().rounded_full().bg(colour).w(relative(frac.clamp(0., 1.) as f32)))

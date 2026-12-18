@@ -81,7 +81,6 @@ impl Waddle {
     pub(super) fn timer_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let timer = self.timer.as_ref()?;
         let touch = platform::is_touch(cx);
-        let glass = theme::style().glass;
         let running = timer.running.is_some();
         let h = if touch { theme::TOUCH } else { theme::ROW };
         let strip = div()
@@ -91,14 +90,11 @@ impl Waddle {
             .flex()
             .items_center()
             .gap(theme::ICON_GAP)
-            .map(|d| match glass {
-                None => d.border_b_1().border_color(theme::divider()),
-                // A capsule inset from the sidebar's edges; a running timer tints it.
-                Some(glass) => d.relative().mx(theme::LIST_PAD).mt(theme::LIST_PAD).rounded_full().border_1()
-                    .when(running, |d| d.border_color(run().opacity(0.25)))
-                    .when(!running, |d| d.bg(glass).border_color(theme::divider()))
-                    .children(theme::highlight(theme::capsule(theme::RADIUS))),
-            })
+            // A capsule inset from the sidebar's edges; a running timer tints it.
+            .relative().mx(theme::LIST_PAD).mt(theme::LIST_PAD).rounded_full().border_1()
+            .when(running, |d| d.border_color(run().opacity(0.25)))
+            .when(!running, |d| d.bg(theme::glass()).border_color(theme::divider()))
+            .child(theme::highlight(theme::CAPSULE))
             .text_size(theme::TEXT_NOTE)
             .font_weight(FontWeight::MEDIUM)
             .whitespace_nowrap();
@@ -121,7 +117,7 @@ impl Waddle {
             .pl(theme::ROW_PAD_X)
             .pr(theme::TIGHT_GAP)
             // Its hover fills the strip, so it takes the strip's shape.
-            .map(|b| if glass.is_some() { b.rounded_full() } else { b.rounded_none() })
+            .rounded_full()
             .text_size(theme::TEXT_NOTE)
             .child(
                 div()
@@ -154,7 +150,7 @@ impl Waddle {
                         .id("timer-stop")
                         .flex_none()
                         .size(size)
-                        .rounded(theme::capsule(theme::RADIUS))
+                        .rounded(theme::CAPSULE)
                         .flex()
                         .items_center()
                         .justify_center()
@@ -226,7 +222,7 @@ impl Waddle {
     pub(super) fn idle_pill(&self, id: String, target: String, cx: &mut Context<Self>) -> AnyElement {
         let start = target.clone();
         Self::pill_base(SharedString::from(id), move |this| this.start_timer(start.clone()), cx)
-            // `divider` would vanish on a card as light as it (Liquid).
+            // `divider` would vanish on a card as light as it.
             .border_color(theme::faint().opacity(0.4))
             .text_color(theme::faint())
             .hover(|s| s.border_color(theme::faint()).text_color(theme::secondary()))

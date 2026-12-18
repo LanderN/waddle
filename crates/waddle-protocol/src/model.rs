@@ -588,13 +588,6 @@ pub struct Disk {
     pub total: u64,
 }
 
-/// A named theme JSON object sent from server to clients (shipped + user overrides).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ThemeDef {
-    pub name: String,
-    pub json: Value,
-}
-
 /// Shared settings synced across clients.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SharedSettings {

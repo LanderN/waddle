@@ -1,4 +1,4 @@
-//! Carrying out actions on targets, menus, command palette, theme picker, and confirmation overlays.
+//! Carrying out actions on targets, menus, command palette, and confirmation overlays.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -108,7 +108,7 @@ pub(super) fn lit_row(id: impl Into<ElementId>, on: bool, lit: Hsla) -> Stateful
         .id(id)
         .flex_none()
         .px(theme::ROW_PAD_X)
-        .rounded(theme::capsule(theme::RADIUS))
+        .rounded(theme::CAPSULE)
         .flex()
         .gap(theme::ICON_GAP)
         .cursor_pointer()
@@ -120,14 +120,7 @@ pub(super) fn hint(key: impl Into<SharedString>) -> Div {
     div().flex_none().text_size(theme::TEXT_NOTE).text_color(theme::faint()).child(key.into())
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum PickerKind {
-    Palette,
-    Themes,
-}
-
 pub struct Picker {
-    kind: PickerKind,
     query: Entity<InputState>,
     selected: usize,
     scroll: ScrollHandle,
@@ -174,7 +167,6 @@ pub(super) enum Renaming {
 enum PickRun {
     Act(Act),
     ShellTab(Option<String>),
-    Theme(String),
     Task(PathBuf),
     Pane(u64),
 }
@@ -232,8 +224,7 @@ impl Waddle {
         match act {
             Act::NewTask => { self.sidebar_over = false; self.new_task(window, cx) }
             Act::NewBot => self.adding_bot(true, window, cx),
-            Act::Palette => { self.sidebar_over = false; self.toggle_picker(PickerKind::Palette, window, cx) }
-            Act::Themes => { self.sidebar_over = false; self.toggle_picker(PickerKind::Themes, window, cx) }
+            Act::Palette => { self.sidebar_over = false; self.toggle_picker(window, cx) }
             Act::TogglePush => {
                 self.sidebar_over = false;
                 if let Some(push) = &self.hooks.push {
@@ -380,17 +371,11 @@ impl Waddle {
         cx.notify();
     }
 
-    fn toggle_picker(&mut self, kind: PickerKind, window: &mut Window, cx: &mut Context<Self>) {
-        if self.picker.take().is_some_and(|p| p.kind == kind) {
+    fn toggle_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picker.take().is_some() {
             return self.sync_views(window, cx);
         }
-        let query = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(if kind == PickerKind::Palette {
-                "Search actions, tasks and panes"
-            } else {
-                "Search themes"
-            })
-        });
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search actions, tasks and panes"));
         let sub = cx.subscribe_in(&query, window, |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::Change => {
                 if let Some(p) = &mut this.picker { p.select(0) }
@@ -400,14 +385,7 @@ impl Waddle {
             _ => {}
         });
         query.update(cx, |s, cx| s.focus(window, cx));
-        let selected = if kind == PickerKind::Themes {
-            self.theme_names().iter().position(|n| *n == theme::active().name).unwrap_or(0)
-        } else {
-            0
-        };
-        let mut picker = Picker { kind, query, selected, scroll: ScrollHandle::new(), _sub: sub };
-        picker.select(selected);
-        self.picker = Some(picker);
+        self.picker = Some(Picker { query, selected: 0, scroll: ScrollHandle::new(), _sub: sub });
         cx.notify();
     }
 
@@ -424,7 +402,7 @@ impl Waddle {
         }
         acts.extend([Act::ToggleAgentCli, Act::ToggleAutoResume]);
         acts.extend([
-            Act::Settings, Act::Todos, Act::Automations, Act::Themes, Act::ZoomIn, Act::ZoomOut, Act::ZoomReset,
+            Act::Settings, Act::Todos, Act::Automations, Act::ZoomIn, Act::ZoomOut, Act::ZoomReset,
             Act::ShellTab, Act::SplitRight, Act::SplitDown, Act::ClosePane, Act::ZoomPane,
             Act::FocusLeft, Act::FocusRight, Act::FocusUp, Act::FocusDown, Act::ResizeMode,
             Act::NextTab, Act::PrevTab, Act::Back, Act::Forward, Act::CloseTab,
@@ -511,16 +489,9 @@ impl Waddle {
     fn picks(&self, cx: &App) -> Vec<Pick> {
         let Some(p) = &self.picker else { return vec![] };
         let query = p.query.read(cx).value().to_lowercase();
-        let mut all = match p.kind {
-            PickerKind::Palette => self.palette_items(),
-            PickerKind::Themes => self
-                .theme_names()
-                .into_iter()
-                .map(|n| Pick::new(n.clone(), None, PickRun::Theme(n)))
-                .collect(),
-        };
+        let mut all = self.palette_items();
         // Tasks and panes show only once something is typed, below the actions.
-        if p.kind == PickerKind::Palette && !query.is_empty() {
+        if !query.is_empty() {
             all.extend(self.search_items(cx));
         }
         all.into_iter().filter(|i| i.matches(&query)).collect()
@@ -534,9 +505,6 @@ impl Waddle {
         match pick.run {
             PickRun::Act(act) => self.run(act, Target::Focused, window, cx),
             PickRun::ShellTab(machine) => self.shell_tab(machine, window, cx),
-            PickRun::Theme(name) => {
-                self.client.send(ClientMsg::SetTheme { name });
-            }
             PickRun::Task(task) => self.run(Act::Open, Target::Task(task), window, cx),
             PickRun::Pane(pane) => self.show_pane(pane, window, cx),
         }
@@ -826,7 +794,6 @@ impl Waddle {
     pub(super) fn picker_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = self.picker.as_ref()?;
         let touch = crate::platform::is_touch(cx);
-        let current = theme::active().name.clone();
         let mut list = div()
             .id("picks")
             .min_h_0()
@@ -839,21 +806,12 @@ impl Waddle {
             .p(theme::LIST_PAD);
         for (i, pick) in self.picks(cx).into_iter().enumerate() {
             let on = i == p.selected;
-            let check = matches!(&pick.run, PickRun::Theme(n) if *n == current);
             list = list.child(
                 list_row(("pick", i), on)
                     .h(if touch { theme::TOUCH } else { theme::ROW })
                     .items_center()
                     .text_sm()
                     .on_click(cx.listener(move |this, _, window, cx| this.pick(Some(i), window, cx)))
-                    .when(p.kind == PickerKind::Themes, |d| {
-                        d.child(
-                            div()
-                                .w(theme::ICON)
-                                .flex_none()
-                                .when(check, |d| d.child(Icon::new(IconName::Check).size(theme::ICON).text_color(theme::text()))),
-                        )
-                    })
                     .child(div().flex_1().min_w_0().truncate().text_color(theme::text()).child(pick.label))
                     .when(!touch, |d| d.when_some(pick.hint, |d, h| d.child(hint(h))))
                     .when_some(pick.kind, |d, k| d.child(hint(k))),
@@ -945,13 +903,12 @@ pub(super) fn dialog_with(
     on_confirm: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_cancel: impl Fn(&(), &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let style = theme::style();
     let button = |id: &'static str, label: &'static str, bg: Hsla, fg: Hsla| {
         div()
             .id(id)
             .h(if touch { theme::TOUCH } else { theme::ROW })
             .px(if touch { theme::CONTENT_PAD } else { theme::ROW_PAD_X })
-            .rounded(theme::capsule(theme::RADIUS))
+            .rounded(theme::CAPSULE)
             .flex()
             .items_center()
             .cursor_pointer()
@@ -961,7 +918,6 @@ pub(super) fn dialog_with(
             .hover(|s| s.opacity(0.9))
             .child(label)
     };
-    let edge = style.edge.filter(|_| style.glass.is_some()).unwrap_or_else(theme::divider);
     let cancel = std::rc::Rc::new(on_cancel);
     let cancel2 = cancel.clone();
     let card = div()
@@ -973,9 +929,9 @@ pub(super) fn dialog_with(
         .flex()
         .flex_col()
         .gap(theme::SECTION_GAP)
-        .rounded(if style.glass.is_some() { theme::panel_radius() } else { theme::RADIUS_XL })
+        .rounded(theme::panel_radius())
         .border_1()
-        .border_color(edge)
+        .border_color(theme::edge())
         .bg(theme::surface())
         .shadow(theme::panel_shadow())
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -989,12 +945,12 @@ pub(super) fn dialog_with(
                 .justify_end()
                 .gap(theme::ICON_GAP)
                 .when_some(left, |d, left| d.child(left).child(div().flex_1()))
-                .child(button("dialog-cancel", cancel_label, style.glass.unwrap_or_else(theme::selected), theme::text())
-                    .when_some(style.glass, |d, _| d.relative().border_1().border_color(edge).children(theme::highlight(Rems(999.))))
+                .child(button("dialog-cancel", cancel_label, theme::glass(), theme::text())
+                    .relative().border_1().border_color(theme::edge()).child(theme::highlight(theme::CAPSULE))
                     .on_click(move |_, window, cx| cancel2(&(), window, cx)))
                 .child(button("dialog-confirm", confirm, confirm_bg, theme::pane()).on_click(on_confirm)),
         )
-        .children(style.glass.and_then(|_| theme::highlight(theme::panel_radius())));
+        .child(theme::highlight(theme::panel_radius()));
     div()
         .id("dialog-scrim")
         .absolute()
