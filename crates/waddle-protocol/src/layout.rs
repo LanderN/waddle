@@ -314,6 +314,14 @@ impl Layout {
         !closing.is_empty()
     }
 
+    /// Shows `content` in the pane showing terminal `old`, in its place; false when none does.
+    pub fn replace_terminal(&mut self, old: &str, content: Content) -> bool {
+        let shown = Content::Terminal { address: old.to_string(), owned: false, split: false };
+        let Some(pane) = self.showing(&shown) else { return false };
+        self.set(pane, content);
+        true
+    }
+
     pub fn set(&mut self, pane: u64, content: Content) {
         for t in &mut self.tabs {
             if let Some(c) = t.root.content_mut(pane) { *c = content; return }
@@ -541,6 +549,22 @@ mod tests {
         assert!((ratio - 0.4).abs() < 1e-6);
         l.close();
         assert_eq!(l.all().len(), 2);
+    }
+
+    #[test]
+    fn a_terminal_takes_over_another_terminals_pane_in_place() {
+        let term = |a: &str| Content::Terminal { address: a.into(), owned: true, split: true };
+        let mut l = Layout::default();
+        let chat = l.place(Content::Chat("a".into()));
+        l.split_beside(chat, Dir::Right, term("t1"));
+        l.resize(Dir::Right, 0.1);
+        let before = l.tab().root.clone();
+        assert!(l.replace_terminal("t1", term("t2")));
+        let Node::Split { first, second, ratio, .. } = &l.tab().root else { panic!() };
+        let Node::Split { ratio: was, first: was_first, .. } = &before else { panic!() };
+        assert_eq!((ratio, first), (was, was_first));
+        assert!(matches!(&**second, Node::Pane { content, .. } if *content == term("t2")));
+        assert!(!l.replace_terminal("t1", term("t3")));
     }
 
     #[test]

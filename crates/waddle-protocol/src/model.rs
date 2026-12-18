@@ -696,6 +696,10 @@ pub struct Split {
     pub address: String,
     pub session: Option<String>,
     pub down: bool,
+    /// The terminal of the same `waddle split --name` that this one takes over from: its pane
+    /// shows this one instead, in the same place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<String>,
 }
 
 /// Status of a chat, bot or terminal in the sidebar and its footer.

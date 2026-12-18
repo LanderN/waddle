@@ -80,6 +80,9 @@ pub struct ServerState {
     last_status: HashMap<String, Status>,
     /// The terminal and turn each session was last seen done in (see `name_chats`).
     done_turns: HashMap<String, (String, u64)>,
+    /// Agent splits a `waddle split --name` is ending to show its new terminal in their pane:
+    /// their panes stay open when they end (see `place_split`).
+    replacing: HashSet<String>,
     layout: Layout,
     layout_rev: u64,
     /// A split's empty pane: the folder it starts in, and the transcript of the local Claude chat
@@ -173,6 +176,7 @@ impl ServerState {
             starting: HashMap::new(),
             last_status: HashMap::new(),
             done_turns: HashMap::new(),
+            replacing: HashSet::new(),
             layout: layout::load(),
             layout_rev: 1,
             split_from: HashMap::new(),
@@ -1000,16 +1004,20 @@ impl ServerState {
 
     fn place_split(&mut self, split: Split) {
         let session = split.session.as_deref().and_then(|id| self.session(id)).cloned();
-        let pane = self.pane_beside(session.as_ref());
         if let Some(task) = session.as_ref().and_then(|s| s.task.clone()) {
             self.layout.split_tasks.insert(split.address.clone(), task);
         }
-        let dir = if split.down { Dir::Down } else { Dir::Right };
-        self.layout.split_beside(
-            pane,
-            dir,
-            Content::Terminal { address: split.address, owned: true, split: true },
-        );
+        let content = Content::Terminal { address: split.address, owned: true, split: true };
+        let replaced = split.replaces.is_some_and(|old| {
+            self.replacing.remove(&old);
+            self.layout.split_tasks.remove(&old);
+            self.layout.replace_terminal(&old, content.clone())
+        });
+        if !replaced {
+            let pane = self.pane_beside(session.as_ref());
+            let dir = if split.down { Dir::Down } else { Dir::Right };
+            self.layout.split_beside(pane, dir, content);
+        }
         self.emit_layout();
     }
 
@@ -1017,6 +1025,7 @@ impl ServerState {
         let mut closed = false;
         for (_, _, content) in self.layout.all() {
             let Content::Terminal { address, .. } = content else { continue };
+            if self.replacing.contains(&address) { continue }
             let Some((true, attached)) = self.term_hub.status(&address) else { continue };
             if self.others.iter().chain(self.session_terms.values()).any(|t| t.address == address && t.live()) {
                 continue;
@@ -2627,6 +2636,10 @@ fn spawn_background_loops(
                 control::Request::Split(split) => {
                     let mut st = st_ctrl.lock().await;
                     st.place_split(split);
+                }
+                control::Request::Replacing { address, reply } => {
+                    st_ctrl.lock().await.replacing.insert(address);
+                    let _ = reply.send(());
                 }
                 control::Request::Todos => st_ctrl.lock().await.reload_todos(),
                 control::Request::List { all, reply } => {

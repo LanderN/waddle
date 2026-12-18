@@ -9,6 +9,9 @@
 //! - `waddle split` (`Split`, no reply): tells Waddle where to place a split terminal pane
 //!   beside the caller's chat (`WADDLE_SESSION`). Without a running Waddle the terminal still
 //!   starts, and the sidebar lists it under its task.
+//! - `waddle split --name` (`{"op":"replacing","address":…}`, replies `ok`): before it ends the
+//!   terminal its `Split` then `replaces`, so that terminal's pane stays open until the new one
+//!   takes it.
 //! - `waddle ls` (`{"op":"list","all":false}`): replies with one JSON line of `Vec<ListedSession>`.
 //! - `waddle todo` (`{"op":"todos"}`, no reply): the todo list changed; Waddle reloads it.
 //! - `waddle task new` (`{"op":"new_task","task":NewTask}`): starts a task as the New task
@@ -160,6 +163,11 @@ impl TaskField {
 /// A request arriving on `waddle.sock`.
 pub enum Request {
     Split(Split),
+    /// Keeps the pane of terminal `address` open when it ends (see `Split::replaces`).
+    Replacing {
+        address: String,
+        reply: mpsc::SyncSender<()>,
+    },
     Todos,
     List {
         all: bool,
@@ -310,6 +318,15 @@ fn handle_client(mut stream: UnixStream, tx: &async_channel::Sender<Request>) {
             let _ = writeln!(stream, "{encoded}");
             let _ = stream.flush();
         }
+    } else if v["op"].as_str() == Some("replacing") {
+        let Some(address) = v["address"].as_str().map(String::from) else { return };
+        let (reply, rx) = mpsc::sync_channel(1);
+        if tx.send_blocking(Request::Replacing { address, reply }).is_ok()
+            && rx.recv_timeout(Duration::from_secs(2)).is_ok()
+        {
+            let _ = writeln!(stream, "ok");
+            let _ = stream.flush();
+        }
     } else if v["op"].as_str() == Some("todos") {
         tx.send_blocking(Request::Todos).ok();
     } else if v["op"].as_str() == Some("new_task") {
@@ -416,7 +433,10 @@ fn handle_client(mut stream: UnixStream, tx: &async_channel::Sender<Request>) {
     }
 }
 
-const USAGE: &str = "usage: waddle split [--place right|down] [--folder <dir>] [--name <name>] -- <command> [args…]";
+const USAGE: &str = "usage: waddle split [--place right|down] [--folder <dir>] [--name <name>] -- <command> [args…]
+
+--name <name>  a-z, 0-9, - and _, at most 25: runs the command in this task's split of that name,
+               ending what still runs there, else opens one by that name.";
 const LS_USAGE: &str = "usage: waddle ls [--all] [--json]";
 const SHOW_USAGE: &str = "usage: waddle show <file>…";
 const TASK_USAGE: &str = "usage: waddle task new [--project <dir>]… [--agent claude|antigravity|codex] [--model <m>] [--effort <e>] [--mode <mode>] --prompt <text>|-
@@ -448,12 +468,28 @@ pub fn split(args: &[String]) -> i32 {
     }
     if argv.is_empty() { return fail(USAGE) }
     let here = std::env::current_dir().unwrap_or_else(|_| crate::store::home());
+    let name = match name {
+        Some(name) => {
+            let scope = ["WADDLE_TASK", "WADDLE_SESSION"].into_iter().find_map(std::env::var_os)
+                .unwrap_or_else(|| here.clone().into_os_string());
+            match terminal_name(&name, &scope.to_string_lossy()) {
+                Some(n) => Some(n),
+                None => return fail(USAGE),
+            }
+        }
+        None => None,
+    };
+    let replaces = match name.as_deref().map(end_named) {
+        Some(Ok(old)) => old,
+        Some(Err(e)) => return fail(&format!("hc: {e}")),
+        None => None,
+    };
     let folder = folder.map_or_else(|| here.clone(), |f| here.join(f));
     let address = match crate::hc::run(&folder, name.as_deref(), &argv) {
         Ok(a) => a,
         Err(e) => return fail(&format!("hc: {e}")),
     };
-    let split = Split { address: address.clone(), session: std::env::var("WADDLE_SESSION").ok(), down };
+    let split = Split { address: address.clone(), session: std::env::var("WADDLE_SESSION").ok(), down, replaces };
     if std::env::var_os(RELAY).is_some() {
         if let Err(e) = relay(&split) { eprintln!("waddle split: the pane is not placed: {e}") }
     } else if let Ok(mut stream) = UnixStream::connect(socket()) {
@@ -462,6 +498,30 @@ pub fn split(args: &[String]) -> i32 {
     }
     println!("{address}");
     0
+}
+
+/// The hc name of the split `name` in `scope` (the caller's task): hc names are unique among
+/// live terminals on a machine, and two tasks may each have a `build`. `None` for a name hc
+/// would refuse once suffixed.
+fn terminal_name(name: &str, scope: &str) -> Option<String> {
+    let valid = (1..=25).contains(&name.len()) && name.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_'));
+    // FNV-1a: the same suffix from every build of `waddle`.
+    let hash = scope.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+    valid.then(|| format!("{name}-{:06x}", hash & 0xff_ffff))
+}
+
+/// Ends and removes the terminal going by `name`, if hc has one, so a new one can take the
+/// name; returns its address. A running Waddle first keeps its pane open for the new one.
+fn end_named(name: &str) -> Result<Option<String>, String> {
+    let Some(old) = crate::hc::named(name)? else { return Ok(None) };
+    if std::env::var_os(RELAY).is_none() && let Ok(mut stream) = UnixStream::connect(socket()) {
+        stream.set_read_timeout(Some(Duration::from_secs(3))).ok();
+        writeln!(stream, "{}", serde_json::json!({"op": "replacing", "address": old})).ok();
+        // Waits for `ok` (or the timeout) so the pane is kept before the terminal ends.
+        let _ = BufReader::new(&stream).read_line(&mut String::new());
+    }
+    crate::hc::remove(&old)?;
+    Ok(Some(old))
 }
 
 /// The `waddle ls` command: queries the running Waddle over `waddle.sock`.
@@ -1029,7 +1089,11 @@ pub fn take(machine: &str) -> Result<Vec<Split>, String> {
     if splits.is_empty() { return Ok(vec![]) }
     let cleared = serde_json::json!({"name": SPLITS, "on": machine, "value": null, "version": doc["version"]});
     if crate::hc::call("doc.set", cleared).is_err() { return Ok(vec![]) }
-    Ok(splits.into_iter().map(|s| Split { address: format!("{machine}/{}", s.address), ..s }).collect())
+    Ok(splits.into_iter().map(|s| Split {
+        address: format!("{machine}/{}", s.address),
+        replaces: s.replaces.map(|old| format!("{machine}/{old}")),
+        ..s
+    }).collect())
 }
 
 fn fail(message: &str) -> i32 {
@@ -1047,6 +1111,18 @@ mod tests {
         assert_eq!(relayed(&doc(SPLITS)).as_deref(), Some("eevee"));
         assert_eq!(relayed(&doc("other")), None);
         assert_eq!(relayed(r#"{"jsonrpc":"2.0","method":"event","params":{"terminal":"t1","type":"status"}}"#), None);
+    }
+
+    #[test]
+    fn a_split_name_is_scoped_to_its_task_within_hcs_name_rules() {
+        let build = terminal_name("build", "/tasks/a").unwrap();
+        assert_eq!(build, terminal_name("build", "/tasks/a").unwrap());
+        assert_ne!(build, terminal_name("build", "/tasks/b").unwrap());
+        assert!(build.starts_with("build-") && build.len() == 12);
+        assert_eq!(terminal_name(&"x".repeat(25), "/t").unwrap().len(), 32);
+        for bad in ["", "Build", "a b", "a/b", &"x".repeat(26)] {
+            assert_eq!(terminal_name(bad, "/t"), None, "{bad:?}");
+        }
     }
 
     #[test]
@@ -1088,7 +1164,7 @@ mod tests {
         assert_eq!(got, expected);
 
         let mut stream = UnixStream::connect(&sock).unwrap();
-        let sent = Split { address: "t99".into(), session: Some("sess-1".into()), down: true };
+        let sent = Split { address: "t99".into(), session: Some("sess-1".into()), down: true, replaces: Some("t98".into()) };
         writeln!(stream, "{}", serde_json::to_string(&sent).unwrap()).unwrap();
         assert_eq!(server.join().unwrap(), sent);
 

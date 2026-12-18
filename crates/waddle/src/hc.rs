@@ -234,18 +234,24 @@ pub fn start(session: &Session, resume: bool) -> Result<String, String> {
     let (exe, env) = match on {
         None => {
             let exe = own_exe().map_err(|e| e.to_string())?.to_string_lossy().into_owned();
-            let mut env = vec![format!("WADDLE_SOCKET={}", crate::control::socket().display())];
+            let mut env = vec![format!("WADDLE_SOCKET={}", crate::control::socket().display()), task_env(session)];
             env.push(format!("XDG_STATE_HOME={}", crate::store::state_dir().parent().unwrap().display()));
             env.extend(desktop_env(std::env::vars_os()));
             (exe, env)
         }
-        Some(_) => ("waddle".to_string(), vec![format!("{}=1", crate::control::RELAY)]),
+        Some(_) => ("waddle".to_string(), vec![format!("{}=1", crate::control::RELAY), task_env(session)]),
     };
     let argv = bridge_argv(&exe, session, resume);
     let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
     let mut params = run_params(Some(&cwd.to_string_lossy()), on, &[APP_LABEL, &label], &env, &argv);
     params["name"] = name.into();
     run_api(params)
+}
+
+/// `WADDLE_TASK`: the session's task folder (else its own) as its machine has it, which scopes
+/// its agents' `waddle split --name`.
+fn task_env(session: &Session) -> String {
+    format!("WADDLE_TASK={}", machine::split(session.folder()).1.display())
 }
 
 /// `waddle bridge`'s argv for `session`, run by `exe`.
@@ -281,6 +287,29 @@ pub fn interrupt(address: &str) -> Result<(), String> {
 /// `--rm` is removed the moment it dies, so hc answers the kill with `not_found`.
 pub fn kill(address: &str) -> Result<(), String> {
     match hc_kind(&["kill", "--json", address]) {
+        Ok(_) => Ok(()),
+        Err((kind, _)) if kind == "not_found" => Ok(()),
+        Err((_, message)) => Err(message),
+    }
+}
+
+/// The address of the terminal going by `name`, live or finished; `None` when hc has none.
+pub fn named(name: &str) -> Result<Option<String>, String> {
+    match hc_kind(&["get", "--json", name]) {
+        Ok(out) => {
+            let v: serde_json::Value = serde_json::from_str(&out).map_err(|e| e.to_string())?;
+            Ok(v["address"].as_str().map(String::from))
+        }
+        Err((kind, _)) if kind == "not_found" => Ok(None),
+        Err((_, message)) => Err(message),
+    }
+}
+
+/// Ends the terminal's program (`hc kill` returns once it has ended) and removes the terminal,
+/// which frees its name.
+pub fn remove(address: &str) -> Result<(), String> {
+    kill(address)?;
+    match hc_kind(&["rm", "--json", address]) {
         Ok(_) => Ok(()),
         Err((kind, _)) if kind == "not_found" => Ok(()),
         Err((_, message)) => Err(message),
