@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::agent::Agent;
 use crate::bridge::{
-    Args, BOT_CONTEXT_LIMIT, RawMode, SAVE_MEMORY, drop_queued, extra_dirs, fail, last_session_id,
+    Args, BOT_CONTEXT_LIMIT, RawMode, SAVE_MEMORY, chat_view_note, drop_queued, extra_dirs, fail, last_session_id,
     new_uuid, path_with_own_exe, release, sent_line, spawn_input, stamp, status, summary,
     system_note_with_bot, take_queued, to_input_line,
 };
@@ -184,7 +184,7 @@ impl State {
     }
 
     fn open_thread(&mut self, resume_id: Option<&str>) {
-        let note = system_note_with_bot(&self.args);
+        let note = chat_view_note(system_note_with_bot(&self.args));
         let mut params = json!({
             "cwd": self.cwd,
             "developerInstructions": note,

@@ -10,7 +10,7 @@ use std::sync::mpsc;
 use serde_json::{Value, json};
 
 use crate::bridge::{
-    Args, BOT_CONTEXT_LIMIT, RawMode, SAVE_MEMORY, drop_queued, extra_dirs, fail, last_session_id,
+    Args, BOT_CONTEXT_LIMIT, RawMode, SAVE_MEMORY, chat_view_note, drop_queued, extra_dirs, fail, last_session_id,
     new_uuid, path_with_own_exe, release, sent_line, spawn_input, stamp, status, summary,
     system_note_with_bot, take_queued, to_input_line,
 };
@@ -105,7 +105,7 @@ fn session_params(cwd: &str, note: &str, resume_id: Option<&str>) -> Value {
 
 /// Starts a fresh or resumed ACP session on the running server.
 fn open_session(acp: &mut Acp, cwd: &str, args: &Args, resume_id: Option<&str>) -> (u64, bool) {
-    let note = system_note_with_bot(args);
+    let note = chat_view_note(system_note_with_bot(args));
     match resume_id {
         Some(id) => (acp.request("session/resume", session_params(cwd, &note, Some(id))), true),
         None => (acp.request("session/new", session_params(cwd, &note, None)), false),

@@ -38,6 +38,14 @@ pub(crate) const BOT_CONTEXT_LIMIT: f64 = 0.7;
 /// Tells the agent about `waddle split`, `waddle ls`, `waddle chat new`, `waddle task new`, `waddle task issue`, `waddle task title` and `waddle show` (see `control`), and `waddle todo` (see `todos`).
 const SPLIT_NOTE: &str = "To run something long-running or interactive that the person should see (a dev server, a watcher, a test run, logs), run `waddle split --name <name> -- <command> [args…]`: it opens the command in a terminal pane to the right of this chat (add `--place down` only when the person asks for it) and prints its hc address, for `hc read` (while it runs: hc keeps no screen once it exits), `hc wait`, `hc send` and `hc kill`. Name each split by its purpose (build, test, server, logs) and reuse the name: the next command with that name ends what still runs there and takes the same pane. Open another name only for something that must run at the same time. Run `waddle ls [--all] [--json]` to list Waddle's active tasks and sessions. `waddle chat new [--prompt <text>|-]` opens another agent chat in this task, in a pane to the right of this chat (add `--place down` only when the person asks for it), and prints its session id and hc address (`waddle chat --help` for the agent and its settings). `waddle task new [--project <dir>]… --prompt <text>|-` is only for separate work: it starts a new task with its own folder and agent chat (`waddle task --help`). `waddle show <file>…` opens images in Waddle's image viewer for the person. `waddle todo list|add|update|close` reads and keeps the owner's todo list (`waddle todo --help`). Waddle's bots (long-lived assistants listed by `waddle ls`, where `done` means idle, not ended) take messages with `hc send bot-<name> \"<message>\"`. `waddle task issue <KEY>|clear` links a Linear issue to this chat's task as its timer target; otherwise the task's branches and name give it. When the task turns out to be about something else than its name says, rename it with `waddle task title \"<title>\"`.";
 
+/// Tells an agent whose replies Waddle's chat view shows (not a CLI chat's terminal) what renders there (see `markdown.rs` in waddle-ui).
+const MARKDOWN_NOTE: &str = "Your replies render as markdown in Waddle's chat view (tables, fenced code with a language tag where shell blocks get a Run button, images as `![alt](/absolute/path.png)`, links, task lists); write plain prose and use these only where they help the reader, not for decoration.";
+
+/// `note` with `MARKDOWN_NOTE`, for the bridges whose chats show in the chat view.
+pub(crate) fn chat_view_note(note: String) -> String {
+    format!("{note}\n\n{MARKDOWN_NOTE}")
+}
+
 /// Tells the agent to link each repo it works on into the task folder, so the sidebar shows them (see `forge::repos`),
 /// and lists any context folders selected when creating the task.
 fn task_note(task: &std::path::Path) -> String {
@@ -562,7 +570,7 @@ impl Claude {
         // `waddle split` from claude's commands: this binary at the end of PATH, and who is calling.
         cmd.env("WADDLE_SESSION", session);
         if let Some(joined) = path_with_own_exe() { cmd.env("PATH", joined); }
-        let note = system_note(args.task.as_deref());
+        let note = chat_view_note(system_note(args.task.as_deref()));
         cmd.args(["--append-system-prompt", &note]);
         if let Some(task) = args.task.as_deref().filter(|t| t.parent() == Some(&crate::projects::tasks_dir())) {
             for dir in crate::projects::task_projects(task) {
