@@ -605,7 +605,8 @@ Four crates in one Cargo workspace (ADR-0004):
 | `forge.rs` | A task's repos' merge requests and pipelines, from `glab` or `gh`. |
 | `timer.rs` | `timer_command` from `settings.json`: runs it with `start <target>`, `stop` or `current` and parses `current`'s JSON line (see ADR-0007). |
 | `todos.rs`, `links.rs` | `waddle todo` and `todos.json`: every change is a read-modify-write under a `flock` on `todos.json.lock`, written through a temp file and a rename, so the CLI and the server don't drop each other's change. `links.rs` fetches the state of the todos' GitLab merge requests (`glab api graphql`) and Linear issues (the key goes to `curl` on stdin). |
-| `schedules.rs` | Bots' `schedule.toml`: cron lines, the matching of a local minute, the next matching minute, the line in plain words for the Automations pane, and the rewrite of one run that its editor saves. |
+| `schedules.rs` | Bots' `schedule.toml`: cron lines, the matching of a local minute, the next matching minute, the line in plain words for the Automations pane, and the rewrite of one run that its editor saves or the run it adds. |
+| `automations.rs` | Task automations' files (`automations/<name>.toml`): reading and rewriting them, their run logs, the minute a run is due, the skip and cleanup decisions, a run's names, first message and task with its worktree. `server/state/auto_runs.rs` runs them in the server. |
 | `chat.rs` | Reads a transcript into chat items: messages, thinking, tool calls with results, images and a subagent's prompt and messages (by `parent_tool_use_id`, under its Agent call; `view` gives a subagent's view its items), permission requests and questions with their answers or withdrawal, messages sent or queued and not yet taken in (until claude replays them) and those claude never took in before it exited or restarted (until a `dropped` line), slash commands as typed, `!` commands as Bash rows, the running subagents and background shell commands (from `task_*` events; a command's output file from its Bash call's `backgroundOutputPath`), `/clear`, restarts, errors, compaction, system events, and anything else as a collapsed item; keeps claude's latest prompt suggestion until the next turn starts or claude starts, exits or restarts. |
 | `timeline.rs` | Which items sit on the chat's activity rail, which consecutive calls fold into one row, and a command's short result (test count, commit hash, failing line). |
 | `actions.rs` | Every action with its label and key: the keymap, menus, palette and hints read it. |
@@ -659,21 +660,69 @@ happen, and one in the hour it repeats happens twice. A file that doesn't parse,
 other than `run`, `cron` and `prompt`, shows as an error in the connected windows, again only when
 the error changes.
 
+A task automation makes a new task each run instead (ADR-0008). Each is a file
+`automations/<name>.toml` in Waddle's config folder (`~/.config/waddle/`):
+
+```toml
+cron = "0 7 * * 1-5"    # as in schedule.toml
+prompt = "Run cargo update, build and test; summarise what moved."
+project = "~/dev/waddle" # a repo's main checkout on the server's machine
+agent = "claude"         # optional: claude, antigravity or codex; else the default agent
+model = "opus"           # optional, as is effort; else the agent's
+cleanup_days = 7         # optional, 7 when left out
+notes = true             # optional: runs read automations/<name>/notes.md first
+```
+
+A run makes the task folder `auto-<name>-<yyyymmdd-hhmm>` (the name slugged, the run's local
+minute) titled `<name> · 18 Dec`, with the project in its `.projects` and a worktree of it in
+`~/.worktrees/<task-slug>/<repo>` on the new branch `auto/<name>-<yyyymmdd-hhmm>`, from the
+remote's default branch (`origin/HEAD`) when there is one, else the project's `HEAD`, linked in the
+folder under the repo's name. Its one chat, with the automation's agent, model and effort and the
+default permission mode, starts with a note that this is an automated run of the automation, that
+it doesn't push or open merge requests unless the prompt says so, and, with `notes`, that it reads
+`notes.md` first and appends to it only when the prompt asks; then the prompt. The task stays in
+the background in the sidebar like any other, with a line under its title naming the automation
+and the run's time.
+
+The server reads the files at start, at the start of each minute and right after a save or a
+run, and runs each automation once for the latest minute its cron line matched since its last run
+or since the file was written, whichever is later: a server that was down or asleep across one or
+more runs makes one, for the latest, once hc has listed its terminals. A run whose previous run's
+chat still works or waits on the owner is skipped. Each run is a line in
+`automations/<name>/runs.jsonl` in the state folder: its time, task folder and outcome (`started`,
+`skipped`, `done`, `failed`, `needs-you`), which follows its chat's status: working is started,
+waiting on a permission or question needs-you, done or idle done, and a chat that ends while
+started failed. A run that fails (its task can't be made, its chat can't start or ends mid-turn)
+notifies as a chat that needs the owner does; one waiting on the owner notifies as any chat does;
+one that finishes cleanly gets only its unread dot. A done run older than `cleanup_days` has its
+task removed as *Remove task* does, once: one that refuses (uncommitted changes, other files in
+the folder) stays, and its line in the log says why. Its branch stays. Only this machine's
+projects; remote machines don't run task automations.
+
 The calendar button at the bottom left of the sidebar (or *Automations* in the palette) opens the
 Automations pane beside the focused pane, or focuses it when it is open: every bot's scheduled
-prompts, on this machine and on remote machines, soonest first. Each shows the bot, the cron line
-in plain words where it is simple (`Weekdays 08:30`, `Every 15 minutes`) or as written, the next
-run in the client's local time (`Wed 08:30`, `in 12d` beyond the coming week) and the prompt's
-first line. Its chat button opens the bot's chat. Clicking one opens its editor: the cron line,
-read back live by the server in plain words with its next run (or why it doesn't parse), and the
-prompt. Save rewrites only that run in the bot's `schedule.toml`, on the bot's machine, keeping the
-file's other runs, comments and formatting; the server refuses a line that doesn't parse, an empty
-prompt, or a run that changed in the file since the list was read, and writes nothing. The list
-follows the files at the start of each minute, and right after a save.
+prompts, on this machine and on remote machines, and this machine's task automations, soonest
+first. Each shows the bot or automation's name, the cron line in plain words where it is simple
+(`Weekdays 08:30`, `Every 15 minutes`) or as written, the next run in the client's local time
+(`Wed 08:30`, `in 12d` beyond the coming week), the prompt's first line, and a chip saying what a
+run does (`New task · <project>` or `<bot>'s chat`); a task automation also shows its last five
+runs as dots and the last one's outcome. A bot's chat button opens its chat, a task automation's
+*Runs* button its editor's Runs tab. Clicking one opens its editor: the cron line, read back live
+by the server in plain words with its next run (or why it doesn't parse), *Each run* (continue a
+bot's chat or make a new task, fixed once made), and the prompt; for a bot the bot, for a task
+automation its name (fixed once made), project (this machine's repos, recently used first), agent,
+model and effort, the notes switch and the days after which finished runs are removed, with a Runs
+tab listing its runs (outcome, time, why it failed or stayed; a click opens the run's task) and
+*Run now*, which starts a run at once. *New* opens a blank editor: a bot's run is added at the end
+of its `schedule.toml`, a task automation writes a new file. Save rewrites only what changed,
+keeping the file's other runs or fields, comments and formatting; the server refuses a line that
+doesn't parse, an empty prompt, a project that isn't a git repo, a taken name, or a run or file
+that changed since the list was read, and writes nothing. The list follows the files at the start
+of each minute, and right after a save.
 
 ### Extending
 
-Mods and automations other than bots' scheduled prompts are not built yet. Both would sit beside `app.rs` and use the same pieces:
+Mods are not built yet. They would sit beside `app.rs` and use the same pieces:
 `hc.rs` to start and message sessions, `store.rs` for sessions, and the probe/render split of
 `sidebar_footer.rs` for panels. gpui-kit's `gpui-shell` is a candidate JS runtime for mods.
 

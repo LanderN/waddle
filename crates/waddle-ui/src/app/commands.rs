@@ -924,6 +924,21 @@ fn note(text: String) -> AnyElement {
 pub(super) fn dialog(
     title: String,
     body: Option<AnyElement>,
+    confirm: (&'static str, Hsla),
+    cancel_label: &'static str,
+    touch: bool,
+    on_confirm: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_cancel: impl Fn(&(), &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    dialog_with(title, body, None, confirm, cancel_label, touch, on_confirm, on_cancel)
+}
+
+/// A `dialog` with `left` at the start of its button row.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn dialog_with(
+    title: String,
+    body: Option<AnyElement>,
+    left: Option<AnyElement>,
     (confirm, confirm_bg): (&'static str, Hsla),
     cancel_label: &'static str,
     touch: bool,
@@ -968,6 +983,7 @@ pub(super) fn dialog(
                 .flex()
                 .justify_end()
                 .gap(theme::ICON_GAP)
+                .when_some(left, |d, left| d.child(left).child(div().flex_1()))
                 .child(button("dialog-cancel", cancel_label, theme::selected(), theme::text()).on_click(move |_, window, cx| cancel2(&(), window, cx)))
                 .child(button("dialog-confirm", confirm, confirm_bg, theme::pane()).on_click(on_confirm)),
         );

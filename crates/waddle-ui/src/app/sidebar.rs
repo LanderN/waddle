@@ -102,6 +102,9 @@ impl Waddle {
                 };
                 lines.insert(0, div().flex_none().h(theme::META_LINE).flex().items_center().child(pill).into_any_element());
             }
+            if let Some((name, at)) = self.tasks.iter().find(|t| &t.path == task).and_then(|t| t.automation.as_ref()) {
+                lines.insert(0, origin_line(name, *at).into_any_element());
+            }
             if !lines.is_empty() {
                 card = card.child(
                     div()
@@ -930,6 +933,16 @@ impl Waddle {
             .context_menu(move |menu, _, _| fill_menu(menu, &weak, &items))
             .into_any_element()
     }
+}
+
+/// The automation whose run made a task, and when: `Dependency bumps · Thu 07:00`.
+fn origin_line(name: &str, at: i64) -> impl IntoElement {
+    const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    let (wday, hour, min) = platform::local(at);
+    div().flex_none().h(theme::META_LINE).flex().items_center().gap(theme::ROW_GAP).min_w_0()
+        .text_xs().text_color(theme::faint())
+        .child(Icon::new(IconName::CalendarClock).size(theme::ICON_XS))
+        .child(div().truncate().child(format!("{name} · {} {hour:02}:{min:02}", DAYS[wday.clamp(0, 6) as usize])))
 }
 
 /// A bot card's subtitle size.

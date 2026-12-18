@@ -426,7 +426,7 @@ fn row(label: &str, description: Option<&str>, control: impl IntoElement) -> Div
 type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// Options side by side in one rim, the current one raised.
-fn segmented(id: &'static str, options: Vec<(&'static str, bool, impl Fn(&ClickEvent, &mut Window, &mut App) + 'static)>) -> Div {
+pub(super) fn segmented(id: &'static str, options: Vec<(&'static str, bool, impl Fn(&ClickEvent, &mut Window, &mut App) + 'static)>) -> Div {
     div().flex().h(CONTROL).rounded(theme::RADIUS).overflow_hidden().border_1().border_color(theme::divider()).bg(theme::surface())
         .children(options.into_iter().enumerate().map(|(i, (label, on, click))| {
             div().id((id, i)).h_full().px(theme::PANEL_PAD).flex().items_center().text_sm().cursor_pointer()
@@ -438,7 +438,7 @@ fn segmented(id: &'static str, options: Vec<(&'static str, bool, impl Fn(&ClickE
 }
 
 /// A value between − and + buttons.
-fn stepper(id: &'static str, value: String, minus: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+pub(super) fn stepper(id: &'static str, value: String, minus: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     plus: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Div {
     let side = |i: usize, label: &'static str, click: Click| div().id((id, i)).w(CONTROL).h_full().flex().items_center().justify_center()
         .text_color(theme::secondary()).cursor_pointer().hover(|s| s.text_color(theme::text())).on_click(click).child(label);
@@ -449,7 +449,7 @@ fn stepper(id: &'static str, value: String, minus: impl Fn(&ClickEvent, &mut Win
 }
 
 /// A field-shaped button with a caret, for a dropdown of choices.
-fn field_button(id: &'static str, label: &str) -> Button {
+pub(super) fn field_button(id: &'static str, label: &str) -> Button {
     Button::new(id).outline().h(CONTROL).min_w(FIELD).child(div().w_full().flex().items_center().justify_between().gap(theme::ICON_GAP)
         .child(div().truncate().text_sm().text_color(theme::text()).child(label.to_string()))
         .child(Icon::new(IconName::ChevronDown).size(theme::ICON_SM).text_color(theme::faint())))
