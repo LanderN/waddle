@@ -1190,9 +1190,14 @@ impl ChatView {
                 let peer = self.peer(from, cx);
                 let room = self.image_room(BUBBLE, 2. * theme::PANEL_PAD.0 + PEER_AVATAR.0 + theme::ICON_GAP.0);
                 let md = self.md(room, entity.clone());
-                // In a phone-wide pane a long message folds to its first lines.
+                // In a phone-wide pane a long message folds to its first lines; a long subagent
+                // report folds at any width.
                 let long = text.lines().count() > 4 || text.chars().count() > 400;
-                let folded = long && (1. ..PHONE_WIDTH).contains(&self.width.get()) && !self.open.contains(&ix);
+                let fold = match from {
+                    Sender::Subagent(_) => text.lines().count() > REPORT_LINES,
+                    _ => long && (1. ..PHONE_WIDTH).contains(&self.width.get()),
+                };
+                let folded = fold && !self.open.contains(&ix);
                 let body = if folded {
                     let preview: String = text.lines().take(3).collect::<Vec<_>>().join("\n");
                     div().flex().flex_col().gap(theme::TIGHT_GAP)
@@ -2254,7 +2259,7 @@ fn bubble() -> Div {
 /// Who sent a message, as its row shows them.
 struct Peer {
     name: String,
-    /// What the sender is: "bot" or "chat".
+    /// What the sender is: "bot", "chat" or "subagent".
     kind: Option<&'static str>,
     avatar: Avatar,
 }
@@ -2275,6 +2280,7 @@ impl ChatView {
         let other = |name: &str, icon| Peer { name: name.to_string(), kind: None, avatar: Avatar::Icon(icon) };
         match from {
             Sender::Session(name) => other(name, IconName::MessageSquare),
+            Sender::Subagent(name) => Peer { name: name.clone(), kind: Some("subagent"), avatar: Avatar::Icon(IconName::Bot) },
             Sender::Terminal(name) => {
                 if let Some(bot) = name.strip_prefix("bot-") {
                     let avatar = app.and_then(|a| a.avatar(bot)).map_or_else(|| Avatar::Letter(bot.to_string()), Avatar::Image);
@@ -2292,6 +2298,8 @@ impl ChatView {
 
 /// How wide (in rems) a pane is at most for a long message from another session to fold.
 const PHONE_WIDTH: f32 = 32.;
+/// How many lines a subagent's report shows unfolded.
+const REPORT_LINES: usize = 12;
 const PEER_AVATAR: Rems = Rems(24. / theme::REM);
 
 /// A message from another session: on the left, the sender's avatar beside a neutral bubble (the

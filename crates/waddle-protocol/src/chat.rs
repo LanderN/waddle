@@ -97,7 +97,7 @@ pub enum Item {
     Note(String),
     /// A message from another session: one a terminal sent with `hc send` (see `hc_message`),
     /// one another Claude session sent (Claude Code's SendMessage between sessions), or a
-    /// subagent's report whose Agent call isn't in the chat. `at`: when it arrived.
+    /// subagent's hand-back report (its Agent call keeps a copy too). `at`: when it arrived.
     Message { from: Sender, text: String, at: Option<i64> },
     /// Something shown collapsed under a label, opening to `body`: a content block or line type
     /// Waddle doesn't render, a hidden message, a note's details.
@@ -112,6 +112,8 @@ pub enum Sender {
     Terminal(String),
     /// A Claude session or subagent, by the name claude gives it.
     Session(String),
+    /// A subagent of this chat handing back its report, by its Agent call's description.
+    Subagent(String),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -894,7 +896,11 @@ impl Transcript {
             };
             let tool = origin["from"].as_str().and_then(|t| self.tasks.get(t)).cloned();
             match tool.and_then(|t| self.tool_mut(&t)) {
-                Some(tool) => tool.children.push(Item::Assistant { text, summary: false }),
+                Some(tool) => {
+                    tool.children.push(Item::Assistant { text: text.clone(), summary: false });
+                    let name = tool.input["description"].as_str().filter(|d| !d.is_empty()).unwrap_or(&tool.name).to_string();
+                    self.items.push(Item::Message { from: Sender::Subagent(name), text, at: line_time(v) });
+                }
                 None => {
                     let name = origin["name"].as_str().or(origin["from"].as_str()).unwrap_or("another session");
                     let from = if origin["handback"] == true { format!("{name} subagent") } else { name.to_string() };
@@ -1535,6 +1541,7 @@ mod tests {
         assert!(matches!(&agent.children[1], Item::Tool(b) if b.result.as_deref() == Some("a\nb") && b.denied.as_deref() == Some("[Destructive]")
             && b.started == Some(1796976529)));
         assert!(matches!(&agent.children[2], Item::Assistant { text, .. } if text == "2 entries"));
+        assert!(matches!(&t.items[2], Item::Message { from: Sender::Subagent(from), text, .. } if from == "count" && text == "2 entries"));
         assert_eq!(t.view(Some("agent1")).len(), 3);
         assert!(t.view(Some("bash1")).is_empty());
         let [(running, run)] = t.running()[..] else { panic!("one running subagent") };
@@ -1550,14 +1557,14 @@ mod tests {
         t.add(&json!({"type": "system", "subtype": "task_notification", "task_id": "bg2", "tool_use_id": "bash2", "status": "completed"}));
         t.add(&json!({"type": "system", "subtype": "task_updated", "task_id": "bg1", "patch": {"status": "killed"}}));
         assert!(t.background().is_empty());
-        assert!(matches!(&t.items[2], Item::Question { answer: Answer::Allowed, answers, .. } if answers["Colour?"] == "Blue"));
-        assert!(matches!(&t.items[3], Item::Permission { answer: Answer::Withdrawn, .. }));
-        assert_eq!(t.items.len(), 4);
+        assert!(matches!(&t.items[3], Item::Question { answer: Answer::Allowed, answers, .. } if answers["Colour?"] == "Blue"));
+        assert!(matches!(&t.items[4], Item::Permission { answer: Answer::Withdrawn, .. }));
+        assert_eq!(t.items.len(), 5);
         t.add(&json!({"type": "system", "subtype": "task_notification", "task_id": "task1", "tool_use_id": "agent1", "status": "completed",
             "usage": {"duration_ms": 38000}}));
         assert!(t.running().is_empty());
         assert!(matches!(&t.items[1], Item::Tool(a) if a.duration_ms == Some(38000)));
-        assert_eq!(t.items.len(), 4);
+        assert_eq!(t.items.len(), 5);
         t.add(&json!({"type": "user", "isReplay": true, "isSynthetic": true, "parent_tool_use_id": null,
             "message": {"role": "user", "content": "<cross-session-message from=\"uds:/run/user/1000/cc-socks/439810.sock\" from-name=\"Testing session\" from-mode=\"prompting\">\nPlease apply the patch.\n</cross-session-message>"},
             "origin": {"kind": "peer", "from": "uds:/run/user/1000/cc-socks/439810.sock", "name": "Testing session",
@@ -1566,8 +1573,8 @@ mod tests {
             "message": {"role": "user", "content": "Another Claude session sent a message:\n<agent-message from=\"gone\">\n[Subagent hand-back] Preamble. The report follows:\n  Done.\n</agent-message>"},
             "origin": {"kind": "peer", "from": "gone", "senderTaskId": "gone", "handback": true, "name": "general-purpose",
                 "body": "[Subagent hand-back] Preamble. The report follows:\n  Done.\n  \n  Tests pass."}}));
-        assert!(matches!(&t.items[4], Item::Message { from: Sender::Session(from), text, .. } if from == "Testing session" && text == "Please apply the patch."));
-        assert!(matches!(&t.items[5], Item::Message { from: Sender::Session(from), text, .. } if from == "general-purpose subagent" && text == "Done.\n\nTests pass."));
+        assert!(matches!(&t.items[5], Item::Message { from: Sender::Session(from), text, .. } if from == "Testing session" && text == "Please apply the patch."));
+        assert!(matches!(&t.items[6], Item::Message { from: Sender::Session(from), text, .. } if from == "general-purpose subagent" && text == "Done.\n\nTests pass."));
         assert_eq!(model_label("claude-opus-5-5[1m]"), "Opus 5.5");
         t.add(&json!({"type": "control_response", "response": {"subtype": "success", "request_id": "interrupt1", "response": {}}}));
         t.add(&json!({"type": "control_response", "response": {"subtype": "error", "request_id": "model1", "error": "Unknown model"}}));
@@ -1576,14 +1583,14 @@ mod tests {
             "api_refusal_category": "cyber", "api_refusal_explanation": "Flagged as cyber.",
             "content": "Fable 5.2's safeguards flagged this message. Switched to Opus 4.8."}));
         t.add(&json!({"type": "system", "subtype": "model_refusal_fallback", "direction": "stay", "content": "Kept Fable 5.2."}));
-        assert!(matches!(&t.items[6], Item::Notice(text) if text == "Unknown model"));
-        assert!(matches!(&t.items[7], Item::Folded { label, body } if label == "Switched to Opus 4.8 after a safeguard flag (cyber)"
+        assert!(matches!(&t.items[7], Item::Notice(text) if text == "Unknown model"));
+        assert!(matches!(&t.items[8], Item::Folded { label, body } if label == "Switched to Opus 4.8 after a safeguard flag (cyber)"
             && body == "Flagged as cyber.\n\nFable 5.2's safeguards flagged this message. Switched to Opus 4.8.\n\nRequest req_1"));
-        assert!(matches!(&t.items[8], Item::Note(text) if text == "Kept Fable 5.2."));
+        assert!(matches!(&t.items[9], Item::Note(text) if text == "Kept Fable 5.2."));
         t.add(&json!({"type": "user", "isMeta": true, "parent_tool_use_id": "agent1",
             "message": {"role": "user", "content": [{"type": "text", "text": "[Image: original 1500x2800]"}]}}));
         assert!(matches!(&t.items[1], Item::Tool(a) if matches!(a.children.last(), Some(Item::Folded { label, .. }) if label == "Hidden message · meta")));
-        assert_eq!(t.items.len(), 9);
+        assert_eq!(t.items.len(), 10);
     }
 
     #[test]
