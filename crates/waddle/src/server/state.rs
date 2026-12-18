@@ -843,18 +843,17 @@ impl ServerState {
     fn start_session(&mut self, shared: &SharedState, id: &str, first: Option<String>, mut resume: bool) -> Result<(), String> {
         let Some(session) = self.session(id) else { return Ok(()) };
         let state = self.state_of(session)?;
-        // A bot follows the setting each time it starts, afresh when that changes how it runs.
+        // A bot follows the setting each time it starts, afresh when that changes how it runs; one
+        // on another machine follows that machine's setting, so it runs as its own record says.
         let agent_cli = self.settings.agent_cli;
-        let switched = self.sessions.iter_mut().find(|s| s.id == id && s.bot.is_some() && s.cli != agent_cli).map(|s| {
+        if let Some(s) = self
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == id && s.bot.is_some() && s.machine().is_none() && s.cli != agent_cli)
+        {
             s.cli = agent_cli;
-            s.clone()
-        });
-        if let Some(session) = switched {
             resume = false;
             store::save(&self.sessions);
-            if let Some(m) = session.machine().map(str::to_string) {
-                self.sync_remote_session(&session, machine::SessionPatch::upsert(&m, &session));
-            }
         }
         let session = self.session(id).expect("found above").clone();
         let first = first.map(|text| (store::session_file(&state, id, "first"), text));

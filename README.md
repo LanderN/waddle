@@ -280,8 +280,9 @@ on any tab (by its title), which it shows.
   GitHub ones (picked by the remote's host); a detached HEAD has none.
 - **Agent CLI**: *Run agents in their own CLI* in Settings, or *Agent CLI instead of chat* in the palette (`"agent_cli": true` in
   `settings.json`) runs each new chat in the agent's own interactive CLI (`claude`, `codex`,
-  `agy`) in place of Waddle's chat, and so do bots from their next start (with a fresh context
-  when that changes how they run). Existing chats keep the way they started in, unless moved: a
+  `agy`) in place of Waddle's chat, and so do this machine's bots from their next start (with a
+  fresh context when that changes how they run); a bot on another machine follows the setting
+  there. Existing chats keep the way they started in, unless moved: a
   Claude chat on this machine that is not a bot has *Switch to CLI* or *Switch to chat view* in its
   menus, which ends it if it runs and resumes the same conversation (the newest after a `/clear`)
   the other way. Waddle's chat then shows the turns that ran in the CLI, copied from claude's
