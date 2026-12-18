@@ -945,12 +945,13 @@ pub(super) fn dialog_with(
     on_confirm: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_cancel: impl Fn(&(), &mut Window, &mut App) + 'static,
 ) -> AnyElement {
+    let style = theme::style();
     let button = |id: &'static str, label: &'static str, bg: Hsla, fg: Hsla| {
         div()
             .id(id)
             .h(if touch { theme::TOUCH } else { theme::ROW })
             .px(if touch { theme::CONTENT_PAD } else { theme::ROW_PAD_X })
-            .rounded(theme::RADIUS)
+            .rounded(theme::capsule(theme::RADIUS))
             .flex()
             .items_center()
             .cursor_pointer()
@@ -960,20 +961,23 @@ pub(super) fn dialog_with(
             .hover(|s| s.opacity(0.9))
             .child(label)
     };
+    let edge = style.edge.filter(|_| style.glass.is_some()).unwrap_or_else(theme::divider);
     let cancel = std::rc::Rc::new(on_cancel);
     let cancel2 = cancel.clone();
     let card = div()
         .id("dialog")
+        .relative()
         .w_full()
         .max_w(theme::DIALOG)
         .p(if touch { theme::CONTENT_PAD } else { theme::CARD_PAD })
         .flex()
         .flex_col()
         .gap(theme::SECTION_GAP)
-        .rounded(theme::RADIUS_XL)
+        .rounded(if style.glass.is_some() { theme::panel_radius() } else { theme::RADIUS_XL })
         .border_1()
-        .border_color(theme::divider())
+        .border_color(edge)
         .bg(theme::surface())
+        .shadow(theme::panel_shadow())
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(title))
         .children(body)
@@ -981,12 +985,16 @@ pub(super) fn dialog_with(
             div()
                 .pt(theme::ICON_GAP)
                 .flex()
+                .items_center()
                 .justify_end()
                 .gap(theme::ICON_GAP)
                 .when_some(left, |d, left| d.child(left).child(div().flex_1()))
-                .child(button("dialog-cancel", cancel_label, theme::selected(), theme::text()).on_click(move |_, window, cx| cancel2(&(), window, cx)))
+                .child(button("dialog-cancel", cancel_label, style.glass.unwrap_or_else(theme::selected), theme::text())
+                    .when_some(style.glass, |d, _| d.relative().border_1().border_color(edge).children(theme::highlight(Rems(999.))))
+                    .on_click(move |_, window, cx| cancel2(&(), window, cx)))
                 .child(button("dialog-confirm", confirm, confirm_bg, theme::pane()).on_click(on_confirm)),
-        );
+        )
+        .children(style.glass.and_then(|_| theme::highlight(theme::panel_radius())));
     div()
         .id("dialog-scrim")
         .absolute()

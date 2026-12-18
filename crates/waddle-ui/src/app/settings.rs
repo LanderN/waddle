@@ -3,7 +3,7 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, Sizable};
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement;
@@ -26,7 +26,7 @@ const fn r(px: f32) -> Rems {
 const COLUMN: Rems = r(720.);
 const ROW_MIN: Rems = r(52.);
 const SECTION_TOP: Rems = r(22.);
-const CONTROL: Rems = r(34.);
+pub(super) const CONTROL: Rems = r(34.);
 const FIELD: Rems = r(200.);
 const STEP_VALUE: Rems = r(52.);
 const THEME_CARD: Rems = r(110.);
@@ -71,7 +71,7 @@ impl Waddle {
                 .child(stepper("zoom", format!("{:.0}%", theme::scale() * 100.),
                     cx.listener(|this, _, window, cx| this.run(Act::ZoomOut, Target::Focused, window, cx)),
                     cx.listener(|this, _, window, cx| this.run(Act::ZoomIn, Target::Focused, window, cx))))
-                .child(Button::new("zoom-reset").outline().h(CONTROL).label("Reset")
+                .child(control_button(Button::new("zoom-reset"), cx).h(CONTROL).label("Reset")
                     .on_click(cx.listener(|this, _, window, cx| this.run(Act::ZoomReset, Target::Focused, window, cx)))),
         ));
         let width = self.settings.chat_width;
@@ -176,10 +176,10 @@ impl Waddle {
                 }
                 menu
             });
-        div().w(FIELD_WIDE).flex().items_center().rounded(theme::RADIUS).border_1().border_color(theme::divider()).bg(theme::surface())
+        control_box(div().w(FIELD_WIDE).flex().items_center()
             .when(which != FontField::Ui, |d| d.font_family(theme::font_mono()))
             .child(div().flex_1().min_w_0().child(Input::new(&state).appearance(false).h(CONTROL)))
-            .child(list)
+            .child(list))
     }
 
     /// A font size between − and + buttons, a px at a time.
@@ -342,7 +342,7 @@ impl Waddle {
         let current = agent.normalize_mode(self.settings.mode.as_deref());
         let label = agent.modes().iter().find(|(v, _)| v.map(String::from) == current).map_or("Default", |(_, l)| l);
         let weak = cx.entity().downgrade();
-        field_button("mode", label).dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+        field_button("mode", label, cx).dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
             for (value, label) in agent.modes() {
                 let weak = weak.clone();
                 let mode = value.map(String::from);
@@ -425,32 +425,67 @@ fn row(label: &str, description: Option<&str>, control: impl IntoElement) -> Div
 
 type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
+/// A control's box: in a glass theme a glass capsule with the theme's rim, else a surface box with
+/// a divider rim. Add the children first: the glass highlight goes last.
+pub(super) fn control_box(d: Div) -> Div {
+    let style = theme::style();
+    match style.glass {
+        Some(glass) => d.relative().rounded_full().bg(glass).border_1().border_color(style.edge.unwrap_or_else(theme::divider))
+            .children(theme::highlight(Rems(999.))),
+        None => d.rounded(theme::RADIUS).border_1().border_color(theme::divider()).bg(theme::surface()),
+    }
+}
+
+/// A button shaped as a control (see `control_box`): an outline button outside a glass theme.
+pub(super) fn control_button(button: Button, cx: &App) -> Button {
+    let style = theme::style();
+    match (style.glass, style.glass_hover) {
+        (Some(glass), Some(hover)) => button
+            .custom(ButtonCustomVariant::new(cx).color(glass).foreground(theme::text()).hover_foreground(theme::text()).hover(hover).active(hover))
+            .relative().rounded(px(999.)).border_1().border_color(style.edge.unwrap_or_else(theme::divider))
+            .children(theme::highlight(Rems(999.))),
+        _ => button.outline(),
+    }
+}
+
 /// Options side by side in one rim, the current one raised.
-pub(super) fn segmented(id: &'static str, options: Vec<(&'static str, bool, impl Fn(&ClickEvent, &mut Window, &mut App) + 'static)>) -> Div {
-    div().flex().h(CONTROL).rounded(theme::RADIUS).overflow_hidden().border_1().border_color(theme::divider()).bg(theme::surface())
-        .children(options.into_iter().enumerate().map(|(i, (label, on, click))| {
-            div().id((id, i)).h_full().px(theme::PANEL_PAD).flex().items_center().text_sm().cursor_pointer()
-                .map(|d| if on { d.bg(theme::selected()).text_color(theme::text()) } else { d.text_color(theme::secondary()) })
-                .hover(|s| s.text_color(theme::text()))
-                .on_click(click)
-                .child(label)
-        }))
+pub(super) fn segmented<S: Into<SharedString>>(id: &'static str, options: Vec<(S, bool, impl Fn(&ClickEvent, &mut Window, &mut App) + 'static)>) -> Div {
+    let style = theme::style();
+    let raised = style.glass_hover.unwrap_or_else(theme::selected);
+    let segments = options.into_iter().enumerate().map(|(i, (label, on, click))| {
+        div().id((id, i)).h_full().px(theme::PANEL_PAD).flex().items_center().text_sm().cursor_pointer()
+            .when(style.glass.is_some(), |d| d.rounded_full())
+            .map(|d| if on { d.bg(raised).text_color(theme::text()) } else { d.text_color(theme::secondary()) })
+            .hover(|s| s.text_color(theme::text()))
+            .on_click(click)
+            .child(label.into())
+    });
+    let d = div().flex().h(CONTROL).overflow_hidden().children(segments);
+    // Glass segments sit inside the capsule as capsules of their own.
+    control_box(if style.glass.is_some() { d.p(px(3.)).gap(px(2.)) } else { d })
 }
 
 /// A value between − and + buttons.
 pub(super) fn stepper(id: &'static str, value: String, minus: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     plus: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Div {
+    let style = theme::style();
     let side = |i: usize, label: &'static str, click: Click| div().id((id, i)).w(CONTROL).h_full().flex().items_center().justify_center()
-        .text_color(theme::secondary()).cursor_pointer().hover(|s| s.text_color(theme::text())).on_click(click).child(label);
-    div().flex().items_center().h(CONTROL).rounded(theme::RADIUS).border_1().border_color(theme::divider()).bg(theme::surface())
+        .text_color(theme::secondary()).cursor_pointer()
+        .when(style.glass.is_some(), |d| d.rounded_full())
+        .hover(|s| match style.glass_hover {
+            Some(hover) => s.text_color(theme::text()).bg(hover),
+            None => s.text_color(theme::text()),
+        })
+        .on_click(click).child(label);
+    control_box(div().flex().items_center().h(CONTROL)
         .child(side(0, "−", Box::new(minus)))
         .child(div().min_w(STEP_VALUE).flex().justify_center().text_sm().font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(value))
-        .child(side(1, "+", Box::new(plus)))
+        .child(side(1, "+", Box::new(plus))))
 }
 
 /// A field-shaped button with a caret, for a dropdown of choices.
-pub(super) fn field_button(id: &'static str, label: &str) -> Button {
-    Button::new(id).outline().h(CONTROL).min_w(FIELD).child(div().w_full().flex().items_center().justify_between().gap(theme::ICON_GAP)
+pub(super) fn field_button(id: &'static str, label: &str, cx: &App) -> Button {
+    control_button(Button::new(id), cx).h(CONTROL).min_w(FIELD).child(div().w_full().flex().items_center().justify_between().gap(theme::ICON_GAP)
         .child(div().truncate().text_sm().text_color(theme::text()).child(label.to_string()))
         .child(Icon::new(IconName::ChevronDown).size(theme::ICON_SM).text_color(theme::faint())))
 }

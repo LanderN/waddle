@@ -15,7 +15,7 @@ use waddle_protocol::model::{Automation, AutomationRun, RunOutcome, TaskAutomati
 use waddle_protocol::wire::ClientMsg;
 
 use super::commands::dialog_with;
-use super::settings::{field_button, segmented, stepper};
+use super::settings::{CONTROL, field_button, segmented, stepper};
 use super::todos::detail_button;
 use super::{Target, Waddle};
 use crate::actions::Act;
@@ -269,24 +269,19 @@ impl Waddle {
             self.automations.iter().find(|x| x.task.as_ref().is_some_and(|t| t.name == *name)).or(Some(a))
         }).map(|a| a.runs.as_slice()).unwrap_or_default();
         let has_runs = edit.automation.as_ref().is_some_and(|a| a.task.is_some());
-        let tabs = has_runs.then(|| {
-            let tab = |i: usize, label: String, which: Tab| div().id(("automation-tab", i)).px(theme::ROW_PAD_X).py(theme::ROW_GAP)
-                .text_sm().cursor_pointer().border_b_2()
-                .map(|d| if edit.tab == which { d.border_color(theme::secondary()).text_color(theme::text()) } else { d.border_color(gpui_kit::transparent_black()).text_color(theme::faint()) })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(e) = &mut this.automation_edit { e.tab = which }
-                    cx.notify();
-                }))
-                .child(label);
-            div().flex().gap(theme::TIGHT_GAP).border_b_1().border_color(theme::divider())
-                .child(tab(0, "Settings".into(), Tab::Settings))
-                .child(tab(1, format!("Runs · {}", runs.len()), Tab::Runs))
+        let tab = |which: Tab| cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
+            if let Some(e) = &mut this.automation_edit { e.tab = which }
+            cx.notify();
         });
+        let tabs = has_runs.then(|| div().flex().child(segmented("automation-tab", vec![
+            ("Settings".to_string(), edit.tab == Tab::Settings, tab(Tab::Settings)),
+            (format!("Runs · {}", runs.len()), edit.tab == Tab::Runs, tab(Tab::Runs)),
+        ])));
         let body = match edit.tab {
             Tab::Runs if has_runs => self.runs_tab(runs, cx),
             _ => self.settings_tab(edit, cx),
         };
-        let body = div().flex().flex_col().gap(theme::ROW_GAP).children(tabs).child(body)
+        let body = div().flex().flex_col().gap(theme::PANEL_PAD).children(tabs).child(body)
             .children(edit.error.clone().map(|e| div().text_xs().text_color(theme::error()).child(e)));
         let left = edit.automation.as_ref().map(|a| match &a.task {
             Some(task) => {
@@ -337,7 +332,7 @@ impl Waddle {
             ("Continue a bot's chat", !edit.task, kind(false)),
             ("New task", edit.task, kind(true)),
         ]);
-        let mut body = div().flex().flex_col().gap(theme::ROW_GAP);
+        let mut body = div().flex().flex_col().gap(theme::PANEL_PAD);
         if edit.task {
             // The name is the file's: an automation keeps it.
             let name = match &edit.automation {
@@ -345,26 +340,23 @@ impl Waddle {
                     .child(a.task.as_ref().map(|t| t.name.clone()).unwrap_or_default()),
                 None => field(&edit.name, cx),
             };
-            body = body.child(label("NAME")).child(name);
+            body = body.child(column("NAME", name));
         }
-        body = body.child(label("SCHEDULE"))
-            .child(field(&edit.cron, cx))
-            .child(reading.text_xs())
-            .child(label("EACH RUN"))
-            .child(kinds.when(existing, |d| d.opacity(0.6)));
+        body = body.child(column("SCHEDULE", field(&edit.cron, cx)).child(reading.px(theme::ROW_PAD_X).text_xs()))
+            .child(column("EACH RUN", div().flex().child(kinds.when(existing, |d| d.opacity(0.6))))
+                .when(edit.task, |d| d.child(div().px(theme::ROW_PAD_X).text_xs().text_color(theme::faint())
+                    .child("Each run makes a task with a worktree of the project and one chat that starts with the prompt."))));
         body = if edit.task {
-            body.child(div().text_xs().text_color(theme::faint())
-                    .child("Each run makes a task with a worktree of the project and one chat that starts with the prompt."))
-                .child(div().flex().gap(theme::ICON_GAP)
-                    .child(column("PROJECT", self.project_menu(edit, cx)))
-                    .child(column("AGENT", self.agent_menu(edit, cx)))
-                    .child(column("MODEL · EFFORT", self.model_menu(edit, cx))))
+            body.child(div().flex().gap(theme::ICON_GAP)
+                .child(column("PROJECT", self.project_menu(edit, cx)))
+                .child(column("AGENT", self.agent_menu(edit, cx)))
+                .child(column("MODEL · EFFORT", self.model_menu(edit, cx))))
         } else {
-            body.child(label("BOT")).child(self.bot_menu(edit, cx))
+            body.child(column("BOT", self.bot_menu(edit, cx)))
         };
-        body = body.child(label("PROMPT")).child(textarea(&edit.prompt, cx));
+        body = body.child(column("PROMPT", textarea(&edit.prompt, cx)));
         if edit.task {
-            body = body.child(div().pt(theme::ICON_GAP).flex().items_center().gap(theme::ICON_GAP).text_sm().text_color(theme::secondary())
+            body = body.child(div().flex().items_center().gap(theme::ICON_GAP).text_sm().text_color(theme::secondary())
                 .child(Switch::new("automation-notes").checked(edit.notes).on_click(cx.listener(|this, on: &bool, _, cx| {
                     if let Some(e) = &mut this.automation_edit { e.notes = *on }
                     cx.notify();
@@ -386,16 +378,18 @@ impl Waddle {
 
     fn runs_tab(&self, runs: &[AutomationRun], cx: &mut Context<Self>) -> Div {
         let now = platform::now_secs();
+        let style = theme::style();
+        let hover = style.glass_hover.unwrap_or_else(theme::selected);
         let rows = runs.iter().enumerate().map(|(i, r)| {
             let task = r.task.clone().filter(|t| self.tasks.iter().any(|x| x.path == *t));
             let note = r.note.clone().or_else(|| (r.cleaned && task.is_none()).then(|| "removed".into()));
             div().id(("automation-run", i)).flex().items_center().gap(theme::ICON_GAP).px(theme::ROW_PAD_X).py(theme::ROW_GAP)
-                .rounded(theme::RADIUS_SM).text_sm()
+                .rounded(theme::capsule(theme::RADIUS_SM)).text_sm()
                 .child(run_dot(r.outcome))
                 .child(div().w(theme::DIALOG / 6.).flex_none().text_color(outcome_colour(r.outcome)).child(r.outcome.label()))
                 .child(div().flex_none().text_color(theme::text()).child(when(r.at, now)))
                 .child(div().flex_1().min_w_0().truncate().text_xs().text_color(theme::faint()).children(note))
-                .when_some(task, |d, task| d.cursor_pointer().hover(|s| s.bg(theme::selected()))
+                .when_some(task, |d, task| d.cursor_pointer().hover(move |s| s.bg(hover))
                     .child(Icon::new(IconName::Folder).size(theme::ICON_SM).text_color(theme::faint()))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.edit_automation(None, window, cx);
@@ -403,7 +397,11 @@ impl Waddle {
                     })))
         });
         let list = div().id("automation-runs").max_h(theme::DIALOG / 1.25).overflow_y_scrollbar().flex().flex_col()
-            .rounded(theme::RADIUS).border_1().border_color(theme::divider()).bg(theme::pane()).p(theme::ROW_GAP)
+            .border_1().p(theme::ROW_GAP)
+            .map(|d| match style.glass {
+                Some(glass) => d.rounded(theme::card_radius()).bg(glass).border_color(style.edge.unwrap_or_else(theme::divider)).p(theme::TIGHT_GAP),
+                None => d.rounded(theme::RADIUS).bg(theme::pane()).border_color(theme::divider()),
+            })
             .children(rows)
             .when(runs.is_empty(), |d| d.child(div().p(theme::ROW_PAD_X).text_sm().text_color(theme::faint()).child("No runs yet")));
         div().flex().flex_col().gap(theme::ROW_GAP).child(list)
@@ -415,7 +413,7 @@ impl Waddle {
         let choices = self.repo_projects();
         let weak = cx.entity().downgrade();
         let shown = picked.as_deref().map(project_name).unwrap_or_else(|| "Pick a repo".into());
-        field_button("automation-project", &shown).min_w(px(0.)).w_full()
+        field_button("automation-project", &shown, cx).min_w(px(0.)).w_full()
             .dropdown_menu(move |mut menu, _, _| {
                 menu = menu.scrollable(true).max_h(px(320.));
                 for p in &choices {
@@ -436,7 +434,7 @@ impl Waddle {
         let picked = edit.agent;
         let agents = self.agents_on(None).to_vec();
         let weak = cx.entity().downgrade();
-        field_button("automation-agent", picked.map_or("Default", |a| a.label())).min_w(px(0.)).w_full()
+        field_button("automation-agent", picked.map_or("Default", |a| a.label()), cx).min_w(px(0.)).w_full()
             .dropdown_menu(move |mut menu, _, _| {
                 for choice in std::iter::once(None).chain(agents.iter().copied().map(Some)) {
                     let weak = weak.clone();
@@ -465,7 +463,7 @@ impl Waddle {
             _ => format!("{} · {}", name(agent.models(), &model), name(agent.efforts(), &effort)),
         };
         let weak = cx.entity().downgrade();
-        field_button("automation-model", &shown).min_w(px(0.)).w_full()
+        field_button("automation-model", &shown, cx).min_w(px(0.)).w_full()
             .dropdown_menu(move |mut menu, _, _| {
                 for (choices, is_model) in [(agent.models(), true), (agent.efforts(), false)] {
                     menu = menu.label(if is_model { "Model" } else { "Effort" });
@@ -489,7 +487,7 @@ impl Waddle {
 
     fn bot_menu(&self, edit: &Edit, cx: &mut Context<Self>) -> AnyElement {
         let picked = edit.bot.clone();
-        let button = field_button("automation-bot", picked.as_deref().unwrap_or("No bots"));
+        let button = field_button("automation-bot", picked.as_deref().unwrap_or("No bots"), cx);
         if edit.automation.is_some() {
             return button.opacity(0.6).into_any_element();
         }
@@ -511,12 +509,10 @@ impl Waddle {
     }
 }
 
-fn label(text: &'static str) -> Div {
-    div().pt(theme::ROW_GAP).text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme::faint()).child(text)
-}
-
-fn column(title: &'static str, el: AnyElement) -> Div {
-    div().flex_1().min_w_0().flex().flex_col().gap(theme::ROW_GAP).child(label(title)).child(el)
+/// A field under its label.
+fn column(title: &'static str, el: impl IntoElement) -> Div {
+    let label = div().px(theme::ROW_PAD_X).text_size(theme::TEXT_TINY).font_weight(FontWeight::SEMIBOLD).text_color(theme::faint()).child(title);
+    div().flex_1().min_w_0().flex().flex_col().gap(theme::TIGHT_GAP).child(label).child(el)
 }
 
 /// A text field that sets the web client's text input traits when clicked.
@@ -524,14 +520,24 @@ fn field(state: &Entity<InputState>, cx: &App) -> Div {
     let config = state.read(cx).text_input_configuration();
     div().capture_any_mouse_down(move |ev, _, _| {
         if ev.button == MouseButton::Left { platform::apply_web_text_input_config(&config) }
-    }).child(Input::new(state))
+    }).child(glass_field(Input::new(state).h(CONTROL), Rems(999.)))
 }
 
 fn textarea(state: &Entity<TextareaState>, cx: &App) -> Div {
     let config = state.read(cx).text_input_configuration();
     div().capture_any_mouse_down(move |ev, _, _| {
         if ev.button == MouseButton::Left { platform::apply_web_text_input_config(&config) }
-    }).child(Textarea::new(state))
+    }).child(glass_field(Textarea::new(state), theme::card_radius()))
+}
+
+/// A text field as the theme's other controls in a glass theme: glass inside the theme's rim,
+/// rounded by `radius`, focus ring kept.
+fn glass_field(field: impl Styled + IntoElement, radius: Rems) -> Div {
+    let style = theme::style();
+    let Some(glass) = style.glass else { return div().child(field) };
+    div().relative()
+        .child(field.rounded(radius).bg(glass).border_color(style.edge.unwrap_or_else(theme::divider)))
+        .children(theme::highlight(radius))
 }
 
 /// What each run does, in a capsule: makes a task, or continues a bot's chat.

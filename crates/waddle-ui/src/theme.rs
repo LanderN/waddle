@@ -409,6 +409,8 @@ fn apply(theme: Theme, cx: &mut App) {
         k.link = primary();
         k.link_hover = primary();
         k.link_active = primary();
+        k.switch = selected();
+        k.switch_thumb = text();
         k.danger = error();
         k.danger_foreground = text();
         k.warning = warning();
