@@ -266,7 +266,10 @@ fn json(text: &str) -> Option<Value> {
 }
 
 fn run(dir: &Path, program: &str, args: &[&str]) -> Result<String, String> {
-    let out = Command::new(program).args(args).current_dir(dir).stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
+    // Polling `git status` would otherwise refresh the index and take `index.lock`, failing a
+    // commit the owner or an agent runs in that repo at the same moment.
+    let out = Command::new(program).args(args).current_dir(dir).env("GIT_OPTIONAL_LOCKS", "0")
+        .stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
     if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).into_owned()) }
     else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
 }
