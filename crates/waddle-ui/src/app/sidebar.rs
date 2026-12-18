@@ -373,10 +373,9 @@ impl Waddle {
             items.extend([None, Some((Act::RemoveTask, Target::Task(task.to_path_buf())))]);
         }
         let show = task.to_path_buf();
-        // The hover action that sets the task's issue, or opens its popup while it is edited.
+        // Opens the issue popup while the task's issue is edited; "Set issue…" in the menu starts it.
         let issue = match (&target, self.timer.is_some()) {
             (Some(_), true) if editing => Some("issue"),
-            (None, true) if local => Some("+ issue"),
             _ => None,
         };
         let group = SharedString::from(format!("task-{key}"));

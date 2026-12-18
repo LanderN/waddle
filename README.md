@@ -140,10 +140,10 @@ on any tab (by its title), which it shows.
   is the first line of a `timer` file in its folder. A task with a target shows a faint outlined
   pill with the target under its heading; a click (or tap) starts the timer on it. While it runs,
   the pill turns green and adds the elapsed time, and a running bot shows a green pill with the
-  elapsed time under its subtitle; a click on a green pill stops the timer. Hovering a task
-  without a target shows "+ issue", whose popup sets the issue (Enter; an empty field or Clear
-  removes it). Hovering a bot with a target shows ⏱ on its tile. The task and bot
-  menus also start and stop the timer, and the task menu opens the issue popup ("Set issue…").
+  elapsed time under its subtitle; a click on a green pill stops the timer. Hovering a bot with a
+  target shows ⏱ on its tile. The task and bot menus also start and stop the timer, and the task
+  menu opens the issue popup ("Set issue…"), which sets the issue (Enter; an empty field or Clear
+  removes it).
   Without `timer_command` none of this shows.
 - **Images from agents**: `waddle show <file>…` opens PNG, JPEG, GIF or WebP files (up to 20 MB
   each) in the image viewer of the windows looking at the calling chat (`WADDLE_SESSION`), or of
