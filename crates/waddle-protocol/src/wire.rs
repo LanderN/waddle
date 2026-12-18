@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::agent::Agent;
 use crate::layout::{Content, Dir, Drop, Layout};
 use crate::model::{
-    Automation, BotInfo, Closing, Fonts, MachineStatus, PendingTask, ProbesSnapshot, ProjectInfo, RepoStatus,
+    Automation, BotInfo, Closing, Fonts, TaskAutomation, MachineStatus, PendingTask, ProbesSnapshot, ProjectInfo, RepoStatus,
     SessionOption, SessionView, SharedSettings, TaskInfo, TerminalInfo, ThemeDef, TimerState,
 };
 use crate::terminal::{
@@ -343,6 +343,24 @@ pub enum ClientMsg {
         old_prompt: String,
         cron: String,
         prompt: String,
+    },
+    /// Adds a run with `cron` and `prompt` at the end of bot `bot`'s `schedule.toml`. Answered
+    /// with `AutomationSaved`.
+    AddBotAutomation {
+        bot: String,
+        cron: String,
+        prompt: String,
+    },
+    /// Writes task automation `automation`: a new file with no `old`, else over the file, unless
+    /// it no longer holds `old`. Answered with `AutomationSaved`.
+    SaveTaskAutomation {
+        #[serde(default)]
+        old: Option<TaskAutomation>,
+        automation: TaskAutomation,
+    },
+    /// Starts a run of task automation `name` now.
+    RunAutomation {
+        name: String,
     },
     SetTheme {
         name: String,

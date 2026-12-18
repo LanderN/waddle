@@ -170,6 +170,9 @@ pub struct TaskInfo {
     /// name the task's slug gives.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// The task automation whose run made the task, and the run's time (`AutomationRun::at`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automation: Option<(String, i64)>,
 }
 
 /// The external time tracker's state, from `timer_command` in `settings.json` (see `timer` in the
@@ -267,9 +270,11 @@ pub struct BotInfo {
     pub timer: Option<String>,
 }
 
-/// A bot's scheduled prompt (`schedule.toml` in its folder), as the Automations pane shows it.
+/// A bot's scheduled prompt (`schedule.toml` in its folder) or a task automation
+/// (`automations/<name>.toml` in the config folder), as the Automations pane shows it.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Automation {
+    /// The bot whose chat a scheduled prompt continues; empty for a task automation.
     pub bot: String,
     /// The run's place among its file's runs, and its cron line as written; `SaveAutomation`
     /// names the run by them.
@@ -282,6 +287,81 @@ pub struct Automation {
     /// The next run in seconds since the epoch; none when the line matches no date soon.
     pub next_run: Option<i64>,
     pub prompt: String,
+    /// A task automation's settings: each run makes a new task. None for a bot's scheduled prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<TaskAutomation>,
+    /// A task automation's runs, newest first; the last `AUTOMATION_RUNS` of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runs: Vec<AutomationRun>,
+}
+
+/// How many of a task automation's runs the Automations pane gets.
+pub const AUTOMATION_RUNS: usize = 30;
+
+/// A task automation's file: each run makes a task with a worktree of `project` and one chat whose
+/// first message is `prompt`. `SaveTaskAutomation` writes it.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct TaskAutomation {
+    /// The file's name without `.toml`.
+    pub name: String,
+    pub cron: String,
+    pub prompt: String,
+    /// A local repo's main checkout.
+    pub project: String,
+    /// None for the default agent.
+    #[serde(default)]
+    pub agent: Option<Agent>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    /// Finished runs' tasks older than this are removed.
+    pub cleanup_days: u32,
+    /// Whether the run reads `notes.md` in the automation's folder first.
+    #[serde(default)]
+    pub notes: bool,
+}
+
+/// One run of a task automation (`runs.jsonl` in its state folder).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct AutomationRun {
+    /// The scheduled minute it ran for, or when "Run now" started it; seconds since the epoch.
+    pub at: i64,
+    /// The task folder it made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<PathBuf>,
+    pub outcome: RunOutcome,
+    /// Why it failed, or why cleanup left its task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// Cleanup removed its task, or tried once and left it (`note` says why).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cleaned: bool,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum RunOutcome {
+    /// Its chat is working (or being made).
+    Started,
+    /// The previous run was still working or waiting on the owner.
+    Skipped,
+    Done,
+    /// Making the task failed, or its chat ended mid-turn.
+    Failed,
+    NeedsYou,
+}
+
+impl RunOutcome {
+    pub fn label(self) -> &'static str {
+        match self {
+            RunOutcome::Started => "Running",
+            RunOutcome::Skipped => "Skipped",
+            RunOutcome::Done => "Done",
+            RunOutcome::Failed => "Failed",
+            RunOutcome::NeedsYou => "Needs you",
+        }
+    }
 }
 
 /// A task currently being named/created by `planner`, or one whose naming failed.

@@ -66,8 +66,26 @@ pub fn rewrite(text: &str, index: usize, old: (&str, &str), cron: &str, prompt: 
     Ok(doc.to_string())
 }
 
+/// `text` with a run of `cron` and `prompt` added at its end. Refuses a cron line that doesn't
+/// parse, an empty prompt, and a file that doesn't.
+pub fn append(text: &str, cron: &str, prompt: &str) -> Result<String, String> {
+    let (cron, prompt) = (cron.trim(), prompt.trim());
+    Cron::parse(cron)?;
+    if prompt.is_empty() { return Err("the prompt is empty".into()) }
+    parse(text)?;
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
+    let mut run = toml_edit::Table::new();
+    run["cron"] = toml_edit::value(cron);
+    run["prompt"] = toml_edit::value(prompt);
+    match doc.get_mut("run").and_then(|r| r.as_array_of_tables_mut()) {
+        Some(runs) => runs.push(run),
+        None => doc["run"] = toml_edit::Item::ArrayOfTables(toml_edit::ArrayOfTables::from_iter([run])),
+    }
+    Ok(doc.to_string())
+}
+
 /// Sets `key` in `table` to `value`, keeping the old value's comments and spacing.
-fn set_value(table: &mut toml_edit::Table, key: &str, mut value: toml_edit::Value) {
+pub(crate) fn set_value(table: &mut toml_edit::Table, key: &str, mut value: toml_edit::Value) {
     if let Some(old) = table.get(key).and_then(|i| i.as_value()) {
         *value.decor_mut() = old.decor().clone();
     }
@@ -329,5 +347,13 @@ mod tests {
         assert!(rewrite(&file, 2, morning, "0 9 * * *", "x").unwrap_err().contains("changed"));
         assert!(rewrite(&file, 0, morning, "61 8 * * *", "x").is_err());
         assert!(rewrite(&file, 0, morning, "0 9 * * *", "  ").is_err());
+
+        // A run added at the end keeps the file as it was before it.
+        let out = append(&file, "0 7 * * 1", "Plan the week").unwrap();
+        assert!(out.starts_with(&file), "{out}");
+        let runs = parse(&out).unwrap();
+        assert_eq!((runs.len(), runs[2].line.as_str(), runs[2].prompt.as_str()), (3, "0 7 * * 1", "Plan the week"));
+        assert_eq!(parse(&append("", "0 7 * * 1", "x").unwrap()).unwrap().len(), 1);
+        assert!(append(&file, "0 7 * *", "x").is_err() && append(&file, "0 7 * * 1", " ").is_err());
     }
 }

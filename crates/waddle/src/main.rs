@@ -3,6 +3,7 @@
 
 mod agent;
 mod attach;
+mod automations;
 mod bots;
 mod bridge;
 mod bridge_agy;

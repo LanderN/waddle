@@ -339,7 +339,7 @@ fn remove(task: &Path, worktrees: &Path, trash: Option<Trash>) -> Result<(), Str
     })
 }
 
-fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
+pub(crate) fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
     let out = Command::new("git").arg("-C").arg(repo).args(args).output().map_err(|e| e.to_string())?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())

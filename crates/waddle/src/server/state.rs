@@ -23,7 +23,7 @@ use crate::push::PushHub;
 use crate::server::terminals::{ClientId, ClientSink, TerminalHub, TerminalTheme};
 use crate::server::transcripts::{TranscriptHub, read_background_tail, transcript_path};
 use crate::control::TaskField;
-use crate::{bots, bridge, control, forge, hc, layout, links, machine, planner, probes, projects, schedules, store, timer, titles, todos};
+use crate::{automations, bots, bridge, control, forge, hc, layout, links, machine, planner, probes, projects, schedules, store, timer, titles, todos};
 use waddle_protocol::todo::{LinkState, Todo};
 
 const SHIPPED_THEMES: [(&str, &str); 3] = [
@@ -32,12 +32,16 @@ const SHIPPED_THEMES: [(&str, &str); 3] = [
     ("Liquid", include_str!("../../../../themes/liquid.json")),
 ];
 
+mod auto_runs;
+
 pub type SharedState = Arc<Mutex<ServerState>>;
 
-/// Who asked to remove a task: a window, or `waddle task remove`.
+/// Who asked to remove a task: a window, `waddle task remove`, or the cleanup of task
+/// automation `name`'s run `at`.
 enum Remover {
     Client(ClientId),
     Control(control::Removal),
+    Automation { name: String, at: i64 },
 }
 
 impl Remover {
@@ -47,6 +51,7 @@ impl Remover {
             Remover::Control(r) => {
                 let _ = r.result.send(Err(message));
             }
+            Remover::Automation { name, at } => st.note_run(&name, at, message),
         }
     }
 }
@@ -106,9 +111,18 @@ pub struct ServerState {
     link_states: HashMap<String, LinkState>,
     /// See `links::teams`.
     issue_teams: Vec<String>,
+    /// Bots' scheduled prompts.
     automations: Vec<Automation>,
     /// Wakes the schedules loop to read the files again now, after a save.
     schedules_saved: Arc<tokio::sync::Notify>,
+    /// Task automations, with their runs (see `auto_runs`).
+    task_automations: Vec<Automation>,
+    /// Wakes the task automations loop now, after a save or a run started.
+    automations_saved: Arc<tokio::sync::Notify>,
+    /// The task automation and run time of each task a run made.
+    auto_tasks: HashMap<PathBuf, (String, i64)>,
+    /// Run tasks being made, which have no chat yet.
+    auto_making: HashSet<PathBuf>,
     /// None while `timer_command` is not set (see `timer`).
     timer: Option<TimerState>,
     _dirty: Arc<AtomicBool>,
@@ -200,6 +214,10 @@ impl ServerState {
             issue_teams: Vec::new(),
             automations: vec![],
             schedules_saved: Arc::default(),
+            task_automations: vec![],
+            automations_saved: Arc::default(),
+            auto_tasks: HashMap::new(),
+            auto_making: HashSet::new(),
             timer: None,
             _dirty: dirty.clone(),
             transcripts: TranscriptHub::new(),
@@ -280,7 +298,7 @@ impl ServerState {
             todos: self.todos.clone(),
             link_states: self.link_states.clone(),
             issue_teams: self.issue_teams.clone(),
-            automations: self.automations.clone(),
+            automations: self.all_automations(),
             timer: self.timer.clone(),
         }
     }
@@ -310,6 +328,7 @@ impl ServerState {
                     modified_ms: modified_ms(path),
                     issue: if local { projects::task_issue(path) } else { None },
                     title: if local { projects::task_title(path) } else { None },
+                    automation: self.auto_tasks.get(path).cloned(),
                 }
             })
             .collect()
@@ -1126,7 +1145,9 @@ impl ServerState {
         for s in self.sessions.iter().filter(|s| !s.archived && s.machine().is_none()) {
             let new = Status::of(self.word(&s.id));
             let Some(old) = self.last_status.insert(s.id.clone(), new) else { continue };
-            if let Some(body) = notify_event(old, new, false).filter(|_| enabled) {
+            // A task automation's run that finishes cleanly only gets its unread dot.
+            let quiet = new == Status::Done && self.auto_tasks.contains_key(s.folder());
+            if let Some(body) = notify_event(old, new, false).filter(|_| enabled && !quiet) {
                 let title = match (&s.bot, s.title.is_empty()) {
                     (Some(bot), _) => bot.clone(),
                     (None, true) => "Waddle".to_string(),
@@ -1313,6 +1334,40 @@ impl ServerState {
                     shared.lock().await.send_to(client, ServerMsg::AutomationSaved { error: res.err() });
                 });
             }
+            ClientMsg::AddBotAutomation { bot, cron, prompt } => {
+                let folder = self.bot_folder(&bot);
+                let (shared, saved) = (shared.clone(), self.schedules_saved.clone());
+                self.rt.spawn(async move {
+                    let res = tokio::task::spawn_blocking(move || {
+                        let path = folder.ok_or(format!("no bot {bot}"))?.join(schedules::FILE);
+                        // A remote read can't tell a missing file from a failure, so only a local one may be missing.
+                        let text = match machine::read(&path) {
+                            Err(_) if machine::split(&path).0.is_none() && !path.exists() => String::new(),
+                            read => read?,
+                        };
+                        let text = schedules::append(&text, &cron, &prompt).map_err(|e| format!("{}: {e}", path.display()))?;
+                        machine::write(&path, text.as_bytes())
+                    }).await.unwrap_or_else(|e| Err(e.to_string()));
+                    if res.is_ok() { saved.notify_one() }
+                    shared.lock().await.send_to(client, ServerMsg::AutomationSaved { error: res.err() });
+                });
+            }
+            ClientMsg::SaveTaskAutomation { old, automation } => {
+                let (shared, saved) = (shared.clone(), self.automations_saved.clone());
+                self.rt.spawn(async move {
+                    let res = tokio::task::spawn_blocking(move || automations::save(old.as_ref(), &automation))
+                        .await.unwrap_or_else(|e| Err(e.to_string()));
+                    if res.is_ok() { saved.notify_one() }
+                    shared.lock().await.send_to(client, ServerMsg::AutomationSaved { error: res.err() });
+                });
+            }
+            ClientMsg::RunAutomation { name } => match automations::read(&name) {
+                Ok(a) => {
+                    self.start_run(shared, &a, store::now_ms() as i64 / 1000);
+                    self.automations_saved.notify_one();
+                }
+                Err(message) => self.send_to(client, ServerMsg::Error { message }),
+            },
             ClientMsg::SetTodoStatus { id, status } => {
                 // Off the state lock: `mutate` waits for a CLI holding the file's lock.
                 let shared = shared.clone();
@@ -2339,6 +2394,7 @@ impl ServerState {
                             leftovers.join(", ")
                         )));
                     }
+                    automation => automation.fail(self, format!("the task folder holds {}", leftovers.join(", "))),
                 }
                 return;
             }
@@ -2360,7 +2416,7 @@ impl ServerState {
                 st.emit_tasks();
                 match (res, remover) {
                     (Err(e), remover) => return remover.fail(&mut st, format!("Remove task: {e}")),
-                    (Ok(()), Remover::Client(_)) => None,
+                    (Ok(()), Remover::Client(_) | Remover::Automation { .. }) => None,
                     (Ok(()), Remover::Control(r)) => {
                         let _ = r.result.send(Ok(task.clone()));
                         Some(r.closed)
@@ -2905,6 +2961,8 @@ fn spawn_background_loops(
                                 schedule: schedules::describe(&run.line),
                                 next_run: run.cron.next_after(secs),
                                 prompt: run.prompt,
+                                task: None,
+                                runs: vec![],
                             });
                         }
                     }
@@ -2917,13 +2975,26 @@ fn spawn_background_loops(
             }
             automations.sort_by_key(|a| (a.next_run.is_none(), a.next_run, a.bot.clone()));
             if st.automations != automations {
-                st.automations = automations.clone();
-                st.broadcast(ServerMsg::AutomationsChanged { automations });
+                st.automations = automations;
+                st.emit_automations();
             }
             drop(st);
             let now = store::now_ms();
             // A save reads the files again at once; `last` keeps that from running a minute twice.
             let _ = tokio::time::timeout(Duration::from_millis(60_000 - now % 60_000 + 200), saved.notified()).await;
+        }
+    });
+
+    // 4e. Task automations, at start, at the start of every minute, and right after a save or a run
+    let st_auto = shared.clone();
+    rt.spawn(async move {
+        let wake = st_auto.lock().await.automations_saved.clone();
+        // The last error each automation's file gave, so it shows once, not every minute.
+        let mut errors: HashMap<String, String> = HashMap::new();
+        loop {
+            st_auto.lock().await.tick_automations(&st_auto, &mut errors);
+            let now = store::now_ms();
+            let _ = tokio::time::timeout(Duration::from_millis(60_000 - now % 60_000 + 200), wake.notified()).await;
         }
     });
 
