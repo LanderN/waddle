@@ -538,48 +538,32 @@ pub fn send_button(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let size = if touch { theme::TOUCH_SM } else { theme::BAR };
-    div()
-        .id(id)
-        .size(size)
-        .flex_none()
-        .rounded_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .bg(if active { theme::primary() } else { theme::selected() })
-        .hover(|s| s.opacity(0.9))
+    let (fill, hover) = if active { (theme::primary(), theme::primary().opacity(0.9)) } else { (theme::glass(), theme::glass()) };
+    let arrow = Icon::new(IconName::ArrowUp)
+        .size(if touch { theme::ICON_LG } else { theme::ICON })
+        .text_color(if active { theme::pane() } else { theme::faint() });
+    ui::round_button(id, size, fill, hover, arrow)
         .on_click(on_click)
         .when_some(tooltip.filter(|_| !touch), |d, tip| {
             d.tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
         })
-        .child(
-            Icon::new(IconName::ArrowUp)
-                .size(if touch { theme::ICON_LG } else { theme::ICON })
-                .text_color(if active { theme::pane() } else { theme::faint() }),
-        )
         .into_any_element()
 }
 
+/// How strongly the stop button's glass is tinted red, and under the pointer.
+const STOP_TINT: f32 = 0.18;
+const STOP_TINT_HOVER: f32 = 0.3;
+
+/// In the send button's place while a turn runs: red-tinted glass with a stop square.
 pub fn stop_button(
     id: impl Into<ElementId>,
     touch: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let size = if touch { theme::TOUCH_SM } else { theme::BAR };
-    div()
-        .id(id)
-        .size(size)
-        .flex_none()
-        .rounded_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .bg(theme::error())
-        .hover(|s| s.opacity(0.9))
+    let square = div().size(theme::ICON_SM).rounded(theme::RADIUS_XS).bg(theme::error());
+    ui::round_button(id, size, theme::error().opacity(STOP_TINT), theme::error().opacity(STOP_TINT_HOVER), square)
         .on_click(on_click)
-        .child(div().size(theme::ICON_SM).rounded(theme::RADIUS_XS).bg(gpui_kit::white()))
         .into_any_element()
 }
 

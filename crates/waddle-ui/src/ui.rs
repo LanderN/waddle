@@ -58,6 +58,13 @@ pub fn small_button(id: impl Into<ElementId>, icon: IconName, label: &'static st
     glass_button(Button::new(id), cx).small().icon(Icon::new(icon).size(theme::ICON_XS)).label(label)
 }
 
+/// A round button `size` across holding `child`, filled with `fill` in the rim with the top
+/// highlight, filled with `hover` under the pointer: the composer's send and stop.
+pub fn round_button(id: impl Into<ElementId>, size: Rems, fill: Hsla, hover: Hsla, child: impl IntoElement) -> Stateful<Div> {
+    surface(div().id(id).size(size).flex_none().flex().items_center().justify_center().cursor_pointer()
+        .hover(move |s| s.bg(hover)).child(child), theme::CAPSULE, fill)
+}
+
 /// A capsule button with no fill until the pointer is over it.
 pub fn ghost_button(b: Button) -> Button {
     b.ghost().rounded(px(theme::CAPSULE.0 * theme::REM))
