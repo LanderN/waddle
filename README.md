@@ -459,7 +459,9 @@ on any tab (by its title), which it shows.
 - **Notifications**: as Herdr's, a desktop notification (`notify-send`, app "Waddle") when a
   chat or bot starts needing the owner ("needs attention") or finishes a turn from working or
   needing the owner ("finished"), unless its pane is the focused one in the active Waddle
-  window. Its title is the chat's title or the bot's name. One per change; none at start.
+  window. Its title is the chat's title or the bot's name. One per change; none at start. Only
+  the server on the chat's machine notifies (desktop and push), so a chat on a machine whose
+  server is not running notifies nowhere.
   Clicking it shows the chat and asks for the window (on Wayland KDE marks the window as
   wanting attention rather than raising it). In the browser/PWA (over HTTPS, e.g.
   `tailscale serve`; added to the Home Screen on iOS), *Push notifications* in Settings or the palette

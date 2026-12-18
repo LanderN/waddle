@@ -1159,7 +1159,8 @@ impl ServerState {
     fn notify_changes(&mut self) {
         let enabled = self.settings.notifications;
         let mut notifications = Vec::new();
-        for s in self.sessions.iter().filter(|s| !s.archived) {
+        // Another machine's chat notifies from that machine's server, which sees it too.
+        for s in self.sessions.iter().filter(|s| !s.archived && s.machine().is_none()) {
             let new = Status::of(self.word(&s.id));
             let Some(old) = self.last_status.insert(s.id.clone(), new) else { continue };
             if let Some(body) = notify_event(old, new, false).filter(|_| enabled) {

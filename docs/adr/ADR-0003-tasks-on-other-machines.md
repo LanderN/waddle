@@ -27,6 +27,8 @@ act on. Waddle read its tasks, transcripts and first messages from this machine'
   chats and bots instead of raw terminals; metadata edits (create, title, archive, options, seen)
   route back via `waddle remote session`, which updates a live `waddle serve` over `waddle.sock`
   or edits `sessions.json` on disk when no server is running there.
+- When two machines' servers link to each other, each lists the other's sessions too. Only the
+  server on a chat's own machine notifies about it.
 - Remote terminals outside tasks are listed under Terminals with their machine tag, and standalone
   shell tabs can target any connected machine via `hc run --on <machine>`.
 - Bots live in `~/.config/waddle/bots/<name>/` on whichever machine owns them, with names unique
