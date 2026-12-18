@@ -77,10 +77,10 @@ impl Waddle {
         if let Some(form) = &self.settings_form {
             let f = &self.settings.fonts;
             column = column
-                .child(row("Terminal font", None, div().flex().items_center().gap(theme::ICON_GAP)
+                .child(row("Terminal font", None, div().min_w_0().flex().items_center().gap(theme::ICON_GAP)
                     .child(self.font_field(form, FontField::Terminal, cx))
                     .child(self.size_stepper("terminal-size", f.terminal_size, |f| &mut f.terminal_size, cx))))
-                .child(row("Code font", Some("Code in chats and diffs."), div().flex().items_center().gap(theme::ICON_GAP)
+                .child(row("Code font", Some("Code in chats and diffs."), div().min_w_0().flex().items_center().gap(theme::ICON_GAP)
                     .child(self.font_field(form, FontField::Code, cx))
                     .child(self.size_stepper("code-size", f.code_size, |f| &mut f.code_size, cx))))
                 .child(row("Interface font", None, self.font_field(form, FontField::Ui, cx)))
@@ -144,7 +144,8 @@ impl Waddle {
                 }
                 menu
             });
-        ui::glass(div().w(FIELD_WIDE).flex().items_center()
+        // Narrows instead of spilling over the row's label when the column is tight.
+        ui::glass(div().w(FIELD_WIDE).min_w_0().flex().items_center()
             .when(which != FontField::Ui, |d| d.font_family(theme::font_mono()))
             .child(div().flex_1().min_w_0().child(Input::new(&state).appearance(false).h(CONTROL)))
             .child(list), theme::CAPSULE)
@@ -385,6 +386,6 @@ fn row(label: &str, description: Option<&str>, control: impl IntoElement) -> Div
         .child(div().flex_1().min_w_0().flex().flex_col().gap(theme::ROW_GAP)
             .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(label.to_string()))
             .children(description.map(|d| div().text_xs().text_color(theme::faint()).child(d.to_string()))))
-        .child(div().flex_none().max_w(relative(0.7)).flex().justify_end().child(control))
+        .child(div().flex_none().min_w_0().max_w(relative(0.7)).flex().justify_end().child(control))
 }
 
