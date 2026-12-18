@@ -504,7 +504,8 @@ on any tab (by its title), which it shows.
   agent CLI, auto-resume, project folders (`project_roots`; *+ Add folder* opens the system's folder
   picker when the server runs on the same machine, else a field), the timer command
   (`timer_command`, split on spaces; empty turns time tracking off) and, in the browser, push
-  notifications. A change applies at once and is kept in `settings.json` (zoom per window, see Size).
+  notifications. In a narrow column each control sits under its label. A change applies at once
+  and is kept in `settings.json` (zoom per window, see Size).
 - **Look**: Waddle has one look, built in (`theme.rs`): grey glass panels on a darker window, a
   floating sidebar, capsule controls and a glass chat view.
 - **Size**: Zoom in (`ctrl+=`), Zoom out (`ctrl+-`) and Reset zoom (`ctrl+0`), in Settings and

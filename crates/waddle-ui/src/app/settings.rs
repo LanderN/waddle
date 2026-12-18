@@ -26,6 +26,8 @@ const ROW_MIN: Rems = r(52.);
 const SECTION_TOP: Rems = r(22.);
 const FIELD: Rems = r(200.);
 const FIELD_WIDE: Rems = r(320.);
+/// Below this column width (padding included) a row's control goes under its label.
+const STACK_BELOW: f32 = 520. / theme::REM;
 
 /// The Chat width choices, in px at 100% zoom.
 const CHAT_WIDTHS: [(Option<u32>, &str); 4] = [(None, "Full"), (Some(960), "960"), (Some(800), "800"), (Some(720), "720")];
@@ -41,6 +43,8 @@ pub(super) struct Form {
     fonts: [Entity<InputState>; 3],
     /// The font families the system has, for the font fields' lists.
     font_names: Vec<String>,
+    /// The column's width in rems (see `theme::width_probe`).
+    width: std::rc::Rc<std::cell::Cell<f32>>,
     /// The folder field shows in place of "+ Add folder".
     adding_folder: bool,
     _subs: Vec<Subscription>,
@@ -48,9 +52,13 @@ pub(super) struct Form {
 
 impl Waddle {
     pub(super) fn settings_modal(&self, cx: &mut Context<Self>) -> AnyElement {
-        let mut column = div().flex().flex_col();
+        let narrow = self.settings_form.as_ref().map_or(platform::is_touch(cx), |f| f.width.get() < STACK_BELOW);
+        let mut column = div().relative().flex().flex_col();
+        if let Some(form) = &self.settings_form {
+            column = column.child(theme::width_probe(form.width.clone(), cx.entity_id()));
+        }
         column = column.child(section("Size and fonts"));
-        column = column.child(row(
+        column = column.child(row(narrow,
             "Zoom",
             Some("Everything: terminals, panels, text."),
             div().flex().items_center().gap(theme::ICON_GAP)
@@ -61,7 +69,7 @@ impl Waddle {
                     .on_click(cx.listener(|this, _, window, cx| this.run(Act::ZoomReset, Target::Focused, window, cx)))),
         ));
         let width = self.settings.chat_width;
-        column = column.child(row("Chat width", None, ui::segmented(
+        column = column.child(row(narrow, "Chat width", None, ui::segmented(
             "chat-width",
             CHAT_WIDTHS.into_iter().map(|(w, label)| (label, w == width, cx.listener(move |this, _, _, _| {
                 this.client.send(ClientMsg::SetChatWidth { width: w });
@@ -70,43 +78,43 @@ impl Waddle {
         if let Some(form) = &self.settings_form {
             let f = &self.settings.fonts;
             column = column
-                .child(row("Terminal font", None, div().min_w_0().flex().items_center().gap(theme::ICON_GAP)
-                    .child(self.font_field(form, FontField::Terminal, cx))
+                .child(row(narrow, "Terminal font", None, div().min_w_0().when(narrow, |d| d.flex_1()).flex().items_center().gap(theme::ICON_GAP)
+                    .child(self.font_field(form, FontField::Terminal, narrow, cx))
                     .child(self.size_stepper("terminal-size", f.terminal_size, |f| &mut f.terminal_size, cx))))
-                .child(row("Code font", Some("Code in chats and diffs."), div().min_w_0().flex().items_center().gap(theme::ICON_GAP)
-                    .child(self.font_field(form, FontField::Code, cx))
+                .child(row(narrow, "Code font", Some("Code in chats and diffs."), div().min_w_0().when(narrow, |d| d.flex_1()).flex().items_center().gap(theme::ICON_GAP)
+                    .child(self.font_field(form, FontField::Code, narrow, cx))
                     .child(self.size_stepper("code-size", f.code_size, |f| &mut f.code_size, cx))))
-                .child(row("Interface font", None, self.font_field(form, FontField::Ui, cx)))
+                .child(row(narrow, "Interface font", None, self.font_field(form, FontField::Ui, narrow, cx)))
                 .child(font_preview());
         }
 
         let agents: Vec<Agent> = if self.available_agents.is_empty() { Agent::ALL.to_vec() } else { self.available_agents.clone() };
         let agent = self.settings.agent;
         column = column.child(section("Agents"))
-            .child(row("Default agent", Some("Used by New task and New pane."), ui::segmented(
+            .child(row(narrow, "Default agent", Some("Used by New task and New pane."), ui::segmented(
                 "agent",
                 agents.into_iter().map(|a| (a.label(), a == agent, cx.listener(move |this, _, _, _| {
                     this.client.send(ClientMsg::SetAgent { agent: a });
                 }))).collect(),
             )))
-            .child(row("Run agents in their own CLI", Some("Chats open the agent's terminal UI instead of Waddle's chat view."),
+            .child(row(narrow, "Run agents in their own CLI", Some("Chats open the agent's terminal UI instead of Waddle's chat view."),
                 Switch::new("agent-cli").checked(self.settings.agent_cli)
                     .on_click(cx.listener(|this, on: &bool, _, _| this.client.send(ClientMsg::SetAgentCli { on: *on })))))
-            .child(row("Default permission mode", None, self.mode_menu(cx)))
-            .child(row("Resume after usage limits", Some("Continue paused chats when the limit resets."),
+            .child(row(narrow, "Default permission mode", None, self.mode_menu(narrow, cx)))
+            .child(row(narrow, "Resume after usage limits", Some("Continue paused chats when the limit resets."),
                 Switch::new("auto-resume").checked(self.settings.auto_resume)
                     .on_click(cx.listener(|this, on: &bool, _, _| this.client.send(ClientMsg::SetAutoResume { on: *on })))));
 
         if let Some(form) = &self.settings_form {
             column = column.child(section("Projects"))
-                .child(row("Project folders", Some("Where New task looks for repos."), self.folder_chips(form, cx)))
+                .child(row(narrow, "Project folders", Some("Where New task looks for repos."), self.folder_chips(form, narrow, cx)))
                 .child(section("Time tracking"))
-                .child(row("Timer command", Some("Runs with start, stop and current."),
-                    div().w(FIELD_WIDE).font_family(theme::font_mono()).child(ui::field(Input::new(&form.timer).h(CONTROL), form.timer.read(cx).text_input_configuration(), theme::CAPSULE))));
+                .child(row(narrow, "Timer command", Some("Runs with start, stop and current."),
+                    field_width(div(), narrow).font_family(theme::font_mono()).child(ui::field(Input::new(&form.timer).h(CONTROL), form.timer.read(cx).text_input_configuration(), theme::CAPSULE))));
         }
 
         if let Some(push) = &self.hooks.push {
-            column = column.child(section("Notifications")).child(row("Push notifications", None,
+            column = column.child(section("Notifications")).child(row(narrow, "Push notifications", None,
                 Switch::new("push").checked((push.is_subscribed)())
                     .on_click(cx.listener(|this, _: &bool, window, cx| this.run(Act::TogglePush, Target::Focused, window, cx)))));
         }
@@ -116,7 +124,7 @@ impl Waddle {
     }
 
     /// A font family field with a list of the system's families matching what it holds.
-    fn font_field(&self, form: &Form, which: FontField, cx: &mut Context<Self>) -> impl IntoElement {
+    fn font_field(&self, form: &Form, which: FontField, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let state = form.fonts[which as usize].clone();
         let query = state.read(cx).value().to_lowercase();
         let current = self.settings.fonts.clone();
@@ -139,7 +147,7 @@ impl Waddle {
                 menu
             });
         // Narrows instead of spilling over the row's label when the column is tight.
-        ui::glass(div().w(FIELD_WIDE).min_w_0().flex().items_center()
+        ui::glass(field_width(div(), narrow).min_w_0().flex().items_center()
             .when(which != FontField::Ui, |d| d.font_family(theme::font_mono()))
             .child(div().flex_1().min_w_0().child(Input::new(&state).appearance(false).h(CONTROL)))
             .child(list), theme::CAPSULE)
@@ -163,7 +171,7 @@ impl Waddle {
     }
 
     /// A chip per project folder with a remove button, then "+ Add folder".
-    fn folder_chips(&self, form: &Form, cx: &mut Context<Self>) -> Div {
+    fn folder_chips(&self, form: &Form, narrow: bool, cx: &mut Context<Self>) -> Div {
         let chip = || div().h(theme::CHIP).px(theme::CARD_ROW_PAD_X).flex().items_center().gap(theme::TIGHT_GAP).rounded_full()
             .border_1().border_color(theme::divider()).bg(theme::surface()).text_xs();
         let roots = self.settings.project_roots.clone();
@@ -182,7 +190,7 @@ impl Waddle {
                 .on_click(cx.listener(|this, _, window, cx| this.pick_folder(window, cx)))
                 .into_any_element()
         };
-        div().flex().flex_wrap().justify_end().items_center().gap(theme::TIGHT_GAP + theme::ROW_GAP).children(chips).child(add)
+        div().flex().flex_wrap().when(!narrow, |d| d.justify_end()).items_center().gap(theme::TIGHT_GAP + theme::ROW_GAP).children(chips).child(add)
     }
 
     /// The system's folder picker when the server runs here, else a field to type the path in.
@@ -271,7 +279,9 @@ impl Waddle {
                     }),
                 ]);
                 let font_names = cx.text_system().all_font_names();
-                self.settings_form = Some(Form { timer, folder, fonts, font_names, adding_folder: false, _subs: subs });
+                // The window's width until the probe measures the column.
+                let width = std::rc::Rc::new(std::cell::Cell::new(window.viewport_size().width / window.rem_size()));
+                self.settings_form = Some(Form { timer, folder, fonts, font_names, width, adding_folder: false, _subs: subs });
                 self.refresh_settings_form(window, cx);
             }
             _ => {}
@@ -295,12 +305,12 @@ impl Waddle {
     }
 
     /// The default agent's permission modes; picking one makes it the default.
-    fn mode_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn mode_menu(&self, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let agent = self.settings.agent;
         let current = agent.normalize_mode(self.settings.mode.as_deref());
         let label = agent.modes().iter().find(|(v, _)| v.map(String::from) == current).map_or("Default", |(_, l)| l);
         let weak = cx.entity().downgrade();
-        ui::field_button("mode", label, cx).dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+        let menu = ui::field_button("mode", label, cx).when(narrow, |b| b.w_full()).dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
             for (value, label) in agent.modes() {
                 let weak = weak.clone();
                 let mode = value.map(String::from);
@@ -310,7 +320,9 @@ impl Waddle {
                 }));
             }
             menu
-        })
+        });
+        // A column stretches the menu's trigger, and so the button, across a narrow row.
+        div().when(narrow, |d| d.flex_1().flex().flex_col()).child(menu)
     }
 }
 
@@ -368,13 +380,25 @@ fn section(title: &str) -> Div {
         .text_color(theme::faint()).child(title.to_uppercase())
 }
 
-/// One setting: its label and an optional description on the left, `control` on the right.
-fn row(label: &str, description: Option<&str>, control: impl IntoElement) -> Div {
-    div().flex().items_center().gap(theme::SECTION_GAP).min_h(ROW_MIN).py(theme::CARD_ROW_PAD_Y + theme::SUBLINE_GAP)
+/// One setting: its label and an optional description on the left, `control` on the right; when
+/// `narrow`, the control goes under them, from the left edge.
+fn row(narrow: bool, label: &str, description: Option<&str>, control: impl IntoElement) -> Div {
+    let text = div().flex().flex_col().gap(theme::ROW_GAP)
+        .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(label.to_string()))
+        .children(description.map(|d| div().text_xs().text_color(theme::faint()).child(d.to_string())));
+    let control = div().min_w_0().flex().child(control);
+    div().flex().gap(theme::SECTION_GAP).min_h(ROW_MIN).py(theme::CARD_ROW_PAD_Y + theme::SUBLINE_GAP)
         .border_b_1().border_color(theme::divider())
-        .child(div().flex_1().min_w_0().flex().flex_col().gap(theme::ROW_GAP)
-            .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(label.to_string()))
-            .children(description.map(|d| div().text_xs().text_color(theme::faint()).child(d.to_string()))))
-        .child(div().flex_none().min_w_0().max_w(relative(0.7)).flex().justify_end().child(control))
+        .map(|d| match narrow {
+            true => d.flex_col().gap(theme::ICON_GAP).child(text).child(control.w_full()),
+            false => d.items_center()
+                .child(text.flex_1().min_w_0())
+                .child(control.flex_none().max_w(relative(0.7)).justify_end()),
+        })
+}
+
+/// A field's width: fixed, or filling the row's control space when `narrow`.
+fn field_width(d: Div, narrow: bool) -> Div {
+    if narrow { d.flex_1() } else { d.w(FIELD_WIDE) }
 }
 
