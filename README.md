@@ -161,12 +161,20 @@ on any tab (by its title), which it shows.
   the chat's machine), running an interactive fish (the login shell where fish is missing), focuses
   it and types the block into it with `hc send`; a `console` block types only its lines after a `$ ` prompt, without it. A paragraph of only images (`![alt](src)`) shows each image in a card with its
   alt text, scaled to the pane, and a click opens it in the image viewer; an image inside text shows
-  in the line at its own size, up to the text's width. `src` is an http(s), `data:` (base64) or
+  in the line at its own size, up to the text's width, and a click opens it there too. `src` is an http(s), `data:` (base64) or
   `file://` URL, an absolute path or a path relative to the chat's folder. The desktop window reads
   paths itself when the server runs on its machine; otherwise, and in the browser, paths load
   from the server's `/api/image?path=<absolute path>`, which serves any PNG, JPEG, GIF or WebP file
   (up to 20 MB) its user can read, decided by the file's content, and nothing else. In the browser
   an http(s) image loads only when its server allows cross-origin requests (CORS).
+  In the desktop window, for a chat on the server's machine (as the git popover's Open buttons),
+  a file reference in text or inline code (`src/a.rs`, `src/a.rs:42`, `src/a.rs:42:5`,
+  `src/a.rs:42-50`, an absolute or `~/` path) that names an existing file, looked up in the chat's
+  folder and then its task's repos, becomes a link, and a link to a path (a relative one against
+  the chat's folder) opens the file in the program `open_folder_target` names: VS Code
+  (`code -g <file>:<line>[:<col>]`) or Zed (`<file>:<line>[:<col>]`) at its line, the file
+  browser's system opener without one. Elsewhere links to paths show as text, except links to an image
+  the chat shows, which open it in the image viewer.
 - **Image viewer**: an image opens at 100% (one image pixel per logical pixel), or scaled down to
   fit the window when larger, never above 100%. The mouse wheel (also with Ctrl), a trackpad
   pinch, a two-finger pinch on a touchscreen in the web client, and `+`/`=` and `-` zoom, around

@@ -1,8 +1,11 @@
 //! How the chat view draws markdown: gpui-kit's `TextView` with code blocks, tables and quotes as
 //! cards, a language, Copy and (on shell code) Run capsule on each code block, paragraphs that hold only images
 //! drawn with the chat's own image element (see `chat_view::image_el`), and images inside text loaded the same way.
+//! Links to files open in the program the folder buttons last used (see `linkify` for the links
+//! Waddle adds itself).
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -18,6 +21,7 @@ use waddle_protocol::chat::{ImageBytes, ImageKind};
 
 use crate::app::Waddle;
 use crate::chat_view::{CachedImage, ChatView, cached_image, image_el};
+use crate::platform::Line;
 use crate::{theme, ui};
 
 /// The largest image a markdown image may be; `waddle show` takes the same.
@@ -194,8 +198,15 @@ fn run_text(lang: Option<&str>, code: &str) -> String {
 /// Turns a paragraph that holds only images Waddle can load into an `IMAGES` node.
 fn parse_images(node: &mdast::Node, cx: &MarkdownParseContext) -> Option<MarkdownNode> {
     let mdast::Node::Paragraph(p) = node else { return None };
+    let images = only_images(&p.children)?;
+    let alts = images.iter().map(|(alt, _)| alt.as_str()).collect::<Vec<_>>().join("\n");
+    Some(MarkdownNode::new(IMAGES, images).text(alts).markdown(cx.node_source(node).unwrap_or_default().to_string()))
+}
+
+/// The (alt, src) of a paragraph's images when it holds only images Waddle can load.
+fn only_images(children: &[mdast::Node]) -> Option<Vec<(String, String)>> {
     let mut images = Vec::new();
-    for child in &p.children {
+    for child in children {
         match child {
             mdast::Node::Image(i) if source(&i.url).is_some() => images.push((i.alt.clone(), i.url.clone())),
             mdast::Node::Text(t) if t.value.trim().is_empty() => {}
@@ -203,9 +214,112 @@ fn parse_images(node: &mdast::Node, cx: &MarkdownParseContext) -> Option<Markdow
             _ => return None,
         }
     }
-    if images.is_empty() { return None }
-    let alts = images.iter().map(|(alt, _)| alt.as_str()).collect::<Vec<_>>().join("\n");
-    Some(MarkdownNode::new(IMAGES, images).text(alts).markdown(cx.node_source(node).unwrap_or_default().to_string()))
+    (!images.is_empty()).then_some(images)
+}
+
+/// Where a chat's file references resolve: its folder, then its task's repos; `~/` is `home`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Roots {
+    pub dirs: Vec<PathBuf>,
+    pub home: PathBuf,
+}
+
+/// `text` with each image inside text linked to its own source, so a click opens it in the image
+/// viewer, and, given `roots`, each file reference in text or inline code (`src/a.rs`,
+/// `src/a.rs:42`, `/abs/a.rs:42:5`, `~/a.rs`) that names an existing file linked to its absolute
+/// path and line.
+pub fn linkify(text: &str, roots: Option<&Roots>) -> String {
+    let Ok(tree) = markdown::to_mdast(text, &markdown::ParseOptions::gfm()) else { return text.to_string() };
+    let mut links = Vec::new();
+    find_links(&tree, text, roots, &mut links);
+    let mut out = text.to_string();
+    for (range, url) in links.into_iter().rev() {
+        out.replace_range(range.clone(), &format!("[{}](<{url}>)", &text[range]));
+    }
+    out
+}
+
+/// The source ranges `linkify` links, in order, with their targets.
+fn find_links(node: &mdast::Node, text: &str, roots: Option<&Roots>, links: &mut Vec<(Range<usize>, String)>) {
+    use mdast::Node;
+    let Some(range) = node.position().map(|p| p.start.offset..p.end.offset) else { return };
+    match node {
+        Node::Link(_) | Node::LinkReference(_) | Node::Code(_) | Node::Html(_) | Node::Definition(_) => {}
+        Node::Paragraph(p) if only_images(&p.children).is_some() => {}
+        Node::Image(i) => if source(&i.url).is_some() && plain(&i.url) { links.push((range, i.url.clone())) },
+        Node::InlineCode(c) => if let Some(url) = roots.and_then(|r| file_url(c.value.trim(), r)) { links.push((range, url)) },
+        // Text with escapes or entities differs from its source; its offsets would not line up.
+        Node::Text(t) => if let Some(roots) = roots && text.get(range.clone()) == Some(t.value.as_str()) {
+            for (at, word) in words(&t.value) {
+                if let Some(url) = file_url(word, roots) { links.push((range.start + at..range.start + at + word.len(), url)) }
+            }
+        },
+        _ => for child in node.children().into_iter().flatten() { find_links(child, text, roots, links) },
+    }
+}
+
+/// Whether `s` fits in a link's `[text](<url>)` as it is.
+fn plain(s: &str) -> bool {
+    !s.contains(['[', ']', '<', '>', '\n', '\\'])
+}
+
+/// The space-separated words of `s` with their byte offsets, without the punctuation around them.
+fn words(s: &str) -> impl Iterator<Item = (usize, &str)> {
+    let mut at = 0;
+    s.split_inclusive(char::is_whitespace).map(move |w| { let start = at; at += w.len(); (start, w.trim_end_matches(char::is_whitespace)) })
+        .filter_map(|(start, w)| {
+            let trimmed = w.trim_start_matches(['(', '"', '\'', '`']);
+            let lead = w.len() - trimmed.len();
+            let trimmed = trimmed.trim_end_matches(['(', ')', '.', ',', ';', ':', '!', '?', '"', '\'', '`']);
+            (!trimmed.is_empty()).then_some((start + lead, trimmed))
+        })
+}
+
+/// The link target of a file reference that names an existing file under `roots`.
+fn file_url(reference: &str, roots: &Roots) -> Option<String> {
+    let (name, line) = split_line(reference);
+    let looks_like_file = name.contains('/') || name.rsplit_once('.').is_some_and(|(stem, ext)| {
+        !stem.is_empty() && (1..=10).contains(&ext.len()) && ext.chars().all(|c| c.is_ascii_alphanumeric()) && ext.chars().any(|c| c.is_ascii_alphabetic())
+    });
+    if !looks_like_file || name.contains("://") || !plain(name) { return None }
+    let path = match name.strip_prefix("~/") { Some(rest) => roots.home.join(rest), None => PathBuf::from(name) };
+    let file = if path.is_absolute() { Some(path).filter(|p| p.is_file()) } else { roots.dirs.iter().map(|d| d.join(&path)).find(|p| p.is_file()) }?;
+    let file = file.to_string_lossy();
+    Some(match line {
+        Some((line, Some(col))) => format!("{file}:{line}:{col}"),
+        Some((line, None)) => format!("{file}:{line}"),
+        None => file.into_owned(),
+    })
+}
+
+/// `path:line`, `path:line:col` or `path:line-end` as the path and its line.
+fn split_line(s: &str) -> (&str, Option<Line>) {
+    let number = |n: &str| n.parse::<u32>().ok().filter(|&n| n > 0);
+    if let Some((rest, col)) = s.rsplit_once(':') && let Some(col) = number(col)
+        && let Some((path, line)) = rest.rsplit_once(':') && let Some(line) = number(line) {
+        return (path, Some((line, Some(col))));
+    }
+    if let Some((path, line)) = s.rsplit_once(':') && let Some(line) = number(line.split('-').next().unwrap_or(line)) {
+        return (path, Some((line, None)));
+    }
+    (s, None)
+}
+
+/// The file a link to a path names, made absolute against `cwd`, and its line.
+fn file_target(path: &Path, cwd: Option<&Path>) -> Option<(PathBuf, Option<Line>)> {
+    let text = path.to_string_lossy();
+    let (path, line) = split_line(&text);
+    let path = Path::new(path);
+    Some((if path.is_relative() { cwd?.join(path) } else { path.to_path_buf() }, line))
+}
+
+/// Whether a click on a link follows it, as `TextView` decides without a handler.
+fn follows(event: &ClickEvent) -> bool {
+    match event {
+        ClickEvent::Mouse(click) => matches!(click.up.button, MouseButton::Left | MouseButton::Middle),
+        ClickEvent::Keyboard(_) => true,
+        ClickEvent::Touch(click) => !click.long_press,
+    }
 }
 
 enum Load {
@@ -235,6 +349,9 @@ pub struct Context {
     pub chat: WeakEntity<ChatView>,
     /// The chat's session, where a code block's Run opens its shell.
     pub session: String,
+    /// Paths name files on this machine, which a click opens; elsewhere links to paths draw as
+    /// text, except to images, which open in the image viewer.
+    pub files: bool,
 }
 
 /// `view` with the chat view's look and images.
@@ -242,7 +359,28 @@ pub fn dress(view: TextView, ctx: &Context) -> TextView {
     let (images, cwd, room, app, chat) = (ctx.images.clone(), ctx.cwd.clone(), ctx.room, ctx.app.clone(), ctx.chat.clone());
     let (session, bar_app) = (ctx.session.clone(), app.clone());
     let (inline_images, inline_cwd, inline_chat) = (images.clone(), cwd.clone(), chat.clone());
+    let (link_images, link_cwd, files) = (images.clone(), cwd.clone(), ctx.files);
+    let (click_images, click_cwd, click_app) = (images.clone(), cwd.clone(), app.clone());
     view.style(style())
+        .link(move |link, _| {
+            let path = matches!(source(&link.url), Some(Source::Path(_)));
+            (files || !path || loaded(&link.url, &link_images, link_cwd.as_deref()).is_some()).then(|| link.clone())
+        })
+        .on_link_click(move |url, event, window, cx| {
+            if !follows(event) { return }
+            if let Some(bytes) = loaded(url, &click_images, click_cwd.as_deref()) {
+                let image = cached_image(&mut click_images.0.lock().unwrap().decoded, &bytes).0;
+                click_app.update(cx, |app, cx| app.show_image(image, window, cx)).ok();
+                return;
+            }
+            match source(url) {
+                Some(Source::Path(path)) => if files && let Some((path, line)) = file_target(&path, click_cwd.as_deref())
+                    && let Some(app) = click_app.upgrade() {
+                    app.read(cx).open_file(&path, line);
+                },
+                _ => cx.open_url(url),
+            }
+        })
         .image_source(move |uri| {
             let Some(target) = source(uri).and_then(|s| resolve(s, inline_cwd.as_deref())) else { return uri.clone().into() };
             let (images, chat) = (inline_images.clone(), inline_chat.clone());
@@ -305,6 +443,15 @@ fn inline_image(target: &Source, images: &Images, chat: &WeakEntity<ChatView>, w
     image.use_render_image(window, cx).map(Ok)
 }
 
+/// The image a link points at, when the chat has loaded it.
+fn loaded(url: &str, images: &Images, cwd: Option<&Path>) -> Option<ImageBytes> {
+    let key = key(&source(url).and_then(|s| resolve(s, cwd))?);
+    match images.0.lock().unwrap().loads.get(&key) {
+        Some(Load::Ready(bytes)) => Some(bytes.clone()),
+        _ => None,
+    }
+}
+
 fn key(target: &Source) -> String {
     match target { Source::Url(u) => u.clone(), Source::Path(p) => p.to_string_lossy().into_owned() }
 }
@@ -365,7 +512,7 @@ pub fn image_url(server: &str, path: &Path) -> String {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{Source, data_url, image_url, resolve, run_text, runs, source};
+    use super::{Roots, Source, data_url, file_target, image_url, linkify, resolve, run_text, runs, source, split_line};
 
     #[test]
     fn sources_resolve_against_the_chat_folder() {
@@ -379,6 +526,48 @@ mod tests {
         assert_eq!(resolve(source("img/chart.png").unwrap(), None), None);
         assert_eq!(path("data:image/png;base64,AAAA"), Some(Source::Url("data:image/png;base64,AAAA".into())));
         assert_eq!(source("mailto:a@b.c"), None);
+    }
+
+    #[test]
+    fn file_references_link_to_existing_files() {
+        let dir = std::env::temp_dir().join(format!("waddle-linkify-{}", std::process::id()));
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::create_dir_all(repo.join("crates/x")).unwrap();
+        std::fs::write(dir.join("src/a.rs"), "").unwrap();
+        std::fs::write(repo.join("crates/x/y.rs"), "").unwrap();
+        let roots = Roots { dirs: vec![dir.clone(), repo.clone()], home: dir.clone() };
+        let (d, r) = (dir.display(), repo.display());
+        let link = |text: &str| linkify(text, Some(&roots));
+        assert_eq!(link("See src/a.rs:42."), format!("See [src/a.rs:42](<{d}/src/a.rs:42>)."));
+        assert_eq!(link("In (crates/x/y.rs:10:5)"), format!("In ([crates/x/y.rs:10:5](<{r}/crates/x/y.rs:10:5>))"));
+        assert_eq!(link("At `src/a.rs:7-9`"), format!("At [`src/a.rs:7-9`](<{d}/src/a.rs:7>)"));
+        assert_eq!(link(&format!("{d}/src/a.rs and ~/src/a.rs")),
+            format!("[{d}/src/a.rs](<{d}/src/a.rs>) and [~/src/a.rs](<{d}/src/a.rs>)"));
+        for text in ["src/b.rs:1", "`src`", "/", "e.g. 1.5", "[a](src/a.rs)", "```\nsrc/a.rs\n```", "https://x.org/src/a.rs", "src/a\\_b.rs"] {
+            assert_eq!(link(text), text);
+        }
+        assert_eq!(linkify("src/a.rs", None), "src/a.rs");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn images_inside_text_link_to_themselves() {
+        assert_eq!(linkify("Text ![x](/a.png) more", None), "Text [![x](/a.png)](</a.png>) more");
+        for text in ["![x](/a.png)", "[![x](/a.png)](https://x.org)", "Text ![x](mailto:a)"] {
+            assert_eq!(linkify(text, None), text);
+        }
+    }
+
+    #[test]
+    fn links_to_paths_open_at_their_line() {
+        assert_eq!(split_line("a.rs:42:5"), ("a.rs", Some((42, Some(5)))));
+        assert_eq!(split_line("a.rs:42-50"), ("a.rs", Some((42, None))));
+        assert_eq!(split_line("a.rs"), ("a.rs", None));
+        let cwd = Some(Path::new("/work"));
+        assert_eq!(file_target(Path::new("src/main.rs"), cwd), Some((PathBuf::from("/work/src/main.rs"), None)));
+        assert_eq!(file_target(Path::new("/w/a.rs:3"), None), Some((PathBuf::from("/w/a.rs"), Some((3, None)))));
+        assert_eq!(file_target(Path::new("src/main.rs"), None), None);
     }
 
     #[test]

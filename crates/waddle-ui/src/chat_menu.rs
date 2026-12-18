@@ -12,19 +12,19 @@ use markdown::mdast::Node;
 use crate::ui::item_row;
 
 /// `row` with the menu. `source` is the row's text as Copy message copies it; `view` its
-/// markdown, which finds the link or code block under the pointer.
-pub fn wrap(row: AnyElement, source: Option<(&'static str, String)>, view: Option<Entity<TextViewState>>) -> AnyElement {
+/// markdown view and the text it shows, which find the link or code block under the pointer.
+pub fn wrap(row: AnyElement, source: Option<(&'static str, String)>, view: Option<(Entity<TextViewState>, String)>) -> AnyElement {
     div().child(row)
         .context_menu(move |menu, window, cx| build(menu, source.as_ref(), view.as_ref(), window, cx))
         .into_any_element()
 }
 
-fn build(mut menu: PopupMenu, source: Option<&(&'static str, String)>, view: Option<&Entity<TextViewState>>, window: &mut Window, cx: &mut App) -> PopupMenu {
+fn build(mut menu: PopupMenu, source: Option<&(&'static str, String)>, view: Option<&(Entity<TextViewState>, String)>, window: &mut Window, cx: &mut App) -> PopupMenu {
     // Read now: pressing a menu item can clear the selection before its click lands.
     let selected = TextSelection::has_selection(window, cx).then(|| TextSelection::selected_text(window, cx)).filter(|t| !t.is_empty());
     let at = window.mouse_position();
-    let under = view.zip(source)
-        .and_then(|(v, (_, text))| Some((v.read(cx).source_offset_for_point(at)?.offset(), text)))
+    let under = view.filter(|_| source.is_some())
+        .and_then(|(v, text)| Some((v.read(cx).source_offset_for_point(at)?.offset(), text)))
         .and_then(|(offset, text)| under(text, offset))
         .filter(|u| !matches!(u, Under::Link(_)) || TextSelection::is_selectable_at(at, window, cx));
     let copy_key = if cfg!(target_os = "macos") { "⌘C" } else { "⌃C" };
@@ -37,7 +37,7 @@ fn build(mut menu: PopupMenu, source: Option<&(&'static str, String)>, view: Opt
     if let Some((label, text)) = source {
         menu = item(menu, IconName::MessageSquare, label, None, Some(text.clone()));
     }
-    if let Some(view) = view.cloned() {
+    if let Some((view, _)) = view.cloned() {
         menu = menu.item(PopupMenuItem::element(move |_, cx| row(IconName::TextCursor, "Select message", None, true, crate::platform::is_touch(cx)))
             .on_click(move |_, _, cx| view.update(cx, |v, cx| v.select_all(cx))));
     }

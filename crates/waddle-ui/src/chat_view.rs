@@ -83,7 +83,7 @@ pub struct ChatView {
     /// The question an open AskUserQuestion card shows, by item index.
     question_at: HashMap<usize, usize>,
     /// Parsed markdown states cached across virtual-list scrolling, by item index.
-    markdown: HashMap<usize, (String, Entity<TextViewState>, Subscription)>,
+    markdown: HashMap<usize, Markdown>,
     /// Decoded GPUI image handles and pixel sizes cached across scroll frames, by source slice ptr.
     images: HashMap<usize, CachedImage>,
     /// Images that markdown names, loaded by the text views (see `markdown::dress`).
@@ -851,10 +851,22 @@ impl ChatView {
         self.width.get() < 19.
     }
 
-    /// What the text views need to draw markdown images with `room` to spare.
-    fn md(&self, room: Rems, chat: WeakEntity<Self>) -> markdown::Context {
+    /// What the text views need to draw markdown images with `room` to spare; `files` as
+    /// `markdown::Context::files`.
+    fn md(&self, room: Rems, chat: WeakEntity<Self>, files: bool) -> markdown::Context {
         markdown::Context { images: self.md_images.clone(), cwd: self.transcript.cwd.clone(), room, app: self.app.clone(), chat,
-            session: self.session.clone() }
+            session: self.session.clone(), files }
+    }
+
+    /// Where file references in this chat's text resolve, when its files are on this machine and
+    /// the window can open them (as the git popover's Open buttons).
+    fn roots(&self, cx: &App) -> Option<markdown::Roots> {
+        let app = self.app.upgrade()?;
+        let app = app.read(cx);
+        let session = app.session(&self.session).filter(|s| s.machine().is_none() && app.hooks.open_dir.is_some())?;
+        let mut dirs = vec![self.transcript.cwd.clone().unwrap_or_else(|| session.cwd.clone())];
+        dirs.extend(app.session_repos(&self.session).into_iter().filter_map(|r| r.path));
+        Some(markdown::Roots { dirs, home: app.home().to_path_buf() })
     }
 
     /// The room an image has in this pane, in rems: `share` of the message column, less `inset`.
@@ -869,9 +881,10 @@ impl ChatView {
     /// way to it.
     #[allow(clippy::too_many_arguments)]
     fn partial_row(&mut self, ix: usize, working: bool, ended: bool, links: Links, rem: Pixels, touch: bool, entity: WeakEntity<Self>, cx: &App) -> AnyElement {
-        let streaming = self.streaming(ix, working, links, touch, entity.clone());
+        let files = self.roots(cx).is_some();
+        let streaming = self.streaming(ix, working, links, touch, files, entity.clone());
         let room = self.image_room(BUBBLE, 2. * theme::PANEL_PAD.0);
-        let md = self.md(room, entity.clone());
+        let md = self.md(room, entity.clone(), files);
         let queue_ops = self.transcript.bridge_queue_ops;
         // A message still on its way when claude ended without saying so (killed) is not sent either.
         let main = self.agent.is_none();
@@ -894,8 +907,8 @@ impl ChatView {
 
     /// The text claude is writing, then while it works the indicator of what it does, unless the
     /// row of the call it waits on shows that (see `live_row`).
-    fn streaming(&self, ix: usize, working: bool, links: Links, touch: bool, entity: WeakEntity<Self>) -> AnyElement {
-        let md = self.md(self.image_room(1., 0.), entity);
+    fn streaming(&self, ix: usize, working: bool, links: Links, touch: bool, files: bool, entity: WeakEntity<Self>) -> AnyElement {
+        let md = self.md(self.image_room(1., 0.), entity, files);
         let text = self.streamed_text().map(|t| div().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y)
             .child(markdown::dress(TextView::markdown(("partial", ix), t.to_string()).selectable(true), &md)));
         let links = Links { up: links.up && text.is_none(), down: false };
@@ -909,7 +922,7 @@ impl ChatView {
         // A group's head row stands for all its calls, so it copies none of them whole.
         let head = matches!(self.slots.get(ix), Some(Slot::Head { .. }));
         let source = self.transcript.view(self.agent.as_deref()).get(ix).filter(|_| !head).and_then(copy_source);
-        let view = self.markdown.get(&ix).map(|(_, state, _)| state.clone());
+        let view = self.markdown.get(&ix).map(|m| (m.state.clone(), m.shown.clone()));
         chat_menu::wrap(row, source, view)
     }
 
@@ -960,8 +973,9 @@ impl ChatView {
             Item::User { text, images } => {
                 let (copy, edit) = (text.clone(), text.clone());
                 let imgs: Vec<_> = images.iter().map(|i| image_el(i, &mut self.images, self.app.clone(), bubble_room, rem)).collect();
-                let md = self.md(bubble_room, entity.clone());
-                let body = (!text.is_empty()).then(|| markdown::dress(cached_markdown(&mut self.markdown, ix, text, cx), &md));
+                let roots = self.roots(cx);
+                let md = self.md(bubble_room, entity.clone(), roots.is_some());
+                let body = (!text.is_empty()).then(|| markdown::dress(cached_markdown(&mut self.markdown, ix, text, roots, cx), &md));
                 div().group("message").relative().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).flex().flex_col().items_end().child(
                     bubble()
                         .children(imgs)
@@ -976,8 +990,9 @@ impl ChatView {
             }
             Item::Assistant { text, summary } => {
                 let copy = text.clone();
-                let md = self.md(self.image_room(1., 0.), entity.clone());
-                let body = markdown::dress(cached_markdown(&mut self.markdown, ix, text, cx), &md);
+                let roots = self.roots(cx);
+                let md = self.md(self.image_room(1., 0.), entity.clone(), roots.is_some());
+                let body = markdown::dress(cached_markdown(&mut self.markdown, ix, text, roots, cx), &md);
                 // Markdown text takes no colour of its own, so the mark gets its own line.
                 div().group("message").relative().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).flex().flex_col()
                     .child(body)
@@ -1189,7 +1204,8 @@ impl ChatView {
             Item::Message { from, text, at } => {
                 let peer = self.peer(from, cx);
                 let room = self.image_room(BUBBLE, 2. * theme::PANEL_PAD.0 + PEER_AVATAR.0 + theme::ICON_GAP.0);
-                let md = self.md(room, entity.clone());
+                let roots = self.roots(cx);
+                let md = self.md(room, entity.clone(), roots.is_some());
                 // In a phone-wide pane a long message folds to its first lines; a long subagent
                 // report folds at any width.
                 let long = text.lines().count() > 4 || text.chars().count() > 400;
@@ -1207,7 +1223,7 @@ impl ChatView {
                             .child("Show all"))
                         .into_any_element()
                 } else {
-                    markdown::dress(cached_markdown(&mut self.markdown, ix, text, cx), &md).into_any_element()
+                    markdown::dress(cached_markdown(&mut self.markdown, ix, text, roots, cx), &md).into_any_element()
                 };
                 div().group("message").relative().child(peer_row(&peer, *at, body))
                     .child(message_actions(touch).child(copy_action(ix, text.clone(), touch, window, cx)))
@@ -1735,26 +1751,38 @@ fn outgoing(
         .child(footer)
 }
 
+/// A message's markdown view as `cached_markdown` keeps it: the message's `text`, and the `shown`
+/// text `markdown::linkify` made of it with `roots`.
+struct Markdown {
+    text: String,
+    roots: Option<markdown::Roots>,
+    shown: String,
+    state: Entity<TextViewState>,
+    _changed: Subscription,
+}
+
 /// Returns a `TextView` backed by a persistent `TextViewState` cached on `ChatView`, so virtual
 /// list scrolling does not re-parse Markdown or re-run syntax highlighting on every re-entry.
 fn cached_markdown(
-    cache: &mut HashMap<usize, (String, Entity<TextViewState>, Subscription)>,
+    cache: &mut HashMap<usize, Markdown>,
     ix: usize,
     text: &str,
+    roots: Option<markdown::Roots>,
     cx: &mut Context<ChatView>,
 ) -> TextView {
-    if let Some((cached, state, _)) = cache.get_mut(&ix) {
-        if cached != text {
-            cached.clear();
-            cached.push_str(text);
-            state.update(cx, |s, cx| s.set_text(text, cx));
+    if let Some(m) = cache.get_mut(&ix) {
+        if m.text != text || m.roots != roots {
+            m.shown = markdown::linkify(text, roots.as_ref());
+            (m.text, m.roots) = (text.to_string(), roots);
+            m.state.update(cx, |s, cx| s.set_text(&m.shown, cx));
         }
-        return TextView::new(state).selectable(true);
+        return TextView::new(&m.state).selectable(true);
     }
-    let state = cx.new(|cx| TextViewState::markdown(text, cx).hit_testable(true));
-    let sub = cx.observe(&state, |_, _, cx| cx.notify());
+    let shown = markdown::linkify(text, roots.as_ref());
+    let state = cx.new(|cx| TextViewState::markdown(&shown, cx).hit_testable(true));
+    let _changed = cx.observe(&state, |_, _, cx| cx.notify());
     let view = TextView::new(&state).selectable(true);
-    cache.insert(ix, (text.to_string(), state, sub));
+    cache.insert(ix, Markdown { text: text.to_string(), roots, shown, state, _changed });
     view
 }
 
