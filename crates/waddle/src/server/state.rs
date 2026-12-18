@@ -413,11 +413,6 @@ impl ServerState {
         {
             return;
         }
-        let patch = if self.needs_upsert.contains(&session.id) {
-            machine::SessionPatch::upsert(&machine, session)
-        } else {
-            patch
-        };
         *self.pending_remote_ops.entry(session.id.clone()).or_default() += 1;
         self.remote_dirty_at.insert(session.id.clone(), Instant::now());
         let _ = self.remote_patch_tx.send((machine, session.id.clone(), patch));
