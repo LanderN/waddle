@@ -271,7 +271,7 @@ pub struct BotInfo {
 }
 
 /// A bot's scheduled prompt (`schedule.toml` in its folder) or a task automation
-/// (`automations/<name>.toml` in the config folder), as the Automations pane shows it.
+/// (`automations/<name>.toml` in the config folder), as the Automations modal shows it.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Automation {
     /// The bot whose chat a scheduled prompt continues; empty for a task automation.
@@ -295,7 +295,7 @@ pub struct Automation {
     pub runs: Vec<AutomationRun>,
 }
 
-/// How many of a task automation's runs the Automations pane gets.
+/// How many of a task automation's runs the Automations modal gets.
 pub const AUTOMATION_RUNS: usize = 30;
 
 /// A task automation's file: each run makes a task with a worktree of `project` and one chat whose

@@ -14,6 +14,8 @@ pub const PANE_MIN_HEIGHT_REMS: f32 = 200.0 / 16.0;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Content {
     /// Nothing: a new tab or split, a shell still starting, or a pane whose chat was archived.
+    /// A saved `Settings` or `Automations` pane, which older builds wrote, loads as this.
+    #[serde(alias = "Automations", alias = "Settings")]
     Empty,
     /// A Waddle session's chat.
     Chat(String),
@@ -24,10 +26,6 @@ pub enum Content {
     Terminal { address: String, owned: bool, #[serde(default)] split: bool },
     /// The owner's todo list.
     Todos,
-    /// Every bot's scheduled prompts.
-    Automations,
-    /// Waddle's settings.
-    Settings,
 }
 
 impl Content {
@@ -512,6 +510,14 @@ mod tests {
         l.split_beside(b, Dir::Right, Content::Empty);
         let Node::Split { dir: Dir::Right, second, .. } = &l.tab().root else { panic!() };
         assert!(matches!(**second, Node::Split { dir: Dir::Down, .. }));
+    }
+
+    #[test]
+    fn old_settings_and_automations_panes_load_empty() {
+        let json = r#"{"tabs":[{"root":{"Split":{"dir":"Right","ratio":0.5,
+            "first":{"Pane":{"id":1,"content":"Settings"}},"second":{"Pane":{"id":2,"content":"Automations"}}}},"focus":1}],"active":0,"next_id":3}"#;
+        let l: Layout = serde_json::from_str(json).unwrap();
+        assert_eq!(l.all().into_iter().map(|p| p.2).collect::<Vec<_>>(), [Content::Empty, Content::Empty]);
     }
 
     #[test]

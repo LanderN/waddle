@@ -40,6 +40,13 @@ mod todos;
 pub use commands::Target;
 pub(crate) use commands::terminal_menu;
 
+/// What a modal over the window shows.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Modal {
+    Settings,
+    Automations,
+}
+
 pub struct Waddle {
     pub(crate) client: Client,
     pub(crate) hooks: HostHooks,
@@ -137,6 +144,8 @@ pub struct Waddle {
     rename_field: Entity<InputState>,
     /// The scheduled prompt being edited in the Automations editor.
     automation_edit: Option<automations::Edit>,
+    /// The Settings or Automations modal, over the window.
+    modal: Option<Modal>,
     settings_form: Option<settings::Form>,
     /// The families last asked of `HostHooks::fonts`.
     fonts_requested: Option<[String; 3]>,
@@ -401,6 +410,7 @@ impl Waddle {
             issue_field,
             renaming: None,
             automation_edit: None,
+            modal: None,
             rename_field,
             settings_form: None,
             fonts_requested: None,
@@ -765,6 +775,24 @@ impl Waddle {
             || self.removing_bot.is_some()
             || self.renaming.is_some()
             || self.automation_edit.is_some()
+            || self.modal.is_some()
+    }
+
+    pub(super) fn open_modal(&mut self, modal: Modal, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar_over = false;
+        self.modal = Some(modal);
+        self.sync_settings_form(window, cx);
+        // Off the pane behind, so typing never reaches its terminal or composer.
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    pub(super) fn close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.modal = None;
+        self.automation_edit = None;
+        self.sync_settings_form(window, cx);
+        if !self.overlay() { self.focus_pane(window, cx) }
+        cx.notify();
     }
 
     /// Reconciles GPUI child views (`ChatView`, `TerminalView`) with `self.layout`.
@@ -893,8 +921,7 @@ impl Waddle {
                 window.focus(&handle, cx);
                 terminal
             }),
-            Content::Settings if self.settings_field_focused(window, cx) => None,
-            Content::Subagent { .. } | Content::Empty | Content::Todos | Content::Automations | Content::Settings => {
+            Content::Subagent { .. } | Content::Empty | Content::Todos => {
                 window.focus(&self.focus, cx);
                 None
             }
@@ -1120,6 +1147,8 @@ impl Waddle {
         } else if self.automation_edit.is_some() {
             if k.key != "escape" { return }
             self.edit_automation(None, window, cx);
+        } else if self.modal.is_some() && self.picker.is_none() && k.key == "escape" {
+            self.close_modal(window, cx);
         } else if !self.images.is_empty() {
             if k.key == "escape" {
                 self.close_image(window, cx)
@@ -1148,7 +1177,7 @@ impl Waddle {
             return;
         } else if let Some(act @ (Act::Palette | Act::ZoomIn | Act::ZoomOut | Act::ZoomReset)) = actions::chord(&actions::stroke(k)) {
             self.run(act, Target::Focused, window, cx);
-        } else if self.picker.is_some() {
+        } else if self.picker.is_some() || self.modal.is_some() {
             return;
         } else if self.resizing {
             match actions::after_prefix(&k.key, false, false) {
@@ -1417,7 +1446,7 @@ impl Waddle {
                             app.session(id).map(|s| s.machine())
                         }
                         Content::Terminal { address, .. } => Some(address.split_once('/').map(|(m, _)| m)),
-                        Content::Empty | Content::Todos | Content::Automations | Content::Settings => None,
+                        Content::Empty | Content::Todos => None,
                     };
                     let Some(m) = machine else { return true };
                     match *found {

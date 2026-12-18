@@ -767,7 +767,7 @@ impl ServerState {
                 .chain(self.session_terms.values())
                 .find(|t| t.address == address)
                 .map(|t| t.cwd.clone()),
-            Content::Empty | Content::Todos | Content::Automations | Content::Settings => None,
+            Content::Empty | Content::Todos => None,
         }
     }
 
@@ -2896,7 +2896,7 @@ fn spawn_background_loops(
         // The last error each bot's schedule gave, so it shows once, not every minute.
         let mut errors: HashMap<String, String> = HashMap::new();
         // The last minute checked, counted from the epoch. The minute the server starts in is not,
-        // so the first read only fills the Automations pane.
+        // so the first read only fills the Automations modal.
         let mut last = store::now_ms() / 60_000;
         loop {
             // Minutes a slow round of reads held up are checked late; a longer gap (a suspend) is skipped.

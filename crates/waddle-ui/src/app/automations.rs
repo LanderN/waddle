@@ -1,4 +1,4 @@
-//! The Automations pane: bots' scheduled prompts and task automations, soonest first. Clicking one
+//! The Automations modal: bots' scheduled prompts and task automations, soonest first. Clicking one
 //! opens its editor, New a blank one; a bot's card opens the bot's chat, a task automation's card
 //! its runs.
 
@@ -62,17 +62,15 @@ pub(super) struct Check {
 }
 
 impl Waddle {
-    pub(super) fn automations_pane(&self, pane: u64, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn automations_modal(&self, cx: &mut Context<Self>) -> AnyElement {
         let now = platform::now_secs();
         let new = ui::small_button("automation-new", IconName::Plus, "New", cx)
             .on_click(cx.listener(|this, _, window, cx| this.open_automation(None, Tab::Settings, window, cx)));
-        let heading = div().flex_none().flex().items_center().px(theme::TIGHT_GAP).text_xs().text_color(theme::faint())
-            .child(div().flex_1().child(format!("Automations · {}", self.automations.len())))
-            .child(new);
-        let list = div().mt(theme::PANEL_PAD).flex().flex_col().gap(theme::CARD_GAP).p(theme::TIGHT_GAP).rounded(theme::RADIUS_LG).bg(theme::sidebar())
-            .child(heading)
+        let list = div().flex().flex_col().gap(theme::CARD_GAP)
             .children(self.automations.iter().enumerate().map(|(i, a)| self.automation_card(i, a, now, cx)));
-        ui::column_pane(("automations", pane as usize), div().flex().flex_col().child(list)).into_any_element()
+        ui::modal(format!("Automations · {}", self.automations.len()), Some(new.into_any_element()),
+            ui::column_pane("automations", list), platform::is_touch(cx),
+            cx.listener(|this, _: &(), window, cx| this.close_modal(window, cx)))
     }
 
     fn automation_card(&self, i: usize, automation: &Automation, now: i64, cx: &mut Context<Self>) -> AnyElement {
@@ -95,6 +93,7 @@ impl Waddle {
                 let button = ui::small_button(("automation-chat", i), IconName::MessageSquare, "Open chat", cx)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
+                        this.close_modal(window, cx);
                         this.open_bot(&bot, window, cx)
                     }));
                 (automation.bot.clone(), button, kind_chip(IconName::MessageSquare, format!("{}'s chat", automation.bot), false))
@@ -129,6 +128,8 @@ impl Waddle {
             None => {
                 self.automation_edit = None;
                 self.sync_views(window, cx);
+                // Back on the Automations modal, whose keys `command_key` takes.
+                if self.modal.is_some() { window.focus(&self.focus, cx) }
                 cx.notify();
             }
         }
@@ -290,7 +291,7 @@ impl Waddle {
                 let bot = a.bot.clone();
                 ui::small_button("automation-open-chat", IconName::MessageSquare, "Open chat", cx)
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.edit_automation(None, window, cx);
+                        this.close_modal(window, cx);
                         this.open_bot(&bot, window, cx)
                     }))
                     .into_any_element()
@@ -387,7 +388,7 @@ impl Waddle {
                 .when_some(task, |d, task| d.cursor_pointer().hover(move |s| s.bg(hover))
                     .child(Icon::new(IconName::Folder).size(theme::ICON_SM).text_color(theme::faint()))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.edit_automation(None, window, cx);
+                        this.close_modal(window, cx);
                         this.run(Act::Open, Target::Task(task.clone()), window, cx);
                     })))
         });

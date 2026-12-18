@@ -10,7 +10,7 @@ use gpui_kit::*;
 use waddle_protocol::layout::{Content, Dir, Drop, Node};
 use waddle_protocol::wire::LayoutOp;
 
-use super::{Waddle, Target};
+use super::{Modal, Waddle, Target};
 use crate::actions::Act;
 use crate::{theme, ui};
 
@@ -89,6 +89,11 @@ impl Render for Waddle {
             .or_else(|| self.automation_overlay(cx))
             .or_else(|| self.closing_overlay(cx))
             .or_else(|| self.image_overlay(cx));
+        // Under `overlay`: the automation editor opens over the Automations modal.
+        let modal = self.modal.map(|m| match m {
+            Modal::Settings => self.settings_modal(cx),
+            Modal::Automations => self.automations_modal(cx),
+        });
         let over_w = rems(self.sidebar_width.clamp(theme::SIDEBAR_MIN.0, theme::SIDEBAR_MAX.0));
         let over = self.sidebar_over.then(|| {
             div().absolute().inset_0().occlude()
@@ -185,7 +190,8 @@ impl Render for Waddle {
                         .child(err),
                 )
             })
-            .children(overlay.or_else(|| self.prefix_sheet(cx)).map(|o| div().absolute().top(top_inset).left(left_inset).right(right_inset).bottom(bottom_inset).child(o)))
+            .children([modal, overlay.or_else(|| self.prefix_sheet(cx))].into_iter().flatten()
+                .map(|o| div().absolute().top(top_inset).left(left_inset).right(right_inset).bottom(bottom_inset).child(o)))
     }
 }
 
@@ -353,8 +359,6 @@ impl Waddle {
             Content::Terminal { .. } => Icon::new(IconName::SquareTerminal),
             Content::Empty => Icon::new(IconName::Plus),
             Content::Todos => Icon::new(IconName::ListTodo),
-            Content::Automations => Icon::new(IconName::CalendarClock),
-            Content::Settings => Icon::new(IconName::Settings),
         }
     }
 
@@ -441,8 +445,6 @@ impl Waddle {
             }
             Content::Empty => "Empty".into(),
             Content::Todos => "Todos".into(),
-            Content::Automations => "Automations".into(),
-            Content::Settings => "Settings".into(),
         }
     }
 
@@ -462,8 +464,6 @@ impl Waddle {
             },
             Content::Empty => self.chooser(id, cx),
             Content::Todos => self.todos_pane(id, cx),
-            Content::Automations => self.automations_pane(id, cx),
-            Content::Settings => self.settings_pane(id, cx),
         };
         let items = self.pane_menu(id, content);
         let weak = cx.entity().downgrade();

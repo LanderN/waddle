@@ -73,7 +73,7 @@ on any tab (by its title), which it shows.
   removal stops with what its folder still holds.
 - **Back and forward**: the mouse's back and forward buttons (or *Back* / *Forward* in the
   palette) step through the panes the window showed, as in a browser. Opening a chat, task, bot,
-  terminal, Settings or Todos from the sidebar, the palette, a notification or a todo, a new chat,
+  terminal or Todos from the sidebar, the palette, a notification or a todo, a new chat,
   pane, shell or tab, a new task or bot, and `ctrl+b` `n` / `p` / `1`–`9` add a step; clicking
   between panes of a tab, and what agents open, do not. Going somewhere new after going back drops
   the steps ahead, and closed panes are skipped. Each window keeps its own history (the last 50
@@ -498,7 +498,8 @@ on any tab (by its title), which it shows.
   Linear issue's state, using the API key in `~/.config/waddle/linear-api-key` (without it,
   Linear links show no state), refreshed every 2 minutes.
 - **Settings**: the gear button at the bottom of the sidebar, or *Settings* in the palette, opens
-  the Settings pane beside the focused pane: zoom, chat width (see Chat width), fonts (see Fonts), default agent and permission mode,
+  Settings as a modal over the window (filling the screen on touch; Esc, the close button or a
+  click outside closes it): zoom, chat width (see Chat width), fonts (see Fonts), default agent and permission mode,
   agent CLI, auto-resume, project folders (`project_roots`; *+ Add folder* opens the system's folder
   picker when the server runs on the same machine, else a field), the timer command
   (`timer_command`, split on spaces; empty turns time tracking off) and, in the browser, push
@@ -609,12 +610,12 @@ Four crates in one Cargo workspace (ADR-0004):
 | `forge.rs` | A task's repos' merge requests and pipelines, from `glab` or `gh`. |
 | `timer.rs` | `timer_command` from `settings.json`: runs it with `start <target>`, `stop` or `current` and parses `current`'s JSON line (see ADR-0007). |
 | `todos.rs`, `links.rs` | `waddle todo` and `todos.json`: every change is a read-modify-write under a `flock` on `todos.json.lock`, written through a temp file and a rename, so the CLI and the server don't drop each other's change. `links.rs` fetches the state of the todos' GitLab merge requests (`glab api graphql`) and Linear issues (the key goes to `curl` on stdin). |
-| `schedules.rs` | Bots' `schedule.toml`: cron lines, the matching of a local minute, the next matching minute, the line in plain words for the Automations pane, and the rewrite of one run that its editor saves or the run it adds. |
+| `schedules.rs` | Bots' `schedule.toml`: cron lines, the matching of a local minute, the next matching minute, the line in plain words for the Automations modal, and the rewrite of one run that its editor saves or the run it adds. |
 | `automations.rs` | Task automations' files (`automations/<name>.toml`): reading and rewriting them, their run logs, the minute a run is due, the skip and cleanup decisions, a run's names, first message and task with its worktree. `server/state/auto_runs.rs` runs them in the server. |
 | `chat.rs` | Reads a transcript into chat items: messages, thinking, tool calls with results, images and a subagent's prompt and messages (by `parent_tool_use_id`, under its Agent call; `view` gives a subagent's view its items), permission requests and questions with their answers or withdrawal, messages sent or queued and not yet taken in (until claude replays them) and those claude never took in before it exited or restarted (until a `dropped` line), slash commands as typed, `!` commands as Bash rows, the running subagents and background shell commands (from `task_*` events; a command's output file from its Bash call's `backgroundOutputPath`), `/clear`, restarts, errors, compaction, system events, and anything else as a collapsed item; keeps claude's latest prompt suggestion until the next turn starts or claude starts, exits or restarts. |
 | `timeline.rs` | Which items sit on the chat's activity rail, which consecutive calls fold into one row, and a command's short result (test count, commit hash, failing line). |
 | `actions.rs` | Every action with its label and key: the keymap, menus, palette and hints read it. |
-| `app.rs`, `app/` | The GPUI view root in `waddle-ui`: renders tasks, sessions, and terminals from server snapshots and streams, forwarding user actions over WebSocket. `sidebar.rs`, `panes.rs` (panes, headers, border drags), `commands.rs` (running actions, menus, the palette), `new_task.rs` (the New task modal and pending rows), `todos.rs` and `automations.rs` (the Todos and Automations panes). |
+| `app.rs`, `app/` | The GPUI view root in `waddle-ui`: renders tasks, sessions, and terminals from server snapshots and streams, forwarding user actions over WebSocket. `sidebar.rs`, `panes.rs` (panes, headers, border drags), `commands.rs` (running actions, menus, the palette), `new_task.rs` (the New task modal and pending rows), `todos.rs` (the Todos pane), `automations.rs` and `settings.rs` (the Automations and Settings modals). |
 | `markdown.rs` | The chat view's markdown look over gpui-kit's `TextView` (cards, code block bar) and the block plugin that draws image-only paragraphs with the chat's image element, loading their files and URLs. |
 | `composer.rs` | Shared composer card for `chat_view.rs` and `new_task.rs`: image thumbnails, paste, file drop and `+` attach menu, model/effort/permission-mode dropdowns, and send/stop button. |
 | `chat_menu.rs` | The chat transcript's right-click menu: what each item copies, and the link or code block under the pointer, found from the markdown source offset `TextViewState` hit-tests. |
@@ -704,8 +705,8 @@ task removed as *Remove task* does, once: one that refuses (uncommitted changes,
 the folder) stays, and its line in the log says why. Its branch stays. Only this machine's
 projects; remote machines don't run task automations.
 
-The calendar button at the bottom left of the sidebar (or *Automations* in the palette) opens the
-Automations pane beside the focused pane, or focuses it when it is open: every bot's scheduled
+The calendar button at the bottom left of the sidebar (or *Automations* in the palette) opens
+Automations as a modal over the window, like Settings: every bot's scheduled
 prompts, on this machine and on remote machines, and this machine's task automations, soonest
 first. Each shows the bot or automation's name, the cron line in plain words where it is simple
 (`Weekdays 08:30`, `Every 15 minutes`) or as written, the next run in the client's local time

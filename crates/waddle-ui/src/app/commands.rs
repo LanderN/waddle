@@ -15,7 +15,7 @@ use waddle_protocol::model::Closing;
 use waddle_protocol::time;
 use waddle_protocol::wire::{ClientMsg, LayoutOp};
 
-use super::Waddle;
+use super::{Modal, Waddle};
 use crate::actions::{self, Act};
 use crate::theme;
 use crate::ui::{self, hint, item_row, list_row};
@@ -216,8 +216,8 @@ impl Waddle {
             Act::ShellTab => self.shell_tab(None, window, cx),
             // The tab's own folder, a bot's included, so the pane opens beside its chat.
             Act::Todos => self.open(self.layout.tab().task.clone().as_deref(), Content::Todos, window, cx),
-            Act::Automations => self.open(task.as_deref(), Content::Automations, window, cx),
-            Act::Settings => { self.sidebar_over = false; self.open(task.as_deref(), Content::Settings, window, cx) }
+            Act::Automations => self.open_modal(Modal::Automations, window, cx),
+            Act::Settings => self.open_modal(Modal::Settings, window, cx),
             Act::SplitDown => self.split(Dir::Down, window, cx),
             Act::ChooseChat | Act::ChooseAntigravity | Act::ChooseCodex | Act::ChooseTerminal => {
                 if let (pane, Content::Empty) = self.layout.focused() {
@@ -437,7 +437,7 @@ impl Waddle {
                 Content::Chat(_) => "Chat",
                 Content::Terminal { .. } => "Terminal",
                 Content::Subagent { .. } => "Subagent",
-                Content::Todos | Content::Automations | Content::Settings => "Pane",
+                Content::Todos => "Pane",
             };
             picks.push(Pick { kind: Some(kind), ..Pick::new(self.header_text(&content, cx), None, PickRun::Pane(pane)) });
         }

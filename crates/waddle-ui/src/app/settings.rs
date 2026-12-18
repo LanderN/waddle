@@ -1,4 +1,4 @@
-//! The Settings pane: the server's shared settings and this window's zoom, each applied as soon
+//! The Settings modal: the server's shared settings and this window's zoom, each applied as soon
 //! as it changes.
 
 use gpui_kit::assets::IconName;
@@ -10,13 +10,12 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use waddle_protocol::agent::Agent;
-use waddle_protocol::layout::Content;
 use waddle_protocol::model::Fonts;
 use waddle_protocol::wire::ClientMsg;
 
-use super::{Target, Waddle};
+use super::{Modal, Target, Waddle};
 use crate::actions::Act;
-use crate::{theme, ui};
+use crate::{platform, theme, ui};
 use crate::ui::CONTROL;
 
 const fn r(px: f32) -> Rems {
@@ -35,7 +34,7 @@ const CHAT_WIDTHS: [(Option<u32>, &str); 4] = [(None, "Full"), (Some(960), "960"
 const FONT_LIST_MAX: usize = 200;
 const FONT_LIST_H: f32 = 320.;
 
-/// The Settings pane's text fields, kept while a pane shows Settings.
+/// The Settings modal's text fields, kept while it is open.
 pub(super) struct Form {
     timer: Entity<InputState>,
     folder: Entity<InputState>,
@@ -47,14 +46,8 @@ pub(super) struct Form {
     _subs: Vec<Subscription>,
 }
 
-impl Form {
-    fn fields(&self) -> impl Iterator<Item = &Entity<InputState>> {
-        [&self.timer, &self.folder].into_iter().chain(&self.fonts)
-    }
-}
-
 impl Waddle {
-    pub(super) fn settings_pane(&self, pane: u64, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn settings_modal(&self, cx: &mut Context<Self>) -> AnyElement {
         let mut column = div().flex().flex_col();
         column = column.child(section("Size and fonts"));
         column = column.child(row(
@@ -118,7 +111,8 @@ impl Waddle {
                     .on_click(cx.listener(|this, _: &bool, window, cx| this.run(Act::TogglePush, Target::Focused, window, cx)))));
         }
 
-        ui::column_pane(("settings", pane as usize), column).into_any_element()
+        ui::modal("Settings", None, ui::column_pane("settings", column), platform::is_touch(cx),
+            cx.listener(|this, _: &(), window, cx| this.close_modal(window, cx)))
     }
 
     /// A font family field with a list of the system's families matching what it holds.
@@ -235,9 +229,9 @@ impl Waddle {
         }
     }
 
-    /// Makes the Settings fields while a pane shows Settings, and drops them with the last one.
+    /// Makes the Settings fields while the Settings modal is open, and drops them when it closes.
     pub(super) fn sync_settings_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let shown = self.layout.all().iter().any(|p| p.2 == Content::Settings);
+        let shown = self.modal == Some(Modal::Settings);
         match (shown, self.settings_form.is_some()) {
             (false, true) => self.settings_form = None,
             (true, false) => {
@@ -298,11 +292,6 @@ impl Waddle {
             if field.read(cx).focus_handle(cx).is_focused(window) { continue }
             field.update(cx, |s, cx| if s.value() != value { s.set_value(value, window, cx) });
         }
-    }
-
-    /// One of the Settings fields has the keyboard, so the pane keeps it (see `focus_pane`).
-    pub(super) fn settings_field_focused(&self, window: &Window, cx: &App) -> bool {
-        self.settings_form.as_ref().is_some_and(|f| f.fields().any(|s| s.read(cx).focus_handle(cx).is_focused(window)))
     }
 
     /// The default agent's permission modes; picking one makes it the default.

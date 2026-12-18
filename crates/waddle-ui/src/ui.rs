@@ -20,6 +20,8 @@ const FIELD: Rems = r(200.);
 /// The widest a `column_pane`'s column grows.
 const COLUMN: Rems = r(720.);
 const STEP_VALUE: Rems = r(52.);
+/// A `modal`'s share of the window's height.
+const MODAL_HEIGHT: f32 = 0.86;
 
 /// `e` rounded by `r`, filled with `fill`, in the rim, with the top highlight. Call it after adding
 /// `e`'s children: the highlight goes last.
@@ -135,11 +137,43 @@ pub fn stepper(id: &'static str, value: String, minus: impl Fn(&ClickEvent, &mut
         .child(side(1, "+", Box::new(plus))), theme::CAPSULE)
 }
 
-/// A pane that scrolls `column` (a flex column) centred, at most `COLUMN` wide: Settings,
-/// Automations.
+/// A scrolling `column` (a flex column), centred and at most `COLUMN` wide: the body of a `modal`.
 pub fn column_pane(id: impl Into<ElementId>, column: Div) -> impl IntoElement {
     div().id(id).size_full().overflow_y_scrollbar().flex().justify_center()
         .child(column.w_full().max_w(COLUMN).px(theme::CARD_PAD).pb(theme::CARD_PAD))
+}
+
+/// A `panel` as wide as a `column_pane` and most of the window's height, centred over the dimmed
+/// window (filling it on touch): `title`, then `actions` and a close button, above `body`. The
+/// close button or a click outside the panel runs `close`.
+pub fn modal(
+    title: impl Into<SharedString>,
+    actions: Option<AnyElement>,
+    body: impl IntoElement,
+    touch: bool,
+    close: impl Fn(&(), &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let close = std::rc::Rc::new(close);
+    let close2 = close.clone();
+    let header = div().flex_none().flex().items_center().gap(theme::ICON_GAP)
+        .px(theme::CARD_PAD).pt(theme::CONTENT_PAD).pb(theme::PANEL_PAD)
+        .child(div().flex_1().min_w_0().truncate().text_base().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(title.into()))
+        .children(actions)
+        .child(ghost_button(Button::new("modal-close"))
+            .when(touch, |b| b.w(theme::TOUCH_SM).h(theme::TOUCH_SM))
+            .icon(Icon::new(IconName::Close).size(if touch { theme::ICON } else { theme::ICON_SM }))
+            .on_click(move |_, window, cx| close2(&(), window, cx)));
+    let card = div().id("modal").flex().flex_col()
+        .map(|d| if touch { d.size_full() } else { d.w_full().max_w(COLUMN).h(relative(MODAL_HEIGHT)) })
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(header)
+        .child(div().flex_1().min_h_0().child(body));
+    div().id("modal-scrim").absolute().inset_0().occlude()
+        .when(!touch, |d| d.p(theme::CONTENT_PAD))
+        .flex().items_center().justify_center().bg(theme::scrim())
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| close(&(), window, cx))
+        .child(panel(card, theme::surface()))
+        .into_any_element()
 }
 
 /// A menu row: icon, label, and the key hint on the right.

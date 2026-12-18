@@ -29,12 +29,12 @@ a schedule (every weekday morning) without the owner asking. Waddle already call
   same path as the owner's messages (`waddle_queue` to a running bot, a first message to start
   one). Minutes a slow read held up are checked late; a gap of more than five minutes (the server
   down, a suspend) is not caught up.
-- The Automations pane is a pane content like the Todos pane and lists every bot's scheduled
+- The Automations modal, over the window, lists every bot's scheduled
   prompts. The server sends them (`automations` in the snapshot, `AutomationsChanged`) from the
   same minute read that sends due prompts, plus one read at start, so the list costs no extra file
   reads and covers bots on remote machines. Each carries the cron line in plain words (or as
   written) and the next run in seconds since the epoch, both from `schedules.rs`; the client
-  formats the next run in its own local time. The pane edits a run's cron line and prompt but
+  formats the next run in its own local time. The modal edits a run's cron line and prompt but
   doesn't add or remove runs. Its editor asks the server to read the cron line as it is typed
   (`CheckCron`), since the parser and `localtime_r` live in the server, and saves with
   `SaveAutomation`, which names the run by its index in the file plus the cron line and prompt it
@@ -47,7 +47,7 @@ a schedule (every weekday morning) without the owner asking. Waddle already call
 
 - An agent in a sandbox that cannot write the state folder cannot change the list.
 - A server that was down at a scheduled minute skips that run; the owner asks the bot instead.
-- A change to `schedule.toml` made outside Waddle shows in the Automations pane at the next minute,
+- A change to `schedule.toml` made outside Waddle shows in the Automations modal at the next minute,
   not at once; a save from the editor shows at once. A bot
   whose file doesn't parse drops out of the list until it does; the error shows in the window.
 - The plain-words schedule is in the server's local time, the next run in the client's; they differ
