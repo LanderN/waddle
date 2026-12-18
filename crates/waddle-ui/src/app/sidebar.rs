@@ -136,7 +136,7 @@ impl Waddle {
                         .map(|a| Some((a, Target::Session(s.id.clone())))),
                 );
                 let id = s.id.clone();
-                let badge = (s.agent != Agent::Claude).then(|| tag(s.agent.short().into()).into_any_element());
+                let badge = (s.agent != Agent::Claude).then(|| crate::agent_icon(s.agent).size(theme::ICON_SM).text_color(theme::faint()).into_any_element());
                 rows.push(self.row(
                     format!("chat-{}", s.id),
                     selected.as_deref() == Some(&s.id),
