@@ -49,7 +49,9 @@ fn task_note_for(task: &std::path::Path, projects: &[PathBuf]) -> String {
     let mut note = format!("{dir} is this task's folder. Before you change a repo, link it here, named after the repo: \
         `ln -s <path> {dir}/<repo>`, where <path> is the worktree you made for it (~/.worktrees/{slug}/<repo>, per your rules) \
         or its main checkout. Don't switch the branch of a main checkout that another task links or that is not on its default branch; \
-        make a worktree instead. Waddle's sidebar shows each link with its branch and MR.");
+        make a worktree instead. For a second branch or MR of a repo this task already links, make another worktree \
+        (~/.worktrees/{slug}/<repo>-<short-branch>) and link it as `{dir}/<repo>-<short-branch>`. \
+        Waddle's sidebar shows each link with its branch and MR.");
     if !projects.is_empty() {
         let list: Vec<String> = projects.iter().map(|p| p.display().to_string()).collect();
         note.push_str(&format!("\n\nContext folders for this task: {}.", list.join(", ")));

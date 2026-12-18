@@ -48,7 +48,8 @@ on any tab (by its title), which it shows.
 - **Tasks**: a task is one piece of work, often across several repos: the folder
   `~/.waddle/tasks/<task-slug>/` holding one link per repo it works on, named after the repo, to
   the worktree made for it (`~/.worktrees/<task-slug>/<repo>`) or to the repo's main checkout
-  (`~/dev/<repo>`) (ADR-0002). Every folder directly under `~/.waddle/tasks` is a task for as
+  (`~/dev/<repo>`) (ADR-0002). A second branch of a repo gets its own worktree and link,
+  `<repo>-<short-branch>`; each link shows as its own row with its branch and MR. Every folder directly under `~/.waddle/tasks` is a task for as
   long as it exists. Each task has one view, a tab, split into
   panes. Clicking a task in the sidebar (or *Open* in its menu) brings up its tab as it was; a task
   without one gets a tab showing its most recently active chat, or a new chat when it has none.
