@@ -5,6 +5,7 @@ pub mod agent;
 pub mod chat;
 pub mod layout;
 pub mod model;
+pub mod review;
 pub mod spinner;
 pub mod terminal;
 pub mod time;

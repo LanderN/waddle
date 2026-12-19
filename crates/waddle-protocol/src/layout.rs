@@ -21,6 +21,8 @@ pub enum Content {
     Chat(String),
     /// A subagent's conversation, read-only: the session and its Agent call's id.
     Subagent { session: String, tool: String },
+    /// A session's diff review pane (filtered to one turn, or the full session when `turn` is none).
+    Review { session: String, #[serde(default)] turn: Option<usize> },
     /// An hc terminal by address. `owned`: this pane started it, and closing the pane ends it.
     /// `split`: an agent's `waddle split`, which stays after its command exits.
     Terminal { address: String, owned: bool, #[serde(default)] split: bool },
@@ -29,10 +31,12 @@ pub enum Content {
 }
 
 impl Content {
-    /// The same chat or terminal; a terminal is the same whichever pane started it.
+    /// The same chat, review pane or terminal; a terminal is the same whichever pane started it,
+    /// and a review pane is unique per session regardless of which turn it currently filters to.
     pub fn same(&self, other: &Content) -> bool {
         match (self, other) {
             (Content::Terminal { address: a, .. }, Content::Terminal { address: b, .. }) => a == b,
+            (Content::Review { session: a, .. }, Content::Review { session: b, .. }) => a == b,
             (a, b) => a == b,
         }
     }

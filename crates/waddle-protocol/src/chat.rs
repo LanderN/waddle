@@ -9,6 +9,7 @@ use base64::Engine;
 use serde_json::Value;
 
 use crate::agent::Agent;
+use crate::review::{RepoSnapshot, SnapshotFile, TurnSnapshot};
 use crate::time;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -284,6 +285,8 @@ pub struct Transcript {
     pub limit: Option<usize>,
     /// When the bridge sends "continue" after the usage limit, from its `auto_resume` line.
     pub resume: Option<i64>,
+    /// Git turn snapshots recorded by the bridge at the end of turns that changed files.
+    pub snapshots: Vec<TurnSnapshot>,
 }
 
 /// A shell command claude runs as a task (`local_bash`).
@@ -616,6 +619,7 @@ impl Transcript {
             Some("result") => {
                 self.partial = Partial::default();
                 self.withdraw_pending(false);
+                if !self.items.is_empty() { self.touch(self.items.len() - 1) }
                 let window = v["modelUsage"].as_object()
                     .and_then(|m| m.values().filter_map(|u| u["contextWindow"].as_u64()).max());
                 if let Some(window) = window {
@@ -650,6 +654,14 @@ impl Transcript {
                 self.unsent.push(Outgoing { uuid, text, images, queued: false });
             }
             Some("waddle") if matches!(v["event"].as_str(), Some("auto_resume" | "capabilities" | "defaults" | "mode" | "models")) => {}
+            Some("waddle") if v["event"] == "turn_snapshot" => {
+                let repos: Vec<RepoSnapshot> = serde_json::from_value(v["repos"].clone()).unwrap_or_default();
+                let files: Vec<SnapshotFile> = serde_json::from_value(v["files"].clone()).unwrap_or_default();
+                if !repos.is_empty() || !files.is_empty() {
+                    self.snapshots.push(TurnSnapshot { at_item: self.items.len(), repos, files });
+                    if !self.items.is_empty() { self.touch(self.items.len() - 1) }
+                }
+            }
             Some("waddle") if v["event"] == "title" => {
                 if let Some(title) = v["title"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
                     self.title = Some(title.to_string());

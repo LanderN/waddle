@@ -11,6 +11,7 @@ use crate::model::{
     Automation, BotInfo, Closing, Fonts, TaskAutomation, MachineStatus, PendingTask, ProbesSnapshot, ProjectInfo, RepoStatus,
     SessionOption, SessionView, SharedSettings, TaskInfo, TerminalInfo, TimerState,
 };
+use crate::review::{RepoSnapshot, ReviewFile};
 use crate::terminal::{
     TermFrame, TermKeyEvent, TermMods, TermMouseAction, TermMouseButton, TermPointer, TermSelect,
 };
@@ -161,6 +162,18 @@ pub enum ServerMsg {
         task_id: String,
         text: Option<String>,
     },
+    /// Reply to `LoadReviewDiff`: unified diffs for the requested git snapshot ranges.
+    ReviewDiff {
+        session: String,
+        request_id: u64,
+        files: Vec<ReviewFile>,
+    },
+    /// Reply to `ReadReviewLines`: 1-based slice of unchanged context lines for expansion.
+    ReviewLines {
+        session: String,
+        request_id: u64,
+        lines: Vec<String>,
+    },
     TermFrame(TermFrame),
     TermClipboard {
         address: String,
@@ -219,6 +232,7 @@ pub enum LayoutOp {
     Open { task: Option<PathBuf>, content: Content, #[serde(default)] area: Option<(f32, f32)> },
     OpenTask { task: PathBuf, #[serde(default)] area: Option<(f32, f32)> },
     OpenSubagent { session: String, tool: String, #[serde(default)] area: Option<(f32, f32)> },
+    OpenReview { session: String, #[serde(default)] turn: Option<usize>, #[serde(default)] area: Option<(f32, f32)> },
     OpenBot { name: String, #[serde(default)] area: Option<(f32, f32)> },
     /// A code block's Run: a shell split beside `session`'s chat, in its folder, with `code` typed
     /// into it.
@@ -439,6 +453,28 @@ pub enum ClientMsg {
         task_id: String,
         path: PathBuf,
         lines: usize,
+    },
+    /// Asks the server for unified diffs of git turn/session snapshot ranges on `session`'s machine.
+    LoadReviewDiff {
+        session: String,
+        request_id: u64,
+        repos: Vec<RepoSnapshot>,
+    },
+    /// Asks the server for 1-based lines `[start_line, end_line]` of a file (from a git snapshot
+    /// tree when `repo`/`after_tree`/`repo_rel` are set, else from `path` on disk) to expand
+    /// collapsed context in the Review pane.
+    ReadReviewLines {
+        session: String,
+        request_id: u64,
+        path: String,
+        #[serde(default)]
+        repo: Option<String>,
+        #[serde(default)]
+        after_tree: Option<String>,
+        #[serde(default)]
+        repo_rel: Option<String>,
+        start_line: usize,
+        end_line: usize,
     },
     TermAttach {
         address: String,
