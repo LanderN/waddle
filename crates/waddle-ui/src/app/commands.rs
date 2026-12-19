@@ -137,6 +137,7 @@ impl Waddle {
         if self.live_or_starting(id) { acts.push(Act::End) }
         else if self.has_transcript(id) { acts.push(Act::Resume) }
         if s.can_switch_mode() { acts.push(if s.cli { Act::SwitchToChat } else { Act::SwitchToCli }) }
+        if !s.cli { acts.push(Act::Review) }
         acts.push(Act::Rename);
         if s.bot.is_some() {
             acts.push(Act::OpenMemory);
@@ -216,6 +217,7 @@ impl Waddle {
             Act::ShellTab => self.shell_tab(None, window, cx),
             // The tab's own folder, a bot's included, so the pane opens beside its chat.
             Act::Todos => self.open(self.layout.tab().task.clone().as_deref(), Content::Todos, window, cx),
+            Act::Review => if let Some(id) = session { self.open_review(&id, None, None, window, cx) },
             Act::Automations => self.open_modal(Modal::Automations, window, cx),
             Act::Settings => self.open_modal(Modal::Settings, window, cx),
             Act::SplitDown => self.split(Dir::Down, window, cx),
@@ -437,6 +439,7 @@ impl Waddle {
                 Content::Chat(_) => "Chat",
                 Content::Terminal { .. } => "Terminal",
                 Content::Subagent { .. } => "Subagent",
+                Content::Review { .. } => "Review",
                 Content::Todos => "Pane",
             };
             picks.push(Pick { kind: Some(kind), ..Pick::new(self.header_text(&content, cx), None, PickRun::Pane(pane)) });

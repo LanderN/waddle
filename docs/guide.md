@@ -355,6 +355,17 @@ track for a running subagent or the call claude's turn waits on, else the tool's
 - **Collapsed by default**: thinking and tool calls; click one to open it (an edit shows as a diff,
   highlighted by the file's language, with line numbers and context when claude reports them). Both
   stream while claude writes them.
+- **Turn change summary and Review pane**: at the end of any turn that changed files, a card shows
+  the changed-file and line counts (`1 file changed +2 -2`) with a **Review** button. Clicking the
+  left side expands the file list inline; clicking **Review** (or a file) opens a Review pane beside
+  the chat filtered to that turn (`For Turn` chip). Clear the chip (or click the Review icon in the
+  chat header / run *Review changes*) to view the full session's net diff, which updates live as new
+  turns finish. In linked git repos, bridges snapshot working trees before and after each turn via a
+  temporary index (so shell edits such as formatters appear too, without touching `git status`),
+  falling back to transcript edit patches for non-git files and older sessions. Click `+N more
+  lines` or `+10` to expand unchanged context, and click `+` on any diff line to add draft inline
+  comments (editable and deletable) that send together to the chat via **Send N comments** or attach
+  to your next chat message.
 
 While claude's turn runs, the chat ends in a row with that circling dot and a silver label with a
 soft highlight sweeping across it, then the turn's time: "Thinking" while claude starts a thinking

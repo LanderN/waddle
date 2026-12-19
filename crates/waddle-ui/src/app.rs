@@ -15,6 +15,7 @@ use waddle_protocol::model::{
     Automation, BotInfo, Closing, MachineStatus, PendingTask, ProbesSnapshot, ProjectInfo, RepoStatus, Session,
     SessionOption, SessionView, SharedSettings, Status, TaskInfo, TerminalInfo, TimerState,
 };
+use waddle_protocol::review::{self, ReviewComment};
 use waddle_protocol::terminal::{TermKeyEvent, TermMods};
 use waddle_protocol::todo::{LinkState, Todo};
 use waddle_protocol::wire::{ClientMsg, LayoutOp, ServerMsg, Snapshot};
@@ -23,6 +24,7 @@ use crate::actions::{self, Act};
 use crate::chat_view::ChatView;
 use crate::client::{Client, TransportEvent};
 use crate::platform::HostHooks;
+use crate::review_view::{REVIEW_VIEWER, ReviewView};
 use crate::terminal_view::TerminalView;
 use crate::theme;
 
@@ -67,6 +69,9 @@ pub struct Waddle {
     layout_rev: u64,
     chats: HashMap<String, Entity<ChatView>>,
     agents: HashMap<(String, String), Entity<ChatView>>,
+    review_views: HashMap<String, Entity<ReviewView>>,
+    review_comments: HashMap<String, Vec<ReviewComment>>,
+    pending_review_focus: HashMap<String, String>,
     terms: HashMap<String, Entity<TerminalView>>,
     new_task: Option<new_task::NewTask>,
     picker: Option<commands::Picker>,
@@ -358,6 +363,9 @@ impl Waddle {
             layout_rev: 0,
             chats: HashMap::new(),
             agents: HashMap::new(),
+            review_views: HashMap::new(),
+            review_comments: HashMap::new(),
+            pending_review_focus: HashMap::new(),
             terms: HashMap::new(),
             new_task: None,
             picker: None,
@@ -479,6 +487,7 @@ impl Waddle {
                 }
                 for chat in self.chats.values() { chat.update(cx, |c, _| c.reattach()) }
                 for agent in self.agents.values() { agent.update(cx, |c, _| c.reattach()) }
+                for rv in self.review_views.values() { rv.update(cx, |r, _| r.reattach()) }
                 for term in self.terms.values() { term.read(cx).reattach() }
                 cx.notify();
             }
@@ -639,18 +648,36 @@ impl Waddle {
                 cx.notify();
             }
             ServerMsg::TranscriptChunk { session, next_offset, reset, data, start, agent } => {
-                if let Some(view) = self.chat_view(session, agent) {
+                if agent.as_deref() == Some(REVIEW_VIEWER) {
+                    if let Some(rv) = self.review_views.get(&session).cloned() {
+                        rv.update(cx, |r, cx| r.apply_transcript_chunk(next_offset, reset, start, &data, cx));
+                    }
+                } else if let Some(view) = self.chat_view(session, agent) {
                     view.update(cx, |c, cx| c.apply_transcript_chunk(next_offset, reset, start, &data, &mut self.context_windows, cx));
                 }
             }
             ServerMsg::TranscriptHistory { session, start, before, data, agent } => {
-                if let Some(view) = self.chat_view(session, agent) {
+                if agent.as_deref() == Some(REVIEW_VIEWER) {
+                    if let Some(rv) = self.review_views.get(&session).cloned() {
+                        rv.update(cx, |r, cx| r.apply_transcript_history(start, before, &data, cx));
+                    }
+                } else if let Some(view) = self.chat_view(session, agent) {
                     view.update(cx, |c, cx| c.apply_transcript_history(start, before, &data, &mut self.context_windows, cx));
                 }
             }
             ServerMsg::BackgroundOutput { session, task_id, text } => {
                 if let Some(chat) = self.chats.get(&session).cloned() {
                     chat.update(cx, |c, cx| c.apply_background_output(task_id, text, cx));
+                }
+            }
+            ServerMsg::ReviewDiff { session, request_id, files } => {
+                if let Some(rv) = self.review_views.get(&session).cloned() {
+                    rv.update(cx, |r, cx| r.apply_review_diff(request_id, files, cx));
+                }
+            }
+            ServerMsg::ReviewLines { session, request_id, lines } => {
+                if let Some(rv) = self.review_views.get(&session).cloned() {
+                    rv.update(cx, |r, cx| r.apply_review_lines(request_id, lines, cx));
                 }
             }
             ServerMsg::TermFrame(frame) => {
@@ -823,6 +850,16 @@ impl Waddle {
                     let view = cx.new(|cx| ChatView::new(session.clone(), Some(tool.clone()), initial_agent, client, weak, window, cx));
                     self.agents.insert(key, view);
                 }
+                Content::Review { session, turn } => {
+                    let focus = self.pending_review_focus.remove(session);
+                    if let Some(rv) = self.review_views.get(session).cloned() {
+                        rv.update(cx, |r, cx| r.set_scope(*turn, focus, cx));
+                    } else {
+                        let (sid, weak, client) = (session.clone(), weak.clone(), self.client.clone());
+                        let view = cx.new(|cx| ReviewView::new(sid, *turn, focus, client, weak, window, cx));
+                        self.review_views.insert(session.clone(), view);
+                    }
+                }
                 Content::Terminal { address, .. } if !self.terms.contains_key(address) => {
                     let (client, app) = (self.client.clone(), cx.entity().downgrade());
                     let view = cx.new(|cx| TerminalView::new(address.clone(), client, app, cx));
@@ -834,6 +871,9 @@ impl Waddle {
         self.chats.retain(|id, _| panes.iter().any(|p| p.2 == Content::Chat(id.clone())));
         self.agents.retain(|(session, tool), _| {
             panes.iter().any(|p| matches!(&p.2, Content::Subagent { session: s, tool: t } if s == session && t == tool))
+        });
+        self.review_views.retain(|session, _| {
+            panes.iter().any(|p| matches!(&p.2, Content::Review { session: s, .. } if s == session))
         });
         self.sync_cli_terms(cx);
         self.sync_settings_form(window, cx);
@@ -926,7 +966,7 @@ impl Waddle {
                 window.focus(&handle, cx);
                 terminal
             }),
-            Content::Subagent { .. } | Content::Empty | Content::Todos => {
+            Content::Subagent { .. } | Content::Review { .. } | Content::Empty | Content::Todos => {
                 window.focus(&self.focus, cx);
                 None
             }
@@ -940,7 +980,7 @@ impl Waddle {
     /// stepping tasks) first records where the window was in `history`.
     fn send_layout(&mut self, op: LayoutOp) {
         if matches!(op,
-            LayoutOp::Open { .. } | LayoutOp::OpenTask { .. } | LayoutOp::OpenSubagent { .. } | LayoutOp::OpenBot { .. }
+            LayoutOp::Open { .. } | LayoutOp::OpenTask { .. } | LayoutOp::OpenSubagent { .. } | LayoutOp::OpenReview { .. } | LayoutOp::OpenBot { .. }
             | LayoutOp::RunCode { .. } | LayoutOp::AddAgent { .. } | LayoutOp::AddTerminal { .. } | LayoutOp::AddPane { .. }
             | LayoutOp::ShellTab { .. } | LayoutOp::StepTask { .. })
         {
@@ -1010,12 +1050,12 @@ impl Waddle {
         use LayoutOp::*;
         let shown = self.layout.tab().focus;
         if self.server_focus != shown
-            && matches!(op, Split { .. } | Close { .. } | Open { .. } | OpenSubagent { .. } | AddAgent { .. } | AddTerminal { .. } | AddPane { .. })
+            && matches!(op, Split { .. } | Close { .. } | Open { .. } | OpenSubagent { .. } | OpenReview { .. } | AddAgent { .. } | AddTerminal { .. } | AddPane { .. })
         {
             self.server_focus = shown;
             self.client.send(ClientMsg::Layout(Focus { pane: shown }));
         }
-        self.follow |= matches!(op, Split { .. } | Open { .. } | OpenTask { .. } | OpenSubagent { .. } | OpenBot { .. }
+        self.follow |= matches!(op, Split { .. } | Open { .. } | OpenTask { .. } | OpenSubagent { .. } | OpenReview { .. } | OpenBot { .. }
             | RunCode { .. } | AddAgent { .. } | AddTerminal { .. } | AddPane { .. } | ShellTab { .. });
     }
 
@@ -1095,6 +1135,80 @@ impl Waddle {
             tool: tool.into(),
             area: self.split_area(),
         });
+    }
+
+    /// Opens (or updates the turn filter of) `session`'s Review pane beside its chat.
+    pub fn open_review(
+        &mut self,
+        session: &str,
+        turn: Option<usize>,
+        focus_file: Option<String>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(rv) = self.review_views.get(session).cloned() {
+            rv.update(cx, |r, cx| r.set_scope(turn, focus_file.clone(), cx));
+        } else if let Some(path) = focus_file {
+            self.pending_review_focus.insert(session.to_string(), path);
+        }
+        self.send_layout(LayoutOp::OpenReview {
+            session: session.into(),
+            turn,
+            area: self.split_area(),
+        });
+    }
+
+    pub fn review_comments(&self, session: &str) -> &[ReviewComment] {
+        self.review_comments.get(session).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn add_or_update_review_comment(&mut self, session: &str, comment: ReviewComment, cx: &mut Context<Self>) {
+        let list = self.review_comments.entry(session.to_string()).or_default();
+        if let Some(existing) = list.iter_mut().find(|c| c.id == comment.id) {
+            *existing = comment;
+        } else {
+            list.push(comment);
+        }
+        self.notify_review_session(session, cx);
+    }
+
+    pub fn delete_review_comment(&mut self, session: &str, id: &str, cx: &mut Context<Self>) {
+        if let Some(list) = self.review_comments.get_mut(session) {
+            list.retain(|c| c.id != id);
+            if list.is_empty() {
+                self.review_comments.remove(session);
+            }
+        }
+        self.notify_review_session(session, cx);
+    }
+
+    pub fn clear_review_comments(&mut self, session: &str, cx: &mut Context<Self>) {
+        self.review_comments.remove(session);
+        self.notify_review_session(session, cx);
+    }
+
+    pub fn send_review_comments(&mut self, session: &str, cx: &mut Context<Self>) {
+        let Some(comments) = self.review_comments.get(session).filter(|c| !c.is_empty()).cloned() else { return };
+        let body = review::format_comments(&comments);
+        let line = if self.word(session) == "working" {
+            serde_json::json!({"type": "waddle_queue", "message": waddle_protocol::chat::user_message(&body, &[])}).to_string()
+        } else {
+            body
+        };
+        if self.send(session, line, false, cx).is_ok() {
+            self.review_comments.remove(session);
+            self.notify_review_session(session, cx);
+        }
+    }
+
+    fn notify_review_session(&self, session: &str, cx: &mut Context<Self>) {
+        if let Some(chat) = self.chats.get(session) {
+            chat.update(cx, |_, cx| cx.notify());
+        }
+        if let Some(rv) = self.review_views.get(session) {
+            rv.update(cx, |_, cx| cx.notify());
+        }
+        cx.notify();
     }
 
     /// Runs a code block's `code` in a shell split beside `session`'s chat (see `LayoutOp::RunCode`).
@@ -1447,7 +1561,7 @@ impl Waddle {
                 }
                 waddle_protocol::layout::Node::Pane { content, .. } => {
                     let machine = match content {
-                        Content::Chat(id) | Content::Subagent { session: id, .. } => {
+                        Content::Chat(id) | Content::Subagent { session: id, .. } | Content::Review { session: id, .. } => {
                             app.session(id).map(|s| s.machine())
                         }
                         Content::Terminal { address, .. } => Some(address.split_once('/').map(|(m, _)| m)),

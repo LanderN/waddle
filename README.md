@@ -29,7 +29,8 @@ works. Prefer the agent's own TUI? Switch any chat to its CLI and back.
 ### Panes and terminals
 
 Split a task's view into panes with tmux-style `ctrl+b` keys or the mouse: chats, subagent
-conversations, terminals and the todo list. Terminals are real (libghostty-vt), with mouse
+conversations, diff review panes (per-turn or full-session, with inline line comments), terminals
+and the todo list. Terminals are real (libghostty-vt), with mouse
 support, Kitty graphics and OSC 8 links. Agents open their own splits with `waddle split` for dev
 servers, watchers and test runs you should see.
 

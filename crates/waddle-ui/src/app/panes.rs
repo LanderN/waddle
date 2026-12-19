@@ -356,6 +356,7 @@ impl Waddle {
         match content {
             Content::Chat(id) => crate::agent_icon(self.session(id).map_or(waddle_protocol::agent::Agent::Claude, |s| s.agent)),
             Content::Subagent { .. } => Icon::new(IconName::Bot),
+            Content::Review { .. } => Icon::new(IconName::FileDiff),
             Content::Terminal { .. } => Icon::new(IconName::SquareTerminal),
             Content::Empty => Icon::new(IconName::Plus),
             Content::Todos => Icon::new(IconName::ListTodo),
@@ -419,6 +420,7 @@ impl Waddle {
             },
             Content::Subagent { session, tool } => self.agents.get(&(session.clone(), tool.clone()))
                 .and_then(|v| v.read(cx).title(&self.home)).unwrap_or_else(|| "Subagent".into()),
+            Content::Review { .. } => "Review".into(),
             Content::Terminal { address, .. } => {
                 let task_machine = self
                     .layout
@@ -458,6 +460,10 @@ impl Waddle {
                 Some(view) => view.clone().into_any_element(),
                 None => div().into_any_element(),
             },
+            Content::Review { session, .. } => match self.review_views.get(session) {
+                Some(view) => view.clone().into_any_element(),
+                None => div().into_any_element(),
+            },
             Content::Terminal { address, .. } => match self.terms.get(address) {
                 Some(t) => div().size_full().p(theme::TIGHT_GAP).child(t.clone()).into_any_element(),
                 None => div().into_any_element(),
@@ -481,6 +487,9 @@ impl Waddle {
         let mut buttons = vec![];
         if matches!(content, Content::Chat(s) if self.session(s).is_some_and(|s| s.bot.is_some())) {
             buttons.push(self.header_button(id, Act::Todos, IconName::ListTodo, None, cx));
+        }
+        if matches!(content, Content::Chat(s) if self.session(s).is_some_and(|s| !s.cli)) {
+            buttons.push(self.header_button(id, Act::Review, IconName::FileDiff, None, cx));
         }
         if roomy {
             buttons.push(self.header_button(id, Act::SplitRight, IconName::Columns2, None, cx));

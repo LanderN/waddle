@@ -10,6 +10,7 @@ pub mod diff_view;
 pub mod image_viewer;
 pub mod markdown;
 pub mod platform;
+pub mod review_view;
 pub mod sidebar_footer;
 pub mod status_line;
 pub mod terminal_links;
@@ -24,7 +25,7 @@ use waddle_protocol::agent::Agent;
 
 gpui_kit::assets::icon_assets!(ExtraIcons, [
     GitPullRequest, GitPullRequestDraft, GitPullRequestClosed, GitMerge, GitBranch, CircleSlash,
-    Sparkles, Brain, ShieldCheck, Columns2, Rows2, Maximize2, Minimize2, FilePen, FilePlus,
+    Sparkles, Brain, ShieldCheck, Columns2, Rows2, Maximize2, Minimize2, FilePen, FilePlus, FileDiff,
     FolderSearch, ListTodo, Wrench, Pencil, ShieldAlert, ClipboardPaste, ImagePlus, Check, CircleCheck,
     CircleX, CircleAlert, CalendarClock, Hammer, Timer, Square, Shield, CircleQuestionMark, Clock, MessageSquare, Zap,
     Archive, ArrowDownToLine, ArrowUpRight, CircleStop, Command, MessageSquarePlus, Monitor, MousePointerClick,

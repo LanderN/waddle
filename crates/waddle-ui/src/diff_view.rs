@@ -107,7 +107,7 @@ fn line(id: (&'static str, usize), l: Line, width: Option<usize>) -> Div {
         .child(div().flex_1().min_w_0().text_color(color).child(SelectableText::new(id, text).highlights(l.styles)))
 }
 
-fn language(path: &str) -> Option<String> {
+pub(crate) fn language(path: &str) -> Option<String> {
     let p = Path::new(path);
     let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
     let name = match (p.file_name().and_then(|n| n.to_str()), ext.as_str()) {
@@ -123,7 +123,7 @@ fn language(path: &str) -> Option<String> {
     LanguageRegistry::singleton().language(name).is_some().then(|| name.to_string())
 }
 
-fn styles(language: &str, text: &str, highlight: &HighlightTheme) -> Styles {
+pub(crate) fn styles(language: &str, text: &str, highlight: &HighlightTheme) -> Styles {
     let mut h = DefaultHasher::new();
     (language, text, highlight as *const HighlightTheme as usize).hash(&mut h);
     let key = h.finish();
@@ -138,4 +138,52 @@ fn styles(language: &str, text: &str, highlight: &HighlightTheme) -> Styles {
         c.insert(key, styles.clone());
     });
     styles
+}
+
+/// Overlays a background highlight (`bg`) onto `span` without losing existing syntax foreground
+/// styles in `base`. Produces sorted, non-overlapping highlight intervals.
+pub(crate) fn overlay_background(
+    base: Vec<(Range<usize>, HighlightStyle)>,
+    span: Range<usize>,
+    bg: Hsla,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    if span.is_empty() {
+        return base;
+    }
+    let mut out = Vec::with_capacity(base.len() + 3);
+    let mut cursor = span.start;
+    let bg_style = HighlightStyle { background_color: Some(bg), ..Default::default() };
+
+    for (r, s) in base {
+        if r.end <= span.start || r.start >= span.end {
+            if r.start >= span.end && cursor < span.end {
+                out.push((cursor..span.end, bg_style));
+                cursor = span.end;
+            }
+            out.push((r, s));
+            continue;
+        }
+        // Part strictly before `span`.
+        if r.start < span.start {
+            out.push((r.start..span.start, s));
+        }
+        let ov_start = r.start.max(span.start);
+        let ov_end = r.end.min(span.end);
+        // Unstyled gap inside `span` before this token.
+        if cursor < ov_start {
+            out.push((cursor..ov_start, bg_style));
+        }
+        let mut merged = s;
+        merged.background_color = Some(bg);
+        out.push((ov_start..ov_end, merged));
+        cursor = ov_end;
+        // Part strictly after `span`.
+        if r.end > span.end {
+            out.push((span.end..r.end, s));
+        }
+    }
+    if cursor < span.end {
+        out.push((cursor..span.end, bg_style));
+    }
+    out
 }

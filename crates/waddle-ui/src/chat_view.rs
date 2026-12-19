@@ -20,6 +20,7 @@ use waddle_protocol::chat::{
     tool_summary, tool_target, user_message,
 };
 use waddle_protocol::model::Status;
+use waddle_protocol::review::{self, FileStatus, TurnSummary};
 use waddle_protocol::spinner;
 use waddle_protocol::time;
 use waddle_protocol::timeline::{self, Group, Slot};
@@ -76,6 +77,12 @@ pub struct ChatView {
     open_calls: HashSet<usize>,
     /// Which calls fold together, by item index (see `timeline::layout`).
     slots: Vec<Slot>,
+    /// Per-turn file change summaries for the main chat (see `waddle_protocol::review::turns`).
+    turns: Vec<TurnSummary>,
+    /// Turn summary cards whose inline file list is expanded, by turn index.
+    open_turn_cards: HashSet<usize>,
+    /// Whether pending review comments for this session attach to the next chat message.
+    attach_comments: bool,
     /// An open question's picked options, by item and question index.
     picked: HashMap<(usize, usize), Vec<String>>,
     /// An open question's free-text answer, by item and question index.
@@ -162,7 +169,7 @@ impl ChatView {
             if alive.is_err() { break }
         });
         input.update(cx, |s, cx| s.focus(window, cx));
-        ChatView { session, agent, app, client, transcript, transcript_offset: 0, history_start: 0, raw: Vec::new(), history_pending: false, scroller, input, open: HashSet::new(), open_calls: HashSet::new(), slots: Vec::new(), picked: HashMap::new(), pick: 0,
+        ChatView { session, agent, app, client, transcript, transcript_offset: 0, history_start: 0, raw: Vec::new(), history_pending: false, scroller, input, open: HashSet::new(), open_calls: HashSet::new(), slots: Vec::new(), turns: Vec::new(), open_turn_cards: HashSet::new(), attach_comments: true, picked: HashMap::new(), pick: 0,
             other: HashMap::new(), question_at: HashMap::new(), markdown: HashMap::new(), images: HashMap::new(), md_images: Default::default(), attachments: vec![], width: Default::default(), chat_width: None, background_open: false, todos_open: false, outputs: HashMap::new(),
             applied_title: None, selected_repo: None, _tick: tick, _subscription: subscription }
     }
@@ -189,6 +196,7 @@ impl ChatView {
             self.transcript.reset();
             self.open.clear();
             self.open_calls.clear();
+            self.open_turn_cards.clear();
             self.picked.clear();
             self.other.clear();
             self.question_at.clear();
@@ -262,6 +270,7 @@ impl ChatView {
         self.raw = if start > 0 { raw } else { Vec::new() };
         self.open = self.open.drain().map(|ix| ix + added).collect();
         self.open_calls = self.open_calls.drain().map(|ix| ix + added).collect();
+        self.open_turn_cards.clear();
         self.relayout();
         self.picked = self.picked.drain().map(|((ix, q), v)| ((ix + added, q), v)).collect();
         self.other = self.other.drain().map(|((ix, q), v)| ((ix + added, q), v)).collect();
@@ -363,7 +372,19 @@ impl ChatView {
         let steer = !queue && !slash && !text.starts_with('!');
         // Claude Code's bash mode: the bridge runs the command (see `bridge::start_bash`).
         let bash = text.strip_prefix('!').map(str::trim).filter(|c| !c.is_empty() && self.attachments.is_empty())
-            .filter(|_| self.session_agent(cx) == Agent::Claude);
+            .filter(|_| self.session_agent(cx) == Agent::Claude).map(String::from);
+        let pending_comments = if self.attach_comments && !slash && bash.is_none() {
+            self.app.upgrade().map(|a| a.read(cx).review_comments(&self.session).to_vec()).unwrap_or_default()
+        } else {
+            vec![]
+        };
+        let attached = !pending_comments.is_empty();
+        let text = if attached {
+            let block = review::format_comments(&pending_comments);
+            if text.is_empty() { block } else { format!("{text}\n\n{block}") }
+        } else {
+            text
+        };
         let line = if let Some(command) = bash {
             serde_json::json!({"type": "waddle_bash", "command": command}).to_string()
         } else if queue && self.transcript.bridge_queues && !slash && self.status(cx) == Status::Working {
@@ -373,6 +394,9 @@ impl ChatView {
         if steer { self.background_commands(cx) }
         // A message that could not go stays in the composer; Waddle's error says why.
         if self.app.update(cx, |app, cx| app.send(&id, line, false, cx)).is_ok_and(|sent| sent.is_ok()) {
+            if attached {
+                self.app.update(cx, |app, cx| app.clear_review_comments(&id, cx)).ok();
+            }
             self.attachments.clear();
             self.transcript.suggestion = None;
             self.input.update(cx, |s, cx| s.set_value("", window, cx));
@@ -767,6 +791,34 @@ impl ChatView {
     /// Recomputes which calls fold together after the transcript changed.
     fn relayout(&mut self) {
         self.slots = timeline::layout(self.transcript.view(self.agent.as_deref()));
+        if self.agent.is_none() {
+            self.turns = review::turns(&self.transcript);
+        }
+    }
+
+    /// Returns the finished turn whose change summary card renders directly under row `ix`.
+    fn turn_card_at(&self, ix: usize) -> Option<&TurnSummary> {
+        if self.agent.is_some() {
+            return None;
+        }
+        self.turns.iter().find(|t| {
+            if !t.finished || t.files.is_empty() {
+                return false;
+            }
+            let anchor = match self.slots.get(t.anchor_item) {
+                Some(Slot::Member { head }) if !self.open.contains(head) => *head,
+                _ => t.anchor_item,
+            };
+            anchor == ix
+        })
+    }
+
+    fn toggle_turn_card(&mut self, turn_index: usize, anchor_ix: usize, cx: &mut Context<Self>) {
+        if !self.open_turn_cards.remove(&turn_index) {
+            self.open_turn_cards.insert(turn_index);
+        }
+        self.scroller.update(cx, |s, cx| { s.remeasure_items(anchor_ix..anchor_ix + 1, cx); });
+        cx.notify();
     }
 
     /// Whether the rail runs on from row `ix` to the rows shown above and below it.
@@ -916,14 +968,131 @@ impl ChatView {
         div().flex().flex_col().children(text).children(indicator).into_any_element()
     }
 
-    /// `item_el` with the transcript's right-click menu (see `chat_menu`).
+    /// `item_el` with the transcript's right-click menu (see `chat_menu`) and, at the end of a
+    /// finished turn that modified files, its change summary card.
     fn item_row(&mut self, ix: usize, working: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let row = self.item_el(ix, working, window, cx);
         // A group's head row stands for all its calls, so it copies none of them whole.
         let head = matches!(self.slots.get(ix), Some(Slot::Head { .. }));
         let source = self.transcript.view(self.agent.as_deref()).get(ix).filter(|_| !head).and_then(copy_source);
         let view = self.markdown.get(&ix).map(|m| (m.state.clone(), m.shown.clone()));
-        chat_menu::wrap(row, source, view)
+        let row = chat_menu::wrap(row, source, view);
+        let Some(turn) = self.turn_card_at(ix).cloned() else { return row };
+        div().flex().flex_col().child(row).child(self.turn_summary_card(ix, &turn, cx)).into_any_element()
+    }
+
+    /// End-of-turn summary card (`1 file changed +2 -2 >   [Review]`): clicking the left side
+    /// toggles the inline list of changed files; clicking Review (or a file) opens the Review pane
+    /// filtered to that turn.
+    fn turn_summary_card(&self, anchor_ix: usize, turn: &TurnSummary, cx: &mut Context<Self>) -> AnyElement {
+        let touch = platform::is_touch(cx);
+        let (count, added, removed) = turn.totals();
+        let label = format!("{count} file{} changed", if count == 1 { "" } else { "s" });
+        let expanded = self.open_turn_cards.contains(&turn.index);
+        let turn_idx = turn.index;
+        let entity = cx.entity().downgrade();
+        let app = self.app.clone();
+        let session = self.session.clone();
+        let cwd = self.transcript.cwd.as_deref();
+        let home = self.home(cx);
+
+        let header = div()
+            .flex()
+            .items_center()
+            .gap(theme::ICON_GAP)
+            .px(theme::PANEL_PAD)
+            .py(if touch { theme::ROW_PAD_Y } else { theme::TIGHT_GAP })
+            .child(
+                div()
+                    .id(("turn-summary-toggle", turn_idx))
+                    .flex_1()
+                    .min_w_0()
+                    .min_h(if touch { theme::TOUCH_SM } else { theme::LINE })
+                    .flex()
+                    .items_center()
+                    .gap(theme::ICON_GAP)
+                    .cursor_pointer()
+                    .on_click(move |_, _, cx| {
+                        entity.update(cx, |this, cx| this.toggle_turn_card(turn_idx, anchor_ix, cx)).ok();
+                    })
+                    .child(div().text_sm().text_color(theme::secondary()).child(label))
+                    .child(line_counts(added, removed))
+                    .child(
+                        Icon::new(if expanded { IconName::ChevronDown } else { IconName::ChevronRight })
+                            .size(theme::ICON_SM)
+                            .text_color(theme::faint()),
+                    ),
+            )
+            .child(
+                ui::small_button(("turn-review-btn", turn_idx), IconName::FileDiff, "Review", cx)
+                    .when(touch, |b| b.h(theme::TOUCH_SM).px(theme::ROW_PAD_X))
+                    .on_click(move |_, window, cx| {
+                        app.update(cx, |app, cx| app.open_review(&session, Some(turn_idx), None, window, cx)).ok();
+                    }),
+            );
+
+        let file_rows = expanded.then(|| {
+            let rows = turn.files.iter().enumerate().map(|(fi, f)| {
+                let short = tool_view::short_path(&f.path, cwd, &home);
+                let (dir, name) = match short.rsplit_once('/') {
+                    Some((d, n)) => (Some(d.to_string()), n.to_string()),
+                    None => (None, short),
+                };
+                let status_col = match f.status {
+                    FileStatus::Added => theme::success(),
+                    FileStatus::Deleted => theme::error(),
+                    FileStatus::Renamed => theme::info(),
+                    FileStatus::Modified => theme::warning(),
+                };
+                let (app, session, path) = (self.app.clone(), self.session.clone(), f.path.clone());
+                div()
+                    .id(("turn-file", turn_idx * 1024 + fi))
+                    .min_h(if touch { theme::TOUCH_SM } else { theme::LINE })
+                    .px(theme::PANEL_PAD)
+                    .py(px(2.))
+                    .flex()
+                    .items_center()
+                    .gap(theme::ICON_GAP)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme::selected()))
+                    .on_click(move |_, window, cx| {
+                        app.update(cx, |app, cx| app.open_review(&session, Some(turn_idx), Some(path.clone()), window, cx)).ok();
+                    })
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(rems(0.9))
+                            .font_family(theme::font_mono())
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(status_col)
+                            .child(f.status.short()),
+                    )
+                    .child(div().flex_none().text_sm().text_color(theme::text()).child(name))
+                    .when_some(dir, |d, dir| {
+                        d.child(div().flex_1().min_w_0().truncate().text_xs().text_color(theme::faint()).child(dir))
+                    })
+                    .when(f.binary, |d| d.child(div().ml_auto().text_xs().text_color(theme::faint()).child("binary")))
+                    .when(!f.binary, |d| d.child(div().ml_auto().flex_none().child(line_counts(f.added, f.removed))))
+            });
+            div()
+                .border_t_1()
+                .border_color(theme::divider())
+                .py(theme::TIGHT_GAP)
+                .flex()
+                .flex_col()
+                .children(rows)
+        });
+
+        div()
+            .px(theme::CONTENT_PAD)
+            .pt(theme::TIGHT_GAP)
+            .pb(theme::ROW_PAD_Y)
+            .child(ui::card(
+                div().flex().flex_col().overflow_hidden().child(header).children(file_rows),
+                theme::RADIUS,
+            ))
+            .into_any_element()
     }
 
     fn item_el(&mut self, ix: usize, working: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1315,7 +1484,12 @@ impl Render for ChatView {
                 .children(theme::edge_fade(theme::pane())))
             .child(column(div(), cap).flex().flex_col()
                 .when(ended, |d| d.child(self.ended_line(cx)))
-                .when(self.agent.is_none(), |d| d.children(self.subagents(cx)).children(self.todos(working, cx)).children(self.background(cx)).child(self.composer(working, window, cx))))
+                .when(self.agent.is_none(), |d| d
+                    .children(self.subagents(cx))
+                    .children(self.todos(working, cx))
+                    .children(self.background(cx))
+                    .children(self.review_comments_bar(cx))
+                    .child(self.composer(working, window, cx))))
             .into_any_element()
     }
 }
@@ -1510,6 +1684,72 @@ impl ChatView {
             "request": {"subtype": "stop_task", "task_id": task}}).to_string();
         let id = self.session.clone();
         self.app.update(cx, |app, cx| app.send(&id, line, true, cx).ok()).ok();
+    }
+
+    /// While draft review comments exist for this session: a compact bar above the composer to
+    /// open Review, toggle whether comments attach to the next message, or send them now.
+    fn review_comments_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let count = self.app.upgrade().map(|a| a.read(cx).review_comments(&self.session).len()).unwrap_or(0);
+        if count == 0 {
+            return None;
+        }
+        let touch = platform::is_touch(cx);
+        let label = format!("{count} review comment{}", if count == 1 { "" } else { "s" });
+        let (app_open, session_open) = (self.app.clone(), self.session.clone());
+        let (app_send, session_send) = (self.app.clone(), self.session.clone());
+        let attach = self.attach_comments;
+
+        Some(
+            div()
+                .px(theme::CONTENT_PAD)
+                .pt(theme::TIGHT_GAP)
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(theme::ICON_GAP)
+                .child(
+                    div()
+                        .id("review-comments-pill")
+                        .h(if touch { theme::TOUCH_SM } else { theme::LINE })
+                        .px(theme::ROW_PAD_X)
+                        .flex()
+                        .items_center()
+                        .gap(theme::ICON_GAP)
+                        .rounded_full()
+                        .border_1()
+                        .border_color(if attach { theme::primary().opacity(0.6) } else { theme::divider() })
+                        .bg(if attach { theme::primary().opacity(0.12) } else { theme::surface() })
+                        .when(touch, |d| d.text_sm())
+                        .when(!touch, |d| d.text_xs())
+                        .text_color(if attach { theme::primary() } else { theme::secondary() })
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme::selected()))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.attach_comments = !this.attach_comments;
+                            cx.notify();
+                        }))
+                        .child(Icon::new(IconName::FileDiff).size(if touch { theme::ICON } else { theme::ICON_SM }))
+                        .child(format!("{label}{}", if attach { " · attached" } else { "" })),
+                )
+                .child(
+                    ui::ghost_button(Button::new("review-comments-open"))
+                        .when(!touch, |b| b.xsmall())
+                        .when(touch, |b| b.h(theme::TOUCH_SM).px(theme::ROW_PAD_X))
+                        .label("Review")
+                        .on_click(move |_, window, cx| {
+                            app_open.update(cx, |app, cx| app.open_review(&session_open, None, None, window, cx)).ok();
+                        }),
+                )
+                .child(
+                    ui::ghost_button(Button::new("review-comments-send"))
+                        .when(!touch, |b| b.xsmall())
+                        .when(touch, |b| b.h(theme::TOUCH_SM).px(theme::ROW_PAD_X))
+                        .label("Send now")
+                        .on_click(move |_, _, cx| {
+                            app_send.update(cx, |app, cx| app.send_review_comments(&session_send, cx)).ok();
+                        }),
+                ),
+        )
     }
 
     /// Under the transcript of an ended chat: "Session ended" and a Resume button.
