@@ -148,6 +148,7 @@ struct State {
     thought_buf: String,
     text_buf: String,
     turn_text: String,
+    snapshots: crate::snapshot::TurnTracker,
 }
 
 impl State {
@@ -288,6 +289,7 @@ impl State {
         self.turn_text.clear();
         self.thought_buf.clear();
         self.text_buf.clear();
+        self.snapshots.begin();
         let req_id = self.acp.request("session/prompt", json!({"sessionId": sid, "prompt": prompt}));
         self.active_prompt = Some(req_id);
         self.turn_running = true;
@@ -678,6 +680,9 @@ impl State {
             }
             self.write_log(&res);
         }
+        if let Some(snap) = self.snapshots.finish() {
+            self.write_log(&snap);
+        }
 
         if self.saving_memory {
             self.saving_memory = false;
@@ -758,6 +763,7 @@ pub fn run(args: Args) -> ! {
     let model = args.model.clone();
     let effort = args.effort.clone();
     let mode = crate::agent::Agent::Antigravity.normalize_mode(args.mode.as_deref());
+    let snapshots = crate::snapshot::TurnTracker::new(args.task.clone(), std::path::PathBuf::from(&cwd));
     let mut state = State {
         args,
         cwd,
@@ -787,6 +793,7 @@ pub fn run(args: Args) -> ! {
         thought_buf: String::new(),
         text_buf: String::new(),
         turn_text: String::new(),
+        snapshots,
     };
 
     for event in rx {

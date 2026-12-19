@@ -13,6 +13,7 @@
 use std::path::{Path, PathBuf};
 
 use waddle_protocol::model::{BotInfo, ProjectInfo, Session, SessionOption};
+use waddle_protocol::review::{RepoSnapshot, ReviewFile};
 use serde::{Deserialize, Serialize};
 
 use crate::agent::Agent;
@@ -397,7 +398,60 @@ fn remote(machine: &str, args: &[&str], timeout: u32) -> Result<String, String> 
     hc::exec(machine, &argv, timeout).map_err(|e| format!("{machine}: {e}"))
 }
 
-const USAGE: &str = "usage: waddle remote tasks | new-task <slug> [project...] | remove-task <folder> | reviews <folder> | new-bot <name> [agent] | remove-bot <name> | session <json> | transcript <json>";
+/// Loads unified diffs for git snapshot ranges on `machine` (or locally when `machine` is None).
+pub fn review_diff(machine: Option<&str>, repos: &[RepoSnapshot]) -> Vec<ReviewFile> {
+    match machine {
+        None => crate::snapshot::load_diff(repos),
+        Some(m) => {
+            let Ok(json) = serde_json::to_string(repos) else { return vec![] };
+            let Ok(out) = remote(m, &["diff", &json], 30) else { return vec![] };
+            serde_json::from_str(&out).unwrap_or_default()
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct ReviewLinesReq {
+    path: String,
+    #[serde(default)]
+    repo: Option<String>,
+    #[serde(default)]
+    after_tree: Option<String>,
+    #[serde(default)]
+    repo_rel: Option<String>,
+    start_line: usize,
+    end_line: usize,
+}
+
+/// Reads 1-based inclusive `[start_line, end_line]` lines on `machine` (or locally).
+pub fn review_lines(
+    machine: Option<&str>,
+    path: &str,
+    repo: Option<&str>,
+    after_tree: Option<&str>,
+    repo_rel: Option<&str>,
+    start_line: usize,
+    end_line: usize,
+) -> Vec<String> {
+    match machine {
+        None => crate::snapshot::read_lines(path, repo, after_tree, repo_rel, start_line, end_line),
+        Some(m) => {
+            let req = ReviewLinesReq {
+                path: path.to_string(),
+                repo: repo.map(String::from),
+                after_tree: after_tree.map(String::from),
+                repo_rel: repo_rel.map(String::from),
+                start_line,
+                end_line,
+            };
+            let Ok(json) = serde_json::to_string(&req) else { return vec![] };
+            let Ok(out) = remote(m, &["review-lines", &json], 15) else { return vec![] };
+            serde_json::from_str(&out).unwrap_or_default()
+        }
+    }
+}
+
+const USAGE: &str = "usage: waddle remote tasks | new-task <slug> [project...] | remove-task <folder> | reviews <folder> | new-bot <name> [agent] | remove-bot <name> | session <json> | transcript <json> | diff <json> | review-lines <json>";
 
 /// `waddle remote …`, run by another machine's Waddle through `hc exec`: prints JSON (a path for
 /// `new-task` / `new-bot`) and exits 0, or prints why to stderr and exits 1.
@@ -473,6 +527,22 @@ pub fn serve(args: &[String]) -> i32 {
                         .map(|(start, data)| HistoryPage { start, data });
                     serde_json::to_string(&page).map_err(|e| e.to_string())
                 }
+            }),
+        (Some("diff"), Some(raw), None) => serde_json::from_str::<Vec<RepoSnapshot>>(raw)
+            .map_err(|e| format!("invalid diff request: {e}"))
+            .and_then(|repos| serde_json::to_string(&crate::snapshot::load_diff(&repos)).map_err(|e| e.to_string())),
+        (Some("review-lines"), Some(raw), None) => serde_json::from_str::<ReviewLinesReq>(raw)
+            .map_err(|e| format!("invalid review-lines request: {e}"))
+            .and_then(|req| {
+                let lines = crate::snapshot::read_lines(
+                    &req.path,
+                    req.repo.as_deref(),
+                    req.after_tree.as_deref(),
+                    req.repo_rel.as_deref(),
+                    req.start_line,
+                    req.end_line,
+                );
+                serde_json::to_string(&lines).map_err(|e| e.to_string())
             }),
         _ => Err(USAGE.to_string()),
     };

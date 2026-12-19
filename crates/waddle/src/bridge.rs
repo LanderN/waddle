@@ -308,6 +308,7 @@ fn run_claude(mut args: Args) -> ! {
     // `!` commands: the running one's process group, those waiting for it or a turn to end, and
     // the output of one that ended during a turn claude started itself.
     let (mut bash, mut bash_queue, mut bash_out) = (None::<Option<i32>>, VecDeque::<(Value, String)>::new(), None::<Value>);
+    let mut snapshots = crate::snapshot::TurnTracker::new(args.task.clone(), cwd.clone());
     for event in rx {
         match event {
             Event::Submit(text) => {
@@ -332,6 +333,7 @@ fn run_claude(mut args: Args) -> ! {
                 if v["type"] == "waddle_queue_now" {
                     if let Some(uuid) = v["uuid"].as_str() && let Some(message) = take_queued(&mut queue, uuid) {
                         writeln!(log, "{}", sent_line(&message, &[uuid.to_string()])).ok();
+                        snapshots.begin();
                         status("working");
                         turn_running = true;
                         claude.send(&message.to_string());
@@ -384,6 +386,7 @@ fn run_claude(mut args: Args) -> ! {
                     writeln!(log, "{}", json!({"type": "waddle", "event": "mode", "mode": v["request"]["mode"]})).ok();
                 }
                 if v["type"] == "control_response" || v["type"] == "user" {
+                    if v["type"] == "user" { snapshots.begin(); }
                     status("working");
                     turn_running = true;
                 }
@@ -436,6 +439,7 @@ fn run_claude(mut args: Args) -> ! {
                     // claude starts every turn with `init`, also one it starts itself for a
                     // subagent's report, a task notification or another session's message.
                     Some("system") if v["subtype"] == "init" => {
+                        snapshots.begin();
                         status("working");
                         turn_running = true;
                     }
@@ -446,6 +450,9 @@ fn run_claude(mut args: Args) -> ! {
                     }
                     Some("result") => {
                         turn_running = false;
+                        if let Some(snap) = snapshots.finish() {
+                            writeln!(log, "{snap}").ok();
+                        }
                         claude.ask_defaults();
                         let on = store::settings()["auto_resume"].as_bool() != Some(false);
                         if let Some((at, token)) = auto.turn_ended(on) {
@@ -487,6 +494,7 @@ fn run_claude(mut args: Args) -> ! {
                                 bash = Some(start_bash(&mut claude, message, &command, tx.clone()));
                             } else if let Some((message, ids)) = release(&mut queue) {
                                 writeln!(log, "{}", sent_line(&message, &ids)).ok();
+                                snapshots.begin();
                                 status("working");
                                 turn_running = true;
                                 claude.send(&message.to_string());

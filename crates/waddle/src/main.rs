@@ -28,6 +28,7 @@ mod projects;
 mod push;
 mod schedules;
 mod server;
+mod snapshot;
 mod store;
 mod timer;
 mod titles;

@@ -765,7 +765,7 @@ impl ServerState {
 
     fn focused_folder(&self) -> Option<PathBuf> {
         match self.layout.focused().1 {
-            Content::Chat(id) | Content::Subagent { session: id, .. } => {
+            Content::Chat(id) | Content::Subagent { session: id, .. } | Content::Review { session: id, .. } => {
                 self.session(&id).map(|s| s.cwd.clone())
             }
             Content::Terminal { address, .. } => self
@@ -1253,7 +1253,7 @@ impl ServerState {
             ClientMsg::Archive { session: id } => {
                 self.retire_session(shared, &id);
                 for (_, pane, content) in self.layout.all() {
-                    if matches!(&content, Content::Chat(s) | Content::Subagent { session: s, .. } if s == &id) {
+                    if matches!(&content, Content::Chat(s) | Content::Subagent { session: s, .. } | Content::Review { session: s, .. } if s == &id) {
                         self.layout.set(pane, Content::Empty);
                     }
                 }
@@ -1520,6 +1520,40 @@ impl ServerState {
                     .flatten();
                     let st = shared.lock().await;
                     st.send_to(client, ServerMsg::BackgroundOutput { session, task_id, text });
+                });
+            }
+            ClientMsg::LoadReviewDiff { session, request_id, repos } => {
+                let sess_machine = self.session(&session).and_then(|s| s.machine().map(String::from));
+                let shared = shared.clone();
+                self.rt.spawn(async move {
+                    let files = tokio::task::spawn_blocking(move || {
+                        machine::review_diff(sess_machine.as_deref(), &repos)
+                    })
+                    .await
+                    .unwrap_or_default();
+                    let st = shared.lock().await;
+                    st.send_to(client, ServerMsg::ReviewDiff { session, request_id, files });
+                });
+            }
+            ClientMsg::ReadReviewLines { session, request_id, path, repo, after_tree, repo_rel, start_line, end_line } => {
+                let sess_machine = self.session(&session).and_then(|s| s.machine().map(String::from));
+                let shared = shared.clone();
+                self.rt.spawn(async move {
+                    let lines = tokio::task::spawn_blocking(move || {
+                        machine::review_lines(
+                            sess_machine.as_deref(),
+                            &path,
+                            repo.as_deref(),
+                            after_tree.as_deref(),
+                            repo_rel.as_deref(),
+                            start_line,
+                            end_line,
+                        )
+                    })
+                    .await
+                    .unwrap_or_default();
+                    let st = shared.lock().await;
+                    st.send_to(client, ServerMsg::ReviewLines { session, request_id, lines });
                 });
             }
             ClientMsg::TermAttach { address, cols, rows } => {
@@ -1899,6 +1933,22 @@ impl ServerState {
                         .unwrap_or(self.layout.tab().focus);
                     self.layout.split_beside(chat, Dir::Right, content)
                 });
+                self.layout.focus(pane);
+                self.emit_layout();
+            }
+            LayoutOp::OpenReview { session, turn, area } => {
+                self.layout.set_area(area);
+                let content = Content::Review { session: session.clone(), turn };
+                let pane = if let Some(pane) = self.layout.showing(&content) {
+                    self.layout.set(pane, content);
+                    pane
+                } else {
+                    let chat = self
+                        .layout
+                        .showing(&Content::Chat(session))
+                        .unwrap_or(self.layout.tab().focus);
+                    self.layout.split_beside(chat, Dir::Right, content)
+                };
                 self.layout.focus(pane);
                 self.emit_layout();
             }
@@ -2424,7 +2474,7 @@ impl ServerState {
         for id in &ids {
             self.retire_session(shared, id);
             for (_, pane, content) in self.layout.all() {
-                if matches!(&content, Content::Chat(s) | Content::Subagent { session: s, .. } if s == id) {
+                if matches!(&content, Content::Chat(s) | Content::Subagent { session: s, .. } | Content::Review { session: s, .. } if s == id) {
                     self.layout.set(pane, Content::Empty);
                 }
             }
@@ -2504,7 +2554,7 @@ impl ServerState {
                         st.sync_remote_session(&session, machine::SessionPatch::SetArchived { id: sid, archived: true });
                     }
                     for (_, pane, content) in st.layout.all() {
-                        if matches!(&content, Content::Chat(s) | Content::Subagent { session: s, .. } if ids.contains(s)) {
+                        if matches!(&content, Content::Chat(s) | Content::Subagent { session: s, .. } | Content::Review { session: s, .. } if ids.contains(s)) {
                             st.layout.set(pane, Content::Empty);
                         }
                     }

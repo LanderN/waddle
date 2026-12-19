@@ -176,6 +176,7 @@ struct State {
     /// Prevents `contextCompaction` + `thread/compacted` from emitting two dividers for one compaction.
     compacted_in_turn: bool,
     turn_text: String,
+    snapshots: crate::snapshot::TurnTracker,
 }
 
 impl State {
@@ -364,6 +365,7 @@ impl State {
             self.default_approval_policy.as_ref(),
             self.default_sandbox.as_ref(),
         );
+        self.snapshots.begin();
         let req_id = self.server.request("turn/start", params);
         self.turn_req = Some(req_id);
         self.turn_running = true;
@@ -957,6 +959,7 @@ impl State {
                 if let Some(id) = params["turn"]["id"].as_str() {
                     self.active_turn_id = Some(id.to_string());
                 }
+                self.snapshots.begin();
                 self.compacted_in_turn = false;
                 self.turn_running = true;
                 status("working");
@@ -1373,6 +1376,9 @@ impl State {
                 self.write_log(&res);
             }
         }
+        if let Some(snap) = self.snapshots.finish() {
+            self.write_log(&snap);
+        }
 
         if self.saving_memory {
             self.saving_memory = false;
@@ -1448,6 +1454,7 @@ pub fn run(args: Args) -> ! {
     let model = args.model.clone();
     let effort = args.effort.clone();
     let mode = Agent::Codex.normalize_mode(args.mode.as_deref());
+    let snapshots = crate::snapshot::TurnTracker::new(args.task.clone(), std::path::PathBuf::from(&cwd));
     let mut state = State {
         args,
         cwd,
@@ -1492,6 +1499,7 @@ pub fn run(args: Args) -> ! {
         reasoning_bufs: HashMap::new(),
         compacted_in_turn: false,
         turn_text: String::new(),
+        snapshots,
     };
 
     for event in rx {
