@@ -8510,6 +8510,8 @@ dependencies = [
  "percent-encoding",
  "serde",
  "serde_json",
+ "syntect",
+ "two-face",
  "uuid",
  "waddle-protocol",
  "wasm-bindgen",
