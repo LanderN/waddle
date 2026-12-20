@@ -360,7 +360,9 @@ track for a running subagent or the call claude's turn waits on, else the tool's
   left side expands the file list inline; clicking **Review** (or a file) opens a Review pane beside
   the chat filtered to that turn (`For Turn` chip). Clear the chip (or click the Review icon in the
   chat header / run *Review changes*) to view the full session's net diff, which updates live as new
-  turns finish. In linked git repos, bridges snapshot working trees before and after each turn via a
+  turns finish. The pane opens file-by-file with previous/next arrows and a file picker, or toggles
+  to a virtualized stacked view of all files. In linked git repos, bridges snapshot working trees
+  before and after each turn via a
   temporary index (so shell edits such as formatters appear too, without touching `git status`),
   falling back to transcript edit patches for non-git files and older sessions. Click `+N more
   lines` or `+10` to expand unchanged context, and click `+` on any diff line to add draft inline
