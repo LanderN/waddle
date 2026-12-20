@@ -1010,48 +1010,15 @@ fn unified_hunks(old: &str, new: &str, context: usize) -> Vec<Value> {
     for (i, &line) in a.iter().enumerate().take(pre) {
         ops.push((' ', line, i + 1, i + 1));
     }
-    // Guard against huge files: fall back to a single replace hunk when the middle exceeds DP cap.
-    if ma.len() * mb.len() > 400_000 {
+    if let Some(mid_ops) = myers_diff(ma, mb, pre) {
+        ops.extend(mid_ops);
+    } else {
+        // Fallback when edit distance exceeds Myers' cap.
         for (i, &l) in ma.iter().enumerate() {
             ops.push(('-', l, pre + i + 1, pre + 1));
         }
         for (j, &l) in mb.iter().enumerate() {
             ops.push(('+', l, pre + ma.len() + 1, pre + j + 1));
-        }
-    } else {
-        let (m, n) = (ma.len(), mb.len());
-        let mut dp = vec![0u32; (m + 1) * (n + 1)];
-        let at = |i: usize, j: usize| i * (n + 1) + j;
-        for i in (0..m).rev() {
-            for j in (0..n).rev() {
-                dp[at(i, j)] = if ma[i] == mb[j] {
-                    dp[at(i + 1, j + 1)] + 1
-                } else {
-                    dp[at(i + 1, j)].max(dp[at(i, j + 1)])
-                };
-            }
-        }
-        let (mut i, mut j) = (0, 0);
-        while i < m && j < n {
-            if ma[i] == mb[j] {
-                ops.push((' ', ma[i], pre + i + 1, pre + j + 1));
-                i += 1;
-                j += 1;
-            } else if dp[at(i + 1, j)] >= dp[at(i, j + 1)] {
-                ops.push(('-', ma[i], pre + i + 1, pre + j + 1));
-                i += 1;
-            } else {
-                ops.push(('+', mb[j], pre + i + 1, pre + j + 1));
-                j += 1;
-            }
-        }
-        while i < m {
-            ops.push(('-', ma[i], pre + i + 1, pre + j + 1));
-            i += 1;
-        }
-        while j < n {
-            ops.push(('+', mb[j], pre + i + 1, pre + j + 1));
-            j += 1;
         }
     }
     for k in 0..suf {
@@ -1083,6 +1050,81 @@ fn unified_hunks(old: &str, new: &str, context: usize) -> Vec<Value> {
         .collect()
 }
 
+/// Myers' O((m+n)·d) diff between `ma` and `mb` (offset by `pre` common prefix lines).
+/// Returns `None` if edit distance exceeds the cap.
+fn myers_diff<'a>(ma: &[&'a str], mb: &[&'a str], pre: usize) -> Option<Vec<(char, &'a str, usize, usize)>> {
+    const MAX_D: usize = 2048;
+    let (m, n) = (ma.len(), mb.len());
+    let limit = (m + n).min(MAX_D);
+    let offset = limit as isize + 1;
+    let mut v = vec![0u32; 2 * limit + 3];
+    // Each trace entry stores only the active `k` slice `[-(d-1)..=(d-1)]` from before step `d`.
+    let mut trace: Vec<Vec<u32>> = Vec::new();
+
+    let mut found_d = None;
+    for d in 0..=limit {
+        let di = d as isize;
+        let lo = (offset - di) as usize;
+        let hi = (offset + di) as usize;
+        trace.push(v[lo..=hi].to_vec());
+
+        let mut k = -di;
+        while k <= di {
+            let idx = (k + offset) as usize;
+            let down = k == -di || (k != di && v[idx - 1] < v[idx + 1]);
+            let mut x = if down { v[idx + 1] as usize } else { v[idx - 1] as usize + 1 };
+            let mut y = (x as isize - k) as usize;
+            while x < m && y < n && ma[x] == mb[y] {
+                x += 1;
+                y += 1;
+            }
+            v[idx] = x as u32;
+            if x >= m && y >= n {
+                found_d = Some(d);
+                break;
+            }
+            k += 2;
+        }
+        if found_d.is_some() {
+            break;
+        }
+    }
+
+    let final_d = found_d?;
+    let mut rev: Vec<(char, &'a str, usize, usize)> = Vec::with_capacity(m + n);
+    let (mut x, mut y) = (m, n);
+    for d in (1..=final_d).rev() {
+        let prev = &trace[d];
+        let di = d as isize;
+        let get = |k: isize| prev[(k + di) as usize] as usize;
+        let k = x as isize - y as isize;
+        let down = k == -di || (k != di && get(k - 1) < get(k + 1));
+        let prev_k = if down { k + 1 } else { k - 1 };
+        let prev_x = get(prev_k);
+        let prev_y = (prev_x as isize - prev_k) as usize;
+
+        while x > prev_x && y > prev_y {
+            x -= 1;
+            y -= 1;
+            rev.push((' ', ma[x], pre + x + 1, pre + y + 1));
+        }
+        if down {
+            y -= 1;
+            rev.push(('+', mb[y], pre + x + 1, pre + y + 1));
+        } else {
+            x -= 1;
+            rev.push(('-', ma[x], pre + x + 1, pre + y + 1));
+        }
+    }
+    while x > 0 && y > 0 {
+        x -= 1;
+        y -= 1;
+        rev.push((' ', ma[x], pre + x + 1, pre + y + 1));
+    }
+    rev.reverse();
+    Some(rev)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1098,6 +1140,16 @@ mod tests {
         assert_eq!(hunks[0]["lines"], json!([" 3", "-4", "+FOUR", " 5"]));
         assert_eq!(hunks[1]["oldStart"], 9);
         assert_eq!(hunks[1]["lines"], json!([" 9", "-10", "+TEN"]));
+
+        // Large file with two small far-apart edits must produce 2 small hunks, not a full replace.
+        let old_big: Vec<String> = (1..=1500).map(|i| format!("line {i}")).collect();
+        let mut new_big = old_big.clone();
+        new_big[10] = "line 11 edited".into();
+        new_big[1480] = "line 1481 edited".into();
+        let big_hunks = unified_hunks(&old_big.join("\n"), &new_big.join("\n"), 2);
+        assert_eq!(big_hunks.len(), 2);
+        assert_eq!(big_hunks[0]["oldStart"], 9);
+        assert_eq!(big_hunks[1]["oldStart"], 1479);
     }
 
     #[test]
