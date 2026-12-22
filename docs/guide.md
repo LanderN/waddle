@@ -377,7 +377,7 @@ track for a running subagent or the call claude's turn waits on, else the tool's
   snapshot and its card says so. A turn's diff stays readable after its worktree is removed. Archiving a chat deletes
   its snapshots, after which its diffs show only the agent's own edits. Click `+N more
   lines` or `+10` to expand unchanged context, and click `+` on any diff line to add draft inline
-  comments (editable and deletable) that send together to the chat via **Send N comments** or attach
+  comments (editable and deletable; one shows in every diff with the same code on that line) that send together to the chat via **Send N comments** or attach
   to your next chat message.
 
 While claude's turn runs, the chat ends in a row with that circling dot and a silver label with a

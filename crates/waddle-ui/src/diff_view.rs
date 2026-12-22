@@ -36,7 +36,7 @@ pub fn diff(id: (&'static str, usize), path: &str, hunks: &[Hunk], max_lines: us
     let language = language(path);
     let highlight = cx.theme().highlight_theme.clone();
     let lines: Vec<Line> = hunks.iter().enumerate().flat_map(|(i, h)| {
-        let sep = (i > 0).then(|| Line { side: None, old: None, new: None, text: "⋯".into(), styles: vec![] });
+        let sep = (i > 0).then(|| Line { side: None, old: None, new: None, text: "⋯".into(), raw: None, styles: vec![] });
         let (old, new) = h.start.unzip();
         sep.into_iter().chain(hunk_lines(old, new, &h.lines, language.as_deref(), &highlight))
     }).collect();
@@ -53,11 +53,17 @@ pub(crate) struct Line {
     pub side: Option<CommentSide>,
     pub old: Option<usize>,
     pub new: Option<usize>,
+    /// With its tabs expanded; `raw` is the line as in the file when it has any.
     pub text: String,
+    pub raw: Option<String>,
     pub styles: Vec<(Range<usize>, HighlightStyle)>,
 }
 
 impl Line {
+    pub fn code(&self) -> &str {
+        self.raw.as_ref().unwrap_or(&self.text)
+    }
+
     pub fn number(&self) -> Option<usize> {
         self.new.or(self.old)
     }
@@ -76,11 +82,11 @@ pub(crate) fn hunk_lines(old_start: Option<usize>, new_start: Option<usize>, lin
     for raw in lines {
         let (sign, text) = raw.split_at(raw.chars().next().map_or(0, char::len_utf8));
         let side = match sign { " " => CommentSide::Context, "-" => CommentSide::Removed, "+" => CommentSide::Added, _ => {
-            out.push(Line { side: None, old: None, new: None, text: raw.clone(), styles: vec![] });
+            out.push(Line { side: None, old: None, new: None, text: raw.clone(), raw: None, styles: vec![] });
             spans.push(0..0);
             continue;
         } };
-        let text = text.replace('\t', "    ");
+        let (raw, text) = (text.contains('\t').then(|| text.to_string()), text.replace('\t', "    "));
         let buf = if side == CommentSide::Added { &mut new } else { &mut old };
         spans.push(buf.len()..buf.len() + text.len());
         buf.push_str(&text);
@@ -91,6 +97,7 @@ pub(crate) fn hunk_lines(old_start: Option<usize>, new_start: Option<usize>, lin
             old: if side == CommentSide::Added { None } else { next(&mut o) },
             new: if side == CommentSide::Removed { None } else { next(&mut n) },
             text,
+            raw,
             styles: vec![],
         });
     }
@@ -434,10 +441,11 @@ mod tests {
     }
     #[test]
     fn hunk_lines_number_both_sides_and_mark_changed_words() {
-        let lines = [" a", "-x = 100%", "+x = 40%", "+new", "\\ No newline at end of file"].map(String::from);
+        let lines = [" a", "-x = 100%", "+x = 40%", "+\tnew", "\\ No newline at end of file"].map(String::from);
         let out = hunk_lines(Some(7), Some(9), &lines, None, &HighlightTheme::default_dark());
         let numbers: Vec<_> = out.iter().map(|l| (l.old, l.new)).collect();
         assert_eq!(numbers, [(Some(7), Some(9)), (Some(8), None), (None, Some(10)), (None, Some(11)), (None, None)]);
+        assert_eq!((out[3].text.as_str(), out[3].code()), ("    new", "\tnew"));
         let marked: Vec<Vec<&str>> = out.iter().map(|l| l.styles.iter().map(|(r, _)| &l.text[r.clone()]).collect()).collect();
         assert_eq!(marked, [vec![], vec!["100"], vec!["40"], vec![], vec![]]);
 

@@ -266,7 +266,10 @@ pub fn format_comments(comments: &[ReviewComment]) -> String {
     for c in comments {
         out.push_str(&format!("\n- `{}:{}` ({}):\n", c.display_path, c.line, c.side.label()));
         if !c.code.is_empty() {
-            out.push_str(&format!("  ```\n  {}{}\n  ```\n", c.side.prefix(), c.code));
+            // Longer than any fence in the code.
+            let ticks = c.code.split(|ch| ch != '`').map(str::len).max().unwrap_or(0);
+            let fence = "`".repeat(3.max(ticks + 1));
+            out.push_str(&format!("  {fence}\n  {}{}\n  {fence}\n", c.side.prefix(), c.code));
         }
         for line in c.body.trim().lines() {
             out.push_str("  ");

@@ -882,7 +882,12 @@ impl ReviewView {
         num_width: usize,
         file_comments: &[&ReviewComment],
     ) {
-        let at = line.number().zip(line.side);
+        // The code too: another turn's diff can have other code on the same line.
+        let here = |path: &str, at: usize, side: CommentSide, code: &str| {
+            path == file.path && line.number() == Some(at) && line.side == Some(side) && line.code() == code
+        };
+        let comments: Vec<&ReviewComment> = file_comments.iter().copied().filter(|c| here(&c.path, c.line, c.side, &c.code)).collect();
+        let draft = self.active_draft.as_ref().filter(|d| here(&d.path, d.line, d.side, &d.code));
         rows.push(ReviewRow::DiffLine {
             id_base,
             path: file.path.clone(),
@@ -891,14 +896,8 @@ impl ReviewView {
             num_width,
         });
 
-        let Some((ln, side)) = at else { return };
         let editing_id = self.active_draft.as_ref().and_then(|d| d.editing_id.as_deref());
-        for (ci, c) in file_comments
-            .iter()
-            .copied()
-            .filter(|c| c.line == ln && c.side == side)
-            .enumerate()
-        {
+        for (ci, c) in comments.into_iter().enumerate() {
             if editing_id == Some(c.id.as_str()) {
                 continue;
             }
@@ -908,11 +907,7 @@ impl ReviewView {
             });
         }
 
-        if let Some(draft) = &self.active_draft
-            && draft.path == file.path
-            && draft.line == ln
-            && draft.side == side
-        {
+        if let Some(draft) = draft {
             *draft_row_ix = Some(rows.len());
             rows.push(ReviewRow::DraftBox { is_edit: draft.editing_id.is_some() });
         }
@@ -1040,7 +1035,7 @@ impl ReviewView {
                         display_path: display_path.clone(),
                         line: ln,
                         side,
-                        code: line.text.clone(),
+                        code: line.code().to_string(),
                         editing_id: None,
                     };
                     let plus = Icon::new(IconName::Plus).size(theme::ICON_XS).text_color(theme::pane());
