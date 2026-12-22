@@ -149,6 +149,28 @@ pub struct Tool {
     pub duration_ms: Option<u64>,
     /// When claude made the call: its message's `timestamp`, else the line's `written_at`.
     pub started: Option<i64>,
+    /// For a Bash call whose command runs, or ran, in the background: `result` is then claude's
+    /// answer that it does, given while the command still runs.
+    pub background: Option<Background>,
+}
+
+/// How a command in the background is doing.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Background {
+    Running,
+    Completed,
+    Failed,
+    /// Stopped or killed, or still running when claude exited or restarted.
+    Stopped,
+}
+
+impl Tool {
+    pub fn failed(&self) -> bool {
+        match self.background {
+            Some(b) => b == Background::Failed,
+            None => self.result.is_some() && self.is_error,
+        }
+    }
 }
 
 /// One item in an agent's checklist (`TodoWrite` or `update_steps`).
@@ -544,6 +566,7 @@ impl Transcript {
                                         output: None,
                                         background: v["is_backgrounded"] == true,
                                     });
+                                    if v["is_backgrounded"] == true { self.set_background(tool, Background::Running) }
                                 }
                                 let (Some(task), false) = (v["task_id"].as_str(), tool.is_empty()) else { return };
                                 self.tasks.insert(task.into(), tool.into());
@@ -562,6 +585,7 @@ impl Transcript {
                             },
                             "task_notification" => {
                                 self.shells.retain(|c| v["task_id"] != c.task.as_str());
+                                self.end_background(tool, &v["status"]);
                                 if let Some(t) = self.tool_mut(tool) {
                                     t.run = None;
                                     if let Some(ms) = v["usage"]["duration_ms"].as_u64() { t.duration_ms = Some(ms) }
@@ -569,11 +593,14 @@ impl Transcript {
                             }
                             "task_updated" if !matches!(v["patch"]["status"].as_str(), None | Some("pending" | "running")) => {
                                 self.shells.retain(|c| v["task_id"] != c.task.as_str());
-                                let tool = v["task_id"].as_str().and_then(|t| self.tasks.get(t)).cloned();
-                                if let Some(t) = tool.and_then(|t| self.tool_mut(&t)) { t.run = None }
+                                self.end_background(tool, &v["patch"]["status"]);
+                                if let Some(t) = self.tool_mut(tool) { t.run = None }
                             }
                             "task_updated" if v["patch"]["is_backgrounded"] == true => {
-                                if let Some(c) = self.shells.iter_mut().find(|c| v["task_id"] == c.task.as_str()) { c.background = true }
+                                if let Some(c) = self.shells.iter_mut().find(|c| v["task_id"] == c.task.as_str()) {
+                                    c.background = true;
+                                    self.set_background(tool, Background::Running);
+                                }
                             }
                             _ => {}
                         }
@@ -780,7 +807,7 @@ impl Transcript {
                         name: block["name"].as_str().unwrap_or("?").into(),
                         input: block["input"].clone(),
                         result: None, stderr: String::new(), is_error: false, images: vec![], children: vec![], run: None, denied: None,
-                        patch: Value::Null, duration_ms: None,
+                        patch: Value::Null, duration_ms: None, background: None,
                         started: line_time(v),
                     };
                     if is_agent_name(&t.name) && let Some(prompt) = t.input["prompt"].as_str() {
@@ -850,7 +877,26 @@ impl Transcript {
         self.shells.clear();
         let tools: Vec<String> = self.tasks.values().cloned().collect();
         for id in tools {
-            if let Some(t) = self.tool_mut(&id) { t.run = None }
+            if let Some(t) = self.tool_mut(&id) {
+                t.run = None;
+                if t.background == Some(Background::Running) { t.background = Some(Background::Stopped) }
+            }
+        }
+    }
+
+    /// Only for Bash: claude runs a Monitor as a `local_bash` task too.
+    fn set_background(&mut self, tool: &str, state: Background) {
+        if let Some(t) = self.tool_mut(tool) && t.name == "Bash" { t.background = Some(state) }
+    }
+
+    /// A task ended with `status`; a command that ran in the foreground shows its result instead.
+    fn end_background(&mut self, tool: &str, status: &Value) {
+        if let Some(t) = self.tool_mut(tool) && t.background.is_some() {
+            t.background = Some(match status.as_str() {
+                Some("completed") => Background::Completed,
+                Some("failed") => Background::Failed,
+                _ => Background::Stopped,
+            });
         }
     }
 
@@ -1093,7 +1139,7 @@ impl Transcript {
             self.items.push(Item::Tool(Tool {
                 id: BASH_MODE.into(), name: "Bash".into(), input: serde_json::json!({"command": unescape(command.trim())}),
                 result: None, stderr: String::new(), is_error: false, images: vec![], children: vec![], run: None, denied: None,
-                patch: Value::Null, duration_ms: None, started: None,
+                patch: Value::Null, duration_ms: None, started: None, background: None,
             }));
         }
         if !text.contains("<bash-stdout>") && !text.contains("<bash-stderr>") { return }
@@ -1551,7 +1597,13 @@ mod tests {
         assert_eq!((run.tokens, run.started), (61100, Some(1796976527)));
         let described = |t: &Transcript| t.background().iter().map(|c| c.description.clone()).collect::<Vec<_>>();
         assert_eq!(described(&t), ["Run tests"]);
+        let row = |t: &Transcript, call: usize| match &t.items[1] {
+            Item::Tool(a) => match &a.children[call] { Item::Tool(b) => (b.background, b.failed()), _ => panic!("Bash call") },
+            _ => panic!("Agent call"),
+        };
+        assert_eq!(row(&t, 1), (None, false));
         t.add(&json!({"type": "system", "subtype": "task_updated", "task_id": "bg1", "patch": {"is_backgrounded": true}}));
+        assert_eq!(row(&t, 1), (Some(Background::Running), false));
         assert_eq!(described(&t), ["List files", "Run tests"]);
         let moved = t.background()[0];
         assert_eq!((moved.command.as_str(), moved.started), ("ls", Some(1796976530)));
@@ -1559,12 +1611,28 @@ mod tests {
         t.add(&json!({"type": "system", "subtype": "task_notification", "task_id": "bg2", "tool_use_id": "bash2", "status": "completed"}));
         t.add(&json!({"type": "system", "subtype": "task_updated", "task_id": "bg1", "patch": {"status": "killed"}}));
         assert!(t.background().is_empty());
+        assert_eq!(row(&t, 1), (Some(Background::Stopped), false));
         assert!(matches!(&t.items[3], Item::Question { answer: Answer::Allowed, answers, .. } if answers["Colour?"] == "Blue"));
         assert!(matches!(&t.items[4], Item::Permission { answer: Answer::Withdrawn, .. }));
         assert_eq!(t.items.len(), 5);
         t.add(&json!({"type": "system", "subtype": "task_notification", "task_id": "task1", "tool_use_id": "agent1", "status": "completed",
             "usage": {"duration_ms": 38000}}));
         assert!(t.running().is_empty());
+        let ends = [json!({"type": "system", "subtype": "task_notification", "task_id": "bg", "status": "completed"}),
+            json!({"type": "system", "subtype": "task_notification", "task_id": "bg", "status": "failed"}),
+            json!({"type": "waddle", "event": "exited"})];
+        for (i, (end, state)) in ends.iter().zip([Background::Completed, Background::Failed, Background::Stopped]).enumerate() {
+            let (id, task) = (format!("run{i}"), format!("bg-run{i}"));
+            t.add(&json!({"type": "assistant", "parent_tool_use_id": "agent1", "message": {"content": [
+                {"type": "tool_use", "id": id, "name": "Bash", "input": {"command": "make", "run_in_background": true}}]}}));
+            t.add(&json!({"type": "system", "subtype": "task_started", "task_id": task, "tool_use_id": id, "task_type": "local_bash",
+                "is_backgrounded": true}));
+            assert_eq!(row(&t, 3 + i), (Some(Background::Running), false));
+            let mut end = end.clone();
+            if end["task_id"] == "bg" { end["task_id"] = task.into() }
+            t.add(&end);
+            assert_eq!(row(&t, 3 + i), (Some(state), state == Background::Failed));
+        }
         assert!(matches!(&t.items[1], Item::Tool(a) if a.duration_ms == Some(38000)));
         assert_eq!(t.items.len(), 5);
         t.add(&json!({"type": "user", "isReplay": true, "isSynthetic": true, "parent_tool_use_id": null,

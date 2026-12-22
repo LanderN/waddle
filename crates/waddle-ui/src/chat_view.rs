@@ -15,7 +15,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use waddle_protocol::agent::Agent;
 use waddle_protocol::chat::{
-    Answer, BASH_MODE, ImageBytes, ImageKind, Item, Outgoing, PartialKind, Run, Sender, Todo, TodoStatus, Tool, Transcript,
+    Answer, BASH_MODE, Background, ImageBytes, ImageKind, Item, Outgoing, PartialKind, Run, Sender, Todo, TodoStatus, Tool, Transcript,
     hc_message, image_message, is_agent_name, is_file_tool, looks_like_command, parse_todos, todo_summary, tokens,
     tool_summary, tool_target, user_message,
 };
@@ -936,6 +936,7 @@ impl ChatView {
         if ix == 0 { self.request_history() }
         let links = self.links(ix, working);
         let live = (self.live_row(working) == Some(ix)).then(|| self.call_started());
+        let session_ended = self.status(cx) == Status::Ended;
         let Some(item) = self.transcript.view(self.agent.as_deref()).get(ix) else {
             let ended = self.ended(cx);
             return self.partial_row(ix, working, ended, links, rem, touch, entity, cx);
@@ -1032,7 +1033,7 @@ impl ChatView {
                     .when(!stats.is_empty(), |d| d.child(right_el(stats.join(" · "), theme::faint()).ml_auto()));
                 let (app, session, tool_id) = (self.app.clone(), self.session.clone(), tool.id.clone());
                 let steps_list = open.then(|| div().pt(theme::TIGHT_GAP).flex().flex_col()
-                    .children(tool.children.iter().filter_map(|c| match c { Item::Tool(t) => Some(t), _ => None }).map(|t| step_line(t, cwd, &home)))
+                    .children(tool.children.iter().filter_map(|c| match c { Item::Tool(t) => Some(t), _ => None }).map(|t| step_line(t, tool_view::background(t, session_ended), cwd, &home)))
                     .when(self.agent.is_none(), |d| d.child(div().pt(theme::TIGHT_GAP).flex().child(ui::ghost_button(Button::new(("open-subagent", ix)))
                         .when(!touch, |b| b.xsmall())
                         .when(touch, |b| b.h(theme::TOUCH_SM).px(theme::ROW_PAD_X))
@@ -1066,22 +1067,25 @@ impl ChatView {
                 let open = self.open.contains(&ix);
                 // A Bash call claude waits on can move to the background, as with ctrl+b in Claude Code.
                 let foreground = working && self.agent.is_none() && tool.name == "Bash" && tool.id != BASH_MODE && tool.result.is_none()
-                    && self.session_agent(cx) == Agent::Claude;
+                    && tool.background.is_none() && self.session_agent(cx) == Agent::Claude;
                 let (app, session, tool_id) = (self.app.clone(), self.session.clone(), tool.id.clone());
                 let look = tool_view::look(&tool.name);
                 let command = timeline::is_command(tool);
-                let failed = tool.result.is_some() && tool.is_error;
-                let dot = if live.is_some() { dot_orbit() }
+                let failed = tool.failed();
+                let background = tool_view::background(tool, session_ended);
+                let in_background = background == Some(Background::Running);
+                let done = background.map_or(tool.result.is_some(), |b| b == Background::Completed);
+                let dot = if live.is_some() || in_background { dot_orbit() }
                     else if failed { dot_icon(IconName::Close, Some(theme::error())) }
-                    else if command && tool.result.is_some() { dot_icon(IconName::Check, Some(theme::success())) }
+                    else if command && done { dot_icon(IconName::Check, Some(theme::success())) }
                     else { dot_icon(look.icon, None) };
                 let summary = command.then(|| timeline::command_summary(tool)).flatten();
-                let excerpt = (command && failed)
+                let excerpt = (command && failed && background.is_none())
                     .then(|| timeline::error_excerpt(&format!("{}\n{}", tool.result.as_deref().unwrap_or(""), tool.stderr))).flatten();
                 let header = div().flex().items_center().gap(theme::ICON_GAP)
-                    .child(tool_head(tool, ix, entity, live.is_some(), cwd, &home, touch).flex_1().min_w_0()
+                    .child(tool_head(tool, background, ix, entity, live.is_some(), cwd, &home, touch).flex_1().min_w_0()
                         .when_some(summary, |d, s| d.child(right_el(s, if failed { theme::error() } else { theme::faint() }))))
-                    .children(live.flatten().map(run_time))
+                    .children(live.flatten().or(tool.started.filter(|_| in_background)).map(run_time))
                     .when(foreground, |d| d.child(ui::ghost_button(Button::new(("background-tool", ix)))
                         .when(!touch, |b| b.xsmall())
                         .when(touch, |b| b.h(theme::TOUCH_SM).px(theme::ROW_PAD_X))
@@ -2103,25 +2107,24 @@ fn is_mono(name: &str) -> bool {
 
 /// A tool call's first line: its verb and argument and an edit's line counts. `live` makes its verb shimmer, as the call claude's turn waits on.
 #[allow(clippy::too_many_arguments)]
-fn tool_head(tool: &Tool, ix: usize, entity: WeakEntity<ChatView>, live: bool, cwd: Option<&Path>, home: &Path, touch: bool) -> Stateful<Div> {
+fn tool_head(tool: &Tool, background: Option<Background>, ix: usize, entity: WeakEntity<ChatView>, live: bool, cwd: Option<&Path>, home: &Path, touch: bool) -> Stateful<Div> {
     let look = tool_view::look(&tool.name);
     let path = || waddle_protocol::chat::file_path(&tool.input).map(|p| tool_view::short_path(p, cwd, home));
-    let (verb, subject, argument): (String, _, _) = match tool.name.as_str() {
-        _ if is_file_tool(&tool.name) => (look.done.into(), None, path()),
+    let (subject, argument) = match tool.name.as_str() {
+        _ if is_file_tool(&tool.name) => (None, path()),
         "call_mcp_tool" => {
             let server = tool.input["ServerName"].as_str().unwrap_or("");
             let name = tool.input["ToolName"].as_str().unwrap_or("mcp");
             let subj = if server.is_empty() { name.to_string() } else { format!("{server} · {name}") };
-            (look.done.into(), Some(subj), None)
+            (Some(subj), None)
         }
-        _ if look.done == "Called" => (look.done.into(), Some(tool_view::subject(&tool.name)), Some(tool_summary(&tool.name, &tool.input, home))),
-        _ => (look.done.into(), None, Some(tool_summary(&tool.name, &tool.input, home))),
+        _ if look.done == "Called" => (Some(tool_view::subject(&tool.name)), Some(tool_summary(&tool.name, &tool.input, home))),
+        _ => (None, Some(tool_summary(&tool.name, &tool.input, home))),
     };
-    let verb = if tool.result.is_none() { look.running.into() } else { verb };
     let stats = timeline::edit_stats(tool).filter(|_| tool.result.is_some() && !tool.is_error);
-    let failed = tool.result.is_some() && tool.is_error;
+    let failed = tool.failed();
     rail_head(("tool", ix), entity, ix, touch)
-        .child(live_verb(verb, live, if failed { theme::error() } else { theme::text() }))
+        .child(live_verb(tool_view::verb(tool, background), live, if failed { theme::error() } else { theme::text() }))
         .when_some(subject, |d, s| d.child(div().flex_none().text_color(theme::secondary()).child(s)))
         .when_some(argument.filter(|a| !a.is_empty()), |d, a| d.child(arg_el(a, is_mono(&tool.name))))
         .when_some(stats, |d, (_, added, removed)| d.child(line_counts(added, removed)))
@@ -2132,7 +2135,7 @@ fn tool_head(tool: &Tool, ix: usize, entity: WeakEntity<ChatView>, live: bool, c
 /// and once opened the call's whole input and output (see `ChatView::toggle_call`).
 #[allow(clippy::too_many_arguments)]
 fn call_block(tool: &Tool, ix: usize, open: bool, entity: WeakEntity<ChatView>, cwd: Option<&Path>, home: &Path, touch: bool, cx: &App) -> Div {
-    let line = call_line(tool, cwd, home).id(("call", ix)).when(touch, |d| d.min_h(theme::TOUCH_SM)).cursor_pointer()
+    let line = call_line(tool, tool.background, cwd, home).id(("call", ix)).when(touch, |d| d.min_h(theme::TOUCH_SM)).cursor_pointer()
         .on_click(move |_, _, cx| { entity.update(cx, |this, cx| this.toggle_call(ix, cx)).ok(); });
     let hunks = if timeline::group_of(tool) == Some(Group::Edit) { tool_view::hunks(tool) } else { vec![] };
     let path = waddle_protocol::chat::file_path(&tool.input).unwrap_or("");
@@ -2144,18 +2147,17 @@ fn call_block(tool: &Tool, ix: usize, open: bool, entity: WeakEntity<ChatView>, 
 
 /// A call as a line in a list: verb, argument, an edit's line counts, and on the right a
 /// command's result.
-fn call_line(tool: &Tool, cwd: Option<&Path>, home: &Path) -> Div {
-    let look = tool_view::look(&tool.name);
+fn call_line(tool: &Tool, background: Option<Background>, cwd: Option<&Path>, home: &Path) -> Div {
     let target = match waddle_protocol::chat::file_path(&tool.input) {
         Some(p) if is_file_tool(&tool.name) => tool_view::short_path(p, cwd, home),
         _ => tool_summary(&tool.name, &tool.input, home),
     };
-    let failed = tool.result.is_some() && tool.is_error;
+    let failed = tool.failed();
     let stats = timeline::edit_stats(tool).filter(|_| tool.result.is_some() && !tool.is_error);
     let summary = timeline::is_command(tool).then(|| timeline::command_summary(tool)).flatten();
     div().min_w_0().min_h(theme::META_LINE).flex().items_center().gap(theme::ICON_GAP).text_xs()
-        .child(div().flex_none().w(CALL_VERB).text_color(if failed { theme::error() } else { theme::secondary() })
-            .child(if tool.result.is_none() { look.running } else { look.done }))
+        .child(div().flex_none().min_w(CALL_VERB).text_color(if failed { theme::error() } else { theme::secondary() })
+            .child(tool_view::verb(tool, background)))
         .child(div().min_w_0().truncate().text_color(theme::faint()).when(is_mono(&tool.name), |d| d.font_family(theme::font_mono())).child(target))
         .when_some(stats, |d, (_, added, removed)| d.child(line_counts(added, removed)))
         .child(div().flex_1())
@@ -2163,15 +2165,12 @@ fn call_line(tool: &Tool, cwd: Option<&Path>, home: &Path) -> Div {
 }
 
 /// A subagent's call in its row's open list: a small dot, then the call's line.
-fn step_line(tool: &Tool, cwd: Option<&Path>, home: &Path) -> Div {
-    let colour = match (&tool.result, tool.is_error) {
-        (None, _) => theme::info(),
-        (Some(_), true) => theme::error(),
-        _ => theme::faint().opacity(0.6),
-    };
+fn step_line(tool: &Tool, background: Option<Background>, cwd: Option<&Path>, home: &Path) -> Div {
+    let running = background.map_or(tool.result.is_none(), |b| b == Background::Running);
+    let colour = if running { theme::info() } else if tool.failed() { theme::error() } else { theme::faint().opacity(0.6) };
     div().flex().items_center().gap(theme::ICON_GAP)
         .child(div().flex_none().size(Rems(6. / theme::REM)).rounded_full().bg(colour))
-        .child(call_line(tool, cwd, home).flex_1())
+        .child(call_line(tool, background, cwd, home).flex_1())
 }
 
 /// A todo list's progress: a segment per item, green when done, the accent while in progress.
@@ -2457,7 +2456,7 @@ mod tests {
         use serde_json::{Value, json};
         use waddle_protocol::chat::{Item, Run, Tool};
         let tool = |name: &str, input: Value, children: Vec<Item>| Tool { id: String::new(), name: name.into(), input, result: None, stderr: String::new(),
-            is_error: false, images: vec![], children, run: None, denied: None, patch: Value::Null, duration_ms: None, started: None };
+            is_error: false, images: vec![], children, run: None, denied: None, patch: Value::Null, duration_ms: None, started: None, background: None };
         let run = Run { kind: "general-purpose".into(), activity: Some("Running Check the branch".into()), tokens: 0, started: None };
         assert_eq!(super::subagent_activity(&tool("Agent", json!({}), vec![]), &run).as_deref(), Some("Check the branch"));
         let calls = |c: Tool| tool("Agent", json!({}), vec![Item::Tool(tool("Read", json!({"file_path": "/w/a.rs"}), vec![])), Item::Tool(c)]);

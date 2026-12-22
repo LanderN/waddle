@@ -388,6 +388,10 @@ with each command: what it does, how long it has run, its command (whole in a to
 lines of its output file (reread each second while open; "Output unavailable" for a chat on another
 machine) and a Stop button, which asks claude to stop it. Clicking the pill again closes it.
 
+The command's own row reads "Running in background" with the circling dot and its time until it
+ends: then "Ran" with a green check, "Ran" in red when it failed, or "Stopped" when it was stopped
+or its session ended first. Opened, it keeps claude's answer to the call.
+
 ### Messages from elsewhere
 
 A task's notification shows as a faint line, `↻` and its summary, so a turn it starts has a visible

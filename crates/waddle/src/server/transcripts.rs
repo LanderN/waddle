@@ -372,7 +372,7 @@ mod tests {
     /// and read on from there.
     #[test]
     fn a_cut_tail_carries_the_state_set_before_it() {
-        use waddle_protocol::chat::{Item, Transcript};
+        use waddle_protocol::chat::{Background, Item, Transcript};
         let dir = std::env::temp_dir().join(format!("waddle-transcript-carry-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("t.jsonl");
@@ -388,7 +388,10 @@ mod tests {
         let said = |id: &str| format!(r#"{{"type":"assistant","parent_tool_use_id":"{id}","message":{{"content":[{{"type":"text","text":"Working."}}]}}}}"#);
         let before = [started("00:00"), defaults("high"), started("26:41"), models.into(), msg("sent", "taken"), echo.into(), msg("queued", "held"),
             call("done"), task("started", "done"), launched("done"), task("notification", "done"),
-            call("running"), task("started", "running"), launched("running")].join("\n");
+            call("running"), task("started", "running"), launched("running"),
+            r#"{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"sh","name":"Bash","input":{"command":"make"}}]}}"#.into(),
+            r#"{"type":"system","subtype":"task_started","task_id":"t-sh","tool_use_id":"sh","task_type":"local_bash","is_backgrounded":true}"#.into(),
+        ].join("\n");
         std::fs::write(&path, format!("{before}\n{filler}{}\n", said("running"))).unwrap();
         let open = |path: &Path| {
             let mut hub = TranscriptHub::new();
@@ -434,10 +437,14 @@ mod tests {
         }
         let mut paged = Transcript::new();
         paged.feed(&raw);
+        let command = |t: &Transcript| t.items.iter().find_map(|i| match i { Item::Tool(c) if c.id == "sh" => c.background, _ => None });
+        assert_eq!((paged.background().len(), command(&paged)), (1, Some(Background::Running)));
         let mut whole = Transcript::new();
         whole.feed(&std::fs::read(&path).unwrap());
         assert_eq!(paged.items.len(), whole.items.len());
-        assert_eq!((paged.running().len(), paged.outbox.len(), paged.default_effort), (2, whole.outbox.len(), whole.default_effort));
+        assert_eq!((paged.running().len(), paged.outbox.len(), paged.default_effort.clone()), (2, whole.outbox.len(), whole.default_effort));
+        paged.add(&serde_json::json!({"type": "waddle", "event": "exited"}));
+        assert_eq!(command(&paged), Some(Background::Stopped));
 
         append(format!("{}\n{filler}{}\n", defaults("medium"), said("running")));
         let (start, _, t, ..) = open(&path);

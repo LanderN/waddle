@@ -158,8 +158,9 @@ pub fn is_command(tool: &Tool) -> bool {
 
 /// The short result a finished command's row shows on its right: the test runner's count
 /// ("7 passed", "1 failed"), or for `git commit` the new commit's hash. None when the output has
-/// neither.
+/// neither, or the command went on in the background: its result holds at most the start of its output.
 pub fn command_summary(tool: &Tool) -> Option<String> {
+    if tool.background.is_some() { return None }
     let out = tool.result.as_deref()?;
     if let Some(s) = test_summary(out) { return Some(s) }
     let command = tool.input["command"].as_str().or(tool.input["CommandLine"].as_str()).unwrap_or("");
@@ -233,7 +234,7 @@ mod tests {
 
     fn tool(name: &str, input: Value, result: Option<&str>) -> Item {
         Item::Tool(Tool { id: String::new(), name: name.into(), input, result: result.map(String::from), stderr: String::new(), is_error: false,
-            images: vec![], children: vec![], run: None, denied: None, patch: Value::Null, duration_ms: None, started: None })
+            images: vec![], children: vec![], run: None, denied: None, patch: Value::Null, duration_ms: None, started: None, background: None })
     }
 
     fn read(path: &str) -> Item { tool("Read", json!({"file_path": path}), Some("…")) }

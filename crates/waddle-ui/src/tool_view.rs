@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use gpui_kit::assets::IconName;
-use waddle_protocol::chat::{Tool, is_agent_name};
+use waddle_protocol::chat::{Background, Tool, is_agent_name};
 use waddle_protocol::time;
 
 pub struct Look {
@@ -30,6 +30,24 @@ pub fn look(name: &str) -> Look {
         _ => (IconName::Wrench, "Calling", "Called"),
     };
     Look { icon, running, done }
+}
+
+/// How a call's background command is doing. One claude never reported the end of stopped with its
+/// session, which `ended` tells: a killed session leaves no line in the transcript.
+pub fn background(tool: &Tool, ended: bool) -> Option<Background> {
+    tool.background.map(|b| if b == Background::Running && ended { Background::Stopped } else { b })
+}
+
+/// A call's verb, with its `background` state.
+pub fn verb(tool: &Tool, background: Option<Background>) -> &'static str {
+    let look = look(&tool.name);
+    match background {
+        Some(Background::Running) => "Running in background",
+        Some(Background::Stopped) => "Stopped",
+        Some(_) => look.done,
+        None if tool.result.is_none() => look.running,
+        None => look.done,
+    }
 }
 
 pub fn subject(name: &str) -> String {
