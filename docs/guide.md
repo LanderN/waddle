@@ -369,7 +369,7 @@ track for a running subagent or the call claude's turn waits on, else the tool's
   are done, and messages sent before that belong to it. Edits made in the same repo by others during
   a turn (another chat, your editor) are attributed to it. New files that git doesn't track are left
   out above 5 MiB each, or beyond 2000 files or 100 MiB per repo, and a turn lists at most 2000
-  changed files per repo; the Review pane then says the diff is incomplete. Archiving a chat deletes
+  changed files per repo; the card and the Review pane then say the diff is incomplete. Archiving a chat deletes
   its snapshots, after which its diffs show only the agent's own edits. Click `+N more
   lines` or `+10` to expand unchanged context, and click `+` on any diff line to add draft inline
   comments (editable and deletable) that send together to the chat via **Send N comments** or attach

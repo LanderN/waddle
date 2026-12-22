@@ -1183,7 +1183,7 @@ impl ReviewView {
         let turns: Vec<(String, String)> = self
             .turns
             .iter()
-            .filter(|t| !t.files.is_empty())
+            .filter(|t| t.changed())
             .map(|t| {
                 let (_, added, removed) = t.totals();
                 (t.id.clone(), format!("{}  +{added} −{removed}", turn_label(t, 48)))
@@ -1271,7 +1271,7 @@ impl ReviewView {
                         .when(total_added > 0 || total_removed > 0, |d| {
                             d.child(ui::line_counts(total_added, total_removed))
                         })
-                        .when(self.turns.iter().any(|t| !t.files.is_empty()), |d| {
+                        .when(self.turns.iter().any(TurnSummary::changed), |d| {
                             d.child(Icon::new(IconName::ChevronDown).size(theme::ICON_XS).text_color(theme::faint()))
                         }),
                 )
@@ -1503,20 +1503,19 @@ impl ReviewView {
         )
     }
 
+    fn scope_turns(&self) -> &[TurnSummary] {
+        self.current_turn().map_or(&self.turns, std::slice::from_ref)
+    }
+
     /// Says that the diff misses changes over the snapshot's limits.
     fn omitted_notice(&self) -> Option<Div> {
-        let turns = match self.current_turn() { Some(t) => std::slice::from_ref(t), None => &self.turns };
         let mut listed: HashMap<&str, usize> = HashMap::new();
         for repo in self.files.iter().filter_map(|f| f.repo.as_deref()) {
             *listed.entry(repo).or_default() += 1;
         }
-        let omitted: usize = turns.iter().map(|t| t.omitted).sum();
-        let text = match omitted {
-            0 if listed.values().all(|n| *n < review::MAX_FILES) => return None,
-            0 => format!("Incomplete diff · first {} files per repo", review::MAX_FILES),
-            1 => "Incomplete diff · 1 changed file left out".to_string(),
-            n => format!("Incomplete diff · {n} changed files left out"),
-        };
+        let text = omitted_text(self.scope_turns().iter().map(|t| t.omitted).sum()).or_else(|| {
+            listed.values().any(|n| *n >= review::MAX_FILES).then(|| format!("Incomplete diff · first {} files per repo", review::MAX_FILES))
+        })?;
         Some(div().flex_none().px(theme::PANEL_PAD).py(theme::TIGHT_GAP).text_xs().text_color(theme::warning()).child(text))
     }
 
@@ -1609,6 +1608,8 @@ impl Render for ReviewView {
         } else if visible.is_empty() {
             let msg = if !query.is_empty() {
                 "No files match filter"
+            } else if self.scope_turns().iter().any(|t| t.omitted > 0) {
+                "No files to show"
             } else if self.turn.is_some() {
                 "No file changes in this turn"
             } else {
@@ -1666,6 +1667,15 @@ fn hash_comments(comments: &[ReviewComment]) -> u64 {
         c.body.hash(&mut h);
     }
     h.finish()
+}
+
+/// Says that a diff misses `n` changed files.
+pub(crate) fn omitted_text(n: usize) -> Option<String> {
+    match n {
+        0 => None,
+        1 => Some("Incomplete diff · 1 changed file left out".into()),
+        n => Some(format!("Incomplete diff · {n} changed files left out")),
+    }
 }
 
 /// What the pane calls a turn: the start of its prompt, at most `max` characters.

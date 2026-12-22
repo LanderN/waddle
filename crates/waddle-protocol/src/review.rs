@@ -153,6 +153,11 @@ impl TurnSummary {
         let removed = self.files.iter().map(|f| f.removed).sum();
         (self.files.len(), added, removed)
     }
+
+    /// Whether the turn changed files, listed or not.
+    pub fn changed(&self) -> bool {
+        !self.files.is_empty() || self.omitted > 0
+    }
 }
 
 /// Which side of a diff line an inline review comment attaches to.

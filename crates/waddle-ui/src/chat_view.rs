@@ -40,6 +40,7 @@ use crate::chat_menu;
 use crate::diff_view;
 use crate::markdown;
 use crate::platform;
+use crate::review_view::omitted_text;
 use crate::{theme, ui};
 use crate::tool_view::{self, Hunk};
 
@@ -803,7 +804,7 @@ impl ChatView {
             return None;
         }
         self.turns.iter().find(|t| {
-            if !t.finished || t.files.is_empty() {
+            if !t.finished || !t.changed() {
                 return false;
             }
             let anchor = match self.slots.get(t.anchor_item) {
@@ -998,13 +999,17 @@ impl ChatView {
         let cwd = self.transcript.cwd.as_deref();
         let home = self.home(cx);
 
+        let omitted = omitted_text(turn.omitted).map(|text| div().flex_1().text_xs().text_color(theme::warning()).child(text));
+        let (alone, below) = if turn.files.is_empty() { (omitted, None) } else { (None, omitted) };
+
         let header = div()
             .flex()
             .items_center()
             .gap(theme::ICON_GAP)
             .px(theme::PANEL_PAD)
             .py(if touch { theme::ROW_PAD_Y } else { theme::TIGHT_GAP })
-            .child(
+            .children(alone)
+            .when(!turn.files.is_empty(), |d| d.child(
                 div()
                     .id(("turn-summary-toggle", turn_idx))
                     .flex_1()
@@ -1024,7 +1029,7 @@ impl ChatView {
                             .size(theme::ICON_SM)
                             .text_color(theme::faint()),
                     ),
-            )
+            ))
             .child(
                 ui::small_button(("turn-review-btn", turn_idx), IconName::FileDiff, "Review", cx)
                     .when(touch, |b| b.h(theme::TOUCH_SM).px(theme::ROW_PAD_X))
@@ -1070,7 +1075,9 @@ impl ChatView {
             .pt(theme::TIGHT_GAP)
             .pb(theme::ROW_PAD_Y)
             .child(ui::card(
-                div().flex().flex_col().overflow_hidden().child(header).children(file_rows),
+                div().flex().flex_col().overflow_hidden().child(header)
+                    .children(below.map(|o| o.px(theme::PANEL_PAD).pb(theme::TIGHT_GAP)))
+                    .children(file_rows),
                 theme::RADIUS,
             ))
             .into_any_element()
