@@ -20,7 +20,7 @@ use waddle_protocol::chat::{
     tool_summary, tool_target, user_message,
 };
 use waddle_protocol::model::Status;
-use waddle_protocol::review::{self, FileStatus, TurnSummary};
+use waddle_protocol::review::{self, TurnSummary};
 use waddle_protocol::spinner;
 use waddle_protocol::time;
 use waddle_protocol::timeline::{self, Group, Slot};
@@ -978,8 +978,8 @@ impl ChatView {
         let source = self.transcript.view(self.agent.as_deref()).get(ix).filter(|_| !head).and_then(copy_source);
         let view = self.markdown.get(&ix).map(|m| (m.state.clone(), m.shown.clone()));
         let row = chat_menu::wrap(row, source, view);
-        let Some(turn) = self.turn_card_at(ix).cloned() else { return row };
-        div().flex().flex_col().child(row).child(self.turn_summary_card(ix, &turn, cx)).into_any_element()
+        let Some(turn) = self.turn_card_at(ix) else { return row };
+        div().flex().flex_col().child(row).child(self.turn_summary_card(ix, turn, cx)).into_any_element()
     }
 
     /// End-of-turn summary card (`1 file changed +2 -2 >   [Review]`): clicking the left side
@@ -1018,7 +1018,7 @@ impl ChatView {
                         entity.update(cx, |this, cx| this.toggle_turn_card(turn_idx, anchor_ix, cx)).ok();
                     })
                     .child(div().text_sm().text_color(theme::secondary()).child(label))
-                    .child(line_counts(added, removed))
+                    .child(ui::line_counts(added, removed))
                     .child(
                         Icon::new(if expanded { IconName::ChevronDown } else { IconName::ChevronRight })
                             .size(theme::ICON_SM)
@@ -1034,48 +1034,23 @@ impl ChatView {
             );
 
         let file_rows = expanded.then(|| {
-            let rows = turn.files.iter().enumerate().map(|(fi, f)| {
-                let short = tool_view::short_path(&f.path, cwd, &home);
-                let (dir, name) = match short.rsplit_once('/') {
-                    Some((d, n)) => (Some(d.to_string()), n.to_string()),
-                    None => (None, short),
-                };
-                let status_col = match f.status {
-                    FileStatus::Added => theme::success(),
-                    FileStatus::Deleted => theme::error(),
-                    FileStatus::Renamed => theme::info(),
-                    FileStatus::Modified => theme::warning(),
-                };
-                let (app, session, turn_id, path) = (self.app.clone(), self.session.clone(), turn.id.clone(), f.path.clone());
+            let row = |i: usize, path: Option<String>| {
+                let (app, session, turn_id) = (self.app.clone(), self.session.clone(), turn.id.clone());
                 div()
-                    .id(("turn-file", turn_idx * 1024 + fi))
+                    .id(("turn-file", turn_idx * 1024 + i))
                     .min_h(if touch { theme::TOUCH_SM } else { theme::LINE })
                     .px(theme::PANEL_PAD)
-                    .py(px(2.))
                     .flex()
                     .items_center()
-                    .gap(theme::ICON_GAP)
                     .cursor_pointer()
                     .hover(|s| s.bg(theme::selected()))
                     .on_click(move |_, window, cx| {
-                        app.update(cx, |app, cx| app.open_review(&session, Some(turn_id.clone()), Some(path.clone()), window, cx)).ok();
+                        app.update(cx, |app, cx| app.open_review(&session, Some(turn_id.clone()), path.clone(), window, cx)).ok();
                     })
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(rems(0.9))
-                            .font_family(theme::font_mono())
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(status_col)
-                            .child(f.status.short()),
-                    )
-                    .child(div().flex_none().text_sm().text_color(theme::text()).child(name))
-                    .when_some(dir, |d, dir| {
-                        d.child(div().flex_1().min_w_0().truncate().text_xs().text_color(theme::faint()).child(dir))
-                    })
-                    .when(f.binary, |d| d.child(div().ml_auto().text_xs().text_color(theme::faint()).child("binary")))
-                    .when(!f.binary, |d| d.child(div().ml_auto().flex_none().child(line_counts(f.added, f.removed))))
+            };
+            let rows = turn.files.iter().enumerate().map(|(i, f)| {
+                let short = tool_view::short_path(&f.path, cwd, &home);
+                row(i, Some(f.path.clone())).child(ui::file_label(&short, f.status, (!f.binary).then_some((f.added, f.removed)), 0))
             });
             div()
                 .border_t_1()
@@ -1133,7 +1108,7 @@ impl ChatView {
                     Group::Edit => {
                         let (files, added, removed) = timeline::edit_totals(tools.iter().copied());
                         let verb = format!("{} {files} file{}", if running { "Editing" } else { "Edited" }, if files == 1 { "" } else { "s" });
-                        (IconName::FilePen, head.child(live_verb(verb, live.is_some(), theme::text())).child(line_counts(added, removed)))
+                        (IconName::FilePen, head.child(live_verb(verb, live.is_some(), theme::text())).child(ui::line_counts(added, removed)))
                     }
                 };
                 let head = head.when_some(live, |d, s| d.child(div().flex_1()).children(s.map(run_time)));
@@ -1709,28 +1684,13 @@ impl ChatView {
                 .items_center()
                 .gap(theme::ICON_GAP)
                 .child(
-                    div()
-                        .id("review-comments-pill")
-                        .h(if touch { theme::TOUCH_SM } else { theme::LINE })
-                        .px(theme::ROW_PAD_X)
-                        .flex()
-                        .items_center()
-                        .gap(theme::ICON_GAP)
-                        .rounded_full()
-                        .border_1()
-                        .border_color(if attach { theme::primary().opacity(0.6) } else { theme::divider() })
-                        .bg(if attach { theme::primary().opacity(0.12) } else { theme::surface() })
-                        .when(touch, |d| d.text_sm())
-                        .when(!touch, |d| d.text_xs())
-                        .text_color(if attach { theme::primary() } else { theme::secondary() })
-                        .cursor_pointer()
-                        .hover(|s| s.bg(theme::selected()))
+                    ui::small_button("review-comments-attach", IconName::FileDiff, format!("{label}{}", if attach { " · attached" } else { "" }), cx)
+                        .when(touch, |b| b.h(theme::TOUCH_SM).px(theme::ROW_PAD_X))
+                        .when(attach, |b| b.text_color(theme::primary()))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.attach_comments = !this.attach_comments;
                             cx.notify();
-                        }))
-                        .child(Icon::new(IconName::FileDiff).size(if touch { theme::ICON } else { theme::ICON_SM }))
-                        .child(format!("{label}{}", if attach { " · attached" } else { "" })),
+                        })),
                 )
                 .child(
                     ui::ghost_button(Button::new("review-comments-open"))
@@ -2368,7 +2328,7 @@ fn tool_head(tool: &Tool, background: Option<Background>, ix: usize, entity: Wea
         .child(live_verb(tool_view::verb(tool, background), live, if failed { theme::error() } else { theme::text() }))
         .when_some(subject, |d, s| d.child(div().flex_none().text_color(theme::secondary()).child(s)))
         .when_some(argument.filter(|a| !a.is_empty()), |d, a| d.child(arg_el(a, is_mono(&tool.name))))
-        .when_some(stats, |d, (_, added, removed)| d.child(line_counts(added, removed)))
+        .when_some(stats, |d, (_, added, removed)| d.child(ui::line_counts(added, removed)))
         .child(div().flex_1())
 }
 
@@ -2400,7 +2360,7 @@ fn call_line(tool: &Tool, background: Option<Background>, cwd: Option<&Path>, ho
         .child(div().flex_none().min_w(CALL_VERB).text_color(if failed { theme::error() } else { theme::secondary() })
             .child(tool_view::verb(tool, background)))
         .child(div().min_w_0().truncate().text_color(theme::faint()).when(is_mono(&tool.name), |d| d.font_family(theme::font_mono())).child(target))
-        .when_some(stats, |d, (_, added, removed)| d.child(line_counts(added, removed)))
+        .when_some(stats, |d, (_, added, removed)| d.child(ui::line_counts(added, removed)))
         .child(div().flex_1())
         .when_some(summary, |d, s| d.child(right_el(s, if failed { theme::error() } else { theme::faint() })))
 }
@@ -2428,13 +2388,6 @@ fn progress(todos: &[Todo]) -> Div {
 fn card() -> Div {
     let d = div().p(theme::ICON_GAP).rounded(theme::RADIUS_SM);
     d.bg(black().opacity(0.14)).border_1().border_color(theme::edge())
-}
-
-/// Lines added and removed: "+3 −1".
-fn line_counts(added: usize, removed: usize) -> Div {
-    div().flex_none().flex().gap(theme::TIGHT_GAP).font_family(theme::font_mono()).text_xs()
-        .child(div().text_color(theme::success()).child(format!("+{added}")))
-        .child(div().text_color(theme::error()).child(format!("−{removed}")))
 }
 
 /// An expanded tool call: its input and its output. A subagent's steps show in its row (see

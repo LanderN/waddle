@@ -6,27 +6,27 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Disableable, SelectableText};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::highlighter::HighlightTheme;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
-use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use waddle_protocol::chat::Transcript;
 use waddle_protocol::review::{
-    self, CommentSide, DiffHunk, FileStatus, RepoSnapshot, ReviewComment, ReviewFile, TurnSummary,
+    self, CommentSide, FileStatus, RepoSnapshot, ReviewComment, ReviewFile, TurnSummary,
 };
 use waddle_protocol::wire::ClientMsg;
 
 use crate::app::Waddle;
 use crate::client::Client;
-use crate::{diff_view, platform, theme, tool_view, ui};
+use crate::diff_view::{self, Line};
+use crate::{platform, theme, tool_view, ui};
 
 /// Viewer key used to subscribe `ReviewView` to a session's transcript independently of `ChatView`.
 pub const REVIEW_VIEWER: &str = "__waddle_review__";
@@ -36,8 +36,6 @@ const MAX_EXPAND_ALL: usize = 200;
 
 /// Estimated height per diff row for `ListState` scrollbar sizing before rows are measured.
 const ROW_HEIGHT_HINT: f32 = 22.0;
-
-type HighlightSpan = (Range<usize>, HighlightStyle);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct DraftTarget {
@@ -77,12 +75,9 @@ enum ReviewRow {
     FileHeader {
         file_ix: usize,
         path: String,
-        name: String,
-        dir: Option<String>,
+        display_path: String,
         status: FileStatus,
-        added: usize,
-        removed: usize,
-        binary: bool,
+        counts: Option<(usize, usize)>,
         comment_count: usize,
         collapsed: bool,
     },
@@ -103,10 +98,7 @@ enum ReviewRow {
         id_base: usize,
         path: String,
         display_path: String,
-        side: CommentSide,
-        line_no: Option<usize>,
-        text: String,
-        styles: Rc<Vec<HighlightSpan>>,
+        line: Line,
         num_width: usize,
     },
     CommentCard {
@@ -598,19 +590,12 @@ impl ReviewView {
             let collapsed = show_headers && self.collapsed_files.contains(&file.path);
 
             if show_headers {
-                let (dir, name) = match display.rsplit_once('/') {
-                    Some((d, n)) => (Some(d.to_string()), n.to_string()),
-                    None => (None, display.clone()),
-                };
                 rows.push(ReviewRow::FileHeader {
                     file_ix,
                     path: file.path.clone(),
-                    name,
-                    dir,
+                    display_path: display.clone(),
                     status: file.status,
-                    added: file.added,
-                    removed: file.removed,
-                    binary: file.binary,
+                    counts: counts(file),
                     comment_count: file_comments.len(),
                     collapsed,
                 });
@@ -739,7 +724,7 @@ impl ReviewView {
                 }
             }
 
-            let rendered = build_hunk_lines(hunk, lang.as_deref(), highlight);
+            let rendered = diff_view::hunk_lines(hunk.old_start, hunk.new_start, &hunk.lines, lang.as_deref(), highlight);
             for dl in rendered {
                 let id_base = file_ix * 65536 + row_seq;
                 row_seq += 1;
@@ -808,20 +793,12 @@ impl ReviewView {
                 while cursor <= end
                     && let Some(line) = self.expanded_lines.get(&(file.path.clone(), cursor))
                 {
-                    raw_lines.push(line.replace('\t', "    "));
+                    raw_lines.push(format!(" {line}"));
                     cursor += 1;
                 }
-                let highlighted = highlight_context_block(&raw_lines, lang, highlight);
-                for (offset, (text, styles)) in highlighted.into_iter().enumerate() {
-                    let line_no = run_start + offset;
+                for dl in diff_view::hunk_lines(None, Some(run_start), &raw_lines, lang, highlight) {
                     let id_base = file_ix * 65536 + *row_seq;
                     *row_seq += 1;
-                    let dl = RenderedLine {
-                        side: CommentSide::Context,
-                        line_no: Some(line_no),
-                        text,
-                        styles: Rc::new(styles),
-                    };
                     self.push_diff_line_rows(
                         rows,
                         draft_row_ix,
@@ -863,24 +840,20 @@ impl ReviewView {
         id_base: usize,
         file: &ReviewFile,
         display_path: &str,
-        dl: RenderedLine,
+        line: Line,
         num_width: usize,
         file_comments: &[&ReviewComment],
     ) {
-        let line_no = dl.line_no;
-        let side = dl.side;
+        let at = line.number().zip(line.side);
         rows.push(ReviewRow::DiffLine {
             id_base,
             path: file.path.clone(),
             display_path: display_path.to_string(),
-            side,
-            line_no,
-            text: dl.text,
-            styles: dl.styles,
+            line,
             num_width,
         });
 
-        let Some(ln) = line_no else { return };
+        let Some((ln, side)) = at else { return };
         let editing_id = self.active_draft.as_ref().and_then(|d| d.editing_id.as_deref());
         for (ci, c) in file_comments
             .iter()
@@ -913,16 +886,12 @@ impl ReviewView {
             ReviewRow::FileHeader {
                 file_ix,
                 path,
-                name,
-                dir,
+                display_path,
                 status,
-                added,
-                removed,
-                binary,
+                counts,
                 comment_count,
                 collapsed,
             } => {
-                let status_col = status_color(*status);
                 let path_toggle = path.clone();
                 div()
                     .id(("review-file-head", *file_ix))
@@ -944,30 +913,7 @@ impl ReviewView {
                         this.data_epoch += 1;
                         cx.notify();
                     }))
-                    .child(Icon::new(IconName::FileText).size(theme::ICON_SM).flex_none().text_color(status_col))
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme::text())
-                            .child(name.clone()),
-                    )
-                    .when_some(dir.clone(), |d, dir| {
-                        d.child(div().flex_1().min_w_0().truncate().text_xs().text_color(theme::faint()).child(dir))
-                    })
-                    .when(*status != FileStatus::Modified, |d| {
-                        d.child(ui::pill(status_col).child(status.short()))
-                    })
-                    .when(*comment_count > 0, |d| {
-                        d.child(ui::pill(theme::primary()).child(format!("{comment_count}")))
-                    })
-                    .when(*binary, |d| {
-                        d.child(div().flex_none().ml_auto().text_xs().text_color(theme::faint()).child("binary"))
-                    })
-                    .when(!*binary, |d| {
-                        d.child(div().flex_none().ml_auto().child(counts_el(*added, *removed)))
-                    })
+                    .child(ui::file_label(display_path, *status, *counts, *comment_count))
                     .child(
                         Icon::new(if *collapsed { IconName::ChevronRight } else { IconName::ChevronDown })
                             .size(theme::ICON_SM)
@@ -1000,21 +946,12 @@ impl ReviewView {
                 } else {
                     format!("+{count} more line{}", if count == 1 { "" } else { "s" })
                 };
-                let pill = |id: (&'static str, usize), label: String| {
-                    ui::glass(
-                        div()
-                            .id(id)
-                            .px(theme::ROW_PAD_X)
-                            .when(touch, |d| d.py(theme::TIGHT_GAP))
-                            .when(!touch, |d| d.py(px(2.)))
-                            .font_family(theme::font_ui())
-                            .text_xs()
-                            .text_color(theme::secondary())
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme::glass_hover()).text_color(theme::text()))
-                            .child(label),
-                        theme::RADIUS_SM,
-                    )
+                let button = |id: &'static str, label: String| {
+                    ui::glass_button(Button::new((id, id_base)), cx)
+                        .when(!touch, |b| b.xsmall())
+                        .when(touch, |b| b.h(theme::TOUCH_SM))
+                        .px(theme::ROW_PAD_X)
+                        .label(label)
                 };
                 div()
                     .my(px(2.))
@@ -1027,18 +964,18 @@ impl ReviewView {
                     .justify_center()
                     .gap(theme::ICON_GAP)
                     .when(count > 10 && *can_down, |d| {
-                        d.child(pill(("gap-down", id_base), "+10 ↓".into()).on_click(cx.listener(
+                        d.child(button("gap-down", "+10 ↓".into()).on_click(cx.listener(
                             move |this, _, _, cx| {
                                 this.request_expand(file_ix, gap_start, (gap_start + 9).min(gap_end), cx);
                             },
                         )))
                     })
-                    .child(pill(("gap-all", id_base), all_label).on_click(cx.listener(move |this, _, _, cx| {
+                    .child(button("gap-all", all_label).on_click(cx.listener(move |this, _, _, cx| {
                         this.request_expand(file_ix, gap_start, expand_all_end, cx);
                     })))
                     .when(count > 10 && *can_up, |d| {
                         let up_start = gap_end.saturating_sub(9).max(gap_start);
-                        d.child(pill(("gap-up", id_base), "+10 ↑".into()).on_click(cx.listener(
+                        d.child(button("gap-up", "+10 ↑".into()).on_click(cx.listener(
                             move |this, _, _, cx| {
                                 this.request_expand(file_ix, up_start, gap_end, cx);
                             },
@@ -1046,49 +983,36 @@ impl ReviewView {
                     })
                     .into_any_element()
             }
-            ReviewRow::DiffLine { id_base, path, display_path, side, line_no, text, styles, num_width } => {
-                let (bg, stripe) = match side {
-                    CommentSide::Removed => (Some(theme::error().opacity(0.12)), Some(theme::error())),
-                    CommentSide::Added => (Some(theme::success().opacity(0.12)), Some(theme::success())),
-                    CommentSide::Context => (None, None),
+            ReviewRow::DiffLine { id_base, path, display_path, line, num_width } => {
+                let (bg, stripe) = match line.side {
+                    Some(CommentSide::Removed) => (Some(theme::error().opacity(0.12)), Some(theme::error())),
+                    Some(CommentSide::Added) => (Some(theme::success().opacity(0.12)), Some(theme::success())),
+                    _ => (None, None),
                 };
-                let gutter_text = match line_no {
+                let gutter_text = match line.number() {
                     Some(n) => format!("{n:>num_width$}"),
                     None => " ".repeat(*num_width),
                 };
                 let id_base = *id_base;
                 let group_name = SharedString::from(format!("rev-line-{id_base}"));
-                let shown_text = if text.is_empty() { " ".to_string() } else { text.clone() };
-                let add_btn = line_no.map(|ln| {
+                let shown_text = if line.text.is_empty() { " ".to_string() } else { line.text.clone() };
+                let add_btn = line.number().zip(line.side).map(|(ln, side)| {
                     let target = DraftTarget {
                         path: path.clone(),
                         display_path: display_path.clone(),
                         line: ln,
-                        side: *side,
-                        code: text.clone(),
+                        side,
+                        code: line.text.clone(),
                         editing_id: None,
                     };
-                    div()
-                        .id(("add-comment", id_base))
+                    let plus = Icon::new(IconName::Plus).size(theme::ICON_XS).text_color(theme::pane());
+                    ui::round_button(("add-comment", id_base), rems(1.1), theme::primary(), theme::primary().opacity(0.9), plus)
                         .absolute()
                         .right(px(2.))
-                        .size(rems(1.1))
-                        .rounded(theme::RADIUS_SM)
-                        .bg(theme::primary())
-                        .text_color(theme::pane())
-                        .font_family(theme::font_ui())
-                        .text_xs()
-                        .font_weight(FontWeight::BOLD)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
                         .when(!touch, |d| d.invisible().group_hover(group_name.clone(), |s| s.visible()))
-                        .hover(|s| s.opacity(0.9))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_draft(target.clone(), "", window, cx);
                         }))
-                        .child("+")
                 });
                 div()
                     .id(("diff-row", id_base))
@@ -1124,7 +1048,7 @@ impl ReviewView {
                             .min_w_0()
                             .pr(theme::PANEL_PAD)
                             .text_color(theme::text())
-                            .child(SelectableText::new(("rev-text", id_base), shown_text).highlights((**styles).clone())),
+                            .child(SelectableText::new(("rev-text", id_base), shown_text).highlights(line.styles.clone())),
                     )
                     .into_any_element()
             }
@@ -1253,37 +1177,39 @@ impl ReviewView {
         }
     }
 
-    fn toolbar(&self, touch: bool, cx: &mut Context<Self>) -> Div {
+    /// The menu of what the pane can show: the whole session, or one turn that changed files.
+    fn turn_menu(&self, cx: &mut Context<Self>) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
         let entity = cx.entity().downgrade();
-        let entity_clear = entity.clone();
-        let changed_turns: Vec<(String, String, usize, usize)> = self
+        let turns: Vec<(String, String)> = self
             .turns
             .iter()
             .filter(|t| !t.files.is_empty())
             .map(|t| {
-                let (_, a, r) = t.totals();
-                let label = if t.prompt.is_empty() {
-                    format!("Turn {}", t.index + 1)
-                } else {
-                    truncate(&t.prompt, 48)
-                };
-                (t.id.clone(), label, a, r)
+                let (_, added, removed) = t.totals();
+                (t.id.clone(), format!("{}  +{added} −{removed}", turn_label(t, 48)))
             })
             .collect();
+        let current = self.current_turn().map(|t| t.id.clone());
+        move |menu, _, _| {
+            let item = |turn: Option<String>, label: String| {
+                let entity = entity.clone();
+                PopupMenuItem::new(label).checked(turn == current).on_click(move |_, window, cx| {
+                    entity.update(cx, |this, cx| this.switch_turn(turn.clone(), window, cx)).ok();
+                })
+            };
+            let menu = menu.item(item(None, "All session changes".into()));
+            let menu = if turns.is_empty() { menu } else { menu.separator() };
+            turns.iter().fold(menu, |menu, (id, label)| menu.item(item(Some(id.clone()), label.clone())))
+        }
+    }
 
+    fn toolbar(&self, touch: bool, cx: &mut Context<Self>) -> Div {
         let current_turn = self.current_turn();
         let all_collapsed = !self.files.is_empty()
             && self.files.iter().all(|f| self.collapsed_files.contains(&f.path));
 
         let scope_control: AnyElement = if let Some(t) = current_turn {
-            let prompt = if t.prompt.is_empty() {
-                format!("Turn {}", t.index + 1)
-            } else {
-                truncate(&t.prompt, 64)
-            };
-            let entity_menu = entity.clone();
-            let turns_for_menu = changed_turns.clone();
-            let current_id = t.id.clone();
+            let prompt = turn_label(t, 64);
             let badge = ui::ghost_button(Button::new("review-scope-menu"))
                 .when(!touch, |b| b.xsmall())
                 .when(touch, |b| b.h(theme::TOUCH_SM))
@@ -1298,29 +1224,7 @@ impl ReviewView {
                         .child("For Turn")
                         .child(Icon::new(IconName::ChevronDown).size(theme::ICON_XS).text_color(theme::faint())),
                 )
-                .dropdown_menu(move |mut menu, _, _| {
-                    let e = entity_menu.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new("All session changes")
-                            .checked(false)
-                            .on_click(move |_, window, cx| {
-                                e.update(cx, |this, cx| this.switch_turn(None, window, cx)).ok();
-                            }),
-                    );
-                    menu = menu.separator();
-                    for (id, label, a, r) in &turns_for_menu {
-                        let id = id.clone();
-                        let e = entity_menu.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(format!("{label}  +{a} -{r}"))
-                                .checked(current_id == id)
-                                .on_click(move |_, window, cx| {
-                                    e.update(cx, |this, cx| this.switch_turn(Some(id.clone()), window, cx)).ok();
-                                }),
-                        );
-                    }
-                    menu
-                });
+                .dropdown_menu(self.turn_menu(cx));
 
             ui::glass(
                 div()
@@ -1340,9 +1244,7 @@ impl ReviewView {
                             .when(touch, |b| b.size(theme::TOUCH_SM))
                             .icon(Icon::new(IconName::Close).size(theme::ICON_XS).text_color(theme::faint()))
                             .tooltip("Show full session diff")
-                            .on_click(move |_, window, cx| {
-                                entity_clear.update(cx, |this, cx| this.switch_turn(None, window, cx)).ok();
-                            }),
+                            .on_click(cx.listener(|this, _, window, cx| this.switch_turn(None, window, cx))),
                     ),
                 theme::RADIUS,
             )
@@ -1356,8 +1258,6 @@ impl ReviewView {
             } else {
                 format!("Full session · {total_files} file{}", if total_files == 1 { "" } else { "s" })
             };
-            let entity_menu = entity.clone();
-            let turns_for_menu = changed_turns.clone();
             ui::glass_button(Button::new("review-scope-session"), cx)
                 .when(!touch, |b| b.xsmall())
                 .when(touch, |b| b.h(theme::TOUCH_SM))
@@ -1369,36 +1269,13 @@ impl ReviewView {
                         .text_xs()
                         .child(div().text_color(theme::text()).child(summary))
                         .when(total_added > 0 || total_removed > 0, |d| {
-                            d.child(counts_el(total_added, total_removed))
+                            d.child(ui::line_counts(total_added, total_removed))
                         })
-                        .when(!changed_turns.is_empty(), |d| {
+                        .when(self.turns.iter().any(|t| !t.files.is_empty()), |d| {
                             d.child(Icon::new(IconName::ChevronDown).size(theme::ICON_XS).text_color(theme::faint()))
                         }),
                 )
-                .dropdown_menu(move |mut menu, _, _| {
-                    let e = entity_menu.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new("All session changes")
-                            .checked(true)
-                            .on_click(move |_, window, cx| {
-                                e.update(cx, |this, cx| this.switch_turn(None, window, cx)).ok();
-                            }),
-                    );
-                    if !turns_for_menu.is_empty() {
-                        menu = menu.separator();
-                        for (id, label, a, r) in &turns_for_menu {
-                            let id = id.clone();
-                            let e = entity_menu.clone();
-                            menu = menu.item(
-                                PopupMenuItem::new(format!("{label}  +{a} -{r}"))
-                                    .on_click(move |_, window, cx| {
-                                        e.update(cx, |this, cx| this.switch_turn(Some(id.clone()), window, cx)).ok();
-                                    }),
-                            );
-                        }
-                    }
-                    menu
-                })
+                .dropdown_menu(self.turn_menu(cx))
                 .into_any_element()
         };
 
@@ -1486,7 +1363,7 @@ impl ReviewView {
                 let stats = if f.binary {
                     "binary".to_string()
                 } else {
-                    format!("+{} -{}", f.added, f.removed)
+                    format!("+{} −{}", f.added, f.removed)
                 };
                 let c_part = if c_count > 0 { format!(" · {c_count}c") } else { String::new() };
                 let label = format!("[{}] {}  {}{}", f.status.short(), disp, stats, c_part);
@@ -1501,33 +1378,14 @@ impl ReviewView {
 
         let trigger_body: Div = if single {
             let disp = self.display_path(active_file, home);
-            let (dir, name) = match disp.rsplit_once('/') {
-                Some((d, n)) => (Some(d.to_string()), n.to_string()),
-                None => (None, disp),
-            };
-            let status_col = status_color(active_file.status);
-            let c_count = comments.iter().filter(|c| c.path == active_file.path).count();
+            let comment_count = comments.iter().filter(|c| c.path == active_file.path).count();
             div()
                 .w_full()
                 .min_w_0()
                 .flex()
                 .items_center()
                 .gap(theme::ICON_GAP)
-                .child(Icon::new(IconName::FileText).size(theme::ICON_SM).flex_none().text_color(status_col))
-                .child(div().flex_none().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(name))
-                .when_some(dir, |d, dir| {
-                    d.child(div().flex_1().min_w_0().truncate().text_xs().text_color(theme::faint()).child(dir))
-                })
-                .when(active_file.status != FileStatus::Modified, |d| {
-                    d.child(ui::pill(status_col).child(active_file.status.short()))
-                })
-                .when(c_count > 0, |d| d.child(ui::pill(theme::primary()).child(format!("{c_count}"))))
-                .when(active_file.binary, |d| {
-                    d.child(div().flex_none().ml_auto().text_xs().text_color(theme::faint()).child("binary"))
-                })
-                .when(!active_file.binary, |d| {
-                    d.child(div().flex_none().ml_auto().child(counts_el(active_file.added, active_file.removed)))
-                })
+                .child(ui::file_label(&disp, active_file.status, counts(active_file), comment_count))
                 .when(many, |d| {
                     d.child(
                         div()
@@ -1556,7 +1414,7 @@ impl ReviewView {
                         .text_color(theme::text())
                         .child(format!("All {} files", visible.len())),
                 )
-                .child(div().ml_auto().child(counts_el(total_added, total_removed)))
+                .child(div().ml_auto().child(ui::line_counts(total_added, total_removed)))
                 .child(Icon::new(IconName::ChevronDown).size(theme::ICON_XS).flex_none().text_color(theme::faint()))
         };
 
@@ -1774,9 +1632,8 @@ impl Render for ReviewView {
                 .bg(theme::code())
                 .child(
                     list(self.list_state.clone(), move |ix, _window, cx| {
-                        entity
-                            .update(cx, |this, cx| this.render_row(ix, touch, cx))
-                            .unwrap_or_else(|_| div().into_any_element())
+                        let row = entity.update(cx, |this, cx| this.render_row(ix, touch, cx)).ok();
+                        div().w_full().children(row).into_any_element()
                     })
                     .size_full(),
                 )
@@ -1798,158 +1655,6 @@ impl Render for ReviewView {
     }
 }
 
-struct RenderedLine {
-    side: CommentSide,
-    line_no: Option<usize>,
-    text: String,
-    styles: Rc<Vec<HighlightSpan>>,
-}
-
-struct RawHunkLine {
-    side: CommentSide,
-    line_no: Option<usize>,
-    text: String,
-    styles: Vec<HighlightSpan>,
-    is_added: bool,
-    at: Range<usize>,
-}
-
-/// Converts a `DiffHunk` into syntax-highlighted lines with word-level inline diff highlights on
-/// paired removed/added lines.
-fn build_hunk_lines(hunk: &DiffHunk, lang: Option<&str>, highlight: &HighlightTheme) -> Vec<RenderedLine> {
-    let (mut old_buf, mut new_buf) = (String::new(), String::new());
-    let mut entries: Vec<RawHunkLine> = Vec::with_capacity(hunk.lines.len());
-    let mut o = hunk.old_start.unwrap_or(0);
-    let mut n = hunk.new_start.unwrap_or(0);
-    let has_nums = hunk.old_start.is_some() || hunk.new_start.is_some();
-
-    for raw in &hunk.lines {
-        let (sign, rest) = raw.split_at(raw.chars().next().map_or(0, char::len_utf8));
-        let text = rest.replace('\t', "    ");
-        let side = match sign {
-            "-" => CommentSide::Removed,
-            "+" => CommentSide::Added,
-            _ => CommentSide::Context,
-        };
-        let line_no = has_nums
-            .then_some(match side {
-                CommentSide::Removed => o,
-                CommentSide::Added | CommentSide::Context => n,
-            })
-            .filter(|&v| v > 0);
-
-        let is_added = side == CommentSide::Added;
-        let side_buf = if is_added { &mut new_buf } else { &mut old_buf };
-        let at = side_buf.len()..side_buf.len() + text.len();
-        side_buf.push_str(&text);
-        side_buf.push('\n');
-        if side == CommentSide::Context {
-            new_buf.push_str(&text);
-            new_buf.push('\n');
-        }
-        if side != CommentSide::Added {
-            o += 1;
-        }
-        if side != CommentSide::Removed {
-            n += 1;
-        }
-        entries.push(RawHunkLine { side, line_no, text, styles: vec![], is_added, at });
-    }
-
-    if let Some(lang) = lang {
-        let old_styles = diff_view::styles(lang, &old_buf, highlight);
-        let new_styles = diff_view::styles(lang, &new_buf, highlight);
-        for entry in &mut entries {
-            let src = if entry.is_added { &new_styles } else { &old_styles };
-            entry.styles = src
-                .iter()
-                .filter_map(|(r, s)| {
-                    let (start, end) = (r.start.max(entry.at.start), r.end.min(entry.at.end));
-                    (start < end).then(|| (start - entry.at.start..end - entry.at.start, *s))
-                })
-                .collect();
-        }
-    }
-
-    // Pair consecutive removed/added runs to apply word-level inline diff highlights.
-    let mut i = 0;
-    while i < entries.len() {
-        if entries[i].side != CommentSide::Removed {
-            i += 1;
-            continue;
-        }
-        let rem_start = i;
-        while i < entries.len() && entries[i].side == CommentSide::Removed {
-            i += 1;
-        }
-        let rem_end = i;
-        let add_start = i;
-        while i < entries.len() && entries[i].side == CommentSide::Added {
-            i += 1;
-        }
-        let add_end = i;
-        let pairs = (rem_end - rem_start).min(add_end - add_start);
-        for k in 0..pairs {
-            let (old_span, new_span) =
-                review::inline_diff_spans(&entries[rem_start + k].text, &entries[add_start + k].text);
-            if let Some(span) = old_span {
-                let base = std::mem::take(&mut entries[rem_start + k].styles);
-                entries[rem_start + k].styles =
-                    diff_view::overlay_background(base, span, theme::error().opacity(0.32));
-            }
-            if let Some(span) = new_span {
-                let base = std::mem::take(&mut entries[add_start + k].styles);
-                entries[add_start + k].styles =
-                    diff_view::overlay_background(base, span, theme::success().opacity(0.32));
-            }
-        }
-    }
-
-    entries
-        .into_iter()
-        .map(|e| RenderedLine {
-            side: e.side,
-            line_no: e.line_no,
-            text: e.text,
-            styles: Rc::new(e.styles),
-        })
-        .collect()
-}
-
-fn highlight_context_block(
-    lines: &[String],
-    lang: Option<&str>,
-    highlight: &HighlightTheme,
-) -> Vec<(String, Vec<HighlightSpan>)> {
-    let Some(lang) = lang else {
-        return lines.iter().cloned().map(|l| (l, vec![])).collect();
-    };
-    let mut buf = String::new();
-    let mut ranges = Vec::with_capacity(lines.len());
-    for l in lines {
-        let start = buf.len();
-        buf.push_str(l);
-        ranges.push(start..buf.len());
-        buf.push('\n');
-    }
-    let all = diff_view::styles(lang, &buf, highlight);
-    lines
-        .iter()
-        .cloned()
-        .zip(ranges)
-        .map(|(text, at)| {
-            let s = all
-                .iter()
-                .filter_map(|(r, st)| {
-                    let (start, end) = (r.start.max(at.start), r.end.min(at.end));
-                    (start < end).then(|| (start - at.start..end - at.start, *st))
-                })
-                .collect();
-            (text, s)
-        })
-        .collect()
-}
-
 fn hash_comments(comments: &[ReviewComment]) -> u64 {
     let mut h = DefaultHasher::new();
     comments.len().hash(&mut h);
@@ -1963,25 +1668,14 @@ fn hash_comments(comments: &[ReviewComment]) -> u64 {
     h.finish()
 }
 
-fn status_color(status: FileStatus) -> Hsla {
-    match status {
-        FileStatus::Added => theme::success(),
-        FileStatus::Deleted => theme::error(),
-        FileStatus::Renamed => theme::info(),
-        FileStatus::Modified => theme::faint(),
-    }
+/// What the pane calls a turn: the start of its prompt, at most `max` characters.
+fn turn_label(turn: &TurnSummary, max: usize) -> String {
+    if turn.prompt.is_empty() { format!("Turn {}", turn.index + 1) } else { truncate(&turn.prompt, max) }
 }
 
-fn counts_el(added: usize, removed: usize) -> Div {
-    div()
-        .flex_none()
-        .flex()
-        .items_center()
-        .gap(theme::TIGHT_GAP)
-        .font_family(theme::font_mono())
-        .text_xs()
-        .when(added > 0, |d| d.child(div().text_color(theme::success()).child(format!("+{added}"))))
-        .when(removed > 0, |d| d.child(div().text_color(theme::error()).child(format!("-{removed}"))))
+/// A file's added and removed lines, `None` for a binary one.
+fn counts(file: &ReviewFile) -> Option<(usize, usize)> {
+    (!file.binary).then_some((file.added, file.removed))
 }
 
 fn truncate(s: &str, max: usize) -> String {

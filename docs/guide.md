@@ -353,7 +353,7 @@ track for a running subagent or the call claude's turn waits on, else the tool's
   it.
 - **Todo list** updates show as their progress, current item and count.
 - **Collapsed by default**: thinking and tool calls; click one to open it (an edit shows as a diff,
-  highlighted by the file's language, with line numbers and context when claude reports them). Both
+  highlighted by the file's language, the words that differ marked, with line numbers and context when claude reports them). Both
   stream while claude writes them.
 - **Turn change summary and Review pane**: at the end of any turn that changed files, a card shows
   the changed-file and line counts (`1 file changed +2 -2`) with a **Review** button. Clicking the

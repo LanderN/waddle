@@ -7,6 +7,7 @@ use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use waddle_protocol::review::FileStatus;
 
 use crate::{platform, theme};
 
@@ -54,7 +55,7 @@ pub fn glass_button(b: Button, cx: &App) -> Button {
 }
 
 /// A small `glass_button` with an icon and a label.
-pub fn small_button(id: impl Into<ElementId>, icon: IconName, label: &'static str, cx: &App) -> Button {
+pub fn small_button(id: impl Into<ElementId>, icon: IconName, label: impl Into<SharedString>, cx: &App) -> Button {
     glass_button(Button::new(id), cx).small().icon(Icon::new(icon).size(theme::ICON_XS)).label(label)
 }
 
@@ -115,6 +116,35 @@ pub fn outline_pill(colour: Hsla) -> Div {
     div().flex_none().h(theme::PILL).pl(theme::TIGHT_GAP).pr(theme::ICON_GAP).flex().items_center().gap(theme::TIGHT_GAP)
         .rounded(theme::CAPSULE).border_1().border_color(colour).text_color(colour)
         .text_size(theme::TEXT_TINY).font_weight(FontWeight::MEDIUM).whitespace_nowrap()
+}
+
+/// Lines added and removed: "+3 −1".
+pub fn line_counts(added: usize, removed: usize) -> Div {
+    div().flex_none().flex().gap(theme::TIGHT_GAP).font_family(theme::font_mono()).text_xs()
+        .child(div().text_color(theme::success()).child(format!("+{added}")))
+        .child(div().text_color(theme::error()).child(format!("−{removed}")))
+}
+
+/// A changed file, filling its row: icon, name, folder, its status unless modified, how many review
+/// `comments` it has, and its line `counts` (`None`: a binary file).
+pub fn file_label(path: &str, status: FileStatus, counts: Option<(usize, usize)>, comments: usize) -> Div {
+    let (dir, name) = path.rsplit_once('/').map_or((None, path), |(d, n)| (Some(d.to_string()), n));
+    let colour = match status {
+        FileStatus::Added => theme::success(),
+        FileStatus::Deleted => theme::error(),
+        FileStatus::Renamed => theme::info(),
+        FileStatus::Modified => theme::warning(),
+    };
+    div().flex_1().min_w_0().flex().items_center().gap(theme::ICON_GAP)
+        .child(Icon::new(IconName::FileText).size(theme::ICON_SM).flex_none().text_color(colour))
+        .child(div().min_w_0().truncate().text_sm().font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(name.to_string()))
+        .child(div().flex_1().min_w_0().truncate().text_xs().text_color(theme::faint()).children(dir))
+        .when(status != FileStatus::Modified, |d| d.child(pill(colour).child(status.short())))
+        .when(comments > 0, |d| d.child(pill(theme::primary()).child(comments.to_string())))
+        .child(match counts {
+            Some((added, removed)) => line_counts(added, removed),
+            None => div().flex_none().text_xs().text_color(theme::faint()).child("binary"),
+        })
 }
 
 /// Options side by side in one glass capsule, the current one raised as a capsule of its own.

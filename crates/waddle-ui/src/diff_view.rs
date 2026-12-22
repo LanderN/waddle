@@ -19,6 +19,7 @@ use gpui_kit::component::ActiveTheme;
 use gpui_kit::prelude::*;
 use gpui_kit::base::SelectableText;
 use gpui_kit::{App, Div, HighlightStyle, Hsla, div};
+use waddle_protocol::review::{self, CommentSide};
 
 use crate::theme;
 use crate::tool_view::Hunk;
@@ -35,79 +36,103 @@ pub fn diff(id: (&'static str, usize), path: &str, hunks: &[Hunk], max_lines: us
     let language = language(path);
     let highlight = cx.theme().highlight_theme.clone();
     let lines: Vec<Line> = hunks.iter().enumerate().flat_map(|(i, h)| {
-        let sep = (i > 0).then_some(Line { kind: Kind::Gap, numbers: None, text: "⋯".into(), styles: vec![] });
-        sep.into_iter().chain(hunk_lines(h, language.as_deref(), &highlight))
+        let sep = (i > 0).then(|| Line { side: None, old: None, new: None, text: "⋯".into(), styles: vec![] });
+        let (old, new) = h.start.unzip();
+        sep.into_iter().chain(hunk_lines(old, new, &h.lines, language.as_deref(), &highlight))
     }).collect();
-    let width = lines.iter().filter_map(|l| l.numbers).map(|(o, n)| o.max(n)).max().map(|m| m.to_string().len());
+    let width = lines.iter().flat_map(|l| [l.old, l.new]).flatten().max().map(|m| m.to_string().len());
     let more = lines.len().saturating_sub(max_lines);
     div().flex().flex_col().font_family(theme::font_mono()).text_size(theme::code_size())
         .children(lines.into_iter().take(max_lines).enumerate().map(|(i, l)| line((id.0, id.1 * 4096 + i), l, width)))
         .when(more > 0, |d| d.child(div().pt(theme::TIGHT_GAP).text_color(theme::faint()).child(format!("… {more} more lines"))))
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Kind { Context, Removed, Added, Gap }
-
-struct Line {
-    kind: Kind,
-    numbers: Option<(usize, usize)>,
-    text: String,
-    styles: Vec<(Range<usize>, HighlightStyle)>,
+/// One line of a diff.
+pub(crate) struct Line {
+    /// `None` for a line that is not of the file: a break between hunks, "\ No newline at end of file".
+    pub side: Option<CommentSide>,
+    pub old: Option<usize>,
+    pub new: Option<usize>,
+    pub text: String,
+    pub styles: Vec<(Range<usize>, HighlightStyle)>,
 }
 
-fn hunk_lines(hunk: &Hunk, language: Option<&str>, highlight: &HighlightTheme) -> Vec<Line> {
-    let (mut old, mut new) = (String::new(), String::new());
-    let mut lines = vec![];
-    let (mut o, mut n) = hunk.start.unwrap_or((0, 0));
-    for raw in &hunk.lines {
-        let (sign, text) = raw.split_at(raw.chars().next().map_or(0, char::len_utf8));
-        let text = text.replace('\t', "    ");
-        let kind = match sign { " " => Kind::Context, "-" => Kind::Removed, "+" => Kind::Added, _ => Kind::Gap };
-        let numbers = hunk.start.filter(|_| kind != Kind::Gap).map(|_| match kind {
-            Kind::Removed => (o, 0),
-            Kind::Added => (0, n),
-            _ => (o, n),
-        });
-        if kind == Kind::Gap {
-            lines.push((Line { kind, numbers, text: raw.clone(), styles: vec![] }, None));
-            continue;
-        }
-        let side = if kind == Kind::Added { &mut new } else { &mut old };
-        let at = side.len()..side.len() + text.len();
-        side.push_str(&text);
-        side.push('\n');
-        if kind == Kind::Context { new.push_str(&text); new.push('\n'); }
-        if kind != Kind::Added { o += 1 }
-        if kind != Kind::Removed { n += 1 }
-        lines.push((Line { kind, numbers, text, styles: vec![] }, Some((kind == Kind::Added, at))));
+impl Line {
+    pub fn number(&self) -> Option<usize> {
+        self.new.or(self.old)
     }
-    let Some(language) = language else { return lines.into_iter().map(|(l, _)| l).collect() };
-    let (old, new) = (styles(language, &old, highlight), styles(language, &new, highlight));
-    lines.into_iter().map(|(mut l, at)| {
-        if let Some((added, at)) = at {
-            let side = if added { &new } else { &old };
+}
+
+/// A hunk's `lines` (each after its ` `, `-` or `+`) numbered from `old_start` and `new_start`,
+/// highlighted, and with the words that differ between a removed line and the added one that
+/// replaces it marked.
+pub(crate) fn hunk_lines(old_start: Option<usize>, new_start: Option<usize>, lines: &[String], language: Option<&str>, highlight: &HighlightTheme) -> Vec<Line> {
+    let (mut old, mut new) = (String::new(), String::new());
+    let (mut o, mut n) = (old_start, new_start);
+    // A whole added or removed file starts its other side at 0, which is no line.
+    let next = |at: &mut Option<usize>| at.replace((*at)? + 1).filter(|&n| n > 0);
+    let mut out = vec![];
+    let mut spans = vec![];
+    for raw in lines {
+        let (sign, text) = raw.split_at(raw.chars().next().map_or(0, char::len_utf8));
+        let side = match sign { " " => CommentSide::Context, "-" => CommentSide::Removed, "+" => CommentSide::Added, _ => {
+            out.push(Line { side: None, old: None, new: None, text: raw.clone(), styles: vec![] });
+            spans.push(0..0);
+            continue;
+        } };
+        let text = text.replace('\t', "    ");
+        let buf = if side == CommentSide::Added { &mut new } else { &mut old };
+        spans.push(buf.len()..buf.len() + text.len());
+        buf.push_str(&text);
+        buf.push('\n');
+        if side == CommentSide::Context { new.push_str(&text); new.push('\n'); }
+        out.push(Line {
+            side: Some(side),
+            old: if side == CommentSide::Added { None } else { next(&mut o) },
+            new: if side == CommentSide::Removed { None } else { next(&mut n) },
+            text,
+            styles: vec![],
+        });
+    }
+    if let Some(language) = language {
+        let (old, new) = (styles(language, &old, highlight), styles(language, &new, highlight));
+        for (l, at) in out.iter_mut().zip(spans) {
+            let side = if l.side == Some(CommentSide::Added) { &new } else { &old };
             l.styles = side.iter().filter_map(|(r, s)| {
                 let (start, end) = (r.start.max(at.start), r.end.min(at.end));
                 (start < end).then(|| (start - at.start..end - at.start, *s))
             }).collect();
         }
-        l
-    }).collect()
+    }
+    mark_changed_words(&mut out);
+    out
+}
+
+/// Pairs each run of removed lines with the added lines right after it and tints what differs.
+fn mark_changed_words(lines: &mut [Line]) {
+    for change in lines.chunk_by_mut(|a, b| a.side == b.side || (a.side, b.side) == (Some(CommentSide::Removed), Some(CommentSide::Added))) {
+        let (removed, added) = change.split_at_mut(change.partition_point(|l| l.side == Some(CommentSide::Removed)));
+        for (r, a) in removed.iter_mut().zip(added) {
+            let (old, new) = review::inline_diff_spans(&r.text, &a.text);
+            for (line, span, colour) in [(r, old, theme::error()), (a, new, theme::success())] {
+                if let Some(span) = span {
+                    line.styles = overlay_background(std::mem::take(&mut line.styles), span, colour.opacity(0.32));
+                }
+            }
+        }
+    }
 }
 
 fn line(id: (&'static str, usize), l: Line, width: Option<usize>) -> Div {
-    let (bg, sign): (Option<Hsla>, &str) = match l.kind {
-        Kind::Removed => (Some(theme::error().opacity(0.12)), "-"),
-        Kind::Added => (Some(theme::success().opacity(0.12)), "+"),
+    let (bg, sign): (Option<Hsla>, &str) = match l.side {
+        Some(CommentSide::Removed) => (Some(theme::error().opacity(0.12)), "-"),
+        Some(CommentSide::Added) => (Some(theme::success().opacity(0.12)), "+"),
         _ => (None, " "),
     };
-    let number = |n: usize, w: usize| if n == 0 { " ".repeat(w) } else { format!("{n:>w$}") };
-    let gutter = width.map(|w| match l.numbers {
-        Some((o, n)) => format!("{} {}", number(o, w), number(n, w)),
-        None => " ".repeat(2 * w + 1),
-    });
+    let number = |n: Option<usize>, w: usize| n.map_or(" ".repeat(w), |n| format!("{n:>w$}"));
+    let gutter = width.map(|w| format!("{} {}", number(l.old, w), number(l.new, w)));
     let text = if l.text.is_empty() { " ".to_string() } else { l.text };
-    let color = if l.kind == Kind::Gap { theme::faint() } else { theme::text() };
+    let color = if l.side.is_none() { theme::faint() } else { theme::text() };
     div().flex().when_some(bg, |d, c| d.bg(c))
         .when_some(gutter, |d, g| d.child(div().flex_none().pr(theme::ICON_GAP).text_color(theme::faint()).child(g)))
         .child(div().flex_none().pr(theme::TIGHT_GAP).text_color(theme::faint()).child(sign))
@@ -140,7 +165,7 @@ pub(crate) fn language(path: &str) -> Option<String> {
     }
 }
 
-pub(crate) fn styles(language: &str, text: &str, highlight: &HighlightTheme) -> Styles {
+fn styles(language: &str, text: &str, highlight: &HighlightTheme) -> Styles {
     let mut h = DefaultHasher::new();
     (language, text, highlight as *const HighlightTheme as usize).hash(&mut h);
     let key = h.finish();
@@ -344,7 +369,7 @@ mod wasm_syntect {
 
 /// Overlays a background highlight (`bg`) onto `span` without losing existing syntax foreground
 /// styles in `base`. Produces sorted, non-overlapping highlight intervals.
-pub(crate) fn overlay_background(
+fn overlay_background(
     base: Vec<(Range<usize>, HighlightStyle)>,
     span: Range<usize>,
     bg: Hsla,
@@ -404,5 +429,17 @@ mod tests {
         let json_lang = language("/repo/config.json").expect("json language detected");
         let json_styles = styles(&json_lang, "{\"allowTearing\": true}\n", &theme);
         assert!(json_styles.iter().any(|(_, s)| s.color.is_some()), "json should have colored spans");
+    }
+    #[test]
+    fn hunk_lines_number_both_sides_and_mark_changed_words() {
+        let lines = [" a", "-x = 100%", "+x = 40%", "+new", "\\ No newline at end of file"].map(String::from);
+        let out = hunk_lines(Some(7), Some(9), &lines, None, &HighlightTheme::default_dark());
+        let numbers: Vec<_> = out.iter().map(|l| (l.old, l.new)).collect();
+        assert_eq!(numbers, [(Some(7), Some(9)), (Some(8), None), (None, Some(10)), (None, Some(11)), (None, None)]);
+        let marked: Vec<Vec<&str>> = out.iter().map(|l| l.styles.iter().map(|(r, _)| &l.text[r.clone()]).collect()).collect();
+        assert_eq!(marked, [vec![], vec!["100"], vec!["40"], vec![], vec![]]);
+
+        let whole = hunk_lines(Some(0), Some(1), &["+a".into(), "+b".into()], None, &HighlightTheme::default_dark());
+        assert_eq!(whole.iter().map(|l| (l.old, l.new)).collect::<Vec<_>>(), [(None, Some(1)), (None, Some(2))]);
     }
 }
