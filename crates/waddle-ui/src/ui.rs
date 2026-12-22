@@ -45,18 +45,17 @@ pub fn card<E: Styled + ParentElement>(e: E, r: Rems) -> E {
     surface(e, r, theme::card())
 }
 
-/// A glass capsule button, brightening under the pointer.
+/// A glass capsule button, brightening under the pointer. It has the rim without the top highlight:
+/// a `Button` puts its children inside its padding, where the highlight draws a second outline.
 pub fn glass_button(b: Button, cx: &App) -> Button {
-    glass(
-        b.custom(ButtonCustomVariant::new(cx).color(theme::glass()).foreground(theme::text())
-            .hover(theme::glass_hover()).hover_foreground(theme::text()).active(theme::glass_hover())),
-        theme::CAPSULE,
-    )
+    b.custom(ButtonCustomVariant::new(cx).color(theme::glass()).foreground(theme::text())
+        .hover(theme::glass_hover()).hover_foreground(theme::text()).active(theme::glass_hover()))
+        .rounded(px(theme::CAPSULE.0 * theme::REM)).bg(theme::glass()).border_1().border_color(theme::edge())
 }
 
 /// A small `glass_button` with an icon and a label.
 pub fn small_button(id: impl Into<ElementId>, icon: IconName, label: impl Into<SharedString>, cx: &App) -> Button {
-    glass_button(Button::new(id), cx).small().icon(Icon::new(icon).size(theme::ICON_XS)).label(label)
+    glass_button(Button::new(id), cx).small().px(theme::CHIP_PAD_X).icon(Icon::new(icon).size(theme::ICON_SM)).label(label)
 }
 
 /// A round button `size` across holding `child`, filled with `fill` in the rim with the top
