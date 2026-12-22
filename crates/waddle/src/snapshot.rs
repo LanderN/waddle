@@ -144,7 +144,8 @@ impl Repo {
     /// Git in this repo, reading and writing objects in `store` on top of the repo's own.
     fn git(&self, store: &Path) -> Command {
         let mut cmd = Command::new("git");
-        cmd.arg("-C").arg(&self.root).env("GIT_OPTIONAL_LOCKS", "0");
+        // Staging runs the repo's `post-index-change` hook.
+        cmd.arg("-C").arg(&self.root).args(["-c", "core.hooksPath=/dev/null"]).env("GIT_OPTIONAL_LOCKS", "0");
         let objects = store.join("objects");
         // Git takes a missing object directory for "not a repository".
         if objects.is_dir() {
@@ -405,7 +406,7 @@ pub fn load_diff(store: &Path, repos: &[RepoSnapshot]) -> Vec<ReviewFile> {
 fn read_diff(repo: &Repo, store: &Path, snap: &RepoSnapshot) -> Option<Vec<ReviewFile>> {
     // The parser reads git's default format, whatever the user's config says.
     let mut child = repo.git(store)
-        .args(["diff", "-U3", "--no-ext-diff", "--no-textconv", "--no-color", "--find-renames", "--submodule=short",
+        .args(["-c", "diff.suppressBlankEmpty=false", "diff", "-U3", "--no-ext-diff", "--no-textconv", "--no-color", "--find-renames", "--submodule=short",
             "--src-prefix=a/", "--dst-prefix=b/", &snap.before, &snap.after])
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -597,13 +598,22 @@ mod tests {
     #[test]
     fn turn_tracker_captures_edits_and_new_files_without_touching_the_repo() {
         let f = Fixture::new("basic");
-        // The diff parser needs git's own prefixes.
+        // The diff parser needs git's own format.
         f.git(&["config", "diff.noprefix", "true"]);
+        f.git(&["config", "diff.suppressBlankEmpty", "true"]);
+        let hook = f.repo().join(".git/hooks/post-index-change");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, "#!/bin/sh\ntouch \"$(git rev-parse --git-common-dir)/hook-ran\"\n").unwrap();
+        std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        f.write("blank.txt", "a\n\nc\n");
+        f.git(&["add", "blank.txt"]);
+        let _ = std::fs::remove_file(f.repo().join(".git/hook-ran"));
         let git_dir = f.git_dir();
 
         let mut tracker = f.tracker();
         tracker.begin();
         f.write("a.txt", "line1\nline2-edited\nline3\nline4\nline5\nline6\n");
+        f.write("blank.txt", "a\n\nd\n");
         f.write("new.txt", "hello\nworld\n");
         f.write("with space.txt", "no newline at the end");
 
@@ -612,14 +622,16 @@ mod tests {
         assert_eq!(snap["omitted"], 0);
         let (repos, files) = (repos(&snap), files(&snap));
         assert_eq!(repos.len(), 1);
-        assert_eq!(files.len(), 3, "pre_untracked.txt must not appear as changed");
+        assert_eq!(files.len(), 4, "pre_untracked.txt must not appear as changed");
         assert!(files.iter().any(|f| f.path.ends_with("/a.txt") && f.added == 2 && f.removed == 1));
         assert!(files.iter().any(|f| f.path.ends_with("/new.txt") && f.added == 2 && f.removed == 0 && f.status == FileStatus::Added));
         assert!(git_dir == f.git_dir(), "the snapshot wrote into .git");
 
         // Verify load_diff & read_lines from the captured snapshot trees.
         let loaded = load_diff(&f.store(), &repos);
-        assert_eq!(loaded.len(), 3);
+        assert_eq!(loaded.len(), 4);
+        let blank = loaded.iter().find(|f| f.path.ends_with("/blank.txt")).unwrap();
+        assert_eq!(blank.hunks[0].lines, [" a", " ", "-c", "+d"]);
         let a = loaded.iter().find(|f| f.path.ends_with("/a.txt")).unwrap();
         assert_eq!(a.new_total_lines, Some(6));
         let lines = read_lines(&f.store(), &a.path, a.repo.as_deref(), a.after_tree.as_deref(), a.repo_rel.as_deref(), 2, 4);
