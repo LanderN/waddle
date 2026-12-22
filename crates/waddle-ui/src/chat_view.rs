@@ -16,7 +16,7 @@ use gpui_kit::*;
 use waddle_protocol::agent::Agent;
 use waddle_protocol::chat::{
     Answer, BASH_MODE, Background, ImageBytes, ImageKind, Item, Outgoing, PartialKind, Run, Sender, Todo, TodoStatus, Tool, Transcript,
-    hc_message, image_message, is_agent_name, is_file_tool, looks_like_command, parse_todos, todo_summary, tokens,
+    hc_message, is_agent_name, is_file_tool, looks_like_command, parse_todos, todo_summary, tokens,
     tool_summary, tool_target, user_message,
 };
 use waddle_protocol::model::Status;
@@ -385,15 +385,16 @@ impl ChatView {
         } else {
             text
         };
-        let line = if let Some(command) = bash {
-            serde_json::json!({"type": "waddle_bash", "command": command}).to_string()
-        } else if queue && self.transcript.bridge_queues && !slash && self.status(cx) == Status::Working {
-            serde_json::json!({"type": "waddle_queue", "message": user_message(&text, &self.attachments)}).to_string()
-        } else if self.attachments.is_empty() { text } else { image_message(&text, &self.attachments) };
         let id = self.session.clone();
         if steer { self.background_commands(cx) }
         // A message that could not go stays in the composer; Waddle's error says why.
-        if self.app.update(cx, |app, cx| app.send(&id, line, false, cx)).is_ok_and(|sent| sent.is_ok()) {
+        if self.app.update(cx, |app, cx| {
+            let line = match bash {
+                Some(command) => serde_json::json!({"type": "waddle_bash", "command": command}).to_string(),
+                None => app.message_line(&id, &self.transcript, &text, &self.attachments, queue && !slash),
+            };
+            app.send(&id, line, false, cx)
+        }).is_ok_and(|sent| sent.is_ok()) {
             if attached {
                 self.app.update(cx, |app, cx| app.clear_review_comments(&id, cx)).ok();
             }
@@ -1697,7 +1698,6 @@ impl ChatView {
         let touch = platform::is_touch(cx);
         let label = format!("{count} review comment{}", if count == 1 { "" } else { "s" });
         let (app_open, session_open) = (self.app.clone(), self.session.clone());
-        let (app_send, session_send) = (self.app.clone(), self.session.clone());
         let attach = self.attach_comments;
 
         Some(
@@ -1746,9 +1746,9 @@ impl ChatView {
                         .when(!touch, |b| b.xsmall())
                         .when(touch, |b| b.h(theme::TOUCH_SM).px(theme::ROW_PAD_X))
                         .label("Send now")
-                        .on_click(move |_, _, cx| {
-                            app_send.update(cx, |app, cx| app.send_review_comments(&session_send, cx)).ok();
-                        }),
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.app.update(cx, |app, cx| app.send_review_comments(&this.session, &this.transcript, cx)).ok();
+                        })),
                 ),
         )
     }

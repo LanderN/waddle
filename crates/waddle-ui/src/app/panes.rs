@@ -488,7 +488,7 @@ impl Waddle {
         if matches!(content, Content::Chat(s) if self.session(s).is_some_and(|s| s.bot.is_some())) {
             buttons.push(self.header_button(id, Act::Todos, IconName::ListTodo, None, cx));
         }
-        if matches!(content, Content::Chat(s) if self.session(s).is_some_and(|s| !s.cli)) {
+        if matches!(content, Content::Chat(s) if self.session(s).is_some_and(|s| !s.cli && s.bot.is_none())) {
             buttons.push(self.header_button(id, Act::Review, IconName::FileDiff, None, cx));
         }
         if roomy {

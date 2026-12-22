@@ -1662,7 +1662,7 @@ impl ReviewView {
         Some(div().flex_none().px(theme::PANEL_PAD).py(theme::TIGHT_GAP).text_xs().text_color(theme::warning()).child(text))
     }
 
-    fn comments_footer(&self, comments: &[ReviewComment], touch: bool) -> Option<Div> {
+    fn comments_footer(&self, comments: &[ReviewComment], touch: bool, cx: &mut Context<Self>) -> Option<Div> {
         if comments.is_empty() {
             return None;
         }
@@ -1670,7 +1670,6 @@ impl ReviewView {
         let label = format!("{n} comment{}", if n == 1 { "" } else { "s" });
         let send_label = format!("Send {label}");
         let (app_clear, sess_clear) = (self.app.clone(), self.session.clone());
-        let (app_send, sess_send) = (self.app.clone(), self.session.clone());
 
         Some(
             div()
@@ -1696,9 +1695,9 @@ impl ReviewView {
                 )
                 .child(
                     ui::text_button("review-send-comments", send_label, Some(theme::primary()), touch).on_click(
-                        move |_, _, cx| {
-                            app_send.update(cx, |app, cx| app.send_review_comments(&sess_send, cx)).ok();
-                        },
+                        cx.listener(|this, _, _, cx| {
+                            this.app.update(cx, |app, cx| app.send_review_comments(&this.session, &this.transcript, cx)).ok();
+                        }),
                     ),
                 ),
         )
@@ -1795,7 +1794,7 @@ impl Render for ReviewView {
             .children(file_nav)
             .children(self.omitted_notice())
             .child(body)
-            .children(self.comments_footer(&comments, touch))
+            .children(self.comments_footer(&comments, touch, cx))
     }
 }
 

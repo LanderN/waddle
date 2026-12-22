@@ -9,7 +9,7 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use waddle_protocol::agent::Agent;
-use waddle_protocol::chat::{ImageBytes, ImageKind};
+use waddle_protocol::chat::{ImageBytes, ImageKind, Transcript, image_message, user_message};
 use waddle_protocol::layout::{Content, Dir, Layout};
 use waddle_protocol::model::{
     Automation, BotInfo, Closing, MachineStatus, PendingTask, ProbesSnapshot, ProjectInfo, RepoStatus, Session,
@@ -1187,14 +1187,11 @@ impl Waddle {
         self.notify_review_session(session, cx);
     }
 
-    pub fn send_review_comments(&mut self, session: &str, cx: &mut Context<Self>) {
-        let Some(comments) = self.review_comments.get(session).filter(|c| !c.is_empty()).cloned() else { return };
-        let body = review::format_comments(&comments);
-        let line = if self.word(session) == "working" {
-            serde_json::json!({"type": "waddle_queue", "message": waddle_protocol::chat::user_message(&body, &[])}).to_string()
-        } else {
-            body
-        };
+    /// Sends `session`'s draft comments as a message of their own; `transcript` is the session's.
+    pub fn send_review_comments(&mut self, session: &str, transcript: &Transcript, cx: &mut Context<Self>) {
+        let comments = self.review_comments(session);
+        if comments.is_empty() { return }
+        let line = self.message_line(session, transcript, &review::format_comments(comments), &[], true);
         if self.send(session, line, false, cx).is_ok() {
             self.review_comments.remove(session);
             self.notify_review_session(session, cx);
@@ -1459,6 +1456,19 @@ impl Waddle {
     pub(crate) fn select(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let task = self.session(id).map(|s| s.folder().to_path_buf());
         self.open(task.as_deref(), Content::Chat(id.to_string()), window, cx);
+    }
+
+    /// The line that gives `session`'s agent `text` and `images`. With `queue`, while the agent
+    /// works, its bridge holds the message until the turn ends (see `bridge::release`), unless
+    /// `transcript`, the session's, says that bridge cannot (`bridge_queues`).
+    pub fn message_line(&self, session: &str, transcript: &Transcript, text: &str, images: &[(String, Vec<u8>)], queue: bool) -> String {
+        if queue && transcript.bridge_queues && Status::of(self.word(session)) == Status::Working {
+            serde_json::json!({"type": "waddle_queue", "message": user_message(text, images)}).to_string()
+        } else if images.is_empty() {
+            text.to_string()
+        } else {
+            image_message(text, images)
+        }
     }
 
     pub fn send(&mut self, id: &str, line: String, force: bool, cx: &mut Context<Self>) -> Result<(), String> {
