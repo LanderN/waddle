@@ -964,7 +964,7 @@ impl ReviewView {
         }
     }
 
-    fn render_row(&self, ix: usize, touch: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn render_row(&self, ix: usize, touch: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(row) = self.rows.get(ix) else { return div().into_any_element() };
         match row {
             ReviewRow::FileHeader {
@@ -999,7 +999,8 @@ impl ReviewView {
                     }))
                     .child(ui::file_label(display_path, *status, *counts, *comment_count))
                     .child(
-                        Icon::new(if *collapsed { IconName::ChevronRight } else { IconName::ChevronDown })
+                        Icon::new(IconName::ChevronRight)
+                            .rotate(motion::turned(format!("review-{path}"), !collapsed, window, cx))
                             .size(theme::ICON_SM)
                             .flex_none()
                             .text_color(theme::faint()),
@@ -1295,7 +1296,7 @@ impl ReviewView {
         }
     }
 
-    fn toolbar(&self, touch: bool, cx: &mut Context<Self>) -> Div {
+    fn toolbar(&self, touch: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let current_turn = self.current_turn();
         let all_collapsed = !self.files.is_empty()
             && self.files.iter().all(|f| self.collapsed_files.contains(&f.path));
@@ -1408,7 +1409,8 @@ impl ReviewView {
                         .when(!touch, |b| b.xsmall())
                         .when(touch, |b| b.size(theme::TOUCH_SM))
                         .icon(
-                            Icon::new(if all_collapsed { IconName::ChevronDown } else { IconName::ChevronRight })
+                            Icon::new(IconName::ChevronRight)
+                                .rotate(motion::turned("review-collapse-all", all_collapsed, window, cx))
                                 .size(theme::ICON_SM)
                                 .text_color(theme::faint()),
                         )
@@ -1750,8 +1752,8 @@ impl Render for ReviewView {
                 .min_h_0()
                 .bg(theme::code())
                 .child(
-                    list(self.list_state.clone(), move |ix, _window, cx| {
-                        let row = entity.update(cx, |this, cx| this.render_row(ix, touch, cx)).ok();
+                    list(self.list_state.clone(), move |ix, window, cx| {
+                        let row = entity.update(cx, |this, cx| this.render_row(ix, touch, window, cx)).ok();
                         div().w_full().children(row).into_any_element()
                     })
                     .size_full(),
@@ -1764,7 +1766,7 @@ impl Render for ReviewView {
             .flex()
             .flex_col()
             .min_h_0()
-            .child(self.toolbar(touch, cx))
+            .child(self.toolbar(touch, window, cx))
             .children(search_bar)
             .children(file_nav)
             .children(self.notices().into_iter().map(|text| {

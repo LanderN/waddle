@@ -823,7 +823,7 @@ under its label. A change applies at once and is kept in `settings.json` (zoom p
   sidebar, capsule controls and a glass chat view.
 - **Animations**: the sidebar, panes, task cards, dialogs and alerts move to their place
   in up to a third of a second; rows, cards and bot tiles fade as the pointer or the selection comes
-  and goes. With the system's reduced motion setting on, everything changes at once.
+  and goes. In a chat, a new message rises in and rows open and close smoothly. With the system's reduced motion setting on, everything changes at once.
 - **Size**: Zoom in (`ctrl+=`), Zoom out (`ctrl+-`) and Reset zoom (`ctrl+0`), in Settings and the
   palette, scale the whole window, terminals included, in steps of 0.1. The scale is kept as
   `ui_scale` (1.0 by default).

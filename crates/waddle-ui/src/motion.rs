@@ -34,12 +34,19 @@ pub const FADE: Duration = ms(300);
 /// A row or card lighting up under the pointer or as the selected one, and going out.
 const LIT: Duration = ms(120);
 const UNLIT: Duration = ms(220);
-/// A chevron turning.
+/// A chevron turning, and one control or icon turning into another.
 pub const TURN: Duration = ms(200);
+/// Content opening and closing below its row.
+pub const UNFOLD: Duration = ms(240);
+/// A message appearing in a chat.
+const ARRIVE: Duration = ms(280);
 
 /// How far a dialog rises while it opens, and an alert slides in from the right.
 const RISE: f32 = 10.;
 const SLIDE: f32 = 30.;
+/// How far a message rises: one sent from the composer, and one that comes in.
+const SENT: f32 = 40.;
+const CAME_IN: f32 = 10.;
 
 fn ease(t: f32) -> f32 {
     cubic_bezier(0.2, 0.8, 0.2, 1.)(t)
@@ -141,6 +148,32 @@ pub fn light(on: bool, hover: bool, colour: Hsla, radius: Rems) -> impl IntoElem
             }
         },
     ).absolute().inset_0()
+}
+
+/// A message on its way into a chat.
+#[derive(Clone, Copy)]
+pub struct Arrival {
+    run: Run,
+    rise: f32,
+}
+
+impl Arrival {
+    pub fn new(sent: bool) -> Self {
+        let mut run = Run::default();
+        run.start();
+        Arrival { run, rise: if sent { SENT } else { CAME_IN } }
+    }
+
+    pub fn running(&self) -> bool {
+        self.run.at(ARRIVE).is_some()
+    }
+
+    /// `child` as it fades in and rises to its place, which it takes from the start.
+    pub fn show(this: Option<&Self>, child: AnyElement, window: &Window, cx: &App) -> AnyElement {
+        let Some((t, rise)) = this.filter(|_| !cx.reduce_motion()).and_then(|a| Some((a.run.at(ARRIVE)?, a.rise))) else { return child };
+        window.request_animation_frame();
+        div().relative().top(px(rise * (1. - t))).opacity(t).child(child).into_any_element()
+    }
 }
 
 /// How far from its place an alert that is `shown` this far stands.
@@ -382,6 +415,73 @@ pub fn turned(id: impl Into<SharedString>, open: bool, window: &mut Window, cx: 
     let id = ElementId::from(id.into());
     let degrees: f32 = gpui_kit::base::transition((id, "turn"), if open { 90. } else { 0. }, over(TURN), window, cx);
     radians(degrees.to_radians())
+}
+
+/// `off`, or `on` once it is `lit`, cross-fading in between. Both have the same size; the one on its
+/// way out takes no clicks. Call it while its view renders.
+pub fn swap(id: impl Into<ElementId>, lit: bool, off: impl FnOnce() -> AnyElement, on: impl FnOnce() -> AnyElement, window: &mut Window, cx: &mut App) -> AnyElement {
+    let t: f32 = gpui_kit::base::transition((id.into(), "swap"), if lit { 1. } else { 0. }, over(TURN), window, cx);
+    if t <= 0. { return off() }
+    if t >= 1. { return on() }
+    let (off, on) = if lit { (inert(off()).into_any_element(), on()) } else { (off(), inert(on()).into_any_element()) };
+    div().relative()
+        .child(div().opacity(1. - t).child(off))
+        .child(div().absolute().top_0().left_0().opacity(t).child(on))
+        .into_any_element()
+}
+
+/// Content that opens below its row and closes again: its height grows from nothing, or from what
+/// shows of it while closed (`from`). Content that is open when it first shows is just there.
+pub struct Fold {
+    open: bool,
+    shown: f32,
+    closed: Pixels,
+    content: Rc<Content>,
+}
+
+struct Content {
+    height: Cell<Pixels>,
+    /// Whether it was laid out since it last opened. Its first frame can take longer than the whole
+    /// animation, which waits for it.
+    ready: Cell<bool>,
+}
+
+pub fn fold(id: impl Into<ElementId>, open: bool, window: &mut Window, cx: &mut App) -> Fold {
+    let id = id.into();
+    let content = window.use_keyed_state((id.clone(), "content"), cx, |_, _| Rc::new(Content { height: Cell::default(), ready: Cell::new(open) }))
+        .read(cx).clone();
+    let on = open && content.ready.get();
+    let shown = gpui_kit::base::transition((id, "fold"), if on { 1. } else { 0. }, over(UNFOLD), window, cx);
+    if open && !on { window.request_animation_frame() }
+    if !open && shown <= 0. { content.ready.set(false) }
+    Fold { open, shown, closed: px(0.), content }
+}
+
+impl Fold {
+    pub fn from(mut self, closed: Pixels) -> Self {
+        self.closed = closed;
+        self
+    }
+
+    pub fn shut(&self) -> bool {
+        !self.open && self.shown <= 0.
+    }
+
+    /// The content as far as it is open; none when it is shut.
+    pub fn show<E: IntoElement>(&self, content: impl FnOnce() -> E) -> Option<AnyElement> {
+        if self.shut() { return None }
+        let laid_out = self.content.clone();
+        let content = div().w_full().child(content()).child(canvas(move |bounds, _, _| {
+            laid_out.height.set(bounds.size.height);
+            laid_out.ready.set(true);
+        }, |_, _, _, _| {}).absolute().inset_0());
+        let holder = div().flex_none().w_full().relative();
+        if self.shown >= 1. { return Some(holder.child(content.relative()).into_any_element()) }
+        let height = self.closed.lerp(&self.content.height.get().max(self.closed), self.shown);
+        // What shows while closed stays as it is.
+        let opacity = if self.closed > px(0.) { 1. } else { self.shown };
+        Some(holder.overflow_hidden().h(height).child(content.absolute().top_0().left_0().opacity(opacity)).into_any_element())
+    }
 }
 
 #[cfg(test)]

@@ -39,6 +39,7 @@ use gpui_kit::component::{Icon, Sizable};
 use crate::chat_menu;
 use crate::diff_view;
 use crate::markdown;
+use crate::motion::{self, Arrival};
 use crate::platform;
 use crate::review_view::omitted_text;
 use crate::{theme, ui};
@@ -76,6 +77,14 @@ pub struct ChatView {
     open: HashSet<usize>,
     /// Calls inside an open run that the owner opened, by item index.
     open_calls: HashSet<usize>,
+    /// Folded runs whose calls are still on their way out, by their first call's index.
+    closing: HashSet<usize>,
+    /// Messages that came in while the chat was open, by item index, and those on their way to
+    /// claude, by uuid.
+    arrived: HashMap<usize, Arrival>,
+    sent: HashMap<String, Arrival>,
+    /// Whether the next chunk brings what was missed while the server was away.
+    catching_up: bool,
     /// Which calls fold together, by item index (see `timeline::layout`).
     slots: Vec<Slot>,
     /// Per-turn file change summaries for the main chat (see `waddle_protocol::review::turns`).
@@ -170,13 +179,14 @@ impl ChatView {
             if alive.is_err() { break }
         });
         input.update(cx, |s, cx| s.focus(window, cx));
-        ChatView { session, agent, app, client, transcript, transcript_offset: 0, history_start: 0, raw: Vec::new(), history_pending: false, scroller, input, open: HashSet::new(), open_calls: HashSet::new(), slots: Vec::new(), turns: Vec::new(), open_turn_cards: HashSet::new(), attach_comments: true, picked: HashMap::new(), pick: 0,
+        ChatView { session, agent, app, client, transcript, transcript_offset: 0, history_start: 0, raw: Vec::new(), history_pending: false, scroller, input, open: HashSet::new(), open_calls: HashSet::new(), closing: HashSet::new(), arrived: HashMap::new(), sent: HashMap::new(), catching_up: false, slots: Vec::new(), turns: Vec::new(), open_turn_cards: HashSet::new(), attach_comments: true, picked: HashMap::new(), pick: 0,
             other: HashMap::new(), question_at: HashMap::new(), markdown: HashMap::new(), images: HashMap::new(), md_images: Default::default(), attachments: vec![], width: Default::default(), chat_width: None, background_open: false, todos_open: false, outputs: HashMap::new(),
             applied_title: None, selected_repo: None, _tick: tick, _subscription: subscription }
     }
 
     pub fn reattach(&mut self) {
         self.history_pending = false;
+        self.catching_up = true;
         self.client.send(ClientMsg::SubscribeTranscript {
             session: self.session.clone(),
             from_offset: self.transcript_offset,
@@ -193,8 +203,12 @@ impl ChatView {
         windows: &mut HashMap<String, u64>,
         cx: &mut Context<Self>,
     ) {
+        // Only what comes in while the chat is open moves in, not what it opens or catches up with.
+        let live = !std::mem::take(&mut self.catching_up) && !reset && self.transcript_offset > 0;
         if reset {
             self.transcript.reset();
+            self.closing.clear();
+            self.arrived.clear();
             self.open.clear();
             self.open_calls.clear();
             self.open_turn_cards.clear();
@@ -215,8 +229,11 @@ impl ChatView {
         let items = self.transcript.view(self.agent.as_deref());
         let before = items.len();
         let running = items.iter().position(|i| matches!(i, Item::Tool(t) if t.result.is_none()));
+        let streamed = self.streamed_text().is_some();
+        let outbox: HashSet<String> = self.transcript.outbox.iter().map(|o| o.uuid.clone()).collect();
         let fed = self.transcript.feed(data.as_bytes());
         self.transcript.share_window(windows);
+        if live { self.arrive(before, streamed, outbox) }
         if fed || reset {
             self.relayout();
             let after = self.transcript.view(self.agent.as_deref()).len();
@@ -239,6 +256,28 @@ impl ChatView {
                 self.client.send(ClientMsg::SetAutoTitle { session: self.session.clone(), title });
             }
             cx.notify();
+        }
+    }
+
+    /// Starts the messages that a chunk brought: items from `before` on, and those the `outbox` did
+    /// not hold. One already on screen, `streamed` or in the outbox, only goes on where it was.
+    fn arrive(&mut self, before: usize, mut streamed: bool, outbox: HashSet<String>) {
+        self.arrived.retain(|_, a| a.running());
+        let now: HashSet<&str> = self.transcript.outbox.iter().map(|o| o.uuid.as_str()).collect();
+        let mut taken: Vec<_> = outbox.iter().filter(|id| !now.contains(id.as_str())).map(|id| self.sent.remove(id)).collect();
+        for (ix, item) in self.transcript.view(self.agent.as_deref()).iter().enumerate().skip(before) {
+            let arrival = match item {
+                Item::Assistant { .. } if std::mem::take(&mut streamed) => None,
+                Item::User { .. } | Item::Message { .. } if !taken.is_empty() => taken.pop().flatten(),
+                Item::User { .. } | Item::Assistant { .. } | Item::Message { .. } => Some(Arrival::new(false)),
+                _ => None,
+            };
+            if let Some(a) = arrival { self.arrived.insert(ix, a); }
+        }
+        for id in now {
+            if outbox.contains(id) { continue }
+            // Queued messages leave the outbox joined into a new one.
+            if let Some(a) = taken.pop().unwrap_or_else(|| Some(Arrival::new(true))) { self.sent.insert(id.to_string(), a); }
         }
     }
 
@@ -274,6 +313,8 @@ impl ChatView {
         self.open = self.open.drain().map(|ix| ix + added).collect();
         self.open_calls = self.open_calls.drain().map(|ix| ix + added).collect();
         self.open_turn_cards.clear();
+        self.closing.clear();
+        self.arrived.clear();
         self.relayout();
         self.picked = self.picked.drain().map(|((ix, q), v)| ((ix + added, q), v)).collect();
         self.other = self.other.drain().map(|((ix, q), v)| ((ix + added, q), v)).collect();
@@ -782,17 +823,40 @@ impl ChatView {
     /// Opens or closes an item; for the first call of a folded run, the whole run (see
     /// `timeline::layout`).
     fn toggle(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if !self.open.remove(&ix) { self.open.insert(ix); }
+        let closed = self.open.remove(&ix);
+        if !closed { self.open.insert(ix); }
+        self.closing.remove(&ix);
         let end = match self.slots.get(ix) { Some(Slot::Head { end, .. }) => *end, _ => ix + 1 };
-        self.scroller.update(cx, |s, cx| { s.remeasure_items(ix..end, cx); });
+        if closed && end > ix + 1 && !cx.reduce_motion() { self.closing.insert(ix); }
+        self.unfold(ix..end, cx);
+    }
+
+    /// Lays out `rows` as they open or close, and once more when they are done: the list keeps the
+    /// height a row had when it left the view. The first frame can take its time, so it waits longer
+    /// than they do.
+    fn unfold(&mut self, rows: std::ops::Range<usize>, cx: &mut Context<Self>) {
+        self.scroller.update(cx, |s, cx| { s.remeasure_items(rows.clone(), cx); });
         cx.notify();
+        if cx.reduce_motion() { return }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(2 * motion::UNFOLD).await;
+            this.update(cx, |this, cx| {
+                this.closing.remove(&rows.start);
+                this.scroller.update(cx, |s, cx| { s.remeasure_items(rows, cx); });
+                cx.notify();
+            }).ok();
+        }).detach();
+    }
+
+    /// Whether the calls of the folded run at `head` still show: it is open or closing.
+    fn run_shows(&self, head: usize) -> bool {
+        self.open.contains(&head) || self.closing.contains(&head)
     }
 
     /// Opens or closes one call's input and output inside an open run.
     fn toggle_call(&mut self, ix: usize, cx: &mut Context<Self>) {
         if !self.open_calls.remove(&ix) { self.open_calls.insert(ix); }
-        self.scroller.update(cx, |s, cx| { s.remeasure_items(ix..ix + 1, cx); });
-        cx.notify();
+        self.unfold(ix..ix + 1, cx);
     }
 
     /// Recomputes which calls fold together after the transcript changed.
@@ -813,7 +877,7 @@ impl ChatView {
                 return false;
             }
             let anchor = match self.slots.get(t.anchor_item) {
-                Some(Slot::Member { head }) if !self.open.contains(head) => *head,
+                Some(Slot::Member { head }) if !self.run_shows(*head) => *head,
                 _ => t.anchor_item,
             };
             anchor == ix
@@ -824,15 +888,14 @@ impl ChatView {
         if !self.open_turn_cards.remove(&turn_index) {
             self.open_turn_cards.insert(turn_index);
         }
-        self.scroller.update(cx, |s, cx| { s.remeasure_items(anchor_ix..anchor_ix + 1, cx); });
-        cx.notify();
+        self.unfold(anchor_ix..anchor_ix + 1, cx);
     }
 
     /// Whether the rail runs on from row `ix` to the rows shown above and below it.
     fn links(&self, ix: usize, working: bool) -> Links {
         let items = self.transcript.view(self.agent.as_deref());
         let visible = |i: usize| !timeline::hidden(&items[i])
-            && match self.slots.get(i) { Some(Slot::Member { head }) => self.open.contains(head), _ => true };
+            && match self.slots.get(i) { Some(Slot::Member { head }) => self.run_shows(*head), _ => true };
         let up = (0..ix.min(items.len())).rev().find(|&i| visible(i)).is_some_and(|i| timeline::on_rail(&items[i]));
         let down = ix < items.len() && match (ix + 1..items.len()).find(|&i| visible(i)) {
             Some(i) => timeline::on_rail(&items[i]),
@@ -939,7 +1002,7 @@ impl ChatView {
     /// The last row: what claude is writing and the working indicator, then the messages on their
     /// way to it.
     #[allow(clippy::too_many_arguments)]
-    fn partial_row(&mut self, ix: usize, working: bool, ended: bool, links: Links, rem: Pixels, touch: bool, entity: WeakEntity<Self>, cx: &App) -> AnyElement {
+    fn partial_row(&mut self, ix: usize, working: bool, ended: bool, links: Links, rem: Pixels, touch: bool, entity: WeakEntity<Self>, window: &Window, cx: &App) -> AnyElement {
         let files = self.roots(cx).is_some();
         let streaming = self.streaming(ix, working, links, touch, files, entity.clone());
         let room = self.image_room(BUBBLE, 2. * theme::PANEL_PAD.0);
@@ -959,7 +1022,10 @@ impl ChatView {
         let peers: Vec<_> = rows.iter().map(|(o, _)| hc_message(&o.text).map(|(from, _)| self.peer(&Sender::Terminal(from.into()), cx))).collect();
         let rows: Vec<_> = rows.into_iter().zip(peers)
             .enumerate()
-            .map(|(i, ((o, state), peer))| outgoing(o, i, state, peer, &mut self.images, self.app.clone(), entity.clone(), touch, room, rem, &md))
+            .map(|(i, ((o, state), peer))| {
+                let row = outgoing(o, i, state, peer, &mut self.images, self.app.clone(), entity.clone(), touch, room, rem, &md);
+                Arrival::show(self.sent.get(&o.uuid), row.into_any_element(), window, cx)
+            })
             .collect();
         div().flex().flex_col().pb(theme::PANEL_PAD).child(streaming).children(rows).into_any_element()
     }
@@ -983,20 +1049,22 @@ impl ChatView {
         let head = matches!(self.slots.get(ix), Some(Slot::Head { .. }));
         let source = self.transcript.view(self.agent.as_deref()).get(ix).filter(|_| !head).and_then(copy_source);
         let view = self.markdown.get(&ix).map(|m| (m.state.clone(), m.shown.clone()));
-        let row = chat_menu::wrap(row, source, view);
+        let row = Arrival::show(self.arrived.get(&ix), chat_menu::wrap(row, source, view), window, cx);
         let Some(turn) = self.turn_card_at(ix) else { return row };
-        div().flex().flex_col().child(row).child(self.turn_summary_card(ix, turn, cx)).into_any_element()
+        div().flex().flex_col().child(row).child(self.turn_summary_card(ix, turn, window, cx)).into_any_element()
     }
 
     /// End-of-turn summary card (`1 file changed +2 -2 >   [Review]`): clicking the left side
     /// toggles the inline list of changed files; clicking Review (or a file) opens the Review pane
     /// filtered to that turn.
-    fn turn_summary_card(&self, anchor_ix: usize, turn: &TurnSummary, cx: &mut Context<Self>) -> AnyElement {
+    fn turn_summary_card(&self, anchor_ix: usize, turn: &TurnSummary, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let touch = platform::is_touch(cx);
         let (count, added, removed) = turn.totals();
         let label = format!("{count} file{} changed", if count == 1 { "" } else { "s" });
         let expanded = self.open_turn_cards.contains(&turn.index);
         let turn_idx = turn.index;
+        let fold = motion::fold(("turn-files", turn_idx), expanded, window, cx);
+        let turned = motion::turned(format!("turn-{turn_idx}"), expanded, window, cx);
         let entity = cx.entity().downgrade();
         let app = self.app.clone();
         let session = self.session.clone();
@@ -1035,8 +1103,9 @@ impl ChatView {
                     .child(div().min_w_0().truncate().text_sm().text_color(theme::secondary()).child(label))
                     .child(ui::line_counts(added, removed))
                     .child(
-                        Icon::new(if expanded { IconName::ChevronDown } else { IconName::ChevronRight })
+                        Icon::new(IconName::ChevronRight)
                             .size(theme::ICON_SM)
+                            .rotate(turned)
                             .flex_none()
                             .text_color(theme::faint()),
                     ),
@@ -1049,7 +1118,7 @@ impl ChatView {
                     }),
             );
 
-        let file_rows = expanded.then(|| {
+        let file_rows = fold.show(|| {
             let row = |i: usize, path: Option<String>| {
                 let (app, session, turn_id) = (self.app.clone(), self.session.clone(), turn.id.clone());
                 ui::list_row(("turn-file", turn_idx * (TURN_FILES + 1) + i), false)
@@ -1104,20 +1173,22 @@ impl ChatView {
         let session_ended = self.status(cx) == Status::Ended;
         let Some(item) = self.transcript.view(self.agent.as_deref()).get(ix) else {
             let ended = self.ended(cx);
-            return self.partial_row(ix, working, ended, links, rem, touch, entity, cx);
+            return self.partial_row(ix, working, ended, links, rem, touch, entity, window, cx);
         };
         let cwd = self.transcript.cwd.as_deref();
         match self.slots.get(ix).copied().unwrap_or(Slot::Single) {
             Slot::Single => {}
-            Slot::Member { head } if !self.open.contains(&head) => return div().into_any_element(),
             slot => {
+                let run = match slot { Slot::Member { head } => head, _ => ix };
+                let fold = motion::fold(("run", ix), self.open.contains(&run), window, cx);
                 let Item::Tool(tool) = item else { return div().into_any_element() };
-                let call = call_block(tool, ix, self.open_calls.contains(&ix), entity.clone(), cwd, &home, touch, cx)
-                    .children(tool.images.iter().map(|i| div().pt(theme::TIGHT_GAP).child(image_el(i, &mut self.images, self.app.clone(), tool_room, rem))));
-                let Slot::Head { group, end } = slot else { return rail_row(links, touch, None, true, call).into_any_element() };
+                let call = (!fold.shut()).then(|| call_block(tool, ix, self.open_calls.contains(&ix), entity.clone(), cwd, &home, touch, window, cx)
+                    .children(tool.images.iter().map(|i| div().pt(theme::TIGHT_GAP).child(image_el(i, &mut self.images, self.app.clone(), tool_room, rem)))));
+                let Slot::Head { group, end } = slot else {
+                    return div().children(call.and_then(|c| fold.show(|| rail_row(links, touch, None, true, c)))).into_any_element();
+                };
                 let items = self.transcript.view(self.agent.as_deref());
                 let tools: Vec<&Tool> = items[ix..end].iter().filter_map(|i| match i { Item::Tool(t) => Some(t), _ => None }).collect();
-                let open = self.open.contains(&ix);
                 let running = tools.iter().any(|t| t.result.is_none());
                 let head = rail_head(("group", ix), entity, ix, touch);
                 let (icon, head) = match group {
@@ -1131,7 +1202,7 @@ impl ChatView {
                     }
                 };
                 let head = head.when_some(live, |d, s| d.child(div().flex_1()).children(s.map(run_time)));
-                return rail_row(links, touch, Some(dot_icon(icon, None)), false, div().flex().flex_col().child(head).when(open, |d| d.child(call)))
+                return rail_row(links, touch, Some(dot_icon(icon, None)), false, div().flex().flex_col().child(head).children(call.and_then(|c| fold.show(|| c))))
                     .into_any_element();
             }
         }
@@ -1168,16 +1239,16 @@ impl ChatView {
                     .into_any_element()
             }
             Item::Thinking { text } => {
-                let open = self.open.contains(&ix);
+                let fold = motion::fold(("thinking", ix), self.open.contains(&ix), window, cx).from(theme::LINE.to_pixels(rem));
                 let line = div().id(("thinking", ix)).min_h(line_h(touch)).flex().items_center().cursor_pointer()
                     .text_sm().italic().text_color(theme::faint())
                     .on_click(move |_, _, cx| { entity.update(cx, |this, cx| this.toggle(ix, cx)).ok(); })
-                    .child(if open { div().min_w_0().whitespace_normal().child(text.clone()) }
-                        else { div().min_w_0().truncate().child(text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").to_string()) });
+                    .child(fold.show(|| div().min_w_0().whitespace_normal().child(text.clone()))
+                        .unwrap_or_else(|| div().min_w_0().truncate().child(text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").to_string()).into_any_element()));
                 rail_row(links, touch, Some(dot_small()), false, line).into_any_element()
             }
             Item::Tool(tool) if tool_view::is_agent(tool) => {
-                let open = self.open.contains(&ix);
+                let fold = motion::fold(("steps", ix), self.open.contains(&ix), window, cx);
                 let now = platform::now_secs();
                 let steps = timeline::subagent_steps(tool);
                 let secs = tool.duration_ms.map(|ms| (ms / 1000) as i64)
@@ -1186,8 +1257,8 @@ impl ChatView {
                     .into_iter().flatten().collect();
                 let kind = tool.input["subagent_type"].as_str().map(String::from).or_else(|| tool.run.as_ref().map(|r| r.kind.clone()));
                 let failed = tool.result.is_some() && tool.is_error;
-                let dot = if tool.result.is_none() { dot_orbit() }
-                    else if failed { dot_icon(IconName::Close, Some(theme::error())) } else { dot_icon(IconName::Bot, None) };
+                let done = || if failed { dot_icon(IconName::Close, Some(theme::error())) } else { dot_icon(IconName::Bot, None) };
+                let dot = motion::swap(("dot", ix), tool.result.is_none(), done, dot_orbit, window, cx);
                 let below = tool.run.as_ref().and_then(|r| subagent_activity(tool, r))
                     .or_else(|| tool.result.as_deref().and_then(|r| r.lines().map(str::trim).find(|l| !l.is_empty())).map(String::from));
                 let head = rail_head(("tool", ix), entity, ix, touch)
@@ -1197,7 +1268,7 @@ impl ChatView {
                     .children(kind.map(|k| arg_el(k, false)))
                     .when(!stats.is_empty(), |d| d.child(right_el(stats.join(" · "), theme::faint()).ml_auto()));
                 let (app, session, tool_id) = (self.app.clone(), self.session.clone(), tool.id.clone());
-                let steps_list = open.then(|| div().pt(theme::TIGHT_GAP).flex().flex_col()
+                let steps_list = fold.show(|| div().pt(theme::TIGHT_GAP).flex().flex_col()
                     .children(tool.children.iter().filter_map(|c| match c { Item::Tool(t) => Some(t), _ => None }).map(|t| step_line(t, tool_view::background(t, session_ended), cwd, &home)))
                     .when(self.agent.is_none(), |d| d.child(div().pt(theme::TIGHT_GAP).flex().child(ui::ghost_button(Button::new(("open-subagent", ix)))
                         .when(!touch, |b| b.xsmall())
@@ -1211,7 +1282,7 @@ impl ChatView {
                     .into_any_element()
             }
             Item::Tool(tool) if !parse_todos(&tool.name, &tool.input).is_empty() => {
-                let open = self.open.contains(&ix);
+                let fold = motion::fold(("todos", ix), self.open.contains(&ix), window, cx);
                 let todos = parse_todos(&tool.name, &tool.input);
                 let done = todos.iter().filter(|t| t.status == TodoStatus::Done).count();
                 let current = todos.iter().find(|t| t.status == TodoStatus::InProgress).map(|t| t.active.clone().unwrap_or_else(|| t.title.clone()))
@@ -1225,11 +1296,11 @@ impl ChatView {
                     .child(div().flex_1())
                     .child(right_el(format!("{done}/{}", todos.len()), theme::faint()));
                 rail_row(links, touch, Some(dot_icon(IconName::ListTodo, None)), false, div().flex().flex_col().child(head)
-                    .when(open, |d| d.child(card().mt(theme::TIGHT_GAP).child(todo_list(&todos)))))
+                    .children(fold.show(|| card().mt(theme::TIGHT_GAP).child(todo_list(&todos)))))
                     .into_any_element()
             }
             Item::Tool(tool) => {
-                let open = self.open.contains(&ix);
+                let fold = motion::fold(("body", ix), self.open.contains(&ix), window, cx);
                 // A Bash call claude waits on can move to the background, as with ctrl+b in Claude Code.
                 let foreground = working && self.agent.is_none() && tool.name == "Bash" && tool.id != BASH_MODE && tool.result.is_none()
                     && tool.background.is_none() && self.session_agent(cx) == Agent::Claude;
@@ -1240,10 +1311,10 @@ impl ChatView {
                 let background = tool_view::background(tool, session_ended);
                 let in_background = background == Some(Background::Running);
                 let done = background.map_or(tool.result.is_some(), |b| b == Background::Completed);
-                let dot = if live.is_some() || in_background { dot_orbit() }
-                    else if failed { dot_icon(IconName::Close, Some(theme::error())) }
+                let still = || if failed { dot_icon(IconName::Close, Some(theme::error())) }
                     else if command && done { dot_icon(IconName::Check, Some(theme::success())) }
                     else { dot_icon(look.icon, None) };
+                let dot = motion::swap(("dot", ix), live.is_some() || in_background, still, dot_orbit, window, cx);
                 let summary = command.then(|| timeline::command_summary(tool)).flatten();
                 let excerpt = (command && failed && background.is_none())
                     .then(|| timeline::error_excerpt(&format!("{}\n{}", tool.result.as_deref().unwrap_or(""), tool.stderr))).flatten();
@@ -1261,7 +1332,7 @@ impl ChatView {
                     .when_some(excerpt, |d, e| d.child(div().min_w_0().truncate().font_family(theme::font_mono()).text_xs().text_color(theme::error()).child(e)))
                     .when_some(tool.run.as_ref().and_then(|r| r.activity.clone()), |d, p| d.child(div().text_xs().text_color(theme::faint()).truncate().child(p)))
                     .when_some(tool.denied.clone(), |d, why| d.child(div().text_xs().text_color(theme::error()).truncate().child(format!("Denied: {why}"))))
-                    .when(open, |d| d.child(tool_body(tool, ix, cx)))
+                    .children(fold.show(|| tool_body(tool, ix, cx)))
                     .children(tool.images.iter().map(|i| div().pt(theme::TIGHT_GAP).child(image_el(i, &mut self.images, self.app.clone(), tool_room, rem))));
                 rail_row(links, touch, Some(dot), false, call).into_any_element()
             }
@@ -1399,12 +1470,12 @@ impl ChatView {
                     .into_any_element()
             }
             Item::Folded { label, body } => {
-                let open = self.open.contains(&ix);
+                let fold = motion::fold(("folded", ix), self.open.contains(&ix), window, cx);
                 let head = rail_head(("folded", ix), entity, ix, touch)
                     .text_xs().text_color(theme::faint())
                     .child(div().min_w_0().truncate().child(label.clone()));
                 rail_row(links, touch, Some(dot_small()), false, div().flex().flex_col().child(head)
-                    .when(open, |d| d.child(card().mt(theme::TIGHT_GAP).child(mono_selectable(("folded-text", ix), clip(body, 60), theme::faint())))))
+                    .children(fold.show(|| card().mt(theme::TIGHT_GAP).child(mono_selectable(("folded-text", ix), clip(body, 60), theme::faint())))))
                     .into_any_element()
             }
         }
@@ -1534,8 +1605,6 @@ impl ChatView {
         let narrow = self.narrow();
         let now = platform::now_secs();
         let home = self.home(cx);
-        let row = |glyph: AnyElement| div().flex().items_start().gap(theme::ICON_GAP).px(theme::TIGHT_GAP).text_sm()
-            .child(div().flex_none().w(theme::ICON).h(theme::LINE).flex().items_center().justify_center().child(glyph));
         let rows = running.into_iter().enumerate().map(|(i, (tool, run))| {
             let description = SharedString::from(match tool_summary(&tool.name, &tool.input, &home) {
                 d if d.is_empty() => run.kind.clone(),
@@ -1555,9 +1624,10 @@ impl ChatView {
             let below = (!narrow).then(|| div().flex().gap(theme::ICON_GAP).text_xs().text_color(theme::faint())
                 .child(div().flex_1().min_w_0().truncate().child(activity.unwrap_or_default()))
                 .when(run.tokens > 0, |d| d.child(div().flex_none().child(format!("↓ {}", tokens(run.tokens))))));
-            row(orbit(Rems(14. / theme::REM)).into_any_element())
-                .id(("subagent", i)).py(theme::TIGHT_GAP).when(touch, |d| d.min_h(theme::TOUCH_SM))
-                .cursor_pointer().rounded(theme::RADIUS_SM).hover(|s| s.bg(theme::surface()))
+            div().id(("subagent", i)).flex().items_start().gap(theme::ICON_GAP).px(theme::TIGHT_GAP).py(theme::TIGHT_GAP).text_sm()
+                .when(touch, |d| d.min_h(theme::TOUCH_SM)).cursor_pointer().rounded(theme::RADIUS_SM)
+                .hover(|s| s.bg(theme::surface()))
+                .child(div().flex_none().w(theme::ICON).h(theme::LINE).flex().items_center().justify_center().child(orbit(Rems(14. / theme::REM))))
                 .on_click(move |_, window, cx| { app.update(cx, |app, cx| app.open_subagent(&session, &id, window, cx)).ok(); })
                 .child(div().flex_1().min_w_0().flex().flex_col().child(line).children(below))
         });
@@ -1587,8 +1657,7 @@ impl ChatView {
             .h(if touch { theme::TOUCH_SM } else { theme::LINE }).px(theme::ROW_PAD_X)
             .flex().items_center().gap(theme::ICON_GAP).rounded_full().border_1().border_color(theme::divider())
             .bg(if self.todos_open { theme::selected() } else { theme::surface() })
-            .when(touch, |d| d.text_sm()).when(!touch, |d| d.text_xs()).text_color(theme::secondary())
-            .cursor_pointer().hover(|s| s.bg(theme::selected()))
+            .when(touch, |d| d.text_sm()).when(!touch, |d| d.text_xs()).text_color(theme::secondary()).cursor_pointer().hover(|s| s.bg(theme::selected()))
             .child(Icon::new(IconName::ListTodo).size(if touch { theme::ICON } else { theme::ICON_SM }).text_color(icon_color))
             .child(div().min_w_0().truncate().child(summary))
             .on_click(cx.listener(|this, _, _, cx| {
@@ -1785,7 +1854,7 @@ impl ChatView {
         })
     }
 
-    fn composer(&self, working: bool, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn composer(&self, working: bool, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let touch = platform::is_touch(cx);
         let cwd = self.cwd(cx);
         let empty = self.input.read(cx).value().trim().is_empty() && self.attachments.is_empty();
@@ -1794,11 +1863,9 @@ impl ChatView {
             Item::Question { .. } => "Enter sends what you type as your answer".to_string(),
             _ => format!("Enter says No and tells {agent_name} what to do instead; Yes sends it as what to do next"),
         });
-        let action = if working && empty {
-            composer::stop_button("stop", touch, cx.listener(|this, _, _, cx| this.interrupt(cx)))
-        } else {
-            composer::send_button("send", !empty, touch, None, cx.listener(|this, _, window, cx| this.submit(true, window, cx)))
-        };
+        let stop = composer::stop_button("stop", touch, cx.listener(|this, _, _, cx| this.interrupt(cx)));
+        let send = composer::send_button("send", !empty, touch, None, cx.listener(|this, _, window, cx| this.submit(true, window, cx)));
+        let action = motion::swap("send-stop", working && empty, || send, || stop, window, cx);
         let commands = self.commands(cx);
         let pick = self.pick.min(commands.len().saturating_sub(1));
         let menu = (!commands.is_empty()).then(|| div().p(theme::TIGHT_GAP).rounded(theme::RADIUS_XL).border_1().border_color(theme::edge())
@@ -2358,15 +2425,17 @@ fn tool_head(tool: &Tool, background: Option<Background>, ix: usize, entity: Wea
 /// One call in an open run: its verb and argument, below it the first lines of an edit's diff,
 /// and once opened the call's whole input and output (see `ChatView::toggle_call`).
 #[allow(clippy::too_many_arguments)]
-fn call_block(tool: &Tool, ix: usize, open: bool, entity: WeakEntity<ChatView>, cwd: Option<&Path>, home: &Path, touch: bool, cx: &App) -> Div {
+fn call_block(tool: &Tool, ix: usize, open: bool, entity: WeakEntity<ChatView>, cwd: Option<&Path>, home: &Path, touch: bool, window: &mut Window, cx: &mut App) -> Div {
+    let body = motion::fold(("call-body", ix), open, window, cx);
+    let preview = motion::fold(("call-preview", ix), !open, window, cx);
     let line = call_line(tool, tool.background, cwd, home).id(("call", ix)).when(touch, |d| d.min_h(theme::TOUCH_SM)).cursor_pointer()
         .on_click(move |_, _, cx| { entity.update(cx, |this, cx| this.toggle_call(ix, cx)).ok(); });
     let hunks = if timeline::group_of(tool) == Some(Group::Edit) { tool_view::hunks(tool) } else { vec![] };
     let path = waddle_protocol::chat::file_path(&tool.input).unwrap_or("");
     div().flex().flex_col().child(line)
-        .when(open, |d| d.child(tool_body(tool, ix, cx)))
-        .when(!open && !hunks.is_empty(), |d| d.child(card().mt(theme::TIGHT_GAP).mb(theme::TIGHT_GAP)
-            .child(diff_view::diff(("diff-preview", ix), path, &hunks, DIFF_PREVIEW, cx))))
+        .children(body.show(|| tool_body(tool, ix, cx)))
+        .children((!hunks.is_empty()).then(|| preview.show(|| card().mt(theme::TIGHT_GAP).mb(theme::TIGHT_GAP)
+            .child(diff_view::diff(("diff-preview", ix), path, &hunks, DIFF_PREVIEW, cx)))).flatten())
 }
 
 /// A call as a line in a list: verb, argument, an edit's line counts, and on the right a
