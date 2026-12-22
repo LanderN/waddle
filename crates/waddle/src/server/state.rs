@@ -3324,13 +3324,21 @@ fn strings(v: &Value) -> Vec<String> {
 }
 
 /// Sets `split_name` on the terminals `waddle split --name` made: those whose hc name ends in the
-/// code of a session's folder (its `WADDLE_TASK`) or of their own folder, on their machine.
+/// code of a session's folder (its `WADDLE_TASK`), of its id (`WADDLE_SESSION`) or of their own
+/// folder, on their machine.
 fn name_splits(list: &mut [TerminalInfo], sessions: &[Session]) {
     let code = |folder: &Path| {
         let (machine, folder) = machine::split(folder);
         (machine.map(String::from), control::scope_code(&folder.to_string_lossy()))
     };
-    let codes: HashSet<_> = sessions.iter().map(|s| code(s.folder())).collect();
+    let codes: HashSet<_> = sessions
+        .iter()
+        .flat_map(|s| {
+            let by_folder = code(s.folder());
+            let by_id = (by_folder.0.clone(), control::scope_code(&s.id));
+            [by_folder, by_id]
+        })
+        .collect();
     // A list applied again has its folders rewritten (`through_links`) and its names set.
     for t in list.iter_mut().filter(|t| t.split_name.is_none()) {
         let Some((name, suffix)) = t.name.as_deref().and_then(|n| n.rsplit_once('-')) else { continue };
@@ -3517,7 +3525,7 @@ mod tests {
 
     #[test]
     fn only_a_named_splits_own_task_code_is_left_out_of_its_name() {
-        let session = |folder: &str| Session { task: Some(folder.into()), ..Session::default() };
+        let session = |folder: &str| Session { id: format!("id{folder}"), task: Some(folder.into()), ..Session::default() };
         let sessions = [session("/tasks/a"), session("/tasks/b"), session("mac:/tasks/c")];
         let shown = |address: &str, name: String, cwd: &str| {
             let info = serde_json::json!({"address": address, "name": name, "state": "live", "agent": "cargo", "cwd": cwd});
@@ -3530,6 +3538,7 @@ mod tests {
         assert_eq!(shown("t2", named("build", "/tasks/b"), "/repo"), "build");
         assert_eq!(shown("mac/t1", named("dev-server", "/tasks/c"), "mac:/repo"), "dev-server");
         assert_eq!(shown("t3", named("logs", "/repo"), "/repo"), "logs");
+        assert_eq!(shown("t6", named("proto", "id/tasks/a"), "/repo"), "proto");
         assert_eq!(shown("t4", named("build", "/tasks/c"), "/repo"), named("build", "/tasks/c"));
         assert_eq!(shown("t5", "fix-8e40d4".into(), "/repo"), "fix-8e40d4");
     }
