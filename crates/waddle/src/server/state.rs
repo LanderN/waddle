@@ -1525,9 +1525,10 @@ impl ServerState {
             ClientMsg::LoadReviewDiff { session, request_id, repos } => {
                 let sess_machine = self.session(&session).and_then(|s| s.machine().map(String::from));
                 let shared = shared.clone();
+                let req = machine::ReviewDiffReq { session: session.clone(), repos };
                 self.rt.spawn(async move {
                     let files = tokio::task::spawn_blocking(move || {
-                        machine::review_diff(sess_machine.as_deref(), &repos)
+                        machine::review_diff(sess_machine.as_deref(), &req)
                     })
                     .await
                     .unwrap_or_default();
@@ -1538,17 +1539,10 @@ impl ServerState {
             ClientMsg::ReadReviewLines { session, request_id, path, repo, after_tree, repo_rel, start_line, end_line } => {
                 let sess_machine = self.session(&session).and_then(|s| s.machine().map(String::from));
                 let shared = shared.clone();
+                let req = machine::ReviewLinesReq { session: session.clone(), path, repo, after_tree, repo_rel, start_line, end_line };
                 self.rt.spawn(async move {
                     let lines = tokio::task::spawn_blocking(move || {
-                        machine::review_lines(
-                            sess_machine.as_deref(),
-                            &path,
-                            repo.as_deref(),
-                            after_tree.as_deref(),
-                            repo_rel.as_deref(),
-                            start_line,
-                            end_line,
-                        )
+                        machine::review_lines(sess_machine.as_deref(), &req)
                     })
                     .await
                     .unwrap_or_default();

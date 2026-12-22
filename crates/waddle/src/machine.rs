@@ -398,12 +398,24 @@ fn remote(machine: &str, args: &[&str], timeout: u32) -> Result<String, String> 
     hc::exec(machine, &argv, timeout).map_err(|e| format!("{machine}: {e}"))
 }
 
+#[derive(Serialize, Deserialize)]
+pub struct ReviewDiffReq {
+    pub session: String,
+    pub repos: Vec<RepoSnapshot>,
+}
+
+impl ReviewDiffReq {
+    fn load(&self) -> Vec<ReviewFile> {
+        crate::snapshot::load_diff(&crate::snapshot::store_dir(&self.session), &self.repos)
+    }
+}
+
 /// Loads unified diffs for git snapshot ranges on `machine` (or locally when `machine` is None).
-pub fn review_diff(machine: Option<&str>, repos: &[RepoSnapshot]) -> Vec<ReviewFile> {
+pub fn review_diff(machine: Option<&str>, req: &ReviewDiffReq) -> Vec<ReviewFile> {
     match machine {
-        None => crate::snapshot::load_diff(repos),
+        None => req.load(),
         Some(m) => {
-            let Ok(json) = serde_json::to_string(repos) else { return vec![] };
+            let Ok(json) = serde_json::to_string(req) else { return vec![] };
             let Ok(out) = remote(m, &["diff", &json], 30) else { return vec![] };
             serde_json::from_str(&out).unwrap_or_default()
         }
@@ -411,40 +423,39 @@ pub fn review_diff(machine: Option<&str>, repos: &[RepoSnapshot]) -> Vec<ReviewF
 }
 
 #[derive(Serialize, Deserialize)]
-struct ReviewLinesReq {
-    path: String,
+pub struct ReviewLinesReq {
+    pub session: String,
+    pub path: String,
     #[serde(default)]
-    repo: Option<String>,
+    pub repo: Option<String>,
     #[serde(default)]
-    after_tree: Option<String>,
+    pub after_tree: Option<String>,
     #[serde(default)]
-    repo_rel: Option<String>,
-    start_line: usize,
-    end_line: usize,
+    pub repo_rel: Option<String>,
+    pub start_line: usize,
+    pub end_line: usize,
+}
+
+impl ReviewLinesReq {
+    fn read(&self) -> Vec<String> {
+        crate::snapshot::read_lines(
+            &crate::snapshot::store_dir(&self.session),
+            &self.path,
+            self.repo.as_deref(),
+            self.after_tree.as_deref(),
+            self.repo_rel.as_deref(),
+            self.start_line,
+            self.end_line,
+        )
+    }
 }
 
 /// Reads 1-based inclusive `[start_line, end_line]` lines on `machine` (or locally).
-pub fn review_lines(
-    machine: Option<&str>,
-    path: &str,
-    repo: Option<&str>,
-    after_tree: Option<&str>,
-    repo_rel: Option<&str>,
-    start_line: usize,
-    end_line: usize,
-) -> Vec<String> {
+pub fn review_lines(machine: Option<&str>, req: &ReviewLinesReq) -> Vec<String> {
     match machine {
-        None => crate::snapshot::read_lines(path, repo, after_tree, repo_rel, start_line, end_line),
+        None => req.read(),
         Some(m) => {
-            let req = ReviewLinesReq {
-                path: path.to_string(),
-                repo: repo.map(String::from),
-                after_tree: after_tree.map(String::from),
-                repo_rel: repo_rel.map(String::from),
-                start_line,
-                end_line,
-            };
-            let Ok(json) = serde_json::to_string(&req) else { return vec![] };
+            let Ok(json) = serde_json::to_string(req) else { return vec![] };
             let Ok(out) = remote(m, &["review-lines", &json], 15) else { return vec![] };
             serde_json::from_str(&out).unwrap_or_default()
         }
@@ -528,22 +539,12 @@ pub fn serve(args: &[String]) -> i32 {
                     serde_json::to_string(&page).map_err(|e| e.to_string())
                 }
             }),
-        (Some("diff"), Some(raw), None) => serde_json::from_str::<Vec<RepoSnapshot>>(raw)
+        (Some("diff"), Some(raw), None) => serde_json::from_str::<ReviewDiffReq>(raw)
             .map_err(|e| format!("invalid diff request: {e}"))
-            .and_then(|repos| serde_json::to_string(&crate::snapshot::load_diff(&repos)).map_err(|e| e.to_string())),
+            .and_then(|req| serde_json::to_string(&req.load()).map_err(|e| e.to_string())),
         (Some("review-lines"), Some(raw), None) => serde_json::from_str::<ReviewLinesReq>(raw)
             .map_err(|e| format!("invalid review-lines request: {e}"))
-            .and_then(|req| {
-                let lines = crate::snapshot::read_lines(
-                    &req.path,
-                    req.repo.as_deref(),
-                    req.after_tree.as_deref(),
-                    req.repo_rel.as_deref(),
-                    req.start_line,
-                    req.end_line,
-                );
-                serde_json::to_string(&lines).map_err(|e| e.to_string())
-            }),
+            .and_then(|req| serde_json::to_string(&req.read()).map_err(|e| e.to_string())),
         _ => Err(USAGE.to_string()),
     };
     match out {

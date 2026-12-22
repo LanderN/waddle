@@ -763,7 +763,7 @@ pub fn run(args: Args) -> ! {
     let model = args.model.clone();
     let effort = args.effort.clone();
     let mode = crate::agent::Agent::Antigravity.normalize_mode(args.mode.as_deref());
-    let snapshots = crate::snapshot::TurnTracker::new(args.task.clone(), std::path::PathBuf::from(&cwd));
+    let snapshots = crate::snapshot::TurnTracker::new(args.task.clone(), std::path::PathBuf::from(&cwd), crate::snapshot::store_dir(&args.session));
     let mut state = State {
         args,
         cwd,

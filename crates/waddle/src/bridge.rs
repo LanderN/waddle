@@ -252,6 +252,7 @@ enum Event {
 
 pub fn run(args: Args) -> ! {
     if args.cli { crate::bridge_cli::run(args) }
+    crate::snapshot::remove_archived(&store::load(), &args.session, crate::snapshot::store_dir);
     match args.agent {
         crate::agent::Agent::Claude => run_claude(args),
         crate::agent::Agent::Antigravity => crate::bridge_agy::run(args),
@@ -308,7 +309,7 @@ fn run_claude(mut args: Args) -> ! {
     // `!` commands: the running one's process group, those waiting for it or a turn to end, and
     // the output of one that ended during a turn claude started itself.
     let (mut bash, mut bash_queue, mut bash_out) = (None::<Option<i32>>, VecDeque::<(Value, String)>::new(), None::<Value>);
-    let mut snapshots = crate::snapshot::TurnTracker::new(args.task.clone(), cwd.clone());
+    let mut snapshots = crate::snapshot::TurnTracker::new(args.task.clone(), cwd.clone(), crate::snapshot::store_dir(&args.session));
     for event in rx {
         match event {
             Event::Submit(text) => {

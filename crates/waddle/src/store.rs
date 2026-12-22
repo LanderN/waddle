@@ -1,6 +1,7 @@
 //! Waddle's own state on disk, under `$XDG_STATE_HOME/waddle/` (`~/.local/state/waddle/`):
 //! - `sessions.json`: every chat Waddle started (`Session`).
 //! - `sessions/<id>.jsonl`: a session's transcript, written by its bridge.
+//! - `sessions/<id>.snapshots/`: the git objects of its turn snapshots (see `snapshot`).
 //! - `sessions/<id>.first`: the first message, read once by a starting bridge.
 //! - `sessions/<id>.<uuid>.in`: a message too large for `hc send`, read once by the bridge.
 //!

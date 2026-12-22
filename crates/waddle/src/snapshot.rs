@@ -1,16 +1,20 @@
 //! Git tree snapshots at turn boundaries and server-side diff / context-line loading.
 //!
-//! Snapshots write into a temporary `GIT_INDEX_FILE` with `GIT_OPTIONAL_LOCKS=0`, so the
-//! repository's real index, working tree, branches, and `git status` are never touched.
+//! A snapshot only reads the repository: it stages the working tree in a copy of the index and
+//! writes objects into the session's own store (`sessions/<id>.snapshots/`), which borrows the
+//! repository's objects as alternates.
 
 use std::collections::{HashMap, HashSet};
-use std::io::Write;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::SystemTime;
 
 use serde_json::{Value, json};
-use waddle_protocol::review::{FileStatus, RepoSnapshot, ReviewFile, SnapshotFile, parse_git_diff};
+use waddle_protocol::model::Session;
+use waddle_protocol::review::{FileStatus, MAX_FILES, RepoSnapshot, ReviewFile, SnapshotFile, parse_git_diff};
 
 /// Git's well-known empty tree OID (used as `before` for a brand-new repo with no commits).
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
@@ -18,18 +22,41 @@ const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 /// Maximum lines returned by a single `read_lines` context expansion request.
 const MAX_READ_LINES: usize = 1000;
 
+/// What a snapshot records of a repo's untracked files: files up to this size, and this many
+/// files and bytes in all.
+const MAX_UNTRACKED_SIZE: u64 = 5 << 20;
+const MAX_UNTRACKED_FILES: usize = 2000;
+const MAX_UNTRACKED_BYTES: u64 = 100 << 20;
+
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Where session `id`'s snapshot objects live, in this machine's state folder.
+pub fn store_dir(id: &str) -> PathBuf {
+    crate::store::session_file(&crate::store::state_dir(), id, "snapshots")
+}
+
+/// Removes the snapshot stores of archived sessions, except `own`'s: a session being unarchived
+/// can start before `sessions.json` says so.
+pub fn remove_archived(sessions: &[Session], own: &str, store: impl Fn(&str) -> PathBuf) {
+    for s in sessions.iter().filter(|s| s.archived && s.id != own) {
+        let _ = std::fs::remove_dir_all(store(&s.id));
+    }
+}
 
 /// Tracks git tree snapshots across a single turn in a bridge process.
 pub struct TurnTracker {
     task: Option<PathBuf>,
     cwd: PathBuf,
-    before: Option<HashMap<PathBuf, String>>,
+    store: PathBuf,
+    /// Each repo's state when the turn began, none for one git could not capture.
+    before: Option<HashMap<PathBuf, Option<Capture>>>,
 }
 
 impl TurnTracker {
-    pub fn new(task: Option<PathBuf>, cwd: PathBuf) -> Self {
-        Self { task, cwd, before: None }
+    pub fn new(task: Option<PathBuf>, cwd: PathBuf, store: PathBuf) -> Self {
+        // What a killed bridge left behind.
+        let _ = std::fs::remove_dir_all(store.join("tmp"));
+        Self { task, cwd, store, before: None }
     }
 
     /// Captures the pre-turn tree of every discovered repo if not already captured for the
@@ -38,13 +65,11 @@ impl TurnTracker {
         if self.before.is_some() {
             return;
         }
-        let mut map = HashMap::new();
-        for repo in discover_repos(self.task.as_deref(), &self.cwd) {
-            if let Some(tree) = capture_tree(&repo) {
-                map.insert(repo, tree);
-            }
-        }
-        self.before = Some(map);
+        let repos = discover_repos(self.task.as_deref(), &self.cwd);
+        self.before = Some(repos.into_iter().map(|r| {
+            let capture = capture(&r, &self.store, None);
+            (r.root, capture)
+        }).collect());
     }
 
     /// Captures post-turn trees and returns a `waddle` `turn_snapshot` JSONL event if at least one
@@ -53,27 +78,34 @@ impl TurnTracker {
         let before = self.before.take()?;
         let mut repos = Vec::new();
         let mut files = Vec::new();
+        let mut omitted = 0;
 
-        for repo in discover_repos(self.task.as_deref(), &self.cwd) {
-            let Some(after) = capture_tree(&repo) else { continue };
-            let before_oid = before
-                .get(&repo)
-                .cloned()
-                .or_else(|| head_tree(&repo))
+        let found = discover_repos(self.task.as_deref(), &self.cwd);
+        for repo in &found {
+            let start = match before.get(&repo.root) {
+                Some(None) => continue,
+                start => start.and_then(Option::as_ref),
+            };
+            let Some(after) = capture(repo, &self.store, start) else { continue };
+            omitted += after.omitted;
+            let before_oid = start
+                .map(|c| c.tree.clone())
+                .or_else(|| head_tree(repo, &self.store))
                 .unwrap_or_else(|| EMPTY_TREE.to_string());
-            if before_oid == after {
+            if before_oid == after.tree {
                 continue;
             }
-            let repo_str = repo.to_string_lossy().into_owned();
-            let repo_files = diff_summary(&repo, &before_oid, &after);
+            let mut repo_files = diff_summary(repo, &self.store, &before_oid, &after.tree);
             if repo_files.is_empty() {
                 continue;
             }
-            repos.push(RepoSnapshot { repo: repo_str, before: before_oid, after });
+            omitted += repo_files.len().saturating_sub(MAX_FILES);
+            repo_files.truncate(MAX_FILES);
+            repos.push(RepoSnapshot { repo: repo.root.to_string_lossy().into_owned(), before: before_oid, after: after.tree });
             files.extend(repo_files);
         }
 
-        if repos.is_empty() {
+        if repos.is_empty() && omitted == 0 {
             return None;
         }
         Some(json!({
@@ -81,119 +113,206 @@ impl TurnTracker {
             "event": "turn_snapshot",
             "repos": repos,
             "files": files,
+            "omitted": omitted,
+            "links": links(self.task.as_deref(), &self.cwd, &found),
         }))
     }
 }
 
-/// Lists deduplicated canonical git repository roots associated with `task` (its linked entries)
-/// and `cwd`.
-pub fn discover_repos(task: Option<&Path>, cwd: &Path) -> Vec<PathBuf> {
+/// A git repository, by its real path, and where git keeps its index and objects.
+struct Repo {
+    root: PathBuf,
+    index: PathBuf,
+    objects: PathBuf,
+}
+
+impl Repo {
+    fn find(dir: &Path) -> Option<Repo> {
+        let out = Command::new("git").arg("-C").arg(dir)
+            .args(["rev-parse", "--show-toplevel", "--git-path", "index", "--git-path", "objects"])
+            .output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let text = String::from_utf8(out.stdout).ok()?;
+        // Git gives the last two relative to `dir`.
+        let mut lines = text.lines().map(|l| dir.join(l));
+        let (root, index, objects) = (lines.next()?, lines.next()?, lines.next()?);
+        Some(Repo { root: std::fs::canonicalize(&root).unwrap_or(root), index, objects: std::fs::canonicalize(objects).ok()? })
+    }
+
+    /// Git in this repo, reading and writing objects in `store` on top of the repo's own.
+    fn git(&self, store: &Path) -> Command {
+        let mut cmd = Command::new("git");
+        cmd.arg("-C").arg(&self.root).env("GIT_OPTIONAL_LOCKS", "0");
+        let objects = store.join("objects");
+        // Git takes a missing object directory for "not a repository".
+        if objects.is_dir() {
+            // Quoted, since a `:` separates alternates.
+            let own = self.objects.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
+            cmd.env("GIT_OBJECT_DIRECTORY", objects).env("GIT_ALTERNATE_OBJECT_DIRECTORIES", format!("\"{own}\""));
+        }
+        cmd
+    }
+}
+
+/// The folders `task` links to, by the path under the task folder.
+fn task_dirs(task: Option<&Path>) -> Vec<PathBuf> {
+    let Some(task) = task.map(|t| std::fs::canonicalize(t).unwrap_or(t.into())) else { return vec![] };
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(task).into_iter().flatten().flatten()
+        .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    dirs.sort();
+    dirs
+}
+
+/// Lists deduplicated git repositories associated with `task` (its linked entries) and `cwd`.
+fn discover_repos(task: Option<&Path>, cwd: &Path) -> Vec<Repo> {
     let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    let mut push_repo = |dir: &Path| {
-        if let Some(root) = git_toplevel(dir) {
-            let canon = std::fs::canonicalize(&root).unwrap_or(root);
-            if seen.insert(canon.clone()) {
-                out.push(canon);
-            }
-        }
-    };
-
-    if let Some(task) = task
-        && let Ok(entries) = std::fs::read_dir(task)
-    {
-        let mut dirs: Vec<PathBuf> = entries
-            .flatten()
-            .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
-            .map(|e| e.path())
-            .filter(|p| p.is_dir())
-            .collect();
-        dirs.sort();
-        for dir in dirs {
-            push_repo(&dir);
-        }
-    }
-    push_repo(cwd);
-    out
+    task_dirs(task).iter().map(PathBuf::as_path).chain([cwd])
+        .filter_map(Repo::find)
+        .filter(|r| seen.insert(r.root.clone()))
+        .collect()
 }
 
-fn git_cmd(repo: &Path) -> Command {
-    let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(repo).env("GIT_OPTIONAL_LOCKS", "0");
-    cmd
+/// The symlinks an agent's path to a file in `repos` can go through, as (link, real path): the
+/// task's links, and folders above a repo such as macOS's `/tmp`.
+fn links(task: Option<&Path>, cwd: &Path, repos: &[Repo]) -> Vec<(PathBuf, PathBuf)> {
+    let above = ["/tmp", "/var"].map(PathBuf::from).into_iter()
+        .chain([crate::store::home(), cwd.into()]).chain(task.map(PathBuf::from));
+    task_dirs(task).into_iter().chain(above)
+        .filter_map(|p| Some((std::fs::canonicalize(&p).ok()?, p)))
+        .filter(|(real, p)| real != p && repos.iter().any(|r| r.root.starts_with(real) || real.starts_with(&r.root)))
+        .map(|(real, p)| (p, real))
+        .collect()
 }
 
-fn git_toplevel(dir: &Path) -> Option<PathBuf> {
-    let out = git_cmd(dir).args(["rev-parse", "--show-toplevel"]).output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let s = String::from_utf8(out.stdout).ok()?;
-    let trimmed = s.trim();
-    (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
+fn stdout_line(cmd: &mut Command) -> Option<String> {
+    let out = cmd.stderr(Stdio::null()).output().ok()?;
+    let line = String::from_utf8(out.stdout).ok()?.trim().to_string();
+    (out.status.success() && !line.is_empty()).then_some(line)
 }
 
-fn head_tree(repo: &Path) -> Option<String> {
-    let out = git_cmd(repo).args(["rev-parse", "--verify", "HEAD^{tree}"]).output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let s = String::from_utf8(out.stdout).ok()?.trim().to_string();
-    (!s.is_empty()).then_some(s)
+fn head_tree(repo: &Repo, store: &Path) -> Option<String> {
+    stdout_line(repo.git(store).args(["rev-parse", "--verify", "HEAD^{tree}"]))
 }
 
+/// A disposable copy of a repo's index.
 struct TempIndex(PathBuf);
+
+impl TempIndex {
+    fn copy(from: &Path, store: &Path) -> std::io::Result<TempIndex> {
+        let tmp = store.join("tmp");
+        std::fs::create_dir_all(&tmp)?;
+        let index = TempIndex(tmp.join(format!("{}.index", TEMP_SEQ.fetch_add(1, Ordering::Relaxed))));
+        match std::fs::copy(from, &index.0) {
+            Ok(_) => {
+                // Git rereads the files as new as the index: it can't tell their later edits by time.
+                let modified = std::fs::metadata(from)?.modified()?;
+                std::fs::File::options().write(true).open(&index.0)?.set_modified(modified)?;
+            }
+            // Nothing was staged yet, or the index was deleted.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        Ok(index)
+    }
+}
 
 impl Drop for TempIndex {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
-        let mut lock = self.0.as_os_str().to_os_string();
-        lock.push(".lock");
-        let _ = std::fs::remove_file(PathBuf::from(lock));
+        let _ = std::fs::remove_file(self.0.with_extension("index.lock"));
     }
 }
 
-/// Captures the entire working tree (tracked + non-ignored untracked files) of `repo` as a git
-/// tree OID using a disposable `GIT_INDEX_FILE`. Never touches `.git/index`.
-pub fn capture_tree(repo: &Path) -> Option<String> {
-    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let idx = TempIndex(std::env::temp_dir().join(format!("waddle-snap-{}-{seq}.idx", std::process::id())));
+/// A working tree as captured.
+struct Capture {
+    tree: String,
+    index: TempIndex,
+    /// The untracked files in `tree`, relative to the repo, and their size together.
+    untracked: Vec<PathBuf>,
+    bytes: u64,
+    /// The untracked files over the limits, left out of `tree`.
+    skipped: HashMap<PathBuf, (u64, Option<SystemTime>)>,
+    /// How many files that changed since the turn began are not in `tree` as they are.
+    omitted: usize,
+}
 
-    // Seed from HEAD when present (ok to fail on an unborn branch with no commits yet).
-    let _ = git_cmd(repo)
-        .env("GIT_INDEX_FILE", &idx.0)
-        .args(["read-tree", "HEAD"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+/// Captures the working tree (tracked and non-ignored untracked files) of `repo` as a git tree in
+/// `store`. The capture that ends a turn starts from `before`, the one that began it: what that
+/// one left out stays out, so a file crossing a limit doesn't read as added or deleted.
+fn capture(repo: &Repo, store: &Path, before: Option<&Capture>) -> Option<Capture> {
+    std::fs::create_dir_all(store.join("objects")).ok()?;
+    let index = TempIndex::copy(before.map_or(&repo.index, |b| &b.index.0), store).ok()?;
+    // git-lfs keeps a copy of each file it reads: here, instead of in the repo.
+    let lfs = store.join("tmp/lfs");
+    let git = || {
+        let mut cmd = repo.git(store);
+        // A split index would put its shared half in the repo.
+        cmd.env("GIT_INDEX_FILE", &index.0).stderr(Stdio::null())
+            .args(["-c", "core.splitIndex=false", "-c"]).arg(format!("lfs.storage={}", lfs.display()));
+        cmd
+    };
+    let update = |args: &[&str], paths: &[PathBuf]| -> Option<()> {
+        if paths.is_empty() { return Some(()) }
+        let mut child = git().arg("update-index").args(args).args(["-z", "--stdin"]).stdin(Stdio::piped()).spawn().ok()?;
+        let mut stdin = child.stdin.take()?;
+        for p in paths {
+            stdin.write_all(p.as_os_str().as_bytes()).and_then(|_| stdin.write_all(b"\0")).ok()?;
+        }
+        drop(stdin);
+        child.wait().ok()?.success().then_some(())
+    };
+    let meta = |p: &Path| std::fs::symlink_metadata(repo.root.join(p)).ok();
 
-    let add = git_cmd(repo)
-        .env("GIT_INDEX_FILE", &idx.0)
-        .args(["add", "-A", "--", "."])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .ok()?;
-    if !add.success() {
+    let grown: Vec<PathBuf> = before.iter().flat_map(|b| &b.untracked)
+        .filter(|p| meta(p).is_some_and(|m| m.len() > MAX_UNTRACKED_SIZE)).cloned().collect();
+    update(&["--assume-unchanged"], &grown)?;
+    // Exits 1 when it could not read some file, with the others staged.
+    let staged = git().args(["add", "-u", "--ignore-errors"]).stdout(Stdio::null()).status().ok()?;
+    if !matches!(staged.code(), Some(0 | 1)) {
         return None;
     }
 
-    let write = git_cmd(repo)
-        .env("GIT_INDEX_FILE", &idx.0)
-        .arg("write-tree")
-        .output()
-        .ok()?;
-    if !write.status.success() {
-        return None;
+    let list = git().args(["ls-files", "-o", "--exclude-standard", "-z"]).output().ok().filter(|o| o.status.success())?;
+    let mut untracked = before.map_or(vec![], |b| b.untracked.clone());
+    let mut bytes = before.map_or(0, |b| b.bytes);
+    let (mut added, mut skipped, mut omitted, mut kept_out) = (vec![], HashMap::new(), grown.len(), 0);
+    // A repo inside this one is listed as a folder.
+    for path in list.stdout.split(|&b| b == 0).filter(|p| !p.is_empty() && !p.ends_with(b"/")) {
+        let path = PathBuf::from(std::ffi::OsStr::from_bytes(path));
+        let Some(m) = meta(&path) else { continue };
+        let stat = (m.len(), m.modified().ok());
+        if let Some(was) = before.and_then(|b| b.skipped.get(&path)) {
+            kept_out += 1;
+            omitted += usize::from(*was != stat);
+            skipped.insert(path, stat);
+        } else if m.len() > MAX_UNTRACKED_SIZE || untracked.len() >= MAX_UNTRACKED_FILES || bytes + m.len() > MAX_UNTRACKED_BYTES
+            || m.is_file() && std::fs::File::open(repo.root.join(&path)).is_err()
+        {
+            omitted += usize::from(before.is_some());
+            skipped.insert(path, stat);
+        } else {
+            bytes += m.len();
+            untracked.push(path.clone());
+            added.push(path);
+        }
     }
-    let oid = String::from_utf8(write.stdout).ok()?.trim().to_string();
-    (!oid.is_empty()).then_some(oid)
+    omitted += before.map_or(0, |b| b.skipped.len() - kept_out);
+    // `--remove`: a file deleted since the listing is no error.
+    update(&["--add", "--remove"], &added)?;
+    let tree = stdout_line(git().arg("write-tree"));
+    let _ = std::fs::remove_dir_all(&lfs);
+    Some(Capture { tree: tree?, index, untracked, bytes, skipped, omitted })
 }
 
 /// Computes per-file added/removed/status summary between two tree OIDs in `repo`.
-fn diff_summary(repo: &Path, before: &str, after: &str) -> Vec<SnapshotFile> {
-    let statuses = diff_statuses(repo, before, after);
-    let out = match git_cmd(repo)
+fn diff_summary(repo: &Repo, store: &Path, before: &str, after: &str) -> Vec<SnapshotFile> {
+    let statuses = diff_statuses(repo, store, before, after);
+    let out = match repo.git(store)
         .args(["diff", "--numstat", "--find-renames", "-z", before, after])
         .output()
     {
@@ -201,7 +320,7 @@ fn diff_summary(repo: &Path, before: &str, after: &str) -> Vec<SnapshotFile> {
         _ => return vec![],
     };
 
-    let repo_clean = repo.to_string_lossy();
+    let repo_clean = repo.root.to_string_lossy();
     let repo_clean = repo_clean.trim_end_matches('/');
     let mut files = Vec::new();
     let mut parts = out.split(|&b| b == 0).peekable();
@@ -214,13 +333,12 @@ fn diff_summary(repo: &Path, before: &str, after: &str) -> Vec<SnapshotFile> {
         let (Some(a_str), Some(r_str), Some(path_part)) = (cols.next(), cols.next(), cols.next()) else {
             continue;
         };
-        let rel = if path_part.is_empty() {
+        let (rel, old) = if path_part.is_empty() {
             // Rename format in `git diff --numstat -z`: `<added>\t<removed>\t\0<old>\0<new>\0`.
-            let _old = parts.next();
-            let Some(new_b) = parts.next() else { break };
-            String::from_utf8_lossy(new_b).into_owned()
+            let (Some(old), Some(new)) = (parts.next(), parts.next()) else { break };
+            (String::from_utf8_lossy(new).into_owned(), Some(String::from_utf8_lossy(old)))
         } else {
-            path_part.to_string()
+            (path_part.to_string(), None)
         };
         let binary = a_str == "-" || r_str == "-";
         let added = a_str.parse().unwrap_or(0);
@@ -232,14 +350,15 @@ fn diff_summary(repo: &Path, before: &str, after: &str) -> Vec<SnapshotFile> {
             removed,
             status,
             binary,
+            old_path: old.map(|o| format!("{repo_clean}/{o}")),
         });
     }
     files
 }
 
-fn diff_statuses(repo: &Path, before: &str, after: &str) -> HashMap<String, FileStatus> {
+fn diff_statuses(repo: &Repo, store: &Path, before: &str, after: &str) -> HashMap<String, FileStatus> {
     let mut map = HashMap::new();
-    let out = match git_cmd(repo)
+    let out = match repo.git(store)
         .args(["diff", "--name-status", "--find-renames", "-z", before, after])
         .output()
     {
@@ -270,50 +389,62 @@ fn diff_statuses(repo: &Path, before: &str, after: &str) -> HashMap<String, File
     map
 }
 
-/// Loads full unified diffs + trailing line counts for one or more git snapshot ranges.
-pub fn load_diff(repos: &[RepoSnapshot]) -> Vec<ReviewFile> {
+/// Loads unified diffs + trailing line counts for one or more git snapshot ranges of the session
+/// whose objects are in `store`: the first `MAX_FILES` files of each repo.
+pub fn load_diff(store: &Path, repos: &[RepoSnapshot]) -> Vec<ReviewFile> {
     let mut all = Vec::new();
     for snap in repos {
-        let repo = Path::new(&snap.repo);
-        let Ok(out) = git_cmd(repo)
-            .args([
-                "diff",
-                "-U3",
-                "--no-ext-diff",
-                "--no-color",
-                "--find-renames",
-                &snap.before,
-                &snap.after,
-            ])
-            .output()
-        else {
-            continue;
-        };
-        if !out.status.success() {
-            continue;
-        }
-        let diff_text = String::from_utf8_lossy(&out.stdout);
-        let mut files = parse_git_diff(&snap.repo, &snap.after, &diff_text);
-        populate_line_counts(repo, &snap.after, &mut files);
+        let Some(repo) = Repo::find(Path::new(&snap.repo)) else { continue };
+        let Some(diff) = read_diff(&repo, store, snap) else { continue };
+        let mut files = parse_git_diff(&snap.repo, &snap.after, &String::from_utf8_lossy(&diff));
+        populate_line_counts(&repo, store, &snap.after, &mut files);
         all.extend(files);
     }
     all
 }
 
+fn read_diff(repo: &Repo, store: &Path, snap: &RepoSnapshot) -> Option<Vec<u8>> {
+    // The parser reads git's default format, whatever the user's config says.
+    let mut child = repo.git(store)
+        .args(["diff", "-U3", "--no-ext-diff", "--no-textconv", "--no-color", "--find-renames", "--submodule=short",
+            "--src-prefix=a/", "--dst-prefix=b/", &snap.before, &snap.after])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut out = BufReader::new(child.stdout.take()?);
+    let (mut diff, mut files) = (Vec::new(), 0);
+    loop {
+        let start = diff.len();
+        if out.read_until(b'\n', &mut diff).ok()? == 0 {
+            return child.wait().ok()?.success().then_some(diff);
+        }
+        if diff[start..].starts_with(b"diff --git ") {
+            files += 1;
+            if files > MAX_FILES {
+                diff.truncate(start);
+                child.kill().ok();
+                child.wait().ok();
+                return Some(diff);
+            }
+        }
+    }
+}
+
 /// Populates `ReviewFile::new_total_lines` for non-deleted, non-binary files using a single
 /// `git cat-file --batch` call per repo.
-fn populate_line_counts(repo: &Path, after_tree: &str, files: &mut [ReviewFile]) {
-    let indices: Vec<usize> = files
+fn populate_line_counts(repo: &Repo, store: &Path, after_tree: &str, files: &mut [ReviewFile]) {
+    let requests: Vec<(usize, String)> = files
         .iter()
         .enumerate()
-        .filter(|(_, f)| f.status != FileStatus::Deleted && !f.binary && f.repo_rel.is_some())
-        .map(|(i, _)| i)
+        .filter(|(_, f)| f.status != FileStatus::Deleted && !f.binary)
+        // `--batch` takes one request per line.
+        .filter_map(|(i, f)| f.repo_rel.as_ref().filter(|r| !r.contains('\n')).map(|rel| (i, format!("{after_tree}:{rel}\n"))))
         .collect();
-    if indices.is_empty() {
+    if requests.is_empty() {
         return;
     }
-
-    let Ok(mut child) = git_cmd(repo)
+    let Ok(mut child) = repo.git(store)
         .args(["cat-file", "--batch"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -322,53 +453,46 @@ fn populate_line_counts(repo: &Path, after_tree: &str, files: &mut [ReviewFile])
     else {
         return;
     };
+    let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else { return };
+    std::thread::scope(|s| {
+        // Git stops reading requests while its answers wait to be read.
+        let requests = &requests;
+        s.spawn(move || requests.iter().try_for_each(|(_, r)| stdin.write_all(r.as_bytes())).ok());
+        let mut out = BufReader::new(stdout);
+        for (i, _) in requests {
+            let Ok(count) = read_line_count(&mut out) else { break };
+            files[*i].new_total_lines = count;
+        }
+    });
+    child.wait().ok();
+}
 
-    if let Some(mut stdin) = child.stdin.take() {
-        for &i in &indices {
-            if let Some(rel) = &files[i].repo_rel {
-                let _ = writeln!(stdin, "{after_tree}:{rel}");
-            }
-        }
+/// Reads one `cat-file --batch` answer and counts its lines, none when the object is missing.
+fn read_line_count(out: &mut impl BufRead) -> std::io::Result<Option<usize>> {
+    let mut header = String::new();
+    out.read_line(&mut header)?;
+    if header.ends_with(" missing\n") {
+        return Ok(None);
     }
-
-    let Ok(out) = child.wait_with_output() else { return };
-    if !out.status.success() {
-        return;
+    let size: u64 = header.split_whitespace().nth(2).and_then(|s| s.parse().ok()).ok_or(std::io::ErrorKind::InvalidData)?;
+    let mut blob = out.by_ref().take(size);
+    let (mut lines, mut last) = (0, b'\n');
+    loop {
+        let buf = blob.fill_buf()?;
+        let Some(&end) = buf.last() else { break };
+        lines += buf.iter().filter(|&&b| b == b'\n').count();
+        last = end;
+        let n = buf.len();
+        blob.consume(n);
     }
-
-    let buf = &out.stdout;
-    let mut pos = 0;
-    for &i in &indices {
-        let Some(nl) = buf[pos..].iter().position(|&b| b == b'\n') else { break };
-        let header = String::from_utf8_lossy(&buf[pos..pos + nl]);
-        pos += nl + 1;
-        if header.ends_with(" missing") {
-            continue;
-        }
-        let Some(size) = header.split_whitespace().nth(2).and_then(|s| s.parse::<usize>().ok()) else {
-            break;
-        };
-        if pos + size > buf.len() {
-            break;
-        }
-        let content = &buf[pos..pos + size];
-        let count = if content.is_empty() {
-            0
-        } else {
-            let nl_count = content.iter().filter(|&&b| b == b'\n').count();
-            if content.ends_with(b"\n") { nl_count } else { nl_count + 1 }
-        };
-        files[i].new_total_lines = Some(count);
-        pos += size;
-        if buf.get(pos) == Some(&b'\n') {
-            pos += 1;
-        }
-    }
+    out.read_exact(&mut [0])?;
+    Ok(Some(lines + usize::from(last != b'\n')))
 }
 
 /// Reads 1-based inclusive `[start_line, end_line]` lines of a file from a git snapshot blob
 /// (when `repo`/`after_tree`/`repo_rel` are set), falling back to reading `path` directly on disk.
 pub fn read_lines(
+    store: &Path,
     path: &str,
     repo: Option<&str>,
     after_tree: Option<&str>,
@@ -384,8 +508,9 @@ pub fn read_lines(
         .zip(after_tree)
         .zip(repo_rel)
         .and_then(|((r, tree), rel)| {
-            let out = git_cmd(Path::new(r))
-                .args(["show", &format!("{tree}:{rel}")])
+            let out = Repo::find(Path::new(r))?
+                .git(store)
+                .args(["cat-file", "blob", &format!("{tree}:{rel}")])
                 .output()
                 .ok()?;
             out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
@@ -404,70 +529,203 @@ pub fn read_lines(
 mod tests {
     use super::*;
 
-    fn temp_repo(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("waddle-snapshot-test-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let run = |args: &[&str]| {
-            let st = Command::new("git").arg("-C").arg(&dir).args(args).status().unwrap();
-            assert!(st.success(), "git {args:?} failed");
-        };
-        run(&["init", "-q"]);
-        run(&["config", "user.email", "test@example.com"]);
-        run(&["config", "user.name", "Test"]);
-        std::fs::write(dir.join("a.txt"), "line1\nline2\nline3\nline4\nline5\n").unwrap();
-        std::fs::write(dir.join("pre_untracked.txt"), "already here\n").unwrap();
-        run(&["add", "a.txt"]);
-        run(&["commit", "-q", "-m", "init"]);
-        dir
+    /// A repo with one commit and an untracked file, in a folder with room for a store beside it.
+    struct Fixture(PathBuf);
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    impl Fixture {
+        fn new(name: &str) -> Fixture {
+            let dir = std::env::temp_dir().join(format!("waddle-snapshot-test-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("repo")).unwrap();
+            let f = Fixture(std::fs::canonicalize(dir).unwrap());
+            f.git(&["init", "-q"]);
+            f.git(&["config", "user.email", "test@example.com"]);
+            f.git(&["config", "user.name", "Test"]);
+            f.write("a.txt", "line1\nline2\nline3\nline4\nline5\n");
+            f.write("pre_untracked.txt", "already here\n");
+            f.git(&["add", "a.txt"]);
+            f.git(&["commit", "-q", "-m", "init"]);
+            f
+        }
+
+        fn git(&self, args: &[&str]) -> String {
+            let out = Command::new("git").arg("-C").arg(self.repo()).args(args).output().unwrap();
+            assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8(out.stdout).unwrap()
+        }
+
+        fn repo(&self) -> PathBuf {
+            self.0.join("repo")
+        }
+
+        fn store(&self) -> PathBuf {
+            self.0.join("store")
+        }
+
+        fn write(&self, path: &str, text: &str) {
+            let path = self.repo().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+
+        fn tracker(&self) -> TurnTracker {
+            TurnTracker::new(None, self.repo(), self.store())
+        }
+
+        /// Every file under `.git` with its content.
+        fn git_dir(&self) -> Vec<(PathBuf, Vec<u8>)> {
+            let (mut dirs, mut files) = (vec![self.repo().join(".git")], vec![]);
+            while let Some(dir) = dirs.pop() {
+                for e in std::fs::read_dir(dir).unwrap().flatten() {
+                    if e.path().is_dir() { dirs.push(e.path()) } else { files.push((e.path(), std::fs::read(e.path()).unwrap())) }
+                }
+            }
+            files.sort();
+            files
+        }
+    }
+
+    fn repos(snap: &Value) -> Vec<RepoSnapshot> {
+        serde_json::from_value(snap["repos"].clone()).unwrap()
+    }
+
+    fn files(snap: &Value) -> Vec<SnapshotFile> {
+        serde_json::from_value(snap["files"].clone()).unwrap()
     }
 
     #[test]
-    fn turn_tracker_captures_edits_and_new_files_without_touching_index() {
-        let dir = temp_repo("basic");
-        let status_before = Command::new("git").arg("-C").arg(&dir).args(["status", "--porcelain"]).output().unwrap().stdout;
+    fn turn_tracker_captures_edits_and_new_files_without_touching_the_repo() {
+        let f = Fixture::new("basic");
+        // The diff parser needs git's own prefixes.
+        f.git(&["config", "diff.noprefix", "true"]);
+        let git_dir = f.git_dir();
 
-        let mut tracker = TurnTracker::new(None, dir.clone());
+        let mut tracker = f.tracker();
         tracker.begin();
-
-        // Simulate edits (including an untracked new file and a modification).
-        std::fs::write(dir.join("a.txt"), "line1\nline2-edited\nline3\nline4\nline5\nline6\n").unwrap();
-        std::fs::write(dir.join("new.txt"), "hello\nworld\n").unwrap();
+        f.write("a.txt", "line1\nline2-edited\nline3\nline4\nline5\nline6\n");
+        f.write("new.txt", "hello\nworld\n");
+        f.write("with space.txt", "no newline at the end");
 
         let snap = tracker.finish().expect("turn changed files");
         assert_eq!(snap["event"], "turn_snapshot");
-        let repos: Vec<RepoSnapshot> = serde_json::from_value(snap["repos"].clone()).unwrap();
-        let files: Vec<SnapshotFile> = serde_json::from_value(snap["files"].clone()).unwrap();
+        assert_eq!(snap["omitted"], 0);
+        let (repos, files) = (repos(&snap), files(&snap));
         assert_eq!(repos.len(), 1);
-        assert_eq!(files.len(), 2, "pre_untracked.txt must not appear as changed");
+        assert_eq!(files.len(), 3, "pre_untracked.txt must not appear as changed");
         assert!(files.iter().any(|f| f.path.ends_with("/a.txt") && f.added == 2 && f.removed == 1));
         assert!(files.iter().any(|f| f.path.ends_with("/new.txt") && f.added == 2 && f.removed == 0 && f.status == FileStatus::Added));
-
-        // Verify real git index was never modified (new.txt is still untracked, a.txt is unstaged).
-        let status_after = String::from_utf8(
-            Command::new("git").arg("-C").arg(&dir).args(["status", "--porcelain"]).output().unwrap().stdout,
-        ).unwrap();
-        assert!(status_after.contains(" M a.txt"));
-        assert!(status_after.contains("?? new.txt"));
-        assert!(String::from_utf8_lossy(&status_before).contains("?? pre_untracked.txt"));
+        assert!(git_dir == f.git_dir(), "the snapshot wrote into .git");
 
         // Verify load_diff & read_lines from the captured snapshot trees.
-        let loaded = load_diff(&repos);
-        assert_eq!(loaded.len(), 2);
+        let loaded = load_diff(&f.store(), &repos);
+        assert_eq!(loaded.len(), 3);
         let a = loaded.iter().find(|f| f.path.ends_with("/a.txt")).unwrap();
         assert_eq!(a.new_total_lines, Some(6));
-        let lines = read_lines(&a.path, a.repo.as_deref(), a.after_tree.as_deref(), a.repo_rel.as_deref(), 2, 4);
+        let lines = read_lines(&f.store(), &a.path, a.repo.as_deref(), a.after_tree.as_deref(), a.repo_rel.as_deref(), 2, 4);
         assert_eq!(lines, vec!["line2-edited", "line3", "line4"]);
+        let spaced = loaded.iter().find(|f| f.repo_rel.as_deref() == Some("with space.txt")).unwrap();
+        assert_eq!(spaced.new_total_lines, Some(1));
 
-        let _ = std::fs::remove_dir_all(&dir);
+        let session = |archived: bool| serde_json::from_value::<Session>(json!({"id": "s", "title": "", "cwd": "/", "created_ms": 0, "archived": archived})).unwrap();
+        remove_archived(&[session(false)], "", |_| f.store());
+        remove_archived(&[session(true)], "s", |_| f.store());
+        assert!(f.store().exists());
+        remove_archived(&[session(true)], "other", |_| f.store());
+        assert!(!f.store().exists());
     }
 
     #[test]
     fn no_snapshot_emitted_when_nothing_changed() {
-        let dir = temp_repo("noop");
-        let mut tracker = TurnTracker::new(None, dir.clone());
+        let f = Fixture::new("noop");
+        // Files outside a sparse checkout are not deleted ones.
+        f.write("in/x", "x\n");
+        f.write("out/y", "y\n");
+        f.git(&["add", "in", "out"]);
+        f.git(&["commit", "-q", "-m", "more"]);
+        f.git(&["sparse-checkout", "set", "in"]);
+        assert!(!f.repo().join("out/y").exists());
+        let mut tracker = f.tracker();
         tracker.begin();
         assert!(tracker.finish().is_none());
-        let _ = std::fs::remove_dir_all(&dir);
+        tracker.begin();
+        f.write("in/x", "changed\n");
+        let snap = tracker.finish().unwrap();
+        assert_eq!(files(&snap).len(), 1);
+        assert!(f.git(&["ls-tree", "-r", "--name-only", "HEAD"]).contains("out/y"));
+    }
+
+    #[test]
+    fn captures_a_repo_without_commits_or_index() {
+        let f = Fixture::new("unborn");
+        std::fs::remove_dir_all(f.repo().join(".git")).unwrap();
+        f.git(&["init", "-q"]);
+        let mut tracker = f.tracker();
+        tracker.begin();
+        f.write("a.txt", "line1\n");
+        let files = files(&tracker.finish().unwrap());
+        assert_eq!(files.iter().map(|f| (f.added, f.removed, f.status)).collect::<Vec<_>>(), [(0, 4, FileStatus::Modified)]);
+    }
+
+    #[test]
+    fn untracked_files_over_the_limits_are_left_out_and_counted() {
+        let f = Fixture::new("limits");
+        let big = |f: &Fixture, name: &str, len: u64| {
+            std::fs::File::options().create(true).append(true).open(f.repo().join(name)).unwrap().set_len(len).unwrap();
+        };
+        for name in ["same.bin", "shrinks.bin", "gone.bin"] { big(&f, name, MAX_UNTRACKED_SIZE + 1) }
+        let mut tracker = f.tracker();
+        tracker.begin();
+        f.write("a.txt", "edited\n");
+        big(&f, "shrinks.bin", 10);
+        std::fs::remove_file(f.repo().join("gone.bin")).unwrap();
+        big(&f, "pre_untracked.txt", MAX_UNTRACKED_SIZE + 1);
+        big(&f, "new.bin", MAX_UNTRACKED_SIZE + 1);
+        let snap = tracker.finish().unwrap();
+        assert_eq!(files(&snap).iter().map(|f| f.path.rsplit('/').next().unwrap()).collect::<Vec<_>>(), ["a.txt"]);
+        assert_eq!(snap["omitted"], 4, "all but same.bin");
+
+        for i in 0..MAX_UNTRACKED_FILES + 5 { f.write(&format!("many/{i}"), "") }
+        tracker.begin();
+        for i in 0..3 { std::fs::remove_file(f.repo().join(format!("many/{i}"))).unwrap() }
+        let snap = tracker.finish().unwrap();
+        assert_eq!(files(&snap).len(), 3, "files left out at first must not appear as added");
+    }
+
+    #[test]
+    fn a_diff_of_many_files_loads_with_their_line_counts_up_to_the_limit() {
+        let f = Fixture::new("many");
+        let dir = "a-folder-with-a-long-name/".repeat(4);
+        for i in 0..MAX_FILES + 10 { f.write(&format!("{dir}{i:05}.txt"), &format!("{i}\n").repeat(100)) }
+        f.git(&["add", "."]);
+        let mut tracker = f.tracker();
+        tracker.begin();
+        for i in 0..MAX_FILES + 10 { f.write(&format!("{dir}{i:05}.txt"), &format!("{i}!\n").repeat(100)) }
+        let snap = tracker.finish().unwrap();
+        assert_eq!((files(&snap).len(), &snap["omitted"]), (MAX_FILES, &json!(10)));
+        let loaded = load_diff(&f.store(), &repos(&snap));
+        assert_eq!(loaded.len(), MAX_FILES);
+        assert!(loaded.iter().all(|f| f.new_total_lines == Some(100)));
+    }
+
+    #[test]
+    fn links_name_the_real_path_of_a_tasks_repo() {
+        let f = Fixture::new("links");
+        let task = f.0.join("task");
+        std::fs::create_dir(&task).unwrap();
+        std::os::unix::fs::symlink(f.repo(), task.join("project")).unwrap();
+        std::os::unix::fs::symlink(&f.0, f.0.join("above")).unwrap();
+        let mut tracker = TurnTracker::new(Some(f.0.join("above/task")), task.clone(), f.store());
+        tracker.begin();
+        f.write("a.txt", "edited\n");
+        let snap = tracker.finish().unwrap();
+        assert_eq!(repos(&snap).len(), 1);
+        let links: Vec<(PathBuf, PathBuf)> = serde_json::from_value(snap["links"].clone()).unwrap();
+        assert!(links.contains(&(task.join("project"), f.repo())));
     }
 }

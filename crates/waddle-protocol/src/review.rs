@@ -11,6 +11,9 @@ use serde_json::Value;
 use crate::chat::{Item, Sender, Tool, Transcript, file_path, is_agent_name, parse_unified_diff};
 use crate::timeline;
 
+/// How many changed files of a repo a turn's summary and a diff list.
+pub const MAX_FILES: usize = 2000;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FileStatus {
@@ -50,6 +53,9 @@ pub struct SnapshotFile {
     pub status: FileStatus,
     #[serde(default)]
     pub binary: bool,
+    /// The path a renamed file had before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_path: Option<String>,
 }
 
 /// A git snapshot recorded by a bridge at the end of a turn.
@@ -99,6 +105,9 @@ pub struct ReviewFile {
     pub removed: usize,
     #[serde(default)]
     pub binary: bool,
+    /// The path a renamed file had before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_path: Option<String>,
     pub hunks: Vec<DiffHunk>,
     /// Total line count of the new version when known, so trailing unchanged lines can be expanded.
     #[serde(default)]
@@ -307,7 +316,7 @@ pub fn turns(transcript: &Transcript) -> Vec<TurnSummary> {
         }
         for path in extra_order {
             if let Some((added, removed, status)) = extra_stats.remove(&path) {
-                files.push(SnapshotFile { path, added, removed, status, binary: false });
+                files.push(SnapshotFile { path, added, removed, status, binary: false, old_path: None });
             }
         }
 
@@ -394,6 +403,7 @@ pub fn tool_review_files(
                     added,
                     removed,
                     binary: false,
+                    old_path: None,
                     hunks,
                     new_total_lines: None,
                     repo: None,
@@ -536,7 +546,7 @@ pub fn path_in_repo(path: &str, repo: &str) -> bool {
     path == repo || path.strip_prefix(repo).is_some_and(|rest| rest.starts_with('/'))
 }
 
-/// Parses `git diff -U3 --no-ext-diff --no-color --find-renames <before> <after>` output into
+/// Parses `git diff` output (with git's default `a/` and `b/` prefixes and no colour) into
 /// `ReviewFile` entries for `repo` at `after_tree`.
 pub fn parse_git_diff(repo: &str, after_tree: &str, diff: &str) -> Vec<ReviewFile> {
     let repo_clean = repo.trim_end_matches('/');
@@ -571,6 +581,7 @@ pub fn parse_git_diff(repo: &str, after_tree: &str, diff: &str) -> Vec<ReviewFil
                 added: 0,
                 removed: 0,
                 binary: false,
+                old_path: None,
                 hunks: Vec::new(),
                 new_total_lines: None,
                 repo: Some(repo_clean.to_string()),
@@ -589,6 +600,10 @@ pub fn parse_git_diff(repo: &str, after_tree: &str, diff: &str) -> Vec<ReviewFil
                 f.status = FileStatus::Deleted;
                 continue;
             }
+            if let Some(from) = line.strip_prefix("rename from ") {
+                f.old_path = Some(format!("{repo_clean}/{}", unquote_git_path(from)));
+                continue;
+            }
             if let Some(to) = line.strip_prefix("rename to ") {
                 let rel = unquote_git_path(to);
                 f.status = FileStatus::Renamed;
@@ -603,7 +618,8 @@ pub fn parse_git_diff(repo: &str, after_tree: &str, diff: &str) -> Vec<ReviewFil
             if let Some(to) = line.strip_prefix("+++ ")
                 && to != "/dev/null"
             {
-                let unq = unquote_git_path(to);
+                // Git ends a path that has a space with a tab, and quotes one that has a tab itself.
+                let unq = unquote_git_path(to.trim_end_matches('\t'));
                 let rel = unq.strip_prefix("b/").unwrap_or(&unq).to_string();
                 f.path = format!("{repo_clean}/{rel}");
                 f.repo_rel = Some(rel);
@@ -800,9 +816,21 @@ deleted file mode 100644
 -gone
 diff --git a/img.png b/img.png
 Binary files a/img.png and b/img.png differ
+diff --git a/with space.txt b/with space.txt
+--- a/with space.txt\t
++++ b/with space.txt\t
+@@ -1 +1 @@
+-a
++b
+diff --git a/from.rs b/to.rs
+similarity index 100%
+rename from from.rs
+rename to to.rs
 ";
         let files = parse_git_diff("/repo", "abc123", diff);
-        assert_eq!(files.len(), 4);
+        assert_eq!(files.len(), 6);
+        assert_eq!((files[4].path.as_str(), files[4].repo_rel.as_deref()), ("/repo/with space.txt", Some("with space.txt")));
+        assert_eq!((files[5].path.as_str(), files[5].old_path.as_deref()), ("/repo/to.rs", Some("/repo/from.rs")));
         assert_eq!(files[0].path, "/repo/src/a.rs");
         assert_eq!(files[0].status, FileStatus::Modified);
         assert_eq!((files[0].added, files[0].removed), (2, 1));
