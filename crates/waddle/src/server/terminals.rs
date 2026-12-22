@@ -68,14 +68,14 @@ impl TerminalHub {
         Self { terms: HashMap::new(), on_ended, rt }
     }
 
+    /// `cols` and `rows` are 0 for a client that hasn't drawn the terminal yet: it keeps its size.
     pub fn attach(&mut self, address: String, client: ClientId, sink: ClientSink, cols: u16, rows: u16) {
-        let cols = cols.max(1);
-        let rows = rows.max(1);
         let handle = self.terms.entry(address.clone()).or_insert_with(|| {
             let (tx, rx) = async_channel::unbounded();
             let attached = Arc::new(AtomicBool::new(false));
             let closed = Arc::new(AtomicBool::new(false));
             let title = Arc::new(Mutex::new(String::new()));
+            let (cols, rows) = if cols == 0 || rows == 0 { (80, 24) } else { (cols, rows) };
             spawn_terminal_actor(
                 address,
                 cols,
@@ -354,7 +354,7 @@ fn spawn_terminal_actor(
                             viewer.images.reset(client);
                             leader = Some(client);
                             let mut resized = false;
-                            if size != (cols, rows) && attach.is_some() {
+                            if size != (cols, rows) && cols > 0 && rows > 0 && attach.is_some() {
                                 size = (cols, rows);
                                 term.resize(cols, rows, CELL.0, CELL.1).ok();
                                 if let Some(a) = &attach { a.resize(cols, rows) }
