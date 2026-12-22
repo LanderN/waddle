@@ -32,6 +32,9 @@ pub struct Carry {
     tasks: BTreeMap<String, String>,
     /// Every Agent call, by tool id: claude can resume a subagent long after its call.
     agents: HashMap<String, AgentCall>,
+    /// The tool id of each subagent's Agent call by its task id, from the call's result: a resumed
+    /// subagent's task events name the SendMessage call instead.
+    calls: HashMap<String, String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -144,10 +147,13 @@ impl Carry {
             let Ok(v) = serde_json::from_slice::<Value>(line) else { return };
             if taken { outbox.add(&v) }
             for block in v["message"]["content"].as_array().into_iter().flatten() {
-                let Some(call) = block["tool_use_id"].as_str().and_then(|id| self.agents.get_mut(id)) else { continue };
+                let Some(id) = block["tool_use_id"].as_str() else { continue };
+                let Some(call) = self.agents.get_mut(id) else { continue };
                 if block["type"] != "tool_result" || call.answered { continue }
+                let task = &v["tool_use_result"]["agentId"];
+                if let Some(task) = task.as_str() { self.calls.insert(task.into(), id.into()); }
                 call.lines += &format!("{}\n", json!({"type": "user", "carried": true, "parent_tool_use_id": call.parent,
-                    "message": {"role": "user", "content": [block]}}));
+                    "message": {"role": "user", "content": [block]}, "tool_use_result": {"agentId": task}}));
                 call.answered = true;
             }
         }
@@ -161,7 +167,8 @@ impl Carry {
         if head {
             state.extend(self.capabilities.iter().chain(&self.defaults).chain(&self.models).chain(&self.outbox).chain(self.tasks.values()).cloned());
         }
-        let mut wanted: Vec<&str> = refs(data).chain(refs(state.as_bytes())).collect();
+        let named = |lines| refs(lines).chain(values(lines, br#""task_id":""#).filter_map(|t| self.calls.get(t)).map(String::as_str));
+        let mut wanted: Vec<&str> = named(data).chain(named(state.as_bytes())).collect();
         let mut calls = Vec::new();
         while let Some(id) = wanted.pop() {
             let Some(call) = self.agents.get(id).filter(|c| c.at < cut) else { continue };

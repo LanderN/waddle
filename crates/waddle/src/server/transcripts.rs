@@ -310,8 +310,8 @@ fn line_start(file: &mut std::fs::File, at: u64) -> std::io::Result<u64> {
     Ok(0)
 }
 
-/// The page of a local transcript before offset `before`: about `TAIL_BYTES` of whole lines, and
-/// the offset it starts at.
+/// The page of a local transcript before offset `before`: about `TAIL_BYTES` of whole lines, led by
+/// the earlier Agent calls they refer to, and the offset it starts at.
 pub fn history(path: &Path, before: u64) -> Option<(u64, String)> {
     let mut file = std::fs::File::open(path).ok()?;
     let before = before.min(file.metadata().ok()?.len());
@@ -319,7 +319,8 @@ pub fn history(path: &Path, before: u64) -> Option<(u64, String)> {
     file.seek(SeekFrom::Start(start)).ok()?;
     let mut buf = Vec::new();
     file.take(before - start).read_to_end(&mut buf).ok()?;
-    Some((start, String::from_utf8_lossy(&buf).into_owned()))
+    let carried = if start > 0 { Carry::load(path).lines(false, &buf, start, &mut HashSet::new()) } else { String::new() };
+    Some((start, carried + &String::from_utf8_lossy(&buf)))
 }
 
 /// Reads the tail of a background command's output file (local or remote via `hc file read`).
@@ -384,7 +385,12 @@ mod tests {
         let echo = r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"taken"}]},"uuid":"taken","isReplay":true}"#;
         let call = |id: &str| format!(r#"{{"type":"assistant","parent_tool_use_id":null,"message":{{"content":[{{"type":"text","text":"On it."}},{{"type":"tool_use","id":"{id}","name":"Agent","input":{{"description":"Job {id}","prompt":"Go.","run_in_background":true}}}}]}}}}"#);
         let task = |sub: &str, id: &str| format!(r#"{{"type":"system","subtype":"task_{sub}","task_id":"t-{id}","tool_use_id":"{id}","task_type":"local_agent","written_at":"2026-12-16T15:27:00Z"}}"#);
-        let launched = |id: &str| format!(r#"{{"type":"user","parent_tool_use_id":null,"message":{{"content":[{{"type":"tool_result","tool_use_id":"{id}","content":"Async agent launched"}}]}}}}"#);
+        let launched = |id: &str| format!(r#"{{"type":"user","parent_tool_use_id":null,"message":{{"content":[{{"type":"tool_result","tool_use_id":"{id}","content":"Async agent launched"}}]}},"tool_use_result":{{"agentId":"t-{id}"}}}}"#);
+        // A resume's task events name the SendMessage call.
+        let resumed = r#"{"type":"system","subtype":"task_started","task_id":"t-done","tool_use_id":"msg","task_type":"local_agent","written_at":"2026-12-16T16:00:00Z"}"#;
+        let send = r#"{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"msg","name":"SendMessage","input":{"to":"t-done"}}]}}"#;
+        let runs = |t: &Transcript| t.running().iter().map(|(c, r)| (c.id.clone(), r.started)).collect::<Vec<_>>();
+        let at = |s: &str| waddle_protocol::time::parse_utc(&format!("2026-12-16T{s}:00Z"));
         let said = |id: &str| format!(r#"{{"type":"assistant","parent_tool_use_id":"{id}","message":{{"content":[{{"type":"text","text":"Working."}}]}}}}"#);
         let before = [started("00:00"), defaults("high"), started("26:41"), models.into(), msg("sent", "taken"), echo.into(), msg("queued", "held"),
             call("done"), task("started", "done"), launched("done"), task("notification", "done"),
@@ -420,13 +426,18 @@ mod tests {
         assert!(!t.items.iter().any(|i| matches!(i, Item::Assistant { .. })), "a subagent's line shows in the main chat");
         assert_eq!(t.running().len(), 1);
         // claude resumes a subagent whose call sits before the cut.
-        append(format!("{}\n{}\n", task("started", "done"), said("done")));
+        append(format!("{send}\n{resumed}\n"));
         hub.poll_one("s", &path);
-        let Ok(ServerMsg::TranscriptChunk { data: resumed, .. }) = rx.try_recv() else { panic!("no chunk") };
-        t.feed(resumed.as_bytes());
+        let Ok(ServerMsg::TranscriptChunk { data: more, .. }) = rx.try_recv() else { panic!("no chunk") };
+        t.feed(more.as_bytes());
+        let both = [("running".to_string(), at("15:27")), ("done".to_string(), at("16:00"))];
+        assert_eq!(runs(&t), both, "the resumed subagent runs under its Agent call");
+        append(format!("{}\n", said("done")));
+        hub.poll_one("s", &path);
+        let Ok(ServerMsg::TranscriptChunk { data: said_more, .. }) = rx.try_recv() else { panic!("no chunk") };
+        t.feed(said_more.as_bytes());
         assert!(!t.items.iter().any(|i| matches!(i, Item::Assistant { .. })), "a resumed subagent's line shows in the main chat");
-        assert_eq!(t.running().len(), 2);
-        let data = data + &resumed;
+        let data = data + &more + &said_more;
 
         let mut raw = data.into_bytes();
         let mut before = start;
@@ -442,13 +453,29 @@ mod tests {
         let mut whole = Transcript::new();
         whole.feed(&std::fs::read(&path).unwrap());
         assert_eq!(paged.items.len(), whole.items.len());
-        assert_eq!((paged.running().len(), paged.outbox.len(), paged.default_effort.clone()), (2, whole.outbox.len(), whole.default_effort));
+        assert_eq!((runs(&paged), paged.outbox.len(), paged.default_effort.clone()), (both.to_vec(), whole.outbox.len(), whole.default_effort));
         paged.add(&serde_json::json!({"type": "waddle", "event": "exited"}));
         assert_eq!(command(&paged), Some(Background::Stopped));
 
         append(format!("{}\n{filler}{}\n", defaults("medium"), said("running")));
-        let (start, _, t, ..) = open(&path);
+        let (start, data, mut t, ..) = open(&path);
         assert_eq!(t.default_effort.as_deref(), Some("medium"));
+        assert_eq!(runs(&t), both, "a resume before the cut");
+        // The pages back to the resume, without the one holding the Agent call.
+        let (mut raw, mut before) = (data, start);
+        while !raw.contains(send) {
+            let (start, page) = history(&path, before).unwrap();
+            (raw, before) = (page + &raw, start);
+        }
+        assert!(before > 0);
+        let mut paged = Transcript::new();
+        paged.feed(raw.as_bytes());
+        assert!(!paged.items.iter().any(|i| matches!(i, Item::Assistant { .. })), "a page's subagent line shows in the main chat");
+        assert_eq!(runs(&paged), both);
+        for t in [&mut t, &mut paged] {
+            t.feed(format!("{}\n", task("notification", "done").replace(r#""tool_use_id":"done""#, r#""tool_use_id":"msg""#)).as_bytes());
+            assert_eq!(runs(t), both[..1]);
+        }
         let carry = path.with_extension("carry.json");
         let read = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&carry).unwrap()).unwrap();
         let grown = read();

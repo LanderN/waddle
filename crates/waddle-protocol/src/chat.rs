@@ -1007,12 +1007,15 @@ impl Transcript {
                     if tool.is_error && is_agent_name(&tool.name) { tool.children.push(Item::Notice(out.clone())) }
                     tool.result = Some(out);
                     tool.patch = v["tool_use_result"]["structuredPatch"].clone();
+                    let agent_call = is_agent_name(&tool.name).then(|| tool.id.clone());
                     let details = &v["tool_use_result"];
                     if let Some(ms) = details["totalDurationMs"].as_u64() { tool.duration_ms = Some(ms) }
                     if let (Some(task), Some(path)) = (details["backgroundTaskId"].as_str(), details["backgroundOutputPath"].as_str())
                         && let Some(shell) = self.shells.iter_mut().find(|c| c.task == task) {
                             shell.output = Some(PathBuf::from(path));
                         }
+                    // A resumed subagent's `task_started` names the SendMessage call that resumed it.
+                    if let (Some(call), Some(task)) = (agent_call, details["agentId"].as_str()) { self.tasks.insert(task.into(), call); }
                 }
                 Some(kind) if !in_subagent =>
                     self.items.push(Item::Folded { label: kind.into(), body: serde_json::to_string_pretty(block).unwrap_or_default() }),
