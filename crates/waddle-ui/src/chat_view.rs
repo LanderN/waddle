@@ -728,7 +728,7 @@ impl ChatView {
             div().id(("option", ix * 1000 + cur * 100 + oi)).min_w_0().flex().gap(theme::ICON_GAP).items_start()
                 .px(theme::ICON_GAP).py(if touch { theme::ROW_PAD_Y } else { theme::TIGHT_GAP }).when(touch, |d| d.min_h(theme::TOUCH))
                 .rounded(theme::RADIUS_SM).cursor_pointer()
-                .when(on, |d| d.bg(theme::surface())).hover(|s| s.bg(theme::selected()))
+                .child(motion::light(on, true, theme::selected(), theme::RADIUS_SM))
                 .on_click(move |_, _, cx| { e.update(cx, |this, cx| {
                     let p = this.picked.entry((ix, cur)).or_default();
                     if let Some(at) = p.iter().position(|x| *x == l) { p.remove(at); }
@@ -1626,7 +1626,7 @@ impl ChatView {
                 .when(run.tokens > 0, |d| d.child(div().flex_none().child(format!("↓ {}", tokens(run.tokens))))));
             div().id(("subagent", i)).flex().items_start().gap(theme::ICON_GAP).px(theme::TIGHT_GAP).py(theme::TIGHT_GAP).text_sm()
                 .when(touch, |d| d.min_h(theme::TOUCH_SM)).cursor_pointer().rounded(theme::RADIUS_SM)
-                .hover(|s| s.bg(theme::surface()))
+                .child(motion::light(false, true, theme::surface(), theme::RADIUS_SM))
                 .child(div().flex_none().w(theme::ICON).h(theme::LINE).flex().items_center().justify_center().child(orbit(Rems(14. / theme::REM))))
                 .on_click(move |_, window, cx| { app.update(cx, |app, cx| app.open_subagent(&session, &id, window, cx)).ok(); })
                 .child(div().flex_1().min_w_0().flex().flex_col().child(line).children(below))
@@ -1656,8 +1656,9 @@ impl ChatView {
         let pill = div().id("todos-pill").min_w_0().max_w_full()
             .h(if touch { theme::TOUCH_SM } else { theme::LINE }).px(theme::ROW_PAD_X)
             .flex().items_center().gap(theme::ICON_GAP).rounded_full().border_1().border_color(theme::divider())
-            .bg(if self.todos_open { theme::selected() } else { theme::surface() })
-            .when(touch, |d| d.text_sm()).when(!touch, |d| d.text_xs()).text_color(theme::secondary()).cursor_pointer().hover(|s| s.bg(theme::selected()))
+            .bg(theme::surface())
+            .when(touch, |d| d.text_sm()).when(!touch, |d| d.text_xs()).text_color(theme::secondary()).cursor_pointer()
+            .child(motion::light(self.todos_open, true, theme::selected(), theme::CAPSULE))
             .child(Icon::new(IconName::ListTodo).size(if touch { theme::ICON } else { theme::ICON_SM }).text_color(icon_color))
             .child(div().min_w_0().truncate().child(summary))
             .on_click(cx.listener(|this, _, _, cx| {
@@ -1685,8 +1686,9 @@ impl ChatView {
         let lines: Vec<String> = shells.iter().map(|c| c.description.clone()).collect();
         let pill = div().id("background").min_w_0().h(if touch { theme::TOUCH_SM } else { theme::LINE }).px(theme::ROW_PAD_X).flex().items_center()
             .gap(theme::ICON_GAP).rounded_full().border_1().border_color(theme::divider())
-            .bg(if self.background_open { theme::selected() } else { theme::surface() })
-            .when(touch, |d| d.text_sm()).when(!touch, |d| d.text_xs()).text_color(theme::secondary()).cursor_pointer().hover(|s| s.bg(theme::selected()))
+            .bg(theme::surface())
+            .when(touch, |d| d.text_sm()).when(!touch, |d| d.text_xs()).text_color(theme::secondary()).cursor_pointer()
+            .child(motion::light(self.background_open, true, theme::selected(), theme::CAPSULE))
             .child(div().flex_none().size(theme::DOT).rounded_full().bg(theme::info()))
             .child(div().min_w_0().truncate().child(label))
             .on_click(cx.listener(|this, _, _, cx| {
@@ -1874,7 +1876,7 @@ impl ChatView {
                 .when(touch, |d| d.min_h(theme::TOUCH).flex().items_center())
                 .rounded(theme::RADIUS_LG).text_sm().font_family(theme::font_mono()).cursor_pointer()
                 .text_color(if i == pick { theme::text() } else { theme::secondary() })
-                .when(i == pick, |d| d.bg(theme::selected())).hover(|s| s.bg(theme::selected()))
+                .child(motion::light(i == pick, true, theme::selected(), theme::RADIUS_LG))
                 .child(format!("/{c}"))
                 .on_click(cx.listener(move |this, _, window, cx| this.complete(&c, window, cx))))));
         let pane_w = self.width.get();
