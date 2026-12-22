@@ -366,8 +366,9 @@ track for a running subagent or the call claude's turn waits on, else the tool's
   before and after each turn (so shell edits such as formatters appear too), reading the repo without
   writing to it; the agent's own edits show for files git doesn't list: those outside a repo,
   ignored or in a submodule, and those of older sessions. A turn lasts until its background subagents
-  are done, and messages sent before that belong to it. Edits made in the same repo by others during
-  a turn (another chat, your editor) are attributed to it. A repo linked during a turn is compared with
+  are done: its card comes then, and messages sent before that belong to it. Edits made in the same repo by others during
+  a turn (another chat, your editor) are attributed to it, and so are the files a rebase or pull
+  brings in. A repo linked during a turn is compared with
   the commit it was at when the turn began; if its checkout is older than the turn and has uncommitted
   changes, the card and the pane say that the diff may include earlier ones. New files that git doesn't track are left
   out above 5 MiB each, or beyond 2000 files or 100 MiB per repo, and a turn lists at most 2000
