@@ -147,7 +147,8 @@ pub enum ServerMsg {
         #[serde(default)]
         agent: Option<String>,
     },
-    /// Reply to `LoadTranscriptHistory`: the complete lines from `start` up to `before`.
+    /// Reply to `LoadTranscriptHistory`: the complete lines from `start` up to `before`,
+    /// or none, with `start` at `before`, when they could not be read.
     TranscriptHistory {
         session: String,
         start: u64,

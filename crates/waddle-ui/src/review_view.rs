@@ -121,6 +121,8 @@ pub struct ReviewView {
     /// Where the loaded lines start; the pages before it load until this is 0, so that the pane
     /// has every turn.
     history_start: u64,
+    /// The page before `history_start` could not be read.
+    history_failed: bool,
     /// The loaded lines while pages before them are missing, last page first.
     raw: Vec<Vec<u8>>,
     turns: Vec<TurnSummary>,
@@ -206,6 +208,7 @@ impl ReviewView {
             transcript: Transcript::new(),
             transcript_offset: 0,
             history_start: 0,
+            history_failed: false,
             raw: Vec::new(),
             turns: Vec::new(),
             files: Vec::new(),
@@ -242,7 +245,8 @@ impl ReviewView {
         self.request_history();
     }
 
-    fn request_history(&self) {
+    fn request_history(&mut self) {
+        self.history_failed = false;
         if self.history_start == 0 { return }
         self.client.send(ClientMsg::LoadTranscriptHistory {
             session: self.session.clone(),
@@ -305,7 +309,12 @@ impl ReviewView {
     }
 
     pub fn apply_transcript_history(&mut self, start: u64, before: u64, data: &str, cx: &mut Context<Self>) {
-        if before != self.history_start || start >= before {
+        if before != self.history_start {
+            return;
+        }
+        if start >= before {
+            self.history_failed = true;
+            cx.notify();
             return;
         }
         self.raw.push(data.as_bytes().to_vec());
@@ -1595,7 +1604,27 @@ impl Render for ReviewView {
 
         let file_nav = self.file_nav_bar(&visible, &home, &query, &comments, touch, cx);
 
-        let body: AnyElement = if self.loading && self.files.is_empty() {
+        let body: AnyElement = if self.history_failed && self.scope_cut() {
+            div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(theme::ICON_GAP)
+                .text_sm()
+                .text_color(theme::faint())
+                .child("Could not load the chat's older messages")
+                .child(
+                    ui::small_button("review-history-retry", IconName::RefreshCw, "Retry", cx)
+                        .when(touch, |b| b.h(theme::TOUCH_SM).px(theme::ROW_PAD_X))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.request_history();
+                            cx.notify();
+                        })),
+                )
+                .into_any_element()
+        } else if self.loading && self.files.is_empty() {
             div()
                 .flex_1()
                 .flex()

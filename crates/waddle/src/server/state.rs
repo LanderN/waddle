@@ -1486,9 +1486,8 @@ impl ServerState {
                 if let Some(path) = self.transcript_of(&session) {
                     match machine::split(&path) {
                         (None, _) => {
-                            if let Some((start, data)) = crate::server::transcripts::history(&path, before) {
-                                self.send_to(client, ServerMsg::TranscriptHistory { session, start, before, data, agent });
-                            }
+                            let (start, data) = crate::server::transcripts::history(&path, before).unwrap_or((before, String::new()));
+                            self.send_to(client, ServerMsg::TranscriptHistory { session, start, before, data, agent });
                         }
                         (Some(m), rp) => {
                             let (m, rp) = (m.to_string(), rp.to_path_buf());
@@ -1499,10 +1498,9 @@ impl ServerState {
                                     .ok()
                                     .and_then(Result::ok)
                                     .flatten();
-                                if let Some((start, data)) = page {
-                                    let st = shared.lock().await;
-                                    st.send_to(client, ServerMsg::TranscriptHistory { session, start, before, data, agent });
-                                }
+                                let (start, data) = page.unwrap_or((before, String::new()));
+                                let st = shared.lock().await;
+                                st.send_to(client, ServerMsg::TranscriptHistory { session, start, before, data, agent });
                             });
                         }
                     }
