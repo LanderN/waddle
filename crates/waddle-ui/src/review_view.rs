@@ -135,6 +135,7 @@ pub struct ReviewView {
     files: Vec<ReviewFile>,
     loading: bool,
     diff_req_id: u64,
+    line_req_id: u64,
     loaded_key: Option<LoadedKey>,
     /// Expanded unchanged context lines cached by `(file_path, 1-based new_line_number)`.
     expanded_lines: HashMap<(String, usize), String>,
@@ -218,6 +219,7 @@ impl ReviewView {
             files: Vec::new(),
             loading: false,
             diff_req_id: 0,
+            line_req_id: 0,
             loaded_key: None,
             expanded_lines: HashMap::new(),
             pending_line_reqs: HashMap::new(),
@@ -331,6 +333,14 @@ impl ReviewView {
         if request_id != self.diff_req_id {
             return;
         }
+        let trees = |files: &[ReviewFile]| -> Vec<_> {
+            files.iter().filter_map(|f| Some((f.path.clone(), f.after_tree.clone()?))).collect()
+        };
+        // Context lines read from the old trees, also while this diff loaded, don't fit the new ones.
+        if trees(&self.files) != trees(&git_files) {
+            self.expanded_lines.clear();
+            self.pending_line_reqs.clear();
+        }
         let (_, range) = self.scope_inputs();
         self.files = review::merge_files(git_files, review::tool_review_files(&self.transcript, range));
         self.loading = false;
@@ -383,7 +393,8 @@ impl ReviewView {
         if self.loaded_key.as_ref() == Some(&key) {
             return;
         }
-        if self.loaded_key.as_ref().is_some_and(|prev| prev.repos != key.repos) {
+        // Without a snapshot, context lines come from the file as it is on disk.
+        if repos.is_empty() {
             self.expanded_lines.clear();
             self.pending_line_reqs.clear();
         }
@@ -413,8 +424,8 @@ impl ReviewView {
         if start_line == 0 || end_line < start_line {
             return;
         }
-        self.diff_req_id += 1;
-        let req_id = self.diff_req_id;
+        self.line_req_id += 1;
+        let req_id = self.line_req_id;
         self.pending_line_reqs.insert(req_id, (file.path.clone(), start_line));
         self.client.send(ClientMsg::ReadReviewLines {
             session: self.session.clone(),
