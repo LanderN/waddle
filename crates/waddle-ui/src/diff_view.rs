@@ -80,9 +80,10 @@ pub(crate) fn hunk_lines(old_start: Option<usize>, new_start: Option<usize>, lin
     let mut out = vec![];
     let mut spans = vec![];
     for raw in lines {
+        let raw = review::cut_line(raw);
         let (sign, text) = raw.split_at(raw.chars().next().map_or(0, char::len_utf8));
         let side = match sign { " " => CommentSide::Context, "-" => CommentSide::Removed, "+" => CommentSide::Added, _ => {
-            out.push(Line { side: None, old: None, new: None, text: raw.clone(), raw: None, styles: vec![] });
+            out.push(Line { side: None, old: None, new: None, text: raw.to_string(), raw: None, styles: vec![] });
             spans.push(0..0);
             continue;
         } };

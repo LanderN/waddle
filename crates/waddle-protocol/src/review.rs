@@ -1,6 +1,7 @@
 //! Turn and session change summaries, unified diff parsing, inline word-diff spans, and inline
 //! review comment formatting. Pure Rust shared across server, desktop, and wasm32.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -18,6 +19,17 @@ pub const MAX_FILES: usize = 2000;
 const MAX_FILE_LINES: usize = 5000;
 const MAX_FILE_BYTES: usize = 512 << 10;
 const MAX_DIFF_BYTES: usize = 4 << 20;
+
+/// How much of one line a diff shows, in characters: a minified file can be a single line.
+const MAX_LINE_CHARS: usize = 2000;
+
+/// `line`, cut to `MAX_LINE_CHARS`.
+pub fn cut_line(line: &str) -> Cow<'_, str> {
+    match line.char_indices().nth(MAX_LINE_CHARS) {
+        Some((at, _)) => format!("{}… +{} characters", &line[..at], line[at..].chars().count()).into(),
+        None => line.into(),
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

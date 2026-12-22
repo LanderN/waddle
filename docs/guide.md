@@ -373,7 +373,7 @@ track for a running subagent or the call claude's turn waits on, else the tool's
   changes, the card and the pane say that the diff may include earlier ones. New files that git doesn't track are left
   out above 5 MiB each, or beyond 2000 files or 100 MiB per repo, and a turn lists at most 2000
   changed files per repo; the card and the Review pane then say the diff is incomplete. The pane shows
-  the first 5000 lines or 512 KiB of a file's diff, and 4 MiB of diff per repo, and says where it cuts. When git takes more than 30 seconds, the turn goes on without a
+  the first 5000 lines or 512 KiB of a file's diff, 2000 characters of a line, and 4 MiB of diff per repo, and says where it cuts. When git takes more than 30 seconds, the turn goes on without a
   snapshot and its card says so; the chat's later turns then give git 2 seconds, until its session restarts. A turn's diff stays readable after its worktree is removed. Archiving a chat deletes
   its snapshots, after which its diffs show only the agent's own edits. Click `+N more
   lines` or `+10` to expand unchanged context, and click `+` on any diff line to add draft inline

@@ -710,7 +710,7 @@ impl ReviewView {
     /// Whether `file` lists `c`: it was written on this diff, or on another one with the same code
     /// on that line.
     fn shows(&self, file: &ReviewFile, c: &ReviewComment) -> bool {
-        let has_line = || file.hunks.iter().filter_map(|h| h.line_at(c.line, c.side)).any(|l| l == c.code);
+        let has_line = || file.hunks.iter().filter_map(|h| h.line_at(c.line, c.side)).any(|l| review::cut_line(l) == c.code);
         c.path == file.path && (self.in_scope(c.turn.as_deref()) || has_line())
     }
 
