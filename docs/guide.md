@@ -873,7 +873,9 @@ An agent runs something the person should see (a dev server, a watcher, a test r
 the command in an hc terminal (in `--folder`, relative to the current folder, which is also the
 default), shows it right of (default) or under the calling chat's pane (the other way when only that
 fits; see [Panes](#panes)), and prints the terminal's address for `hc read`, `hc wait`, `hc send`
-and `hc kill`.
+and `hc kill`. Once the tab has agents' terminals beside the chat, the next one goes on top of their
+column (the one with the most of them) instead of right of the chat; `--place down` still puts it
+under the chat.
 
 With `--name` (a-z, 0-9, `-` and `_`, at most 25), a second split of that name in the same task
 (`WADDLE_TASK`, which Waddle gives its agents: the session's task folder, else its own; else

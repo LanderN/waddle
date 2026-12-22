@@ -1023,8 +1023,7 @@ impl ServerState {
         });
         if !replaced {
             let pane = self.pane_beside(session.as_ref());
-            let dir = if split.down { Dir::Down } else { Dir::Right };
-            self.layout.split_beside(pane, dir, content);
+            if split.down { self.layout.split_beside(pane, Dir::Down, content) } else { self.layout.stack_beside(pane, content) };
         }
         self.emit_layout();
     }

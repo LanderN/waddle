@@ -218,6 +218,22 @@ impl Node {
         }
     }
 
+    /// The columns beside `pane`: the largest parts without it whose first split, if any, is down.
+    fn columns(&mut self, pane: u64) -> Vec<&mut Node> {
+        if !matches!(self, Node::Split { dir: Dir::Right, .. }) && !self.contains(pane) { return vec![self] }
+        let Node::Split { first, second, .. } = self else { return vec![] };
+        let mut columns = first.columns(pane);
+        columns.append(&mut second.columns(pane));
+        columns
+    }
+
+    /// How many terminals `waddle split` opened it shows.
+    fn agent_splits(&self) -> usize {
+        let mut panes = Vec::new();
+        self.panes(&mut panes);
+        panes.iter().filter(|p| matches!(p.1, Content::Terminal { split: true, .. })).count()
+    }
+
     /// Puts `new` beside the pane: a split along `dir`, `new` first when `before`.
     fn insert(&mut self, pane: u64, dir: Dir, new: Node, before: bool) -> bool {
         if !self.split(pane, dir, new) { return false }
@@ -449,6 +465,19 @@ impl Layout {
         id
     }
 
+    /// Puts an agent's terminal on top of the column beside `pane` with the most of them, else right
+    /// of `pane`, leaving the focus alone.
+    pub fn stack_beside(&mut self, pane: u64, content: Content) -> u64 {
+        let tab = self.tabs.iter_mut().find(|t| t.root.contains(pane));
+        let column = tab.and_then(|t| t.root.columns(pane).into_iter().filter(|c| c.agent_splits() > 0).max_by_key(|c| c.agent_splits()));
+        let Some(column) = column else { return self.split_beside(pane, Dir::Right, content) };
+        let id = self.next_id;
+        self.next_id += 1;
+        let below = std::mem::replace(column, Node::Pane { id: 0, content: Content::Empty });
+        *column = Node::Split { dir: Dir::Down, ratio: 0.5, first: Box::new(Node::Pane { id, content }), second: Box::new(below) };
+        id
+    }
+
     pub fn task_focus(&self, task: &Path) -> Option<u64> {
         self.tabs.iter().find(|t| t.task.as_deref() == Some(task)).map(|t| t.focus)
     }
@@ -559,6 +588,27 @@ mod tests {
         l.split_beside(b, Dir::Right, Content::Empty);
         let Node::Split { dir: Dir::Right, second, .. } = &l.tab().root else { panic!() };
         assert!(matches!(**second, Node::Split { dir: Dir::Down, .. }));
+    }
+
+    #[test]
+    fn an_agents_terminals_stack_in_one_column_the_newest_on_top() {
+        let term = |n: &str| Content::Terminal { address: n.into(), owned: true, split: true };
+        let mut l = Layout { area: (1000., 1000.), ..Layout::default() };
+        let chat = l.place(Content::Chat("a".into()));
+        let own = l.split(Dir::Right, Content::Terminal { address: "own".into(), owned: true, split: false });
+        let first = l.stack_beside(chat, term("t1"));
+        let second = l.stack_beside(chat, term("t2"));
+        let third = l.stack_beside(chat, term("t3"));
+        let mut rects = Vec::new();
+        l.tab().root.rects(Rect { x: 0., y: 0., w: 1., h: 1. }, &mut rects);
+        assert_eq!(rects.iter().map(|r| r.0).collect::<Vec<_>>(), [chat, third, second, first, own]);
+        assert!(rects[1..4].iter().all(|r| (r.1.x, r.1.w) == (0.25, 0.25)));
+        // Under the chat, where a narrow window puts the first one, they stack below it.
+        let mut l = Layout::default();
+        let chat = l.place(Content::Chat("a".into()));
+        let first = l.split_beside(chat, Dir::Down, term("t1"));
+        let second = l.stack_beside(chat, term("t2"));
+        assert_eq!(l.all().into_iter().map(|p| p.1).collect::<Vec<_>>(), [chat, second, first]);
     }
 
     #[test]
