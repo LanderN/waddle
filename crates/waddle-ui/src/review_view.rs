@@ -474,11 +474,11 @@ impl ReviewView {
     }
 
     fn switch_turn(&mut self, turn: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_scope(turn.clone(), None, cx);
-        let session = self.session.clone();
-        self.app
-            .update(cx, |app, cx| app.open_review(&session, turn, None, window, cx))
-            .ok();
+        let (app, session) = (self.app.clone(), self.session.clone());
+        // Deferred: it updates this view, which is being updated here.
+        window.defer(cx, move |window, cx| {
+            app.update(cx, |app, cx| app.open_review(&session, turn, None, window, cx)).ok();
+        });
     }
 
     fn select_file(&mut self, path: String, cx: &mut Context<Self>) {

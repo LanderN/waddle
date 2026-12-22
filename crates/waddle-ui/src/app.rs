@@ -1202,12 +1202,9 @@ impl Waddle {
     }
 
     fn notify_review_session(&self, session: &str, cx: &mut Context<Self>) {
-        if let Some(chat) = self.chats.get(session) {
-            chat.update(cx, |_, cx| cx.notify());
-        }
-        if let Some(rv) = self.review_views.get(session) {
-            rv.update(cx, |_, cx| cx.notify());
-        }
+        // By id: the view that changed the comments is being updated, so it can't be updated here.
+        let views = [self.chats.get(session).map(Entity::entity_id), self.review_views.get(session).map(Entity::entity_id)];
+        for id in views.into_iter().flatten() { App::notify(cx, id) }
         cx.notify();
     }
 
