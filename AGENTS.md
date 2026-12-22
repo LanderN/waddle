@@ -167,6 +167,8 @@ doesn't say it.
   transcript of the conversation that has one.
 - **Tab view**: layout ops from a window in tab view carry no size, so the server places new panes
   by the last size a window showing the splits reported.
+- **Named splits**: the server matches the hex suffix of a terminal's hc name against the codes of
+  the sessions' folders and sends the name without it as `TerminalInfo::split_name`.
 - **Agent splits**: `layout.json` marks the panes `waddle split` opened, so an exited one whose
   screen is gone closes after a restart.
 - **Agent CLI chats**: images, and a first message over 64 KiB, are saved under

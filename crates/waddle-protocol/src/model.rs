@@ -126,6 +126,9 @@ pub struct TerminalInfo {
     /// while a pane shows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// The `<name>` of a `waddle split --name`, whose hc name also carries its task's code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split_name: Option<String>,
 }
 
 impl TerminalInfo {
@@ -137,9 +140,9 @@ impl TerminalInfo {
         self.address.split_once('/').map(|(m, _)| m)
     }
 
-    /// What to call it: its title, else its hc name, else its command.
+    /// What to call it: its title, else its split's name, else its hc name, else its command.
     pub fn label(&self) -> &str {
-        self.title.as_deref().or(self.name.as_deref()).unwrap_or(&self.agent)
+        self.title.as_deref().or(self.split_name.as_deref()).or(self.name.as_deref()).unwrap_or(&self.agent)
     }
 
     pub fn word(&self) -> &str {
@@ -777,7 +780,9 @@ mod tests {
     fn a_terminal_is_called_by_its_title_else_its_name_else_its_command() {
         let mut t: TerminalInfo = serde_json::from_str(r#"{"address":"t1","state":"live","agent":"bash"}"#).unwrap();
         assert_eq!(t.label(), "bash");
-        t.name = Some("dev".into());
+        t.name = Some("dev-8e40d4".into());
+        assert_eq!(t.label(), "dev-8e40d4");
+        t.split_name = Some("dev".into());
         assert_eq!(t.label(), "dev");
         t.title = Some("htop".into());
         assert_eq!(t.label(), "htop");

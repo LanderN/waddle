@@ -810,7 +810,8 @@ With `--name` (a-z, 0-9, `-` and `_`, at most 25), a second split of that name i
 (`WADDLE_TASK`, which Waddle gives its agents: the session's task folder, else its own; else
 `WADDLE_SESSION`, else the current folder) ends the first one's program if it still runs, removes it
 and shows the new one in its pane, in the same place; with no such pane it opens as usual. The hc
-name is `<name>-<6 hex digits from the task>`, as hc names are unique on a machine.
+name is `<name>-<6 hex digits from the task>`, as hc names are unique on a machine; Waddle shows
+just `<name>` in the pane's header, the sidebar, the pane list and the command palette.
 
 The focused pane keeps the focus; when no pane shows the calling chat, its task's tab comes up and
 the split goes beside that tab's focused pane. hc keeps no screen once a program exits, so

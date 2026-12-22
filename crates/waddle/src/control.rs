@@ -505,9 +505,14 @@ pub fn split(args: &[String]) -> i32 {
 /// would refuse once suffixed.
 fn terminal_name(name: &str, scope: &str) -> Option<String> {
     let valid = (1..=25).contains(&name.len()) && name.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_'));
-    // FNV-1a: the same suffix from every build of `waddle`.
+    valid.then(|| format!("{name}-{}", scope_code(scope)))
+}
+
+/// What `terminal_name` appends for `scope`.
+pub fn scope_code(scope: &str) -> String {
+    // FNV-1a: the same code from every build of `waddle`.
     let hash = scope.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
-    valid.then(|| format!("{name}-{:06x}", hash & 0xff_ffff))
+    format!("{:06x}", hash & 0xff_ffff)
 }
 
 /// Ends and removes the terminal going by `name`, if hc has one, so a new one can take the

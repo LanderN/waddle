@@ -1131,6 +1131,7 @@ mod tests {
             exit_code: None,
             reason: None,
             title: None,
+            split_name: None,
         };
         let split = HashMap::from([("t1".to_string(), a.clone()), ("t2".to_string(), PathBuf::from("/gone"))]);
         assert_eq!(owner_task(&term("t1", "/tmp/s/scratchpad"), &tasks, &split), Some(a.clone()));

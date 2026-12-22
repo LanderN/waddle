@@ -723,6 +723,7 @@ impl ServerState {
     }
 
     fn apply_terminals(&mut self, mut list: Vec<TerminalInfo>) {
+        name_splits(&mut list, &self.sessions);
         for t in &mut list {
             t.cwd = projects::through_links(&t.cwd, &self.links);
             t.title = self.term_hub.title(&t.address);
@@ -3273,6 +3274,22 @@ fn strings(v: &Value) -> Vec<String> {
     v.as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect()
 }
 
+/// Sets `split_name` on the terminals `waddle split --name` made: those whose hc name ends in the
+/// code of a session's folder (its `WADDLE_TASK`) or of their own folder, on their machine.
+fn name_splits(list: &mut [TerminalInfo], sessions: &[Session]) {
+    let code = |folder: &Path| {
+        let (machine, folder) = machine::split(folder);
+        (machine.map(String::from), control::scope_code(&folder.to_string_lossy()))
+    };
+    let codes: HashSet<_> = sessions.iter().map(|s| code(s.folder())).collect();
+    // A list applied again has its folders rewritten (`through_links`) and its names set.
+    for t in list.iter_mut().filter(|t| t.split_name.is_none()) {
+        let Some((name, suffix)) = t.name.as_deref().and_then(|n| n.rsplit_once('-')) else { continue };
+        let key = (t.machine().map(String::from), suffix.to_string());
+        t.split_name = (codes.contains(&key) || code(&t.cwd) == key).then(|| name.to_string());
+    }
+}
+
 fn session_activity_ms(s: &Session) -> u64 {
     let modified = modified_ms(&store::transcript_path(&s.id));
     if modified > 0 { modified } else { s.created_ms }
@@ -3450,6 +3467,25 @@ mod tests {
     }
 
     #[test]
+    fn only_a_named_splits_own_task_code_is_left_out_of_its_name() {
+        let session = |folder: &str| Session { task: Some(folder.into()), ..Session::default() };
+        let sessions = [session("/tasks/a"), session("/tasks/b"), session("mac:/tasks/c")];
+        let shown = |address: &str, name: String, cwd: &str| {
+            let info = serde_json::json!({"address": address, "name": name, "state": "live", "agent": "cargo", "cwd": cwd});
+            let mut list = [serde_json::from_value::<TerminalInfo>(info).unwrap()];
+            name_splits(&mut list, &sessions);
+            list[0].label().to_string()
+        };
+        let named = |name: &str, scope: &str| format!("{name}-{}", control::scope_code(scope));
+        assert_eq!(shown("t1", named("build", "/tasks/a"), "/repo"), "build");
+        assert_eq!(shown("t2", named("build", "/tasks/b"), "/repo"), "build");
+        assert_eq!(shown("mac/t1", named("dev-server", "/tasks/c"), "mac:/repo"), "dev-server");
+        assert_eq!(shown("t3", named("logs", "/repo"), "/repo"), "logs");
+        assert_eq!(shown("t4", named("build", "/tasks/c"), "/repo"), named("build", "/tasks/c"));
+        assert_eq!(shown("t5", "fix-8e40d4".into(), "/repo"), "fix-8e40d4");
+    }
+
+    #[test]
     fn settle_starting_reports_a_chat_whose_terminal_went_live() {
         let term = |state: &str| TerminalInfo {
             address: "t1".into(),
@@ -3462,6 +3498,7 @@ mod tests {
             exit_code: None,
             reason: None,
             title: None,
+            split_name: None,
         };
         let mut starting: HashMap<String, Instant> = [("a".to_string(), Instant::now())].into();
         let mut terms = HashMap::from([("a".to_string(), term("finished"))]);
