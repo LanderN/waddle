@@ -1522,9 +1522,12 @@ impl ReviewView {
         for repo in self.files.iter().filter_map(|f| f.repo.as_deref()) {
             *listed.entry(repo).or_default() += 1;
         }
-        let text = omitted_text(self.scope_turns().iter().map(|t| t.omitted).sum()).or_else(|| {
-            listed.values().any(|n| *n >= review::MAX_FILES).then(|| format!("Incomplete diff · first {} files per repo", review::MAX_FILES))
-        })?;
+        // The turns' counts don't add up for the session: one file can be left out of several.
+        let text = omitted_text(self.current_turn().map_or(0, |t| t.omitted))
+            .or_else(|| listed.values().any(|n| *n >= review::MAX_FILES)
+                .then(|| format!("Incomplete diff · first {} files per repo", review::MAX_FILES)))
+            .or_else(|| self.scope_turns().iter().any(|t| t.omitted > 0)
+                .then(|| "Incomplete diff · some changed files left out".into()))?;
         Some(div().flex_none().px(theme::PANEL_PAD).py(theme::TIGHT_GAP).text_xs().text_color(theme::warning()).child(text))
     }
 
