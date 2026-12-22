@@ -137,7 +137,8 @@ impl Waddle {
         if self.live_or_starting(id) { acts.push(Act::End) }
         else if self.has_transcript(id) { acts.push(Act::Resume) }
         if s.can_switch_mode() { acts.push(if s.cli { Act::SwitchToChat } else { Act::SwitchToCli }) }
-        if !s.cli { acts.push(Act::Review) }
+        // A bot's transcript, which the pane reads whole, only ever grows.
+        if !s.cli && s.bot.is_none() { acts.push(Act::Review) }
         acts.push(Act::Rename);
         if s.bot.is_some() {
             acts.push(Act::OpenMemory);
