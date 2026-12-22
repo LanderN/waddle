@@ -1047,14 +1047,11 @@ impl ChatView {
         let file_rows = expanded.then(|| {
             let row = |i: usize, path: Option<String>| {
                 let (app, session, turn_id) = (self.app.clone(), self.session.clone(), turn.id.clone());
-                div()
-                    .id(("turn-file", turn_idx * (TURN_FILES + 1) + i))
+                ui::list_row(("turn-file", turn_idx * (TURN_FILES + 1) + i), false)
                     .min_h(if touch { theme::TOUCH_SM } else { theme::LINE })
-                    .px(theme::PANEL_PAD)
-                    .flex()
+                    // With the list's own padding, the text lines up with the card's header.
+                    .px(Rems(theme::PANEL_PAD.0 - theme::TIGHT_GAP.0))
                     .items_center()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme::selected()))
                     .on_click(move |_, window, cx| {
                         app.update(cx, |app, cx| app.open_review(&session, Some(turn_id.clone()), path.clone(), window, cx)).ok();
                     })
@@ -1069,7 +1066,7 @@ impl ChatView {
             div()
                 .border_t_1()
                 .border_color(theme::divider())
-                .py(theme::TIGHT_GAP)
+                .p(theme::TIGHT_GAP)
                 .flex()
                 .flex_col()
                 .children(rows)
