@@ -47,6 +47,8 @@ const SLIDE: f32 = 30.;
 /// How far a message rises: one sent from the composer, and one that comes in.
 const SENT: f32 = 40.;
 const CAME_IN: f32 = 10.;
+/// The size an image that comes from nowhere in particular grows from.
+const SMALLER: f32 = 0.95;
 
 fn ease(t: f32) -> f32 {
     cubic_bezier(0.2, 0.8, 0.2, 1.)(t)
@@ -91,6 +93,16 @@ impl Shown {
         }
         self.state.sample(if on { 1. } else { 0. }, over(if on { open } else { close }), window, cx).value
     }
+}
+
+/// The way from `a` to `b`, `t` of it done.
+pub fn between(a: Bounds<Pixels>, b: Bounds<Pixels>, t: f32) -> Bounds<Pixels> {
+    Bounds::new(a.origin.lerp(&b.origin, t), size(a.size.width.lerp(&b.size.width, t), a.size.height.lerp(&b.size.height, t)))
+}
+
+/// Something at `place` that is `shown` this far, growing slightly around its centre.
+pub fn grown(place: Bounds<Pixels>, shown: f32) -> Bounds<Pixels> {
+    Bounds::centered_at(place.center(), place.size.map(|s| s * SMALLER.lerp(&1., shown)))
 }
 
 /// `child`, filling its parent, as a dialog that is `shown` this far: it fades in and rises.
@@ -236,9 +248,7 @@ impl Glide {
         let seen = |p: Place| view.intersects(&(p.bounds + origin));
         self.drawn = match (to, self.run.at(GLIDE)) {
             (Some(to), Some(t)) if seen(self.from) && seen(to) => {
-                let (a, b) = (self.from.bounds, to.bounds);
-                let size = size(a.size.width.lerp(&b.size.width, t), a.size.height.lerp(&b.size.height, t));
-                Some(Place { bounds: Bounds::new(a.origin.lerp(&b.origin, t), size), radius: self.from.radius.lerp(&to.radius, t) })
+                Some(Place { bounds: between(self.from.bounds, to.bounds, t), radius: self.from.radius.lerp(&to.radius, t) })
             }
             _ => to,
         };

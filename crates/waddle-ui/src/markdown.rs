@@ -369,8 +369,8 @@ pub fn dress(view: TextView, ctx: &Context) -> TextView {
         .on_link_click(move |url, event, window, cx| {
             if !follows(event) { return }
             if let Some(bytes) = loaded(url, &click_images, click_cwd.as_deref()) {
-                let image = cached_image(&mut click_images.0.lock().unwrap().decoded, &bytes).0;
-                click_app.update(cx, |app, cx| app.show_image(image, window, cx)).ok();
+                let CachedImage { image, spot, .. } = cached_image(&mut click_images.0.lock().unwrap().decoded, &bytes);
+                click_app.update(cx, |app, cx| app.show_image(image, spot, window, cx)).ok();
                 return;
             }
             match source(url) {
@@ -431,7 +431,7 @@ fn inline_image(target: &Source, images: &Images, chat: &WeakEntity<ChatView>, w
     let mut cache = images.0.lock().unwrap();
     let ImageCache { loads, decoded } = &mut *cache;
     let image = match loads.get(&key) {
-        Some(Load::Ready(bytes)) => cached_image(decoded, bytes).0,
+        Some(Load::Ready(bytes)) => cached_image(decoded, bytes).image,
         Some(Load::Failed) => return Some(Err(ImageCacheError::Asset(format!("Can't load {key}").into()))),
         Some(Load::Pending) => return None,
         None => {

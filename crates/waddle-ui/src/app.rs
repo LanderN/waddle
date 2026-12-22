@@ -73,6 +73,7 @@ struct Overlays {
     modal: Shown,
     /// The open modal, or the one fading out.
     last_modal: Option<Modal>,
+    image: Shown,
     prefix: Shown,
     sidebar: Shown,
     alert: Shown,
@@ -664,14 +665,13 @@ impl Waddle {
             }
             ServerMsg::ShowImages { images } => {
                 use base64::Engine as _;
-                self.images = images
+                let images = images
                     .iter()
                     .filter_map(|b| base64::engine::general_purpose::STANDARD.decode(b).ok())
                     .filter_map(|bytes| Some(ImageBytes { kind: ImageKind::sniff(&bytes)?, bytes: bytes.into() }))
                     .map(|b| crate::chat_view::to_gpui_image(&b))
                     .collect();
-                self.image_view.show(self.images.first().map(|i| &**i));
-                self.sync_views(window, cx);
+                self.show_images(images, Default::default(), window, cx);
             }
             ServerMsg::CronChecked { cron, schedule, next_run, error } => {
                 let reading = match error {

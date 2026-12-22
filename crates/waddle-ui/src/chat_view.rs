@@ -38,6 +38,7 @@ use gpui_kit::component::{Icon, Sizable};
 
 use crate::chat_menu;
 use crate::diff_view;
+use crate::image_viewer::Spot;
 use crate::markdown;
 use crate::motion::{self, Arrival};
 use crate::platform;
@@ -49,10 +50,12 @@ use crate::tool_view::{self, Hunk};
 const REJECTED: &str = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file).";
 const REJECTED_NOTE: &str = "Note: The user's next message may contain a correction or preference. Pay close attention — if they explain what went wrong or how they'd prefer you to work, consider saving that to memory for future sessions.";
 
+#[derive(Clone)]
 pub(crate) struct CachedImage {
     src: Arc<[u8]>,
-    image: Arc<Image>,
+    pub image: Arc<Image>,
     size: Option<(u32, u32)>,
+    pub spot: Arc<Spot>,
 }
 
 pub struct ChatView {
@@ -2652,9 +2655,6 @@ fn avatar_el(avatar: &Avatar) -> AnyElement {
     }.into_any_element()
 }
 
-/// An image at its own size, scaled down to fit `room` and the caps, keeping its aspect ratio
-/// (an `img` keeps its own height when only its width is capped); a click opens it large (see
-/// `Waddle::show_image`).
 pub(crate) fn to_gpui_image(img_bytes: &ImageBytes) -> Arc<Image> {
     let format = match img_bytes.kind {
         ImageKind::Png => ImageFormat::Png,
@@ -2665,20 +2665,24 @@ pub(crate) fn to_gpui_image(img_bytes: &ImageBytes) -> Arc<Image> {
     Arc::new(Image::from_bytes(format, img_bytes.bytes.to_vec()))
 }
 
-pub(crate) fn cached_image(cache: &mut HashMap<usize, CachedImage>, img_bytes: &ImageBytes) -> (Arc<Image>, Option<(u32, u32)>) {
+pub(crate) fn cached_image(cache: &mut HashMap<usize, CachedImage>, img_bytes: &ImageBytes) -> CachedImage {
     let key = Arc::as_ptr(&img_bytes.bytes) as *const () as usize;
     if let Some(hit) = cache.get(&key)
         && Arc::ptr_eq(&hit.src, &img_bytes.bytes)
     {
-        return (hit.image.clone(), hit.size);
+        return hit.clone();
     }
     let image = to_gpui_image(img_bytes);
     let size = image::ImageReader::new(std::io::Cursor::new(&image.bytes)).with_guessed_format().ok()
         .and_then(|r| r.into_dimensions().ok()).filter(|&(w, h)| w > 0 && h > 0);
-    cache.insert(key, CachedImage { src: img_bytes.bytes.clone(), image: image.clone(), size });
-    (image, size)
+    let new = CachedImage { src: img_bytes.bytes.clone(), image, size, spot: Arc::default() };
+    cache.insert(key, new.clone());
+    new
 }
 
+/// An image at its own size, scaled down to fit `room` and the caps, keeping its aspect ratio
+/// (an `img` keeps its own height when only its width is capped); a click opens it large (see
+/// `Waddle::show_image`).
 pub(crate) fn image_el(
     img_bytes: &ImageBytes,
     cache: &mut HashMap<usize, CachedImage>,
@@ -2686,19 +2690,23 @@ pub(crate) fn image_el(
     room: Rems,
     rem: Pixels,
 ) -> Stateful<Div> {
-    let (image, size) = cached_image(cache, img_bytes);
-    let big = image.clone();
+    let CachedImage { image, size, spot, .. } = cached_image(cache, img_bytes);
+    let (big, out) = (image.clone(), spot.is_out());
+    let mut mark = None;
     let el = match size {
         Some((w, h)) => {
             let (w, h) = (w as f32 / f32::from(rem), h as f32 / f32::from(rem));
             let scale = (room.0 / w).min(theme::IMAGE.0 / w).min(theme::LIST.0 / h).min(1.);
-            img(image).w(rems(w * scale)).h(rems(h * scale))
+            let (w, h) = (rems(w * scale), rems(h * scale));
+            mark = Some(spot.mark().absolute().top_0().left_0().w(w).h(h));
+            img(image).w(w).h(h)
         }
         None => img(image).max_w(theme::IMAGE).max_h(theme::LIST),
     };
     div().id(("image", big.id() as usize)).cursor_pointer()
-        .on_click(move |_, window, cx| { app.update(cx, |app, cx| app.show_image(big.clone(), window, cx)).ok(); })
-        .child(el.object_fit(ObjectFit::Contain))
+        .on_click(move |_, window, cx| { app.update(cx, |app, cx| app.show_image(big.clone(), spot.clone(), window, cx)).ok(); })
+        .child(el.object_fit(ObjectFit::Contain).when(out, |i| i.opacity(0.)))
+        .children(mark)
 }
 
 /// A `ui::text_button` that runs `on_click`.

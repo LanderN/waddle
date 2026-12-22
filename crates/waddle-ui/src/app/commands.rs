@@ -15,8 +15,10 @@ use waddle_protocol::model::Closing;
 use waddle_protocol::time;
 use waddle_protocol::wire::{ClientMsg, LayoutOp};
 
-use super::{Leaving, Modal, Waddle};
+use super::{Leaving, Modal, Shown, Waddle};
 use crate::actions::{self, Act};
+use crate::image_viewer::Spot;
+use crate::motion;
 use crate::theme;
 use crate::ui::{self, hint, item_row, list_row};
 
@@ -659,56 +661,56 @@ impl Waddle {
         ))
     }
 
-    pub fn show_image(&mut self, image: Arc<Image>, window: &mut Window, cx: &mut Context<Self>) {
-        self.image_view.show(Some(&image));
-        self.images = vec![image];
+    /// Opens `image` large, growing from its `spot` in a chat.
+    pub fn show_image(&mut self, image: Arc<Image>, spot: Arc<Spot>, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_images(vec![image], spot, window, cx);
+    }
+
+    /// Opens the first of `images`, which stands at `spot`; closing it shows the next.
+    pub(super) fn show_images(&mut self, images: Vec<Arc<Image>>, spot: Arc<Spot>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(first) = images.first() {
+            if self.images.is_empty() && self.image_view.image() != Some(first) { self.overlays.image = Shown::default() }
+            self.image_view.show(first.clone(), spot);
+        }
+        self.images = images;
         self.sync_views(window, cx);
     }
 
     pub(super) fn close_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.images.remove(0);
-        self.image_view.show(self.images.first().map(|i| &**i));
+        self.image_view.end_drag();
+        if let Some(next) = self.images.first() { self.image_view.show(next.clone(), Arc::default()) }
         self.sync_views(window, cx);
     }
 
-    pub(super) fn image_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let image = self.images.first()?.clone();
+    /// The image viewer, or the last image on its way back.
+    pub(super) fn image_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let open = !self.images.is_empty();
+        let shown = self.overlays.image.sample(open, motion::PLACE, motion::PLACE, window, cx);
+        if !open && shown <= 0. {
+            self.image_view.clear();
+            return None;
+        }
         let touch = crate::platform::is_touch(cx);
         let close = cx.listener(|this, _, window, cx| this.close_image(window, cx));
         let view = &self.image_view;
-        let cell = view.view_cell();
-        let picture = match view.image_bounds() {
-            Some(b) => img(image).absolute().left(b.origin.x).top(b.origin.y).w(b.size.width).h(b.size.height),
-            // Not measured yet: the next frame places it.
-            None => img(image).size_full().opacity(0.),
-        };
+        let picture = view.picture(shown)?;
         let label = view.scale().map(|s| format!("{:.0}%", s * 100.));
-        Some(
+        let overlay =
             div()
                 .id("image-scrim")
                 .absolute()
                 .inset_0()
                 .occlude()
                 .p(if touch { theme::PANEL_PAD } else { theme::CARD_PAD })
-                .bg(theme::scrim())
+                .bg(theme::scrim().opacity(shown))
                 .on_click(cx.listener(|this, _, window, cx| this.close_image(window, cx)))
                 .child(
                     div()
                         .id("image-view")
                         .relative()
                         .size_full()
-                        .overflow_hidden()
                         .when(view.pannable(), |d| d.cursor(if view.dragging() { CursorStyle::ClosedHand } else { CursorStyle::OpenHand }))
-                        .child(
-                            canvas(move |bounds, window, _| {
-                                if cell.get() != Some(bounds) {
-                                    cell.set(Some(bounds));
-                                    window.refresh();
-                                }
-                            }, |_, _, _, _| {})
-                            .absolute()
-                            .size_full(),
-                        )
                         .child(picture)
                         .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, _, cx| {
                             // A click beside the image is the scrim's, which closes it.
@@ -762,6 +764,7 @@ impl Waddle {
                         .bg(theme::selected())
                         .text_size(theme::TEXT_TINY)
                         .text_color(theme::faint())
+                        .opacity(shown)
                         .child(l)
                 }))
                 .child(
@@ -775,14 +778,14 @@ impl Waddle {
                         .rounded(theme::RADIUS)
                         .cursor_pointer()
                         .bg(theme::selected())
+                        .opacity(shown)
                         .hover(|s| s.opacity(0.9))
                         // Else the scrim's click closes the next image too.
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(close)
                         .child(Icon::new(IconName::Close).size(if touch { theme::ICON_LG } else { theme::ICON }).text_color(theme::text())),
-                )
-                .into_any_element(),
-        )
+                );
+        Some(if open { overlay.into_any_element() } else { motion::inert(overlay).into_any_element() })
     }
 
     pub(super) fn picker_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {

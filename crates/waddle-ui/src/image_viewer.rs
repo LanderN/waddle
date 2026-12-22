@@ -2,19 +2,50 @@
 //!
 //! Scales are logical pixels per image pixel. With no zoom set the image shows at
 //! `min(100%, fit)`, following window resizes; the first zoom or pan pins the scale.
+//!
+//! An image clicked in a chat grows from its `Spot` there and goes back to it.
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 
 use gpui_kit::*;
+
+use crate::motion;
 
 const MAX_SCALE: f32 = 8.;
 const MIN_SCALE: f32 = 0.1;
 /// Zoom per wheel notch, per `+`/`-` press, and per 100 px of a pixel-precise scroll.
 pub const STEP: f32 = 1.25;
 
+/// Where an image stands in a chat.
 #[derive(Default)]
+pub struct Spot {
+    /// Its bounds and the part of the window they are seen through, laid out this frame; the
+    /// viewer, which is laid out after the chats, takes them.
+    place: Mutex<Option<(Bounds<Pixels>, Bounds<Pixels>)>>,
+    /// Whether the viewer has the image, which leaves its spot empty.
+    out: AtomicBool,
+}
+
+impl Spot {
+    pub fn is_out(&self) -> bool {
+        self.out.load(Relaxed)
+    }
+
+    /// Records its own bounds as the spot's.
+    pub fn mark(self: &Arc<Self>) -> Canvas<()> {
+        let spot = self.clone();
+        canvas(move |bounds, window, _| *spot.place.lock().unwrap() = Some((bounds, window.content_mask().bounds)), |_, _, _, _| {})
+    }
+}
+
+#[derive(Clone, Default)]
 pub struct ImageView {
+    /// The image that is open, or on its way out.
+    image: Option<Arc<Image>>,
+    spot: Arc<Spot>,
     /// The shown image's size in pixels; `None` when its header can't be read, and the image
     /// is then sized to the view.
     size: Option<Size<f32>>,
@@ -29,19 +60,55 @@ pub struct ImageView {
 }
 
 impl ImageView {
-    /// Starts over for `image`, keeping the measured view.
-    pub fn show(&mut self, image: Option<&Image>) {
-        let size = image
-            .and_then(|i| image::ImageReader::new(std::io::Cursor::new(&i.bytes)).with_guessed_format().ok())
+    pub fn image(&self) -> Option<&Arc<Image>> {
+        self.image.as_ref()
+    }
+
+    /// Starts over for `image`, keeping the measured view. An image on its way out stays as it is
+    /// and comes back.
+    pub fn show(&mut self, image: Arc<Image>, spot: Arc<Spot>) {
+        if self.image.as_ref() == Some(&image) { return }
+        self.clear();
+        let size = image::ImageReader::new(std::io::Cursor::new(&image.bytes)).with_guessed_format().ok()
             .and_then(|r| r.into_dimensions().ok())
             .filter(|&(w, h)| w > 0 && h > 0)
             .map(|(w, h)| size(w as f32, h as f32));
-        *self = Self { size, view: self.view.clone(), ..Self::default() };
+        spot.out.store(true, Relaxed);
+        *self = Self { image: Some(image), spot, size, view: self.view.clone(), ..Self::default() };
     }
 
-    /// The cell `prepaint` stores the view's bounds in.
-    pub fn view_cell(&self) -> Rc<Cell<Option<Bounds<Pixels>>>> {
-        self.view.clone()
+    /// Lets go of the image, which is back in its spot.
+    pub fn clear(&mut self) {
+        self.spot.out.store(false, Relaxed);
+        *self = Self { view: self.view.clone(), ..Self::default() };
+    }
+
+    /// The image, `shown` this far; it fills the view and measures it.
+    pub fn picture(&self, shown: f32) -> Option<impl IntoElement + use<>> {
+        let (image, this) = (self.image.clone()?, self.clone());
+        Some(canvas(
+            move |view, window, cx| {
+                // The zoom label and the pointer were drawn for the old size.
+                if this.view.replace(Some(view)) != Some(view) { window.refresh() }
+                let (at, through, opacity) = this.drawn(view, shown);
+                let mut picture = img(image).w(at.size.width).h(at.size.height).opacity(opacity).into_any_element();
+                picture.prepaint_as_root(at.origin, at.size.map(AvailableSpace::Definite), window, cx);
+                (picture, through)
+            },
+            |_, (mut picture, through), window, cx| {
+                window.with_content_mask(Some(ContentMask { bounds: through }), |window| picture.paint(window, cx));
+            },
+        ).absolute().inset_0())
+    }
+
+    /// Where in the window to draw the image `shown` this far, what to show it through, and its
+    /// opacity. Without a spot in sight it fades in place.
+    fn drawn(&self, view: Bounds<Pixels>, shown: f32) -> (Bounds<Pixels>, Bounds<Pixels>, f32) {
+        let place = self.image_bounds().unwrap_or_default() + view.origin;
+        match self.spot.place.lock().unwrap().take().map(|(spot, seen)| (spot, spot.intersect(&seen))) {
+            Some((spot, seen)) if !seen.is_empty() => (motion::between(spot, place, shown), motion::between(seen, view, shown), 1.),
+            _ => (motion::grown(place, shown), view, shown),
+        }
     }
 
     fn view(&self) -> Option<Size<f32>> {
@@ -207,6 +274,24 @@ mod tests {
         let v = ImageView { size: img.map(|(w, h)| size(w, h)), ..Default::default() };
         v.view.set(Some(Bounds::new(point(px(100.), px(50.)), size(px(w), px(h)))));
         v
+    }
+
+    #[test]
+    fn an_image_goes_from_its_spot_in_sight_to_where_it_is_zoomed() {
+        let mut v = view(800., 600., Some((1600., 1200.)));
+        v.zoom_by(2., None);
+        let (whole, zoomed) = (v.view.get().unwrap(), v.image_bounds().unwrap() + point(px(100.), px(50.)));
+        let spot = Bounds::new(point(px(10.), px(20.)), size(px(80.), px(60.)));
+        let chat = Bounds::new(point(px(0.), px(50.)), size(px(500.), px(500.)));
+        let lay_out = |v: &ImageView, spot| *v.spot.place.lock().unwrap() = Some((spot, chat));
+        let seen = Bounds::new(point(px(10.), px(50.)), size(px(80.), px(30.)));
+        lay_out(&v, spot);
+        assert_eq!(v.drawn(whole, 0.), (spot, seen, 1.));
+        lay_out(&v, spot);
+        assert_eq!(v.drawn(whole, 1.), (zoomed, whole, 1.));
+        assert_eq!(v.drawn(whole, 1.), (zoomed, whole, 1.), "not laid out this frame");
+        lay_out(&v, spot - point(px(0.), px(100.)));
+        assert_eq!(v.drawn(whole, 0.).2, 0., "scrolled out of sight");
     }
 
     #[test]

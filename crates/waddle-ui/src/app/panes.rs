@@ -248,7 +248,8 @@ impl Waddle {
         }
 
         let dialog = self.dialog(window, cx);
-        if dialog.is_none() { layers.extend(self.image_overlay(cx)) }
+        let image = self.image_overlay(window, cx);
+        if dialog.is_none() { layers.extend(image) }
 
         let shown = self.overlays.prefix.sample(self.prefix, motion::OPEN, motion::CLOSE, window, cx);
         if shown > 0. { layers.push(layer("prefix-layer".into(), self.prefix, shown, false, self.prefix_sheet(cx))) }
