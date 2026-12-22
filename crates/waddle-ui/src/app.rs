@@ -853,10 +853,10 @@ impl Waddle {
                 Content::Review { session, turn } => {
                     let focus = self.pending_review_focus.remove(session);
                     if let Some(rv) = self.review_views.get(session).cloned() {
-                        rv.update(cx, |r, cx| r.set_scope(*turn, focus, cx));
+                        rv.update(cx, |r, cx| r.set_scope(turn.clone(), focus, cx));
                     } else {
-                        let (sid, weak, client) = (session.clone(), weak.clone(), self.client.clone());
-                        let view = cx.new(|cx| ReviewView::new(sid, *turn, focus, client, weak, window, cx));
+                        let (sid, turn, weak, client) = (session.clone(), turn.clone(), weak.clone(), self.client.clone());
+                        let view = cx.new(|cx| ReviewView::new(sid, turn, focus, client, weak, window, cx));
                         self.review_views.insert(session.clone(), view);
                     }
                 }
@@ -1141,13 +1141,13 @@ impl Waddle {
     pub fn open_review(
         &mut self,
         session: &str,
-        turn: Option<usize>,
+        turn: Option<String>,
         focus_file: Option<String>,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if let Some(rv) = self.review_views.get(session).cloned() {
-            rv.update(cx, |r, cx| r.set_scope(turn, focus_file.clone(), cx));
+            rv.update(cx, |r, cx| r.set_scope(turn.clone(), focus_file, cx));
         } else if let Some(path) = focus_file {
             self.pending_review_focus.insert(session.to_string(), path);
         }

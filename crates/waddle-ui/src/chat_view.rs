@@ -993,6 +993,7 @@ impl ChatView {
         let entity = cx.entity().downgrade();
         let app = self.app.clone();
         let session = self.session.clone();
+        let turn_id = turn.id.clone();
         let cwd = self.transcript.cwd.as_deref();
         let home = self.home(cx);
 
@@ -1027,7 +1028,7 @@ impl ChatView {
                 ui::small_button(("turn-review-btn", turn_idx), IconName::FileDiff, "Review", cx)
                     .when(touch, |b| b.h(theme::TOUCH_SM).px(theme::ROW_PAD_X))
                     .on_click(move |_, window, cx| {
-                        app.update(cx, |app, cx| app.open_review(&session, Some(turn_idx), None, window, cx)).ok();
+                        app.update(cx, |app, cx| app.open_review(&session, Some(turn_id.clone()), None, window, cx)).ok();
                     }),
             );
 
@@ -1044,7 +1045,7 @@ impl ChatView {
                     FileStatus::Renamed => theme::info(),
                     FileStatus::Modified => theme::warning(),
                 };
-                let (app, session, path) = (self.app.clone(), self.session.clone(), f.path.clone());
+                let (app, session, turn_id, path) = (self.app.clone(), self.session.clone(), turn.id.clone(), f.path.clone());
                 div()
                     .id(("turn-file", turn_idx * 1024 + fi))
                     .min_h(if touch { theme::TOUCH_SM } else { theme::LINE })
@@ -1056,7 +1057,7 @@ impl ChatView {
                     .cursor_pointer()
                     .hover(|s| s.bg(theme::selected()))
                     .on_click(move |_, window, cx| {
-                        app.update(cx, |app, cx| app.open_review(&session, Some(turn_idx), Some(path.clone()), window, cx)).ok();
+                        app.update(cx, |app, cx| app.open_review(&session, Some(turn_id.clone()), Some(path.clone()), window, cx)).ok();
                     })
                     .child(
                         div()

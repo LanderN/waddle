@@ -53,10 +53,10 @@ struct DraftTarget {
 /// Key describing what diff is currently loaded so unchanged updates do not re-fetch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct LoadedKey {
-    turn: Option<usize>,
+    turn: Option<String>,
     repos: Vec<RepoSnapshot>,
-    fallback_count: usize,
-    fallback_lines: usize,
+    tool_files: usize,
+    tool_lines: usize,
 }
 
 /// Signature of all inputs that affect `ReviewView::rows`; when unchanged, scrolling and hover
@@ -120,13 +120,17 @@ enum ReviewRow {
 
 pub struct ReviewView {
     pub session: String,
-    turn: Option<usize>,
+    /// The turn shown, by `TurnSummary::id`, or the full session.
+    turn: Option<String>,
     app: WeakEntity<Waddle>,
     client: Client,
     transcript: Transcript,
     transcript_offset: u64,
+    /// Where the loaded lines start; the pages before it load until this is 0, so that the pane
+    /// has every turn.
     history_start: u64,
-    raw: Vec<u8>,
+    /// The loaded lines while pages before them are missing, last page first.
+    raw: Vec<Vec<u8>>,
     turns: Vec<TurnSummary>,
     files: Vec<ReviewFile>,
     loading: bool,
@@ -169,7 +173,7 @@ impl Drop for ReviewView {
 impl ReviewView {
     pub fn new(
         session: String,
-        turn: Option<usize>,
+        turn: Option<String>,
         focus_file: Option<String>,
         client: Client,
         app: WeakEntity<Waddle>,
@@ -240,10 +244,21 @@ impl ReviewView {
             from_offset: self.transcript_offset,
             agent: Some(REVIEW_VIEWER.to_string()),
         });
+        // A page asked for before the connection dropped won't come.
+        self.request_history();
+    }
+
+    fn request_history(&self) {
+        if self.history_start == 0 { return }
+        self.client.send(ClientMsg::LoadTranscriptHistory {
+            session: self.session.clone(),
+            before: self.history_start,
+            agent: Some(REVIEW_VIEWER.to_string()),
+        });
     }
 
     /// Updates which turn is filtered (`None` = full session) and optionally selects one file.
-    pub fn set_scope(&mut self, turn: Option<usize>, focus_file: Option<String>, cx: &mut Context<Self>) {
+    pub fn set_scope(&mut self, turn: Option<String>, focus_file: Option<String>, cx: &mut Context<Self>) {
         if self.turn != turn {
             self.turn = turn;
             self.expanded_lines.clear();
@@ -281,10 +296,11 @@ impl ReviewView {
         }
         if reset || self.transcript_offset == 0 {
             self.history_start = start;
-            self.raw.clear();
+            self.raw = vec![vec![]];
+            self.request_history();
         }
         if self.history_start > 0 {
-            self.raw.extend_from_slice(data.as_bytes());
+            self.raw[0].extend_from_slice(data.as_bytes());
         }
         self.transcript_offset = next_offset;
         if self.transcript.feed(data.as_bytes()) || reset {
@@ -298,36 +314,25 @@ impl ReviewView {
         if before != self.history_start || start >= before {
             return;
         }
-        let mut raw = data.as_bytes().to_vec();
-        raw.append(&mut self.raw);
-        self.transcript.reset();
-        self.transcript.feed(&raw);
+        self.raw.push(data.as_bytes().to_vec());
         self.history_start = start;
-        self.raw = if start > 0 { raw } else { Vec::new() };
+        if start > 0 {
+            self.request_history();
+            return;
+        }
+        self.transcript.reset();
+        self.transcript.feed(&std::mem::take(&mut self.raw).into_iter().rev().flatten().collect::<Vec<u8>>());
         self.turns = review::turns(&self.transcript);
-        self.loaded_key = None;
-        self.data_epoch += 1;
         self.sync_diff(cx);
         cx.notify();
     }
 
-    pub fn apply_review_diff(&mut self, request_id: u64, mut git_files: Vec<ReviewFile>, cx: &mut Context<Self>) {
+    pub fn apply_review_diff(&mut self, request_id: u64, git_files: Vec<ReviewFile>, cx: &mut Context<Self>) {
         if request_id != self.diff_req_id {
             return;
         }
         let (_, range) = self.scope_inputs();
-        if git_files.is_empty() {
-            // Snapshot trees may have been pruned or remote binary predates `waddle remote diff`.
-            self.files = review::tool_review_files(&self.transcript, range);
-        } else {
-            let fallback = review::tool_review_files(&self.transcript, range);
-            for f in fallback {
-                if !git_files.iter().any(|g| g.path == f.path) {
-                    git_files.push(f);
-                }
-            }
-            self.files = git_files;
-        }
+        self.files = review::merge_files(git_files, review::tool_review_files(&self.transcript, range));
         self.loading = false;
         self.data_epoch += 1;
         cx.notify();
@@ -342,24 +347,38 @@ impl ReviewView {
         cx.notify();
     }
 
+    fn current_turn(&self) -> Option<&TurnSummary> {
+        review::find_turn(&self.transcript, &self.turns, self.turn.as_deref()?)
+    }
+
+    /// Whether the scope's first lines are in a page not loaded yet.
+    fn scope_cut(&self) -> bool {
+        self.history_start > 0 && self.current_turn().is_none_or(|t| t.start == 0)
+    }
+
     fn scope_inputs(&self) -> (Vec<RepoSnapshot>, Range<usize>) {
-        if let Some(idx) = self.turn
-            && let Some(t) = self.turns.iter().find(|t| t.index == idx)
-        {
+        if let Some(t) = self.current_turn() {
             return (t.repos.clone(), t.start..t.end);
         }
         (review::session_repos(&self.turns), 0..self.transcript.items.len())
     }
 
     fn sync_diff(&mut self, cx: &mut Context<Self>) {
+        if self.scope_cut() {
+            self.files.clear();
+            self.loading = true;
+            self.diff_req_id += 1;
+            self.data_epoch += 1;
+            cx.notify();
+            return;
+        }
         let (repos, range) = self.scope_inputs();
-        let fallback = review::tool_review_files(&self.transcript, range);
-        let fallback_lines: usize = fallback.iter().map(|f| f.added + f.removed).sum();
+        let tools = review::tool_review_files(&self.transcript, range);
         let key = LoadedKey {
-            turn: self.turn,
+            turn: self.turn.clone(),
             repos: repos.clone(),
-            fallback_count: fallback.len(),
-            fallback_lines,
+            tool_files: tools.len(),
+            tool_lines: tools.iter().map(|f| f.added + f.removed).sum(),
         };
         if self.loaded_key.as_ref() == Some(&key) {
             return;
@@ -368,16 +387,19 @@ impl ReviewView {
             self.expanded_lines.clear();
             self.pending_line_reqs.clear();
         }
+        // Only the tool calls changed: git's files, loaded or on their way, still hold.
+        let same_repos = self.loaded_key.as_ref().is_some_and(|prev| prev.turn == key.turn && prev.repos == key.repos);
         self.loaded_key = Some(key);
-        if repos.is_empty() {
-            self.files = fallback;
-            self.loading = false;
+        if !same_repos { self.diff_req_id += 1 }
+        if repos.is_empty() || same_repos {
+            let git = if same_repos { std::mem::take(&mut self.files).into_iter().filter(|f| f.repo.is_some()).collect() } else { vec![] };
+            self.files = review::merge_files(git, tools);
+            self.loading &= same_repos;
             self.data_epoch += 1;
             cx.notify();
             return;
         }
         self.loading = true;
-        self.diff_req_id += 1;
         self.client.send(ClientMsg::LoadReviewDiff {
             session: self.session.clone(),
             request_id: self.diff_req_id,
@@ -451,8 +473,8 @@ impl ReviewView {
         self.cancel_draft(window, cx);
     }
 
-    fn switch_turn(&mut self, turn: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_scope(turn, None, cx);
+    fn switch_turn(&mut self, turn: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_scope(turn.clone(), None, cx);
         let session = self.session.clone();
         self.app
             .update(cx, |app, cx| app.open_review(&session, turn, None, window, cx))
@@ -1223,7 +1245,7 @@ impl ReviewView {
     fn toolbar(&self, touch: bool, cx: &mut Context<Self>) -> Div {
         let entity = cx.entity().downgrade();
         let entity_clear = entity.clone();
-        let changed_turns: Vec<(usize, String, usize, usize)> = self
+        let changed_turns: Vec<(String, String, usize, usize)> = self
             .turns
             .iter()
             .filter(|t| !t.files.is_empty())
@@ -1234,11 +1256,11 @@ impl ReviewView {
                 } else {
                     truncate(&t.prompt, 48)
                 };
-                (t.index, label, a, r)
+                (t.id.clone(), label, a, r)
             })
             .collect();
 
-        let current_turn = self.turn.and_then(|idx| self.turns.iter().find(|t| t.index == idx));
+        let current_turn = self.current_turn();
         let all_collapsed = !self.files.is_empty()
             && self.files.iter().all(|f| self.collapsed_files.contains(&f.path));
 
@@ -1250,7 +1272,7 @@ impl ReviewView {
             };
             let entity_menu = entity.clone();
             let turns_for_menu = changed_turns.clone();
-            let current_idx = Some(t.index);
+            let current_id = t.id.clone();
             let badge = ui::ghost_button(Button::new("review-scope-menu"))
                 .when(!touch, |b| b.xsmall())
                 .when(touch, |b| b.h(theme::TOUCH_SM))
@@ -1275,14 +1297,14 @@ impl ReviewView {
                             }),
                     );
                     menu = menu.separator();
-                    for (idx, label, a, r) in &turns_for_menu {
-                        let idx = *idx;
+                    for (id, label, a, r) in &turns_for_menu {
+                        let id = id.clone();
                         let e = entity_menu.clone();
                         menu = menu.item(
                             PopupMenuItem::new(format!("{label}  +{a} -{r}"))
-                                .checked(current_idx == Some(idx))
+                                .checked(current_id == id)
                                 .on_click(move |_, window, cx| {
-                                    e.update(cx, |this, cx| this.switch_turn(Some(idx), window, cx)).ok();
+                                    e.update(cx, |this, cx| this.switch_turn(Some(id.clone()), window, cx)).ok();
                                 }),
                         );
                     }
@@ -1353,13 +1375,13 @@ impl ReviewView {
                     );
                     if !turns_for_menu.is_empty() {
                         menu = menu.separator();
-                        for (idx, label, a, r) in &turns_for_menu {
-                            let idx = *idx;
+                        for (id, label, a, r) in &turns_for_menu {
+                            let id = id.clone();
                             let e = entity_menu.clone();
                             menu = menu.item(
                                 PopupMenuItem::new(format!("{label}  +{a} -{r}"))
                                     .on_click(move |_, window, cx| {
-                                        e.update(cx, |this, cx| this.switch_turn(Some(idx), window, cx)).ok();
+                                        e.update(cx, |this, cx| this.switch_turn(Some(id.clone()), window, cx)).ok();
                                     }),
                             );
                         }
@@ -1612,6 +1634,23 @@ impl ReviewView {
         )
     }
 
+    /// Says that the diff misses changes over the snapshot's limits.
+    fn omitted_notice(&self) -> Option<Div> {
+        let turns = match self.current_turn() { Some(t) => std::slice::from_ref(t), None => &self.turns };
+        let mut listed: HashMap<&str, usize> = HashMap::new();
+        for repo in self.files.iter().filter_map(|f| f.repo.as_deref()) {
+            *listed.entry(repo).or_default() += 1;
+        }
+        let omitted: usize = turns.iter().map(|t| t.omitted).sum();
+        let text = match omitted {
+            0 if listed.values().all(|n| *n < review::MAX_FILES) => return None,
+            0 => format!("Incomplete diff · first {} files per repo", review::MAX_FILES),
+            1 => "Incomplete diff · 1 changed file left out".to_string(),
+            n => format!("Incomplete diff · {n} changed files left out"),
+        };
+        Some(div().flex_none().px(theme::PANEL_PAD).py(theme::TIGHT_GAP).text_xs().text_color(theme::warning()).child(text))
+    }
+
     fn comments_footer(&self, comments: &[ReviewComment], touch: bool) -> Option<Div> {
         if comments.is_empty() {
             return None;
@@ -1743,6 +1782,7 @@ impl Render for ReviewView {
             .child(self.toolbar(touch, cx))
             .children(search_bar)
             .children(file_nav)
+            .children(self.omitted_notice())
             .child(body)
             .children(self.comments_footer(&comments, touch))
     }

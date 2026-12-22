@@ -232,7 +232,7 @@ pub enum LayoutOp {
     Open { task: Option<PathBuf>, content: Content, #[serde(default)] area: Option<(f32, f32)> },
     OpenTask { task: PathBuf, #[serde(default)] area: Option<(f32, f32)> },
     OpenSubagent { session: String, tool: String, #[serde(default)] area: Option<(f32, f32)> },
-    OpenReview { session: String, #[serde(default)] turn: Option<usize>, #[serde(default)] area: Option<(f32, f32)> },
+    OpenReview { session: String, #[serde(default)] turn: Option<String>, #[serde(default)] area: Option<(f32, f32)> },
     OpenBot { name: String, #[serde(default)] area: Option<(f32, f32)> },
     /// A code block's Run: a shell split beside `session`'s chat, in its folder, with `code` typed
     /// into it.

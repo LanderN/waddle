@@ -21,8 +21,9 @@ pub enum Content {
     Chat(String),
     /// A subagent's conversation, read-only: the session and its Agent call's id.
     Subagent { session: String, tool: String },
-    /// A session's diff review pane (filtered to one turn, or the full session when `turn` is none).
-    Review { session: String, #[serde(default)] turn: Option<usize> },
+    /// A session's diff review pane (filtered to one turn, by `TurnSummary::id`, or the full
+    /// session when `turn` is none).
+    Review { session: String, #[serde(default)] turn: Option<String> },
     /// An hc terminal by address. `owned`: this pane started it, and closing the pane ends it.
     /// `split`: an agent's `waddle split`, which stays after its command exits.
     Terminal { address: String, owned: bool, #[serde(default)] split: bool },

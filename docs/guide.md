@@ -362,9 +362,14 @@ track for a running subagent or the call claude's turn waits on, else the tool's
   chat header / run *Review changes*) to view the full session's net diff, which updates live as new
   turns finish. The pane opens file-by-file with previous/next arrows and a file picker, or toggles
   to a virtualized stacked view of all files. In linked git repos, bridges snapshot working trees
-  before and after each turn via a
-  temporary index (so shell edits such as formatters appear too, without touching `git status`),
-  falling back to transcript edit patches for non-git files and older sessions. Click `+N more
+  before and after each turn (so shell edits such as formatters appear too), reading the repo without
+  writing to it; the agent's own edits show for files git doesn't list: those outside a repo,
+  ignored or in a submodule, and those of older sessions. A turn lasts until its background subagents
+  are done, and messages sent before that belong to it. Edits made in the same repo by others during
+  a turn (another chat, your editor) are attributed to it. New files that git doesn't track are left
+  out above 5 MiB each, or beyond 2000 files or 100 MiB per repo, and a turn lists at most 2000
+  changed files per repo; the Review pane then says the diff is incomplete. Archiving a chat deletes
+  its snapshots, after which its diffs show only the agent's own edits. Click `+N more
   lines` or `+10` to expand unchanged context, and click `+` on any diff line to add draft inline
   comments (editable and deletable) that send together to the chat via **Send N comments** or attach
   to your next chat message.
