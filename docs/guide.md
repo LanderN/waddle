@@ -422,7 +422,10 @@ or its session ended first. Opened, it keeps claude's answer to the call.
 
 A task's notification shows as a faint line, `↻` and its summary, so a turn it starts has a visible
 cause; so does a scheduled task firing, as one line ("Running scheduled task · Dec 17 9:13am", the
-time as claude wrote it) that opens to its prompt, and claude's copy of the prompt is left out.
+time as claude wrote it) that opens to its prompt, and claude's copy of the prompt is left out. A
+background command that ends while claude is idle shows as "Background command finished: Watch the
+MR" ("failed" or "stopped" when it did) above the turn it starts; one that ends during a turn shows
+only on its own row.
 
 A message from another session (an `hc send` run from an hc terminal, or one of Claude Code's
 messages between sessions), or a background subagent's report as it hands it back, shows on the

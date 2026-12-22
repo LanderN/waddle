@@ -283,6 +283,11 @@ pub struct Transcript {
     pub unsent: Vec<Outgoing>,
     pub todos: Vec<Todo>,
     shells: Vec<Shell>,
+    /// The main chat's background commands that ended, by task, with their line for the turn claude
+    /// starts for them. The next tool result takes them into the running turn instead.
+    ended: Vec<(String, String)>,
+    /// The tasks whose line shows: claude's own copy of the notification is hidden.
+    woke: HashSet<String>,
     /// The `Limit` row that further limit messages fold into.
     pub limit: Option<usize>,
     /// When the bridge sends "continue" after the usage limit, from its `auto_resume` line.
@@ -506,6 +511,14 @@ impl Transcript {
                 match v["subtype"].as_str() {
                     Some("init") => {
                         self.turn_started = at;
+                        let ended = std::mem::take(&mut self.ended);
+                        // Unless the turn starts for a message.
+                        if self.outbox.iter().all(|o| o.queued) {
+                            for (task, line) in ended {
+                                self.woke.insert(task);
+                                self.items.push(Item::Info(line));
+                            }
+                        }
                         if let Some(a) = v["agent"].as_str().and_then(Agent::parse) {
                             self.agent = a;
                         }
@@ -598,8 +611,7 @@ impl Transcript {
                             },
                             "task_notification" => {
                                 self.end_agent(v);
-                                self.shells.retain(|c| v["task_id"] != c.task.as_str());
-                                self.end_background(tool, &v["status"]);
+                                self.end_command(v, tool, &v["status"]);
                                 if let Some(t) = self.tool_mut(tool) {
                                     t.run = None;
                                     if let Some(ms) = v["usage"]["duration_ms"].as_u64() { t.duration_ms = Some(ms) }
@@ -607,8 +619,7 @@ impl Transcript {
                             }
                             "task_updated" if !matches!(v["patch"]["status"].as_str(), None | Some("pending" | "running")) => {
                                 self.end_agent(v);
-                                self.shells.retain(|c| v["task_id"] != c.task.as_str());
-                                self.end_background(tool, &v["patch"]["status"]);
+                                self.end_command(v, tool, &v["patch"]["status"]);
                                 if let Some(t) = self.tool_mut(tool) { t.run = None }
                             }
                             "task_updated" if v["patch"]["is_backgrounded"] == true => {
@@ -909,6 +920,7 @@ impl Transcript {
         self.agents.clear();
         self.turn_open = false;
         self.shells.clear();
+        self.ended.clear();
         let tools: Vec<String> = self.tasks.values().cloned().collect();
         for id in tools {
             if let Some(t) = self.tool_mut(&id) {
@@ -923,15 +935,23 @@ impl Transcript {
         if let Some(t) = self.tool_mut(tool) && t.name == "Bash" { t.background = Some(state) }
     }
 
-    /// A task ended with `status`; a command that ran in the foreground shows its result instead.
-    fn end_background(&mut self, tool: &str, status: &Value) {
-        if let Some(t) = self.tool_mut(tool) && t.background.is_some() {
-            t.background = Some(match status.as_str() {
-                Some("completed") => Background::Completed,
-                Some("failed") => Background::Failed,
-                _ => Background::Stopped,
-            });
+    /// The task of line `v` ended with `status`; a command that ran in the foreground shows its
+    /// result instead.
+    fn end_command(&mut self, v: &Value, tool: &str, status: &Value) {
+        let (state, word) = match status.as_str() {
+            Some("completed") => (Background::Completed, "finished"),
+            Some("failed") => (Background::Failed, "failed"),
+            _ => (Background::Stopped, "stopped"),
+        };
+        if let Some(i) = self.shells.iter().position(|c| v["task_id"] == c.task.as_str()) {
+            let shell = self.shells.remove(i);
+            // A subagent's command wakes the subagent.
+            if shell.background && !matches!(self.tools.get(tool), Some((_, Some(_)))) {
+                let what = if shell.description.is_empty() { shell.command.lines().next().unwrap_or("") } else { &shell.description };
+                self.ended.push((shell.task, format!("Background command {word}: {what}")));
+            }
         }
+        if let Some(t) = self.tool_mut(tool) && t.background.is_some() { t.background = Some(state) }
     }
 
     /// Notes that the message about to be pushed starts a turn, unless `joins` and one is open.
@@ -1042,6 +1062,7 @@ impl Transcript {
                 }
                 Some("image") => images.extend(image(block)),
                 Some("tool_result") => {
+                    if !in_subagent && v["carried"] != true { self.ended.clear() }
                     let Some(tool) = block["tool_use_id"].as_str().and_then(|id| self.tool_mut(id)) else { continue };
                     tool.is_error = block["is_error"] == true;
                     let mut out = String::new();
@@ -1141,10 +1162,14 @@ impl Transcript {
     fn push_user(&mut self, mut text: String, images: Vec<ImageBytes>, v: &Value) {
         while let Some((before, rest)) = text.split_once("<task-notification>") {
             let Some((block, after)) = rest.split_once("</task-notification>") else { break };
-            if let Some(stopped) = self.limit_stopped(block) {
-                self.items.push(Item::Note(format!("↻ {stopped} stopped: usage limit")));
-            } else if let Some(summary) = tag(block, "summary") {
-                self.items.push(Item::Note(format!("↻ {}", summary.trim())));
+            let task = tag(block, "task-id").unwrap_or("");
+            self.ended.retain(|(t, _)| t != task);
+            if !self.woke.remove(task) {
+                if let Some(stopped) = self.limit_stopped(block) {
+                    self.items.push(Item::Note(format!("↻ {stopped} stopped: usage limit")));
+                } else if let Some(summary) = tag(block, "summary") {
+                    self.items.push(Item::Note(format!("↻ {}", summary.trim())));
+                }
             }
             text = format!("{before}{after}");
         }
@@ -1951,6 +1976,43 @@ mod tests {
         let [Item::Folded { label, body }, Item::User { text, .. }] = t.items.as_slice() else { panic!("{} items", t.items.len()) };
         assert_eq!((label.as_str(), body.as_str(), text.as_str()),
             ("Running scheduled task · Dec 17 9:13am", "Check the console log", "Check the console log"));
+    }
+
+    #[test]
+    fn a_background_command_that_wakes_claude_shows_as_one_line() {
+        let mut t = Transcript::new();
+        let command = |t: &mut Transcript, task: &str, description: &str, end: Value| {
+            t.add(&json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": task, "name": "Bash", "input": {"command": "make\nmore"}}]}}));
+            t.add(&json!({"type": "system", "subtype": "task_started", "task_id": task, "tool_use_id": task, "task_type": "local_bash",
+                "description": description, "is_backgrounded": true}));
+            t.add(&json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": task, "content": "Running in background"}]}}));
+            t.add(&json!({"type": "system", "subtype": "task_updated", "task_id": task, "patch": {"status": end}}));
+            t.add(&json!({"type": "system", "subtype": "task_notification", "task_id": task, "tool_use_id": task, "status": end}));
+        };
+        let init = json!({"type": "system", "subtype": "init"});
+        let echo = |task: &str| json!({"type": "user", "isReplay": true, "message": {"role": "user", "content":
+            format!("<task-notification>\n<task-id>{task}</task-id>\n<summary>Background command ended</summary>\n</task-notification>")}});
+        let lines = |t: &Transcript| t.items.iter().filter_map(|i| match i { Item::Info(s) | Item::Note(s) => Some(s.clone()), _ => None }).collect::<Vec<_>>();
+        command(&mut t, "a", "Watch the MR", json!("completed"));
+        assert!(lines(&t).is_empty(), "no turn started yet");
+        t.add(&init);
+        t.add(&echo("a"));
+        command(&mut t, "b", "", json!("failed"));
+        t.add(&init);
+        assert_eq!(lines(&t), ["Background command finished: Watch the MR", "Background command failed: make"]);
+        // Taken into the running turn, or a turn that starts for a message.
+        command(&mut t, "c", "In a turn", json!("completed"));
+        t.add(&json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "b", "content": ""}]}}));
+        t.add(&init);
+        command(&mut t, "d", "Before a message", json!("killed"));
+        t.add(&json!({"type": "waddle", "event": "sent", "uuid": "m", "message": {"role": "user", "content": "Hi"}}));
+        t.add(&init);
+        assert_eq!(lines(&t).len(), 2);
+        // claude's copy came first.
+        command(&mut t, "e", "Echoed", json!("completed"));
+        t.add(&echo("e"));
+        t.add(&init);
+        assert_eq!(lines(&t)[2..], ["↻ Background command ended"]);
     }
 
     #[test]
