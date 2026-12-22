@@ -10,7 +10,11 @@
 //! its home, state, task, and bot folders, local sessions, installed agents, making and removing
 //! tasks and bots, applying session metadata patches, and its tasks' merge requests.
 
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::Duration;
 
 use waddle_protocol::model::{BotInfo, ProjectInfo, Session, SessionOption};
 use waddle_protocol::review::{RepoSnapshot, ReviewDiff};
@@ -412,9 +416,30 @@ impl ReviewDiffReq {
 
 /// Loads unified diffs for git snapshot ranges on `machine` (or locally when `machine` is None).
 pub fn review_diff(machine: Option<&str>, req: &ReviewDiffReq) -> Result<ReviewDiff, String> {
-    let Some(m) = machine else { return Ok(req.load()) };
     let json = serde_json::to_string(req).map_err(|e| e.to_string())?;
-    serde_json::from_str(&remote(m, &["diff", &json], 30)?).map_err(|e| format!("{m}: {e}"))
+    let out = match machine {
+        Some(m) => remote(m, &["diff", &json], 30)?,
+        None => local(&["diff", &json], Duration::from_secs(30))?,
+    };
+    serde_json::from_str(&out).map_err(|e| e.to_string())
+}
+
+/// `waddle remote` on this machine, killed after `timeout` with the git it runs.
+fn local(args: &[&str], timeout: Duration) -> Result<String, String> {
+    let exe = hc::own_exe().map_err(|e| e.to_string())?;
+    let child = Command::new(exe).arg("remote").args(args).process_group(0).stdout(Stdio::piped())
+        .spawn().map_err(|e| e.to_string())?;
+    let group = child.id() as i32;
+    let (done, wait) = mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        if wait.recv_timeout(timeout) == Err(RecvTimeoutError::Timeout) {
+            unsafe { libc::kill(-group, libc::SIGKILL) };
+        }
+    });
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    drop(done);
+    if !out.status.success() { return Err(format!("waddle remote: {}", out.status)) }
+    String::from_utf8(out.stdout).map_err(|e| e.to_string())
 }
 
 #[derive(Serialize, Deserialize)]

@@ -1526,7 +1526,7 @@ impl ServerState {
                 let req = machine::ReviewDiffReq { session: session.clone(), repos };
                 self.rt.spawn(async move {
                     let load = tokio::task::spawn_blocking(move || machine::review_diff(sess_machine.as_deref(), &req));
-                    // Git waits forever on a dead mount.
+                    // A git stuck on a dead mount can outlive being killed.
                     let diff = tokio::time::timeout(Duration::from_secs(40), load).await.ok()
                         .and_then(Result::ok).and_then(Result::ok);
                     let st = shared.lock().await;
