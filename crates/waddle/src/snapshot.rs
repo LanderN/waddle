@@ -10,7 +10,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::SystemTime;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
 use waddle_protocol::model::Session;
@@ -43,8 +44,69 @@ pub fn remove_archived(sessions: &[Session], own: &str, store: impl Fn(&str) -> 
     }
 }
 
-/// Tracks git tree snapshots across a single turn in a bridge process.
+/// How long a capture may hold up the chat. The slowest measured, of repos with thousands of
+/// changed files, took a quarter of this.
+const CAPTURE_LIMIT: Duration = Duration::from_secs(30);
+
+/// Tracks git tree snapshots across a single turn in a bridge process, which goes on without one
+/// when git takes too long: it never returns on a dead mount or a hook that hangs.
 pub struct TurnTracker {
+    /// The captures, while none is running: a late one gives them back when git returns.
+    captures: (Sender<Captures>, Receiver<Captures>),
+    turn: Turn,
+    limit: Duration,
+}
+
+enum Turn {
+    Ended,
+    Open,
+    /// Open, but its start could not be captured in time.
+    Unrecorded,
+}
+
+impl TurnTracker {
+    pub fn new(task: Option<PathBuf>, cwd: PathBuf, store: PathBuf) -> Self {
+        // What a killed bridge left behind.
+        let _ = std::fs::remove_dir_all(store.join("tmp"));
+        let captures = mpsc::channel();
+        captures.0.send(Captures { task, cwd, store, before: None }).ok();
+        Self { captures, turn: Turn::Ended, limit: CAPTURE_LIMIT }
+    }
+
+    /// Captures the pre-turn tree of every discovered repo if not already captured for the
+    /// current turn.
+    pub fn begin(&mut self) {
+        if matches!(self.turn, Turn::Ended) {
+            self.turn = if self.run(Captures::begin).is_some() { Turn::Open } else { Turn::Unrecorded };
+        }
+    }
+
+    /// Captures post-turn trees and returns a `waddle` `turn_snapshot` JSONL event if at least one
+    /// repo changed during the turn, or git could not tell.
+    pub fn finish(&mut self) -> Option<Value> {
+        let snapshot = match std::mem::replace(&mut self.turn, Turn::Ended) {
+            Turn::Ended => return None,
+            Turn::Open => self.run(Captures::finish),
+            Turn::Unrecorded => None,
+        };
+        snapshot.unwrap_or_else(|| Some(json!({"type": "waddle", "event": "turn_snapshot", "unrecorded": true})))
+    }
+
+    /// `f`'s result, none when it takes too long or an earlier one still runs.
+    fn run<T: Send + 'static>(&self, f: impl FnOnce(&mut Captures) -> T + Send + 'static) -> Option<T> {
+        let mut captures = self.captures.1.try_recv().ok()?;
+        let back = self.captures.0.clone();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let result = f(&mut captures);
+            back.send(captures).ok();
+            tx.send(result).ok();
+        });
+        rx.recv_timeout(self.limit).ok()
+    }
+}
+
+struct Captures {
     task: Option<PathBuf>,
     cwd: PathBuf,
     store: PathBuf,
@@ -58,19 +120,8 @@ struct Before {
     repos: HashMap<PathBuf, Option<Capture>>,
 }
 
-impl TurnTracker {
-    pub fn new(task: Option<PathBuf>, cwd: PathBuf, store: PathBuf) -> Self {
-        // What a killed bridge left behind.
-        let _ = std::fs::remove_dir_all(store.join("tmp"));
-        Self { task, cwd, store, before: None }
-    }
-
-    /// Captures the pre-turn tree of every discovered repo if not already captured for the
-    /// current turn.
-    pub fn begin(&mut self) {
-        if self.before.is_some() {
-            return;
-        }
+impl Captures {
+    fn begin(&mut self) {
         let at = crate::probes::now();
         let repos = discover_repos(self.task.as_deref(), &self.cwd).into_iter().map(|r| {
             let capture = capture(&r, &self.store, None);
@@ -79,21 +130,20 @@ impl TurnTracker {
         self.before = Some(Before { at, repos });
     }
 
-    /// Captures post-turn trees and returns a `waddle` `turn_snapshot` JSONL event if at least one
-    /// repo changed during the turn.
-    pub fn finish(&mut self) -> Option<Value> {
+    fn finish(&mut self) -> Option<Value> {
         let before = self.before.take()?;
         let mut repos = Vec::new();
         let mut files = Vec::new();
         let mut omitted = 0;
+        let mut unrecorded = false;
 
         let found = discover_repos(self.task.as_deref(), &self.cwd);
         for repo in &found {
             let start = match before.repos.get(&repo.root) {
-                Some(None) => continue,
+                Some(None) => { unrecorded = true; continue }
                 start => start.and_then(Option::as_ref),
             };
-            let Some(after) = capture(repo, &self.store, start) else { continue };
+            let Some(after) = capture(repo, &self.store, start) else { unrecorded = true; continue };
             omitted += after.omitted;
             let (before_oid, earlier) = match start {
                 Some(c) => (c.tree.clone(), false),
@@ -116,7 +166,7 @@ impl TurnTracker {
             files.extend(repo_files);
         }
 
-        if repos.is_empty() && omitted == 0 {
+        if repos.is_empty() && omitted == 0 && !unrecorded {
             return None;
         }
         Some(json!({
@@ -125,6 +175,7 @@ impl TurnTracker {
             "repos": repos,
             "files": files,
             "omitted": omitted,
+            "unrecorded": unrecorded,
             "links": links(self.task.as_deref(), &self.cwd, &found),
         }))
     }
@@ -781,6 +832,28 @@ mod tests {
         f.write("a.txt", "line1\n");
         let files = files(&tracker.finish().unwrap());
         assert_eq!(files.iter().map(|f| (f.added, f.removed, f.status)).collect::<Vec<_>>(), [(0, 4, FileStatus::Modified)]);
+    }
+
+    #[test]
+    fn a_turn_goes_on_without_a_snapshot_while_git_hangs() {
+        let f = Fixture::new("hang");
+        let gate = f.0.join("gate");
+        f.git(&["config", "filter.hang.clean", &format!("while [ -e '{}' ]; do sleep 0.05; done; cat", gate.display())]);
+        f.write(".gitattributes", "a.txt filter=hang\n");
+        f.write("a.txt", "edited\n");
+        std::fs::write(&gate, "").unwrap();
+        let mut tracker = f.tracker();
+        tracker.limit = Duration::from_millis(300);
+        tracker.begin();
+        assert_eq!(tracker.finish().unwrap()["unrecorded"], true);
+
+        std::fs::remove_file(&gate).unwrap();
+        tracker.limit = CAPTURE_LIMIT;
+        while tracker.run(|_| ()).is_none() { std::thread::sleep(Duration::from_millis(20)) }
+        tracker.begin();
+        f.write("a.txt", "edited again\n");
+        let snap = tracker.finish().unwrap();
+        assert_eq!((files(&snap).len(), &snap["unrecorded"]), (1, &json!(false)));
     }
 
     #[test]

@@ -999,8 +999,9 @@ impl ChatView {
         let cwd = self.transcript.cwd.as_deref();
         let home = self.home(cx);
 
-        let notices: Vec<String> = omitted_text(turn.omitted).into_iter().chain(review::earlier_notice(&turn.repos)).collect();
-        let notices = (!notices.is_empty()).then(|| div().flex_1().text_xs().text_color(theme::warning()).children(notices.into_iter().map(|n| div().child(n))));
+        let notices: Vec<String> = omitted_text(turn.omitted).into_iter()
+            .chain(turn.unrecorded.then(|| review::UNRECORDED.into())).chain(review::earlier_notice(&turn.repos)).collect();
+        let notices = (!notices.is_empty()).then(|| div().flex_1().min_w_0().text_xs().text_color(theme::warning()).children(notices.into_iter().map(|n| div().child(n))));
         let (alone, below) = if turn.files.is_empty() { (notices, None) } else { (None, notices) };
 
         let header = div()

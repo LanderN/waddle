@@ -1558,6 +1558,7 @@ impl ReviewView {
             .or_else(|| self.scope_turns().iter().any(|t| t.omitted > 0)
                 .then(|| "Incomplete diff · some changed files left out".into()));
         text.into_iter()
+            .chain(self.scope_turns().iter().any(|t| t.unrecorded).then(|| review::UNRECORDED.into()))
             .chain(review::repo_notice("Snapshot can't be read · only the agent's own edits shown", self.unread.iter().map(String::as_str)))
             .chain(review::earlier_notice(&self.scope_inputs().0))
             .collect()

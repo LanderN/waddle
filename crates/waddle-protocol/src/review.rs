@@ -78,6 +78,8 @@ pub struct TurnSnapshot {
     pub files: Vec<SnapshotFile>,
     /// How many changed files `files` or the trees leave out, over the snapshot's limits.
     pub omitted: usize,
+    /// Git could not capture some repo, or not in time.
+    pub unrecorded: bool,
     /// The symlinks a tool call's path can go through to a file in a repo, as (link, real path).
     pub links: Vec<(String, String)>,
 }
@@ -187,6 +189,8 @@ pub struct TurnSummary {
     pub files: Vec<SnapshotFile>,
     /// How many changed files `files` or the diff leaves out (see `TurnSnapshot::omitted`).
     pub omitted: usize,
+    /// See `TurnSnapshot::unrecorded`.
+    pub unrecorded: bool,
 }
 
 impl TurnSummary {
@@ -196,11 +200,14 @@ impl TurnSummary {
         (self.files.len(), added, removed)
     }
 
-    /// Whether the turn changed files, listed or not.
+    /// Whether the turn changed files, listed or not, or can have.
     pub fn changed(&self) -> bool {
-        !self.files.is_empty() || self.omitted > 0
+        !self.files.is_empty() || self.omitted > 0 || self.unrecorded
     }
 }
+
+/// Says that git could not capture some repo of a turn.
+pub const UNRECORDED: &str = "Git snapshot failed · changes made by commands may be missing";
 
 /// Says which of `repos` list changes that can be older than the first of their turns.
 pub fn earlier_notice(repos: &[RepoSnapshot]) -> Option<String> {
@@ -347,7 +354,8 @@ pub fn turns(transcript: &Transcript) -> Vec<TurnSummary> {
             .or_else(|| repos.last().map(|r| r.after.clone()))
             .unwrap_or_default();
         let omitted = snaps().map(|s| s.omitted).sum();
-        out.push(TurnSummary { id, index, start, end, anchor_item, prompt, finished, repos, files, omitted });
+        let unrecorded = snaps().any(|s| s.unrecorded);
+        out.push(TurnSummary { id, index, start, end, anchor_item, prompt, finished, repos, files, omitted, unrecorded });
     }
     out
 }
@@ -1010,8 +1018,9 @@ rename to to.rs
         for l in edit("t2", "/repo/b", None) { t.add(&l) }
         t.add(&result());
         t.add(&snapshot("2", "3", &[("/repo/b", 1)]));
+        t.add(&json!({"type": "waddle", "event": "turn_snapshot", "unrecorded": true}));
         let list = turns(&t);
-        assert_eq!(list.len(), 1);
+        assert_eq!((list.len(), list[0].unrecorded), (1, true));
         assert_eq!(paths(&list[0]), [("/repo/a", 1), ("/repo/b", 2)]);
         assert_eq!((list[0].repos[0].before.as_str(), list[0].repos[0].after.as_str()), ("1", "3"));
 

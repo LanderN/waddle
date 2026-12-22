@@ -670,8 +670,9 @@ impl Transcript {
                 let files: Vec<SnapshotFile> = serde_json::from_value(v["files"].clone()).unwrap_or_default();
                 let omitted = v["omitted"].as_u64().unwrap_or(0) as usize;
                 let links = serde_json::from_value(v["links"].clone()).unwrap_or_default();
-                if !repos.is_empty() || !files.is_empty() || omitted > 0 {
-                    self.snapshots.push(TurnSnapshot { at_item: self.items.len(), repos, files, omitted, links });
+                let unrecorded = v["unrecorded"] == true;
+                if !repos.is_empty() || !files.is_empty() || omitted > 0 || unrecorded {
+                    self.snapshots.push(TurnSnapshot { at_item: self.items.len(), repos, files, omitted, unrecorded, links });
                     if !self.items.is_empty() { self.touch(self.items.len() - 1) }
                 }
             }
