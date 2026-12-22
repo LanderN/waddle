@@ -966,6 +966,8 @@ impl Waddle {
                 window.focus(&handle, cx);
                 terminal
             }),
+            // Its draft or filter field.
+            Content::Review { session, .. } if self.review_views.get(&session).is_some_and(|r| r.read(cx).typing(window, cx)) => None,
             Content::Subagent { .. } | Content::Review { .. } | Content::Empty | Content::Todos => {
                 window.focus(&self.focus, cx);
                 None

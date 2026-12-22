@@ -252,6 +252,11 @@ impl ReviewView {
         if self.loading && !self.scope_cut() { self.request_diff() }
     }
 
+    /// Whether the keyboard types into one of the pane's fields.
+    pub fn typing(&self, window: &Window, cx: &App) -> bool {
+        self.search_input.focus_handle(cx).is_focused(window) || self.draft_input.focus_handle(cx).is_focused(window)
+    }
+
     fn request_diff(&mut self) {
         let Some(key) = &self.loaded_key else { return };
         self.loading = true;
