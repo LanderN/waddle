@@ -9,7 +9,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use waddle_protocol::review::FileStatus;
 
-use crate::{platform, theme};
+use crate::{motion, platform, theme};
 
 const fn r(px: f32) -> Rems {
     Rems(px / theme::REM)
@@ -49,7 +49,7 @@ pub fn card<E: Styled + ParentElement>(e: E, r: Rems) -> E {
 /// a `Button` puts its children inside its padding, where the highlight draws a second outline.
 pub fn glass_button(b: Button, cx: &App) -> Button {
     b.custom(ButtonCustomVariant::new(cx).color(theme::glass()).foreground(theme::text())
-        .hover(theme::glass_hover()).hover_foreground(theme::text()).active(theme::glass_hover()))
+        .hover(theme::glass_hover()).hover_foreground(theme::text()).active(theme::glass_active()))
         .rounded(px(theme::CAPSULE.0 * theme::REM)).bg(theme::glass()).border_1().border_color(theme::edge())
 }
 
@@ -62,7 +62,7 @@ pub fn small_button(id: impl Into<ElementId>, icon: IconName, label: impl Into<S
 /// highlight, filled with `hover` under the pointer: the composer's send and stop.
 pub fn round_button(id: impl Into<ElementId>, size: Rems, fill: Hsla, hover: Hsla, child: impl IntoElement) -> Stateful<Div> {
     surface(div().id(id).size(size).flex_none().flex().items_center().justify_center().cursor_pointer()
-        .hover(move |s| s.bg(hover)).child(child), theme::CAPSULE, fill)
+        .hover(move |s| s.bg(hover)).active(move |s| s.bg(fill)).child(child), theme::CAPSULE, fill)
 }
 
 /// A capsule button with no fill until the pointer is over it.
@@ -86,9 +86,9 @@ pub fn text_button(id: impl Into<ElementId>, label: impl Into<SharedString>, tin
     match tint {
         Some(colour) => {
             let (fill, hover) = tinted(colour);
-            surface(d.text_color(colour).hover(move |s| s.bg(hover)), theme::CAPSULE, fill)
+            surface(d.text_color(colour).hover(move |s| s.bg(hover)).active(move |s| s.bg(fill)), theme::CAPSULE, fill)
         }
-        None => glass(d.text_color(theme::text()).hover(|s| s.bg(theme::glass_hover())), theme::CAPSULE),
+        None => glass(d.text_color(theme::text()).hover(|s| s.bg(theme::glass_hover())).active(|s| s.bg(theme::glass_active())), theme::CAPSULE),
     }
 }
 
@@ -154,16 +154,30 @@ pub fn file_label(path: &str, status: FileStatus, counts: Option<(usize, usize)>
         })
 }
 
-/// Options side by side in one glass capsule, the current one raised as a capsule of its own.
+/// Options side by side in one glass capsule, the current one raised as a capsule of its own, which
+/// glides to the next choice.
 pub fn segmented<S: Into<SharedString>>(id: &'static str, options: Vec<(S, bool, impl Fn(&ClickEvent, &mut Window, &mut App) + 'static)>) -> Div {
+    let (current, mark) = (options.iter().position(|o| o.1), motion::Mark::default());
+    let thumb = {
+        let mark = mark.clone();
+        canvas(|_, _, _| {}, move |bounds, _, window, cx| {
+            let glide = window.use_keyed_state((ElementId::from(id), "thumb"), cx, |_, _| motion::Glide::default());
+            let (moving, at) = glide.update(cx, |g, cx| {
+                (g.to(current.map(ElementId::from), cx.reduce_motion()), g.draw(mark.get(), bounds.origin, bounds))
+            });
+            if moving { window.request_animation_frame() }
+            if let Some(at) = at { window.paint_quad(fill(at.bounds, theme::glass_hover()).corner_radii(at.radius)) }
+        }).absolute().inset_0()
+    };
     let segments = options.into_iter().enumerate().map(|(i, (label, on, click))| {
         div().id((id, i)).h_full().px(theme::PANEL_PAD).flex().items_center().text_sm().cursor_pointer().rounded_full()
-            .map(|d| if on { d.bg(theme::glass_hover()).text_color(theme::text()) } else { d.text_color(theme::secondary()) })
+            .relative()
+            .map(|d| if on { d.text_color(theme::text()).child(motion::mark(&mark, theme::CAPSULE)) } else { d.text_color(theme::secondary()) })
             .hover(|s| s.text_color(theme::text()))
             .on_click(click)
             .child(label.into())
     });
-    glass(div().flex().h(CONTROL).overflow_hidden().p(px(3.)).gap(px(2.)).children(segments), theme::CAPSULE)
+    glass(div().flex().h(CONTROL).overflow_hidden().p(px(3.)).gap(px(2.)).child(thumb).children(segments), theme::CAPSULE)
 }
 
 type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -173,7 +187,7 @@ pub fn stepper(id: &'static str, value: String, minus: impl Fn(&ClickEvent, &mut
     plus: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Div {
     let side = |i: usize, label: &'static str, click: Click| div().id((id, i)).w(CONTROL).h_full().flex().items_center().justify_center()
         .text_color(theme::secondary()).cursor_pointer().rounded_full()
-        .hover(|s| s.text_color(theme::text()).bg(theme::glass_hover()))
+        .hover(|s| s.text_color(theme::text()).bg(theme::glass_hover())).active(|s| s.bg(theme::glass_active()))
         .on_click(click).child(label);
     glass(div().flex().items_center().h(CONTROL)
         .child(side(0, "−", Box::new(minus)))
@@ -214,7 +228,7 @@ pub fn modal(
         .child(div().flex_1().min_h_0().child(body));
     div().id("modal-scrim").absolute().inset_0().occlude()
         .when(!touch, |d| d.p(theme::CONTENT_PAD))
-        .flex().items_center().justify_center().bg(theme::scrim())
+        .flex().items_center().justify_center()
         .on_mouse_down(MouseButton::Left, move |_, window, cx| close(&(), window, cx))
         .child(panel(card, theme::surface()))
         .into_any_element()
