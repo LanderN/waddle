@@ -46,6 +46,8 @@ struct DraftTarget {
     code: String,
     /// When editing an existing draft comment, its id.
     editing_id: Option<String>,
+    /// See `ReviewComment::turn`.
+    turn: Option<String>,
 }
 
 /// Key describing what diff is currently loaded so unchanged updates do not re-fetch.
@@ -102,11 +104,13 @@ enum ReviewRow {
         num_width: usize,
     },
     CommentCard {
-        id_base: usize,
         comment: ReviewComment,
+        /// Set when the diff doesn't show the comment's line: where that was.
+        lost: Option<String>,
     },
     DraftBox {
         is_edit: bool,
+        lost: Option<(String, String)>,
     },
 }
 
@@ -154,8 +158,8 @@ pub struct ReviewView {
     data_epoch: u64,
     /// Reset scroll to top on next row rebuild (file/turn/mode/filter change).
     reset_scroll: bool,
-    /// Reveal this row index after the next row rebuild (e.g. newly opened inline draft).
-    reveal_draft: bool,
+    /// For how many more frames to scroll to the draft: how high a row is shows once it was drawn.
+    reveal_draft: u8,
     rows_sig: Option<RowsSig>,
     rows: Vec<ReviewRow>,
     list_state: ListState,
@@ -236,7 +240,7 @@ impl ReviewView {
             draft_input,
             data_epoch: 0,
             reset_scroll: true,
-            reveal_draft: false,
+            reveal_draft: 0,
             rows_sig: None,
             rows: Vec::new(),
             list_state: ListState::new(0, ListAlignment::Top, px(300.)),
@@ -301,7 +305,6 @@ impl ReviewView {
             self.turn = turn;
             self.expanded_lines.clear();
             self.pending_line_reqs.clear();
-            self.active_draft = None;
             self.loaded_key = None;
             self.reset_scroll = true;
             self.data_epoch += 1;
@@ -495,9 +498,11 @@ impl ReviewView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A turn that adds files must not move the pane to another one.
+        self.selected_file = Some(target.path.clone());
         self.active_draft = Some(target);
         self.draft_shown = true;
-        self.reveal_draft = true;
+        self.reveal_draft = 3;
         self.draft_input.update(cx, |s, cx| {
             s.set_value(initial_text.to_string(), window, cx);
             s.focus(window, cx);
@@ -525,6 +530,7 @@ impl ReviewView {
             side: target.side,
             code: target.code,
             body,
+            turn: target.turn,
         };
         let session = self.session.clone();
         self.app
@@ -637,14 +643,12 @@ impl ReviewView {
         };
 
         let mut rows = Vec::new();
-        let mut draft_row_ix = None;
         let show_headers = !self.single_file_mode;
 
         for &file_ix in &files_to_render {
             let file = &self.files[file_ix];
             let display = self.display_path(file, home);
-            let file_comments: Vec<&ReviewComment> =
-                comments.iter().filter(|c| c.path == file.path).collect();
+            let file_comments: Vec<&ReviewComment> = comments.iter().filter(|c| self.shows(file, c)).collect();
             let collapsed = show_headers && self.collapsed_files.contains(&file.path);
 
             if show_headers {
@@ -661,21 +665,17 @@ impl ReviewView {
             if collapsed {
                 continue;
             }
-            self.push_file_rows(
-                &mut rows,
-                &mut draft_row_ix,
-                file_ix,
-                file,
-                &display,
-                &file_comments,
-                highlight,
-            );
+            let at = rows.len();
+            self.push_file_rows(&mut rows, file_ix, file, &display, &file_comments, highlight);
+            let lost = self.lost_rows(&rows[at..], comments, Some(&file.path));
+            rows.splice(at..at, lost);
         }
+        let gone = self.lost_rows(&[], comments, None);
+        rows.splice(0..0, gone);
 
         let new_len = rows.len();
         self.rows = rows;
         let reset = std::mem::take(&mut self.reset_scroll);
-        let reveal = std::mem::take(&mut self.reveal_draft);
         if reset {
             self.list_state.reset_with_uniform_height(new_len, px(ROW_HEIGHT_HINT));
         } else {
@@ -689,19 +689,55 @@ impl ReviewView {
                 self.list_state.scroll_to(clamped);
             }
         }
-        self.draft_shown = draft_row_ix.is_some();
-        if let Some(ix) = draft_row_ix {
+        let draft = self.draft_row();
+        self.draft_shown = draft.is_some();
+        if let Some(ix) = draft {
             // Drawn while it has the focus, also when scrolled away.
             self.list_state.splice_focusable(ix..ix + 1, [Some(draft_focus)]);
-            if reveal { self.list_state.scroll_to_reveal_item(ix) }
         }
+    }
+
+    fn draft_row(&self) -> Option<usize> {
+        self.rows.iter().position(|r| matches!(r, ReviewRow::DraftBox { .. }))
+    }
+
+    /// Whether `turn` is the scope shown.
+    fn in_scope(&self, turn: Option<&str>) -> bool {
+        let id = |turn| Some(&review::find_turn(&self.transcript, &self.turns, turn?)?.id);
+        turn == self.turn.as_deref() || id(turn).is_some_and(|t| Some(t) == id(self.turn.as_deref()))
+    }
+
+    /// Whether `file` lists `c`: it was written on this diff, or on another one with the same code
+    /// on that line.
+    fn shows(&self, file: &ReviewFile, c: &ReviewComment) -> bool {
+        let has_line = || file.hunks.iter().filter_map(|h| h.line_at(c.line, c.side)).any(|l| l == c.code);
+        c.path == file.path && (self.in_scope(c.turn.as_deref()) || has_line())
+    }
+
+    /// The draft and `comments` of this scope whose line left the diff: those on `file` that its rows
+    /// `shown` lack, or without one those on files that left it.
+    fn lost_rows(&self, shown: &[ReviewRow], comments: &[ReviewComment], file: Option<&str>) -> Vec<ReviewRow> {
+        let on = |path: &str| file.map_or_else(|| !self.files.iter().any(|f| f.path == path), |f| f == path);
+        let draft = self.active_draft.as_ref();
+        let has = |c: &ReviewComment| {
+            draft.is_some_and(|d| d.editing_id.as_deref() == Some(c.id.as_str()))
+                || shown.iter().any(|r| matches!(r, ReviewRow::CommentCard { comment, .. } if comment.id == c.id))
+        };
+        let place = |path: &str, line: usize| match file {
+            Some(_) => format!("Line {line} · not in the diff"),
+            None => format!("{path}:{line} · not in the diff"),
+        };
+        let draft = draft.filter(|d| on(&d.path) && self.in_scope(d.turn.as_deref()) && !shown.iter().any(|r| matches!(r, ReviewRow::DraftBox { .. })))
+            .map(|d| ReviewRow::DraftBox { is_edit: d.editing_id.is_some(), lost: Some((place(&d.display_path, d.line), d.code.clone())) });
+        comments.iter().filter(|c| on(&c.path) && self.in_scope(c.turn.as_deref()) && !has(c))
+            .map(|c| ReviewRow::CommentCard { comment: c.clone(), lost: Some(place(&c.display_path, c.line)) })
+            .chain(draft).collect()
     }
 
     #[allow(clippy::too_many_arguments)]
     fn push_file_rows(
         &self,
         rows: &mut Vec<ReviewRow>,
-        draft_row_ix: &mut Option<usize>,
         file_ix: usize,
         file: &ReviewFile,
         display_path: &str,
@@ -743,7 +779,6 @@ impl ReviewView {
         {
             self.push_gap_rows(
                 rows,
-                draft_row_ix,
                 &mut row_seq,
                 file_ix,
                 file,
@@ -766,7 +801,6 @@ impl ReviewView {
                     (Some(ps), Some(ns)) if can_expand && ps + prev.new_count() < ns => {
                         self.push_gap_rows(
                             rows,
-                            draft_row_ix,
                             &mut row_seq,
                             file_ix,
                             file,
@@ -791,7 +825,6 @@ impl ReviewView {
                 row_seq += 1;
                 self.push_diff_line_rows(
                     rows,
-                    draft_row_ix,
                     id_base,
                     file,
                     display_path,
@@ -813,7 +846,6 @@ impl ReviewView {
             if after_start <= total {
                 self.push_gap_rows(
                     rows,
-                    draft_row_ix,
                     &mut row_seq,
                     file_ix,
                     file,
@@ -835,7 +867,6 @@ impl ReviewView {
     fn push_gap_rows(
         &self,
         rows: &mut Vec<ReviewRow>,
-        draft_row_ix: &mut Option<usize>,
         row_seq: &mut usize,
         file_ix: usize,
         file: &ReviewFile,
@@ -865,7 +896,6 @@ impl ReviewView {
                     *row_seq += 1;
                     self.push_diff_line_rows(
                         rows,
-                        draft_row_ix,
                         id_base,
                         file,
                         display_path,
@@ -900,7 +930,6 @@ impl ReviewView {
     fn push_diff_line_rows(
         &self,
         rows: &mut Vec<ReviewRow>,
-        draft_row_ix: &mut Option<usize>,
         id_base: usize,
         file: &ReviewFile,
         display_path: &str,
@@ -912,7 +941,7 @@ impl ReviewView {
         let here = |path: &str, at: usize, side: CommentSide, code: &str| {
             path == file.path && line.number() == Some(at) && line.side == Some(side) && line.code() == code
         };
-        let comments: Vec<&ReviewComment> = file_comments.iter().copied().filter(|c| here(&c.path, c.line, c.side, &c.code)).collect();
+        let comments: Vec<ReviewComment> = file_comments.iter().filter(|c| here(&c.path, c.line, c.side, &c.code)).map(|c| (*c).clone()).collect();
         let draft = self.active_draft.as_ref().filter(|d| here(&d.path, d.line, d.side, &d.code));
         rows.push(ReviewRow::DiffLine {
             id_base,
@@ -923,19 +952,11 @@ impl ReviewView {
         });
 
         let editing_id = self.active_draft.as_ref().and_then(|d| d.editing_id.as_deref());
-        for (ci, c) in comments.into_iter().enumerate() {
-            if editing_id == Some(c.id.as_str()) {
-                continue;
-            }
-            rows.push(ReviewRow::CommentCard {
-                id_base: id_base * 16 + ci,
-                comment: c.clone(),
-            });
-        }
+        rows.extend(comments.into_iter().filter(|c| editing_id != Some(c.id.as_str()))
+            .map(|comment| ReviewRow::CommentCard { comment, lost: None }));
 
         if let Some(draft) = draft {
-            *draft_row_ix = Some(rows.len());
-            rows.push(ReviewRow::DraftBox { is_edit: draft.editing_id.is_some() });
+            rows.push(ReviewRow::DraftBox { is_edit: draft.editing_id.is_some(), lost: None });
         }
     }
 
@@ -1063,6 +1084,7 @@ impl ReviewView {
                         side,
                         code: line.code().to_string(),
                         editing_id: None,
+                        turn: self.turn.clone(),
                     };
                     let plus = Icon::new(IconName::Plus).size(theme::ICON_XS).text_color(theme::pane());
                     ui::round_button(("add-comment", id_base), rems(1.1), theme::primary(), theme::primary().opacity(0.9), plus)
@@ -1111,8 +1133,8 @@ impl ReviewView {
                     )
                     .into_any_element()
             }
-            ReviewRow::CommentCard { id_base, comment } => {
-                let id_base = *id_base;
+            ReviewRow::CommentCard { comment, lost } => {
+                let id = |what: &str| ElementId::from(SharedString::from(format!("{what}-comment-{}", comment.id)));
                 let cid_del = comment.id.clone();
                 let sess_del = self.session.clone();
                 let app_del = self.app.clone();
@@ -1123,6 +1145,7 @@ impl ReviewView {
                     side: comment.side,
                     code: comment.code.clone(),
                     editing_id: Some(comment.id.clone()),
+                    turn: self.turn.clone(),
                 };
                 let edit_body = comment.body.clone();
                 div()
@@ -1146,11 +1169,12 @@ impl ReviewView {
                                             .text_xs()
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(theme::primary())
-                                            .child(format!("Line {}", comment.line)),
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(lost.clone().unwrap_or_else(|| format!("Line {}", comment.line))),
                                     )
-                                    .child(div().flex_1())
                                     .child(
-                                        ui::ghost_button(Button::new(("edit-comment", id_base)))
+                                        ui::ghost_button(Button::new(id("edit")))
                                             .xsmall()
                                             .icon(
                                                 Icon::new(IconName::Pencil)
@@ -1163,7 +1187,7 @@ impl ReviewView {
                                             })),
                                     )
                                     .child(
-                                        ui::ghost_button(Button::new(("del-comment", id_base)))
+                                        ui::ghost_button(Button::new(id("delete")))
                                             .xsmall()
                                             .icon(
                                                 Icon::new(IconName::Trash)
@@ -1180,12 +1204,13 @@ impl ReviewView {
                                             }),
                                     ),
                             )
+                            .children(lost.is_some().then(|| lost_code(&comment.code)))
                             .child(div().text_sm().text_color(theme::text()).child(comment.body.clone())),
                         theme::RADIUS,
                     ))
                     .into_any_element()
             }
-            ReviewRow::DraftBox { is_edit } => {
+            ReviewRow::DraftBox { is_edit, lost } => {
                 let is_edit = *is_edit;
                 let has_text = !self.draft_input.read(cx).value().trim().is_empty();
                 let config = self.draft_input.read(cx).text_input_configuration();
@@ -1205,6 +1230,9 @@ impl ReviewView {
                             .flex()
                             .flex_col()
                             .gap(theme::ICON_GAP)
+                            .children(lost.as_ref().map(|(place, code)| {
+                                div().text_xs().text_color(theme::primary()).child(place.clone()).child(lost_code(code))
+                            }))
                             .child(ui::field(Textarea::new(&self.draft_input).appearance(true), config, theme::RADIUS_SM))
                             .child(
                                 div()
@@ -1419,7 +1447,7 @@ impl ReviewView {
             .map(|&fi| {
                 let f = &self.files[fi];
                 let disp = self.display_path(f, home);
-                let c_count = comments.iter().filter(|c| c.path == f.path).count();
+                let c_count = comments.iter().filter(|c| self.shows(f, c)).count();
                 let stats = if f.binary {
                     "binary".to_string()
                 } else {
@@ -1438,7 +1466,7 @@ impl ReviewView {
 
         let trigger_body: Div = if single {
             let disp = self.display_path(active_file, home);
-            let comment_count = comments.iter().filter(|c| c.path == active_file.path).count();
+            let comment_count = comments.iter().filter(|c| self.shows(active_file, c)).count();
             div()
                 .w_full()
                 .min_w_0()
@@ -1644,6 +1672,11 @@ impl Render for ReviewView {
         let draft_focus = self.draft_input.focus_handle(cx);
         self.ensure_rows(&visible, &home, &query, &comments, &highlight, draft_focus);
         self.release_focus(window, cx);
+        if self.reveal_draft > 0 && let Some(ix) = self.draft_row() {
+            self.list_state.scroll_to_reveal_item(ix);
+            self.reveal_draft -= 1;
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
 
         let search_bar = self.search_open.then(|| {
             let config = self.search_input.read(cx).text_input_configuration();
@@ -1669,9 +1702,25 @@ impl Render for ReviewView {
         } else {
             self.diff_failed.then_some("Could not load the diff")
         };
-        let body: AnyElement = if let Some(text) = failed {
+        let retry = failed.is_some();
+        let status = if failed.is_some() {
+            failed
+        } else if self.loading && self.files.is_empty() {
+            Some("Loading diff…")
+        } else if !visible.is_empty() {
+            None
+        } else if !query.is_empty() {
+            Some("No files match filter")
+        } else if !self.notices().is_empty() {
+            Some("No files to show")
+        } else if self.turn.is_some() {
+            Some("No file changes in this turn")
+        } else {
+            Some("No file changes in this session yet")
+        };
+        let status = status.map(|text| {
             div()
-                .flex_1()
+                .map(|d| if self.rows.is_empty() { d.flex_1() } else { d.flex_none().py(theme::PANEL_PAD) })
                 .flex()
                 .flex_col()
                 .items_center()
@@ -1680,45 +1729,16 @@ impl Render for ReviewView {
                 .text_sm()
                 .text_color(theme::faint())
                 .child(text)
-                .child(
+                .when(retry, |d| d.child(
                     ui::small_button("review-retry", IconName::RefreshCw, "Retry", cx)
                         .when(touch, |b| b.h(theme::TOUCH_SM).px(theme::ROW_PAD_X))
                         .on_click(cx.listener(|this, _, _, cx| {
                             if this.scope_cut() { this.request_history() } else { this.request_diff() }
                             cx.notify();
                         })),
-                )
-                .into_any_element()
-        } else if self.loading && self.files.is_empty() {
-            div()
-                .flex_1()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_sm()
-                .text_color(theme::faint())
-                .child("Loading diff…")
-                .into_any_element()
-        } else if visible.is_empty() {
-            let msg = if !query.is_empty() {
-                "No files match filter"
-            } else if !self.notices().is_empty() {
-                "No files to show"
-            } else if self.turn.is_some() {
-                "No file changes in this turn"
-            } else {
-                "No file changes in this session yet"
-            };
-            div()
-                .flex_1()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_sm()
-                .text_color(theme::faint())
-                .child(msg)
-                .into_any_element()
-        } else {
+                ))
+        });
+        let list = (!self.rows.is_empty()).then(|| {
             let entity = cx.entity().downgrade();
             div()
                 .relative()
@@ -1733,8 +1753,7 @@ impl Render for ReviewView {
                     .size_full(),
                 )
                 .child(Scrollbar::vertical(&self.list_state).viewport_from_layout())
-                .into_any_element()
-        };
+        });
 
         div()
             .size_full()
@@ -1747,9 +1766,15 @@ impl Render for ReviewView {
             .children(self.notices().into_iter().map(|text| {
                 div().flex_none().px(theme::PANEL_PAD).py(theme::TIGHT_GAP).text_xs().text_color(theme::warning()).child(text)
             }))
-            .child(body)
+            .children(status)
+            .children(list)
             .children(self.comments_footer(&comments, touch, cx))
     }
+}
+
+/// The line a comment is on, for one the diff doesn't show.
+fn lost_code(code: &str) -> Div {
+    div().truncate().font_family(theme::font_mono()).text_xs().text_color(theme::faint()).child(code.trim_start().to_string())
 }
 
 fn hash_comments(comments: &[ReviewComment]) -> u64 {
@@ -1761,6 +1786,7 @@ fn hash_comments(comments: &[ReviewComment]) -> u64 {
         c.line.hash(&mut h);
         c.side.hash(&mut h);
         c.body.hash(&mut h);
+        c.turn.hash(&mut h);
     }
     h.finish()
 }

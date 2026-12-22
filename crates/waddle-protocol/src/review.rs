@@ -102,6 +102,12 @@ impl DiffHunk {
         self.lines.iter().filter(|l| l.starts_with(' ') || l.starts_with('+')).count()
     }
 
+    /// Line `n` of `side`; a context line goes by its new number.
+    pub fn line_at(&self, n: usize, side: CommentSide) -> Option<&str> {
+        let (start, other) = if side == CommentSide::Removed { (self.old_start?, '+') } else { (self.new_start?, '-') };
+        self.lines.iter().filter(|l| !l.starts_with(other)).nth(n.checked_sub(start)?)?.strip_prefix(side.prefix())
+    }
+
     pub fn added(&self) -> usize {
         self.lines.iter().filter(|l| l.starts_with('+')).count()
     }
@@ -258,6 +264,8 @@ pub struct ReviewComment {
     pub side: CommentSide,
     pub code: String,
     pub body: String,
+    /// The turn whose diff it was written on, by `TurnSummary::id`, or the full session's.
+    pub turn: Option<String>,
 }
 
 /// Formats draft review comments into a single markdown message for the agent.
@@ -1059,6 +1067,15 @@ rename to to.rs
     }
 
     #[test]
+    fn a_hunk_finds_its_lines_by_number_and_side() {
+        let hunk = DiffHunk { old_start: Some(4), new_start: Some(6), lines: [" a", "-b", "-c", "+d", " e"].map(String::from).to_vec() };
+        let at = |n, side| hunk.line_at(n, side);
+        assert_eq!((at(5, CommentSide::Removed), at(6, CommentSide::Removed)), (Some("b"), Some("c")));
+        assert_eq!((at(7, CommentSide::Added), at(8, CommentSide::Context), at(5, CommentSide::Context)), (Some("d"), Some("e"), None));
+        assert_eq!(at(8, CommentSide::Added), None, "a context line is not an added one");
+    }
+
+    #[test]
     fn formats_review_comments_cleanly() {
         let out = format_comments(&[
             ReviewComment {
@@ -1069,6 +1086,7 @@ rename to to.rs
                 side: CommentSide::Removed,
                 code: "crowd_density = 100%".into(),
                 body: "Keep this at 80%".into(),
+                turn: None,
             },
         ]);
         assert!(out.contains("`settings.ini:10` (removed)"));

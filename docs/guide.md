@@ -377,8 +377,10 @@ track for a running subagent or the call claude's turn waits on, else the tool's
   snapshot and its card says so; the chat's later turns then give git 2 seconds, until its session restarts. A turn's diff stays readable after its worktree is removed. Archiving a chat deletes
   its snapshots, after which its diffs show only the agent's own edits. Click `+N more
   lines` or `+10` to expand unchanged context, and click `+` on any diff line to add draft inline
-  comments (editable and deletable; one shows in every diff with the same code on that line) that send together to the chat via **Send N comments** or attach
-  to your next chat message.
+  comments (editable and deletable) that send together to the chat via **Send N comments** or attach
+  to your next chat message. A comment shows in every diff with the same code on that line. When a later
+  turn moves or changes the line, the comment, or one you are still typing, stays at the top of its
+  file in the diff it was written on, with its old line number and code.
 
 While claude's turn runs, the chat ends in a row with that circling dot and a silver label with a
 soft highlight sweeping across it, then the turn's time: "Thinking" while claude starts a thinking
