@@ -728,7 +728,7 @@ impl ChatView {
                 })
             });
 
-        div().min_w_0().p(theme::PANEL_PAD).pt(theme::TIGHT_GAP).rounded(theme::RADIUS).border_1().border_color(theme::warning())
+        div().min_w_0().p(theme::PANEL_PAD).pt(theme::TIGHT_GAP).rounded(theme::card_radius()).border_1().border_color(theme::warning())
             .flex().flex_col().gap(theme::ICON_GAP)
             .child(tabs)
             .child(div().min_w_0().pt(theme::TIGHT_GAP).text_sm().text_color(theme::text()).child(str_of(&q["question"]))
@@ -1008,7 +1008,9 @@ impl ChatView {
             .flex()
             .items_center()
             .gap(theme::ICON_GAP)
-            .px(theme::PANEL_PAD)
+            .pl(theme::PANEL_PAD)
+            // As far from the edge as above and below it, so Review follows the card's corner.
+            .pr(if touch { theme::ROW_PAD_Y } else { theme::TIGHT_GAP })
             .py(if touch { theme::ROW_PAD_Y } else { theme::TIGHT_GAP })
             .children(alone)
             .when(!turn.files.is_empty(), |d| d.child(
@@ -1082,7 +1084,7 @@ impl ChatView {
                 div().flex().flex_col().overflow_hidden().child(header)
                     .children(below.map(|o| o.px(theme::PANEL_PAD).pb(theme::TIGHT_GAP)))
                     .children(file_rows),
-                theme::RADIUS,
+                theme::card_radius(),
             ))
             .into_any_element()
     }
@@ -1297,7 +1299,7 @@ impl ChatView {
                         .when_some(rules.as_ref(), |d, r| d.child(button(("always", ix), always_label(r, &home), None, touch, mk(true, true))))
                         .child(button(("deny", ix), "No", None, touch, mk(false, false)))
                 };
-                let card = div().p(theme::PANEL_PAD).rounded(theme::RADIUS).border_1()
+                let card = div().p(theme::PANEL_PAD).rounded(theme::card_radius()).border_1()
                     .border_color(if pending { theme::warning() } else { theme::divider() })
                     .flex().flex_col().gap(theme::ICON_GAP)
                     .child(div().text_sm().text_color(theme::warning()).child(format!("{tool} wants permission")))
@@ -1324,7 +1326,7 @@ impl ChatView {
                             v => v.as_str().unwrap_or("").to_string() };
                         format!("{q}  →  {a}")
                     }).collect();
-                    return rail_row(links, touch, Some(dot), false, div().p(theme::PANEL_PAD).rounded(theme::RADIUS).border_1().border_color(theme::divider())
+                    return rail_row(links, touch, Some(dot), false, div().p(theme::PANEL_PAD).rounded(theme::card_radius()).border_1().border_color(theme::divider())
                         .flex().flex_col().gap(theme::TIGHT_GAP).text_sm()
                         .child(div().text_color(theme::faint()).child(if *answer == Answer::Denied { "Question skipped" } else { "Answered" }))
                         .children(lines.into_iter().map(|l| div().text_color(theme::secondary()).child(l))))
@@ -1592,9 +1594,9 @@ impl ChatView {
                 cx.notify();
             }));
         let panel = self.todos_open.then(|| {
-            div().p(theme::PANEL_PAD).rounded(theme::RADIUS).border_1().border_color(theme::divider()).bg(theme::surface())
+            ui::card(div().p(theme::PANEL_PAD)
                 .child(div().max_h(theme::LIST_SM).overflow_y_scrollbar().id("todos-panel")
-                    .child(todo_list(items)))
+                    .child(todo_list(items))), theme::card_radius())
         });
         Some(div().px(theme::CONTENT_PAD).pt(theme::TIGHT_GAP).flex().flex_col().items_start().gap(theme::TIGHT_GAP)
             .child(pill).children(panel.map(|p| p.w_full())))
@@ -1650,9 +1652,9 @@ impl ChatView {
                     .child(div().max_h(theme::LIST_SM).overflow_y_scrollbar().id(("background-output", i))
                         .child(mono(output.0, output.1))))
         });
-        let panel = self.background_open.then(|| div().p(theme::PANEL_PAD).rounded(theme::RADIUS).border_1().border_color(theme::divider()).bg(theme::surface())
+        let panel = self.background_open.then(|| ui::card(div().p(theme::PANEL_PAD)
             .child(div().max_h(theme::LIST).overflow_y_scrollbar().id("background-panel")
-                .flex().flex_col().gap(theme::SECTION_GAP).children(entries)));
+                .flex().flex_col().gap(theme::SECTION_GAP).children(entries)), theme::card_radius()));
         Some(div().px(theme::CONTENT_PAD).pt(theme::TIGHT_GAP).flex().flex_col().items_start().gap(theme::TIGHT_GAP)
             .child(pill).children(panel.map(|p| p.w_full())))
     }
@@ -1797,11 +1799,11 @@ impl ChatView {
         };
         let commands = self.commands(cx);
         let pick = self.pick.min(commands.len().saturating_sub(1));
-        let menu = (!commands.is_empty()).then(|| div().p(theme::TIGHT_GAP).rounded(theme::RADIUS).border_1().border_color(theme::divider())
+        let menu = (!commands.is_empty()).then(|| div().p(theme::TIGHT_GAP).rounded(theme::RADIUS_XL).border_1().border_color(theme::edge())
             .bg(theme::surface()).flex().flex_col()
             .children(commands.into_iter().enumerate().map(|(i, c)| div().id(("command", i)).px(theme::ROW_PAD_X).py(theme::TIGHT_GAP)
                 .when(touch, |d| d.min_h(theme::TOUCH).flex().items_center())
-                .rounded(theme::RADIUS_SM).text_sm().font_family(theme::font_mono()).cursor_pointer()
+                .rounded(theme::RADIUS_LG).text_sm().font_family(theme::font_mono()).cursor_pointer()
                 .text_color(if i == pick { theme::text() } else { theme::secondary() })
                 .when(i == pick, |d| d.bg(theme::selected())).hover(|s| s.bg(theme::selected()))
                 .child(format!("/{c}"))

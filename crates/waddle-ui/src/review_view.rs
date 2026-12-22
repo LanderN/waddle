@@ -1210,7 +1210,7 @@ impl ReviewView {
                             )
                             .children(lost.is_some().then(|| lost_code(&comment.code)))
                             .child(div().text_sm().text_color(theme::text()).child(comment.body.clone())),
-                        theme::RADIUS,
+                        theme::card_radius(),
                     ))
                     .into_any_element()
             }
@@ -1262,7 +1262,7 @@ impl ReviewView {
                                         .on_click(cx.listener(|this, _, window, cx| this.submit_draft(window, cx))),
                                     ),
                             ),
-                        theme::RADIUS,
+                        theme::card_radius(),
                     ))
                     .into_any_element()
             }
@@ -1338,7 +1338,7 @@ impl ReviewView {
                             .tooltip("Show full session diff")
                             .on_click(cx.listener(|this, _, window, cx| this.switch_turn(None, window, cx))),
                     ),
-                theme::RADIUS,
+                theme::card_radius(),
             )
             .into_any_element()
         } else {
