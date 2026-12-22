@@ -5,6 +5,7 @@ use std::path::Path;
 
 use gpui_kit::assets::IconName;
 use waddle_protocol::chat::{Background, Tool, is_agent_name};
+use waddle_protocol::review;
 use waddle_protocol::time;
 
 pub struct Look {
@@ -67,40 +68,18 @@ pub struct Hunk {
     pub lines: Vec<String>,
 }
 
+impl From<review::DiffHunk> for Hunk {
+    fn from(h: review::DiffHunk) -> Hunk {
+        Hunk { start: h.old_start.zip(h.new_start), lines: h.lines }
+    }
+}
+
 pub fn hunks(tool: &Tool) -> Vec<Hunk> {
-    let patch: Vec<Hunk> = tool.patch.as_array().into_iter().flatten().map(|h| Hunk {
-        start: h["oldStart"].as_u64().zip(h["newStart"].as_u64()).map(|(o, n)| (o as usize, n as usize)),
-        lines: h["lines"].as_array().into_iter().flatten().filter_map(|l| l.as_str()).map(String::from).collect(),
-    }).collect();
-    if patch.is_empty() { input_hunks(&tool.name, &tool.input) } else { patch }
+    review::tool_hunks(tool).into_iter().map(Hunk::from).collect()
 }
 
 pub fn input_hunks(name: &str, input: &serde_json::Value) -> Vec<Hunk> {
-    let lines = |v: &serde_json::Value, sign: char| v.as_str().unwrap_or("").lines().map(|l| format!("{sign}{l}")).collect::<Vec<_>>();
-    let replace = |e: &serde_json::Value| Hunk { start: None, lines: [lines(&e["old_string"], '-'), lines(&e["new_string"], '+')].concat() };
-    let agy_replace = |e: &serde_json::Value| Hunk { start: None, lines: [lines(&e["Target"], '-'), lines(&e["Replacement"], '+')].concat() };
-    match name {
-        "Edit" => vec![replace(input)],
-        "MultiEdit" => input["edits"].as_array().into_iter().flatten().map(replace).collect(),
-        "Write" => vec![Hunk { start: Some((0, 1)), lines: lines(&input["content"], '+') }],
-        "NotebookEdit" => vec![Hunk { start: None, lines: lines(&input["new_source"], '+') }],
-        "edit_file" => match input["Edits"].as_array() {
-            Some(edits) => edits.iter().map(agy_replace).collect(),
-            None => vec![agy_replace(input)],
-        },
-        "write_file" | "write_to_file" => vec![Hunk { start: Some((0, 1)), lines: lines(&input["Content"], '+') }],
-        "apply_patch" => input["diff"]
-            .as_str()
-            .map(waddle_protocol::chat::parse_unified_diff)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|h| Hunk {
-                start: h["oldStart"].as_u64().zip(h["newStart"].as_u64()).map(|(o, n)| (o as usize, n as usize)),
-                lines: h["lines"].as_array().into_iter().flatten().filter_map(|l| l.as_str()).map(String::from).collect(),
-            })
-            .collect(),
-        _ => vec![],
-    }
+    review::input_hunks(name, input).into_iter().map(Hunk::from).collect()
 }
 
 pub fn short_path(path: &str, cwd: Option<&Path>, home: &Path) -> String {

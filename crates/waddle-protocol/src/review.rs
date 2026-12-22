@@ -433,7 +433,8 @@ pub fn tool_hunks(tool: &Tool) -> Vec<DiffHunk> {
     input_hunks(&tool.name, &tool.input)
 }
 
-fn input_hunks(name: &str, input: &Value) -> Vec<DiffHunk> {
+/// The hunks a file-editing call's input describes.
+pub fn input_hunks(name: &str, input: &Value) -> Vec<DiffHunk> {
     let lines = |v: &Value, sign: char| -> Vec<String> {
         v.as_str().unwrap_or("").lines().map(|l| format!("{sign}{l}")).collect()
     };
