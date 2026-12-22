@@ -1519,8 +1519,8 @@ impl ReviewView {
         self.current_turn().map_or(&self.turns, std::slice::from_ref)
     }
 
-    /// Says that the diff misses changes over the snapshot's limits.
-    fn omitted_notice(&self) -> Option<Div> {
+    /// Says what the diff misses, and what can be in it from before.
+    fn notices(&self) -> Vec<String> {
         let mut listed: HashMap<&str, usize> = HashMap::new();
         for repo in self.files.iter().filter_map(|f| f.repo.as_deref()) {
             *listed.entry(repo).or_default() += 1;
@@ -1530,8 +1530,8 @@ impl ReviewView {
             .or_else(|| listed.values().any(|n| *n >= review::MAX_FILES)
                 .then(|| format!("Incomplete diff · first {} files per repo", review::MAX_FILES)))
             .or_else(|| self.scope_turns().iter().any(|t| t.omitted > 0)
-                .then(|| "Incomplete diff · some changed files left out".into()))?;
-        Some(div().flex_none().px(theme::PANEL_PAD).py(theme::TIGHT_GAP).text_xs().text_color(theme::warning()).child(text))
+                .then(|| "Incomplete diff · some changed files left out".into()));
+        text.into_iter().chain(review::earlier_notice(&self.scope_inputs().0)).collect()
     }
 
     fn comments_footer(&self, comments: &[ReviewComment], touch: bool, cx: &mut Context<Self>) -> Option<Div> {
@@ -1685,7 +1685,9 @@ impl Render for ReviewView {
             .child(self.toolbar(touch, cx))
             .children(search_bar)
             .children(file_nav)
-            .children(self.omitted_notice())
+            .children(self.notices().into_iter().map(|text| {
+                div().flex_none().px(theme::PANEL_PAD).py(theme::TIGHT_GAP).text_xs().text_color(theme::warning()).child(text)
+            }))
             .child(body)
             .children(self.comments_footer(&comments, touch, cx))
     }

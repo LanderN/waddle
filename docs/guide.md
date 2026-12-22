@@ -367,7 +367,9 @@ track for a running subagent or the call claude's turn waits on, else the tool's
   writing to it; the agent's own edits show for files git doesn't list: those outside a repo,
   ignored or in a submodule, and those of older sessions. A turn lasts until its background subagents
   are done, and messages sent before that belong to it. Edits made in the same repo by others during
-  a turn (another chat, your editor) are attributed to it. New files that git doesn't track are left
+  a turn (another chat, your editor) are attributed to it. A repo linked during a turn is compared with
+  the commit it was at when the turn began; if its checkout is older than the turn and has uncommitted
+  changes, the card and the pane say that the diff may include earlier ones. New files that git doesn't track are left
   out above 5 MiB each, or beyond 2000 files or 100 MiB per repo, and a turn lists at most 2000
   changed files per repo; the card and the Review pane then say the diff is incomplete. The pane shows
   the first 5000 lines or 512 KiB of a file's diff, and 4 MiB of diff per repo, and says where it cuts. Archiving a chat deletes

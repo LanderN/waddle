@@ -46,6 +46,9 @@ pub struct RepoSnapshot {
     pub repo: String,
     pub before: String,
     pub after: String,
+    /// The repo was linked during the turn and has uncommitted changes that can be older.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub earlier: bool,
 }
 
 /// One changed file's summary counts, stored in a `turn_snapshot` line or derived from tool calls.
@@ -185,6 +188,12 @@ impl TurnSummary {
     pub fn changed(&self) -> bool {
         !self.files.is_empty() || self.omitted > 0
     }
+}
+
+/// Says which of `repos` list changes that can be older than the first of their turns.
+pub fn earlier_notice(repos: &[RepoSnapshot]) -> Option<String> {
+    let names: Vec<&str> = repos.iter().filter(|r| r.earlier).map(|r| r.repo.rsplit('/').next().unwrap_or(&r.repo)).collect();
+    (!names.is_empty()).then(|| format!("May include earlier changes · {}", names.join(", ")))
 }
 
 /// Which side of a diff line an inline review comment attaches to.

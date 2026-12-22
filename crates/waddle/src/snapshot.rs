@@ -48,8 +48,14 @@ pub struct TurnTracker {
     task: Option<PathBuf>,
     cwd: PathBuf,
     store: PathBuf,
-    /// Each repo's state when the turn began, none for one git could not capture.
-    before: Option<HashMap<PathBuf, Option<Capture>>>,
+    before: Option<Before>,
+}
+
+struct Before {
+    /// When the turn began, in Unix seconds.
+    at: i64,
+    /// Each repo's state then, none for one git could not capture.
+    repos: HashMap<PathBuf, Option<Capture>>,
 }
 
 impl TurnTracker {
@@ -65,11 +71,12 @@ impl TurnTracker {
         if self.before.is_some() {
             return;
         }
-        let repos = discover_repos(self.task.as_deref(), &self.cwd);
-        self.before = Some(repos.into_iter().map(|r| {
+        let at = crate::probes::now();
+        let repos = discover_repos(self.task.as_deref(), &self.cwd).into_iter().map(|r| {
             let capture = capture(&r, &self.store, None);
             (r.root, capture)
-        }).collect());
+        }).collect();
+        self.before = Some(Before { at, repos });
     }
 
     /// Captures post-turn trees and returns a `waddle` `turn_snapshot` JSONL event if at least one
@@ -82,16 +89,19 @@ impl TurnTracker {
 
         let found = discover_repos(self.task.as_deref(), &self.cwd);
         for repo in &found {
-            let start = match before.get(&repo.root) {
+            let start = match before.repos.get(&repo.root) {
                 Some(None) => continue,
                 start => start.and_then(Option::as_ref),
             };
             let Some(after) = capture(repo, &self.store, start) else { continue };
             omitted += after.omitted;
-            let before_oid = start
-                .map(|c| c.tree.clone())
-                .or_else(|| head_tree(repo, &self.store))
-                .unwrap_or_else(|| EMPTY_TREE.to_string());
+            let (before_oid, earlier) = match start {
+                Some(c) => (c.tree.clone(), false),
+                None => {
+                    let (tree, existed) = tree_at(repo, &self.store, before.at);
+                    (tree, existed && commit_tree(repo, &self.store, "HEAD").as_ref() != Some(&after.tree))
+                }
+            };
             if before_oid == after.tree {
                 continue;
             }
@@ -101,7 +111,7 @@ impl TurnTracker {
             }
             omitted += repo_files.len().saturating_sub(MAX_FILES);
             repo_files.truncate(MAX_FILES);
-            repos.push(RepoSnapshot { repo: repo.root.to_string_lossy().into_owned(), before: before_oid, after: after.tree });
+            repos.push(RepoSnapshot { repo: repo.root.to_string_lossy().into_owned(), before: before_oid, after: after.tree, earlier });
             files.extend(repo_files);
         }
 
@@ -196,8 +206,27 @@ fn stdout_line(cmd: &mut Command) -> Option<String> {
     (out.status.success() && !line.is_empty()).then_some(line)
 }
 
-fn head_tree(repo: &Repo, store: &Path) -> Option<String> {
-    stdout_line(repo.git(store).args(["rev-parse", "--verify", "HEAD^{tree}"]))
+fn commit_tree(repo: &Repo, store: &Path, commit: &str) -> Option<String> {
+    stdout_line(repo.git(store).args(["rev-parse", "--verify"]).arg(format!("{commit}^{{tree}}")))
+}
+
+/// The tree of the commit `repo` was at when the turn began at `since`, for a repo linked during the
+/// turn, and whether its checkout existed then. A worktree or clone made since starts at its first
+/// commit in the reflog.
+fn tree_at(repo: &Repo, store: &Path, since: i64) -> (String, bool) {
+    let log = repo.git(store).args(["log", "-g", "--no-show-signature", "--date=unix", "--format=%gd %H %gs", "HEAD"])
+        .output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let mut commit = Some("HEAD".to_string());
+    let mut existed = true;
+    // Newest first: `HEAD@{<seconds>} <commit> <what happened>`.
+    for line in log.lines() {
+        let Some((at, (hash, what))) = line.strip_prefix("HEAD@{").and_then(|l| l.split_once("} "))
+            .and_then(|(at, l)| Some((at.parse::<i64>().ok()?, l.split_once(' ')?))) else { continue };
+        existed = at <= since;
+        commit = (existed || !what.starts_with("commit (initial)")).then(|| hash.to_string());
+        if existed { break }
+    }
+    (commit.and_then(|c| commit_tree(repo, store, &c)).unwrap_or_else(|| EMPTY_TREE.to_string()), existed)
 }
 
 /// A disposable copy of a repo's index.
@@ -665,6 +694,44 @@ mod tests {
         let snap = tracker.finish().unwrap();
         assert_eq!(files(&snap).len(), 1);
         assert!(f.git(&["ls-tree", "-r", "--name-only", "HEAD"]).contains("out/y"));
+    }
+
+    #[test]
+    fn a_repo_linked_during_the_turn_is_compared_with_where_it_was_when_the_turn_began() {
+        let f = Fixture::new("linked");
+        let task = f.0.join("task");
+        std::fs::create_dir(&task).unwrap();
+        let mut tracker = TurnTracker::new(Some(task.clone()), task.clone(), f.store());
+        let commit = |dir: &str, file: &str| {
+            std::fs::write(f.0.join(dir).join(file), "new\n").unwrap();
+            f.git(&["-C", &f.0.join(dir).to_string_lossy(), "add", file]);
+            f.git(&["-C", &f.0.join(dir).to_string_lossy(), "commit", "-q", "-m", file]);
+        };
+        let changed = |tracker: &mut TurnTracker| {
+            let snap = tracker.finish().unwrap();
+            let names: Vec<String> = files(&snap).iter().map(|f| f.path.rsplit('/').next().unwrap().into()).collect();
+            (names, repos(&snap).iter().any(|r| r.earlier))
+        };
+        f.write("a.txt", "the owner's edit\n");
+        commit("repo", "before.txt");
+        f.write("a.txt", "another edit\n");
+        // The reflog counts in seconds.
+        let next_second = || std::thread::sleep(std::time::Duration::from_millis(1100));
+
+        tracker.begin();
+        next_second();
+        f.git(&["worktree", "add", "-q", "-b", "fix", "../task/made"]);
+        next_second();
+        commit("task/made", "committed.txt");
+        std::fs::write(task.join("made/edited.txt"), "new\n").unwrap();
+        assert_eq!(changed(&mut tracker), (vec!["committed.txt".into(), "edited.txt".into()], false));
+
+        tracker.begin();
+        next_second();
+        std::fs::remove_dir_all(task.join("made")).unwrap();
+        std::os::unix::fs::symlink(f.repo(), task.join("checkout")).unwrap();
+        commit("repo", "committed.txt");
+        assert_eq!(changed(&mut tracker), (["a.txt", "committed.txt", "pre_untracked.txt"].map(String::from).into(), true));
     }
 
     #[test]
