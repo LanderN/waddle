@@ -1016,6 +1016,7 @@ impl ChatView {
                     .id(("turn-summary-toggle", turn_idx))
                     .flex_1()
                     .min_w_0()
+                    .overflow_hidden()
                     .min_h(if touch { theme::TOUCH_SM } else { theme::LINE })
                     .flex()
                     .items_center()
@@ -1024,11 +1025,12 @@ impl ChatView {
                     .on_click(move |_, _, cx| {
                         entity.update(cx, |this, cx| this.toggle_turn_card(turn_idx, anchor_ix, cx)).ok();
                     })
-                    .child(div().text_sm().text_color(theme::secondary()).child(label))
+                    .child(div().min_w_0().truncate().text_sm().text_color(theme::secondary()).child(label))
                     .child(ui::line_counts(added, removed))
                     .child(
                         Icon::new(if expanded { IconName::ChevronDown } else { IconName::ChevronRight })
                             .size(theme::ICON_SM)
+                            .flex_none()
                             .text_color(theme::faint()),
                     ),
             ))
