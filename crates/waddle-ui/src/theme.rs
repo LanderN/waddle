@@ -76,7 +76,7 @@ roles! {
     window = 0x2b2b2e: "The window behind the sidebar and panes.",
     card = 0x3f3f42: "A task card's background.",
     card_hover = 0x454548: "A task card under the pointer.",
-    card_on = 0x494d59: "The card of the active tab's task.",
+    card_on = 0x494d59: "The active tab's task card or bot tile.",
 }
 
 /// `#rrggbbaa`.
@@ -104,7 +104,7 @@ pub fn glass_hover() -> Hsla {
     rgba(0xffffff1f)
 }
 
-/// The rim of the active tab's task card.
+/// The rim of the active tab's task card or bot tile.
 pub fn card_on_edge() -> Hsla {
     rgba(0x8fb4ff59)
 }

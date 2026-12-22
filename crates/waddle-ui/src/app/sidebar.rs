@@ -713,7 +713,7 @@ impl Waddle {
                 .invisible()
                 .group_hover(group.clone(), |s| s.visible())
                 .rounded(theme::CAPSULE)
-                .bg(theme::selected())
+                .bg(if on { theme::card_on() } else { theme::selected() })
                 .child(self.start_button(format!("{group}-timer-start"), t, cx))
         });
         div()
@@ -729,8 +729,11 @@ impl Waddle {
             .items_center()
             .gap(theme::ICON_GAP)
             .cursor_pointer()
-            .when(on, |d| d.bg(theme::selected()).child(theme::highlight(theme::CAPSULE)))
-            .hover(|s| s.bg(theme::selected()))
+            // Lit like the active tab's task card.
+            .border_1()
+            .border_color(if on { theme::card_on_edge() } else { transparent_black() })
+            .when(on, |d| d.bg(theme::card_on()).child(theme::highlight(theme::CAPSULE)))
+            .when(!on, |d| d.hover(|s| s.bg(theme::selected())))
             .on_click(cx.listener(move |this, _, window, cx| this.open_bot(&n, window, cx)))
             .child(avatar.flex_none())
             .child(
