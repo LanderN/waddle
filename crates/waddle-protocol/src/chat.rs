@@ -476,7 +476,7 @@ impl Transcript {
                 self.items.push(Item::Compacted { trigger: m["trigger"].as_str().map(String::from), pre_tokens: m["pre_tokens"].as_u64() });
             }
             Some("system") if matches!(v["subtype"].as_str(), Some("thinking_tokens" | "background_tasks_changed"
-                | "permission_check_status" | "hook_started" | "commands_changed")) => {}
+                | "permission_check_status" | "hook_started" | "commands_changed" | "vcs_state_changed")) => {}
             Some("system") if v["subtype"] == "hook_response" => {
                 if v["outcome"] == "success" && v["exit_code"].as_i64().unwrap_or(0) == 0 { return }
                 let why = [&v["stderr"], &v["output"], &v["stdout"], &v["outcome"]].into_iter()
@@ -1654,6 +1654,7 @@ mod tests {
                 {"type": "tool_result", "tool_use_id": "bash1", "content": "a\nb"}]},
                 "tool_use_result": {"backgroundTaskId": "bg1", "backgroundOutputPath": "/tmp/tasks/bg1.output"}}),
             json!({"type": "system", "subtype": "permission_check_status", "tool_use_id": "bash1", "agent_id": "a1", "status": "checking"}),
+            json!({"type": "system", "subtype": "vcs_state_changed", "kind": "push", "cwd": "/repo", "uuid": "u1", "session_id": "s1"}),
             json!({"type": "system", "subtype": "permission_denied", "tool_name": "Bash", "tool_use_id": "bash1", "agent_id": "a1",
                 "decision_reason_type": "classifier", "decision_reason": "[Destructive]", "message": "Permission for this action was denied."}),
             json!({"type": "user", "isSynthetic": true, "origin": {"kind": "peer", "from": "task1",
