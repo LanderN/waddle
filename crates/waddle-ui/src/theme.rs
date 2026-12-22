@@ -9,6 +9,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, BoxShadow, EntityId, Hsla, IntoElement, Pixels, Rems, canvas, point, px, rgb};
 use waddle_protocol::model::Status;
 
+use crate::motion::DotColours;
+
 static UI_FONT: LazyLock<RwLock<String>> = LazyLock::new(|| RwLock::new("Inter".into()));
 static MONO_FONT: LazyLock<RwLock<String>> = LazyLock::new(|| RwLock::new("MonaspiceNe Nerd Font Mono".into()));
 static TERM_FONT: LazyLock<RwLock<String>> =
@@ -102,6 +104,16 @@ pub fn glass() -> Hsla {
 /// A glass control under the pointer.
 pub fn glass_hover() -> Hsla {
     rgba(0xffffff1f)
+}
+
+/// A glass control held down: it dims.
+pub fn glass_active() -> Hsla {
+    rgba(0xffffff0a)
+}
+
+/// Over `card`, this makes `card_on`.
+pub fn card_on_tint() -> Hsla {
+    rgba(0x8fb4ff20)
 }
 
 /// The rim of the active tab's task card or bot tile.
@@ -221,11 +233,17 @@ pub fn status_most_urgent(statuses: impl IntoIterator<Item = Status>) -> Status 
 }
 
 pub fn status_dot(s: Status) -> gpui_kit::Div {
-    let dot = gpui_kit::div().flex_none().size(DOT).rounded_full();
-    match s {
-        Status::Idle | Status::Ended => dot.border_1().border_color(status_colour(s)),
-        _ => dot.bg(status_colour(s)),
-    }
+    dot(dot_colours(s))
+}
+
+/// An idle or ended agent's dot is hollow.
+pub fn dot_colours(s: Status) -> DotColours {
+    let rim = status_colour(s);
+    DotColours { fill: if matches!(s, Status::Idle | Status::Ended) { rim.opacity(0.) } else { rim }, rim }
+}
+
+pub fn dot(c: DotColours) -> gpui_kit::Div {
+    gpui_kit::div().flex_none().size(DOT).rounded_full().bg(c.fill).border_1().border_color(c.rim)
 }
 
 fn apply(cx: &mut App) {

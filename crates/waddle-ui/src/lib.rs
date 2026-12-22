@@ -9,6 +9,7 @@ pub mod composer;
 pub mod diff_view;
 pub mod image_viewer;
 pub mod markdown;
+pub mod motion;
 pub mod platform;
 pub mod review_view;
 pub mod sidebar_footer;

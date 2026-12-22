@@ -135,6 +135,14 @@ pub fn is_touch(cx: &App) -> bool {
     }
 }
 
+/// Whether the browser asks for reduced motion; gpui-kit reads the desktops' own setting.
+#[cfg(target_family = "wasm")]
+pub fn prefers_reduced_motion() -> bool {
+    web_sys::window()
+        .and_then(|w| w.match_media("(prefers-reduced-motion: reduce)").ok().flatten())
+        .is_some_and(|m| m.matches())
+}
+
 /// Whether a touch device's on-screen keyboard is currently open.
 pub fn touch_keyboard_open(window: &Window, cx: &App) -> bool {
     let bottom_obscured = window.viewport_size().height - window.fully_visible_bounds().bottom();

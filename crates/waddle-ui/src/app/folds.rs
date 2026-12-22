@@ -1,22 +1,19 @@
 //! Accordion panes in this window: which panes it folded for lack of room, the order panes were
-//! last used in, and how panes move to a new place (`waddle_protocol::fold` finds the places).
+//! last used in, and how panes move to a new place (`waddle_protocol::fold` finds the places) and
+//! along with the sidebar.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::time::Duration;
 
-use gpui_kit::component::animation::cubic_bezier;
 use gpui_kit::*;
 use waddle_protocol::fold::{self, Form, Placement, Rules};
 use waddle_protocol::layout::{Layout, Node, Rect};
 use waddle_protocol::wire::LayoutOp;
-use web_time::Instant;
 
 use super::Waddle;
 use crate::actions::Act;
+use crate::motion::{PLACE, Run};
 use crate::theme;
-
-const MOVE: Duration = Duration::from_millis(220);
 
 /// A tab's area and its panes.
 type Drawn = ((f32, f32), Vec<u64>);
@@ -34,8 +31,10 @@ pub(super) struct Folds {
     places: Vec<(u64, Form)>,
     alone: bool,
     moves: HashMap<u64, Move>,
-    /// When `moves` started; none while every pane is in its place.
-    started: Option<Instant>,
+    /// Runs while `moves` and `sidebar` do.
+    run: Run,
+    /// How far the sidebar was and will be open, from 0 to 1.
+    sidebar: (f32, f32),
 }
 
 /// Where a pane is drawn, and its arrow's angle in degrees from pointing down.
@@ -51,10 +50,14 @@ struct Move {
     to: Pose,
 }
 
+fn mix(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
 impl Move {
     fn at(&self, t: f32) -> Pose {
         let (a, b) = (self.from, self.to);
-        let mix = |a: f32, b: f32| a + (b - a) * t;
+        let mix = |a: f32, b: f32| mix(a, b, t);
         Pose {
             rect: Rect { x: mix(a.rect.x, b.rect.x), y: mix(a.rect.y, b.rect.y), w: mix(a.rect.w, b.rect.w), h: mix(a.rect.h, b.rect.h) },
             arrow: mix(a.arrow, b.arrow),
@@ -79,26 +82,49 @@ impl Folds {
     /// when a pane folds, opens, comes, goes or changes places; otherwise (a dragged divider, a
     /// resized window) they are there at once.
     fn step(&mut self, placement: &Placement, alone: bool, still: bool) -> (HashMap<u64, Pose>, bool) {
-        let now = Instant::now();
         let places: Vec<_> = placement.panes.iter().map(|p| (p.pane, p.form)).collect();
-        let t = self.started.map_or(1., |s| now.duration_since(s).as_secs_f32() / MOVE.as_secs_f32()).min(1.);
+        let t = self.run.at(PLACE);
         let restart = places != self.places && alone == self.alone;
-        let snap = still || alone != self.alone || t >= 1.;
-        let eased = cubic_bezier(0.3, 0.7, 0.2, 1.)(t);
+        let snap = still || alone != self.alone || t.is_none();
+        let t = t.unwrap_or(1.);
         self.moves = placement.panes.iter().map(|p| {
             let arrow = match p.form { Form::Open { in_row: true } => 90., Form::Open { .. } => 0., Form::Bar | Form::Strip => -90. };
             let to = Pose { rect: p.rect, arrow };
             let from = match self.moves.get(&p.pane) {
-                Some(m) if restart && !still => m.at(eased),
+                Some(m) if restart && !still => m.at(t),
                 Some(m) if !snap => m.from,
                 _ => to,
             };
             (p.pane, Move { from, to })
         }).collect();
-        if restart || snap { self.started = self.moves.values().any(|m| m.from != m.to).then_some(now) }
+        if restart || snap {
+            self.sidebar.0 = mix(self.sidebar.0, self.sidebar.1, if snap { 1. } else { t });
+            if self.moves.values().any(|m| m.from != m.to) { self.run.start() } else { self.run.stop() }
+        }
         (self.places, self.alone) = (places, alone);
-        let eased = if restart { 0. } else { eased };
-        (self.moves.iter().map(|(&pane, m)| (pane, m.at(eased))).collect(), self.started.is_some())
+        let t = if restart { 0. } else { t };
+        (self.moves.iter().map(|(&pane, m)| (pane, m.at(t))).collect(), self.run.at(PLACE).is_some())
+    }
+
+    /// The sidebar, `width` rems wide, opens beside the panes or closes: it and the panes, whose area
+    /// changes at once, move from where they are.
+    pub fn slide(&mut self, open: bool, width: f32) {
+        let t = self.run.at(PLACE).unwrap_or(1.);
+        self.sidebar = (self.sidebar(!open), f32::from(open));
+        for m in self.moves.values_mut() {
+            m.from = m.at(t);
+            m.from.rect.x += if open { -width } else { width };
+        }
+        self.run.start();
+    }
+
+    /// How far the sidebar, which is `open` or closed, is open now.
+    pub fn sidebar(&self, open: bool) -> f32 {
+        let to = f32::from(open);
+        match self.run.at(PLACE) {
+            Some(t) if self.sidebar.1 == to => mix(self.sidebar.0, to, t),
+            _ => to,
+        }
     }
 }
 

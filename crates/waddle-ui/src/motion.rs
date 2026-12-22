@@ -1,0 +1,366 @@
+//! Motion: the durations and easing every view animates with, and the pieces that move. Nothing
+//! here asks for a frame once it is at rest, and with reduced motion everything is in place at once.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::time::Duration;
+
+use gpui_kit::base::animation::{Lerp, cubic_bezier};
+use gpui_kit::base::{Transition, TransitionState};
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+use web_time::Instant;
+
+use crate::theme;
+
+const fn ms(n: u64) -> Duration {
+    Duration::from_millis(n)
+}
+
+/// The sidebar sliding and panes moving to a new place.
+pub const PLACE: Duration = ms(260);
+/// A highlight or thumb gliding to another item.
+pub const GLIDE: Duration = ms(240);
+/// Cards moving to a new place in their list.
+pub const REORDER: Duration = ms(320);
+/// A dialog opening, and closing.
+pub const OPEN: Duration = ms(220);
+pub const CLOSE: Duration = ms(140);
+/// An alert sliding in or out.
+pub const ALERT: Duration = ms(280);
+/// A colour changing.
+pub const FADE: Duration = ms(300);
+/// A chevron turning.
+pub const TURN: Duration = ms(200);
+
+/// How far a dialog rises while it opens, and an alert slides in from the right.
+const RISE: f32 = 10.;
+const SLIDE: f32 = 30.;
+
+fn ease(t: f32) -> f32 {
+    cubic_bezier(0.2, 0.8, 0.2, 1.)(t)
+}
+
+/// The policy for `gpui_kit::base::transition` over `duration`.
+pub fn over(duration: Duration) -> Transition {
+    Transition::new(duration).ease(ease)
+}
+
+/// A run from 0 to 1, for things that move together and start again from where they are.
+#[derive(Clone, Copy, Default)]
+pub struct Run(Option<Instant>);
+
+impl Run {
+    pub fn start(&mut self) {
+        self.0 = Some(Instant::now());
+    }
+
+    pub fn stop(&mut self) {
+        self.0 = None;
+    }
+
+    /// The eased progress of a run that takes `duration`; none once it is over.
+    pub fn at(&self, duration: Duration) -> Option<f32> {
+        let t = self.0?.elapsed().as_secs_f32() / duration.as_secs_f32();
+        (t < 1.).then(|| ease(t))
+    }
+}
+
+/// How far something is shown, from 0 to 1. It starts hidden, so the first `sample` already opens it.
+#[derive(Default)]
+pub struct Shown {
+    state: TransitionState<f32>,
+    started: Cell<bool>,
+}
+
+impl Shown {
+    pub fn sample(&self, on: bool, open: Duration, close: Duration, window: &mut Window, cx: &mut App) -> f32 {
+        if !self.started.replace(true) {
+            self.state.sample(0., over(open), window, cx);
+        }
+        self.state.sample(if on { 1. } else { 0. }, over(if on { open } else { close }), window, cx).value
+    }
+}
+
+/// `child`, filling its parent, as a dialog that is `shown` this far: it fades in and rises.
+pub fn risen(shown: f32, child: impl IntoElement) -> Div {
+    div().absolute().left_0().top(px(RISE * (1. - shown))).size_full().opacity(shown).child(child)
+}
+
+/// How far from its place an alert that is `shown` this far stands.
+pub fn alert_offset(shown: f32) -> Pixels {
+    px(-SLIDE * (1. - shown))
+}
+
+/// Draws `child` as usual but out of the mouse's reach: something on its way out takes no clicks.
+pub fn inert(child: impl IntoElement) -> Moved {
+    Moved { child: child.into_any_element(), how: How::Inert }
+}
+
+/// Where a highlight stands and how round it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Place {
+    pub bounds: Bounds<Pixels>,
+    pub radius: Pixels,
+}
+
+/// The place an item was laid out at this frame, for a `Glide` to go to.
+pub type Mark = Rc<Cell<Option<Place>>>;
+
+/// Records its parent's place in `mark`; the parent is `relative()` and rounded by `radius`.
+pub fn mark(mark: &Mark, radius: Rems) -> impl IntoElement + use<> {
+    let mark = mark.clone();
+    let place = move |bounds: Bounds<Pixels>, window: &mut Window, _: &mut App| {
+        let radius = radius.to_pixels(window.rem_size()).min(bounds.size.height / 2.);
+        mark.set(Some(Place { bounds, radius }));
+    };
+    canvas(place, |_, _, _, _| {}).absolute().inset_0()
+}
+
+/// Where a highlight is while it goes from one item to another, relative to what holds the items, so
+/// scrolling carries it along.
+#[derive(Default)]
+pub struct Glide {
+    on: Option<ElementId>,
+    from: Place,
+    drawn: Option<Place>,
+    run: Run,
+}
+
+impl Glide {
+    /// Puts the highlight on item `on`, at once when `still`; whether it is still on its way there.
+    pub fn to(&mut self, on: Option<ElementId>, still: bool) -> bool {
+        if self.on != on {
+            match self.drawn {
+                Some(at) if on.is_some() && !still => { self.from = at; self.run.start() }
+                _ => self.run.stop(),
+            }
+            self.on = on;
+        }
+        self.run.at(GLIDE).is_some()
+    }
+
+    /// Where to draw the highlight in window coordinates, for its item at `target` in a holder at
+    /// `origin` seen through `view`. It is at `target` at once when either end is out of view.
+    pub fn draw(&mut self, target: Option<Place>, origin: Point<Pixels>, view: Bounds<Pixels>) -> Option<Place> {
+        let to = target.map(|p| Place { bounds: p.bounds - origin, ..p });
+        let seen = |p: Place| view.intersects(&(p.bounds + origin));
+        self.drawn = match (to, self.run.at(GLIDE)) {
+            (Some(to), Some(t)) if seen(self.from) && seen(to) => {
+                let (a, b) = (self.from.bounds, to.bounds);
+                let size = size(a.size.width.lerp(&b.size.width, t), a.size.height.lerp(&b.size.height, t));
+                Some(Place { bounds: Bounds::new(a.origin.lerp(&b.origin, t), size), radius: self.from.radius.lerp(&to.radius, t) })
+            }
+            _ => to,
+        };
+        self.drawn.map(|p| Place { bounds: p.bounds + origin, ..p })
+    }
+}
+
+/// The items of a list that glide to their new place when their order changes; a new one fades in and
+/// a removed one leaves its fading shape. Their places are relative to `Order::start`, so scrolling
+/// moves nothing.
+#[derive(Clone, Default)]
+pub struct Order(Rc<RefCell<OrderState>>);
+
+#[derive(Default)]
+struct OrderState {
+    keys: Vec<SharedString>,
+    items: HashMap<SharedString, Item>,
+    gone: Vec<Bounds<Pixels>>,
+    origin: Point<Pixels>,
+    /// The height it is seen through: an item comes from no further away.
+    view: Pixels,
+    run: Run,
+}
+
+struct Item {
+    drawn: Bounds<Pixels>,
+    /// Where it started from its place in the list; none until it is laid out there.
+    from: Option<Pixels>,
+    new: bool,
+}
+
+impl Order {
+    /// Takes in this frame's items, in place at once when `still`; whether they still move.
+    pub fn set(&self, keys: Vec<SharedString>, still: bool) -> bool {
+        let s = &mut *self.0.borrow_mut();
+        if s.keys != keys {
+            let first = s.keys.is_empty();
+            s.gone.clear();
+            let gone = &mut s.gone;
+            s.items.retain(|k, item| {
+                let kept = keys.contains(k);
+                if !kept { gone.push(item.drawn) }
+                (item.from, item.new) = (None, false);
+                kept
+            });
+            s.keys = keys;
+            if first || still { s.run.stop() } else { s.run.start() }
+        }
+        s.run.at(REORDER).is_some()
+    }
+
+    /// Goes before the items: where they are measured from, and the shapes of removed ones, filled
+    /// with `fill` and rounded by `radius`.
+    pub fn start(&self, fill: Hsla, radius: Rems) -> impl IntoElement + use<> {
+        let (state, painted) = (self.0.clone(), self.0.clone());
+        canvas(
+            move |bounds, window, _| {
+                let mut s = state.borrow_mut();
+                (s.origin, s.view) = (bounds.origin, window.content_mask().bounds.size.height);
+            },
+            move |bounds, _, window, _| {
+                let s = painted.borrow();
+                let Some(t) = s.run.at(REORDER) else { return };
+                for &gone in &s.gone {
+                    window.paint_quad(gpui_kit::fill(gone + bounds.origin, fill.opacity(1. - t)).corner_radii(radius.to_pixels(window.rem_size())));
+                }
+            },
+        ).absolute().top_0().left_0()
+    }
+
+    pub fn item(&self, key: SharedString, child: impl IntoElement) -> Moved {
+        Moved { child: child.into_any_element(), how: How::Ordered(self.clone(), key) }
+    }
+
+    /// How visible `key` is: a new item fades in.
+    pub fn opacity(&self, key: &SharedString) -> f32 {
+        let s = self.0.borrow();
+        let new = s.items.get(key).is_none_or(|i| i.new);
+        s.run.at(REORDER).filter(|_| new).unwrap_or(1.)
+    }
+
+    /// How far to draw item `key` from `bounds`, its place in the list.
+    fn offset(&self, key: &SharedString, bounds: Bounds<Pixels>) -> Pixels {
+        let s = &mut *self.0.borrow_mut();
+        let place = bounds - s.origin;
+        let (t, view) = (s.run.at(REORDER).unwrap_or(1.), s.view);
+        let new = !s.items.contains_key(key);
+        let item = s.items.entry(key.clone()).or_insert(Item { drawn: place, from: None, new });
+        let from = *item.from.get_or_insert((item.drawn.origin.y - place.origin.y).clamp(-view, view));
+        let y = from * (1. - t);
+        item.drawn = place + point(px(0.), y);
+        y
+    }
+}
+
+enum How {
+    Inert,
+    Ordered(Order, SharedString),
+}
+
+/// See `inert` and `Order::item`.
+pub struct Moved {
+    child: AnyElement,
+    how: How,
+}
+
+impl Element for Moved {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
+        match &self.how {
+            // The mouse finds an element only inside the mask it was laid out under.
+            How::Inert => window.with_content_mask(Some(ContentMask { bounds: Bounds::default() }), |window| self.child.prepaint(window, cx)),
+            How::Ordered(order, key) => {
+                let y = order.offset(key, bounds);
+                window.with_element_offset(point(px(0.), y), |window| self.child.prepaint(window, cx))
+            }
+        };
+    }
+
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
+        self.child.paint(window, cx);
+    }
+}
+
+/// A status dot's fill and rim: a hollow dot's fill is its colour, clear, so it fades without turning
+/// dark.
+#[derive(Clone, PartialEq)]
+pub struct DotColours {
+    pub fill: Hsla,
+    pub rim: Hsla,
+}
+
+impl Lerp for DotColours {
+    fn lerp(&self, to: &Self, t: f32) -> Self {
+        // As RGB: between two hues lie others that mean another status.
+        let mix = |a: Hsla, b: Hsla| {
+            let (a, b) = (a.to_rgb(), b.to_rgb());
+            Hsla::from(Rgba { r: a.r.lerp(&b.r, t), g: a.g.lerp(&b.g, t), b: a.b.lerp(&b.b, t), a: a.a.lerp(&b.a, t) })
+        };
+        DotColours { fill: mix(self.fill, to.fill), rim: mix(self.rim, to.rim) }
+    }
+}
+
+/// `theme::status_dot`, fading to its next colour. Call it while its view renders.
+pub fn status_dot(id: impl Into<SharedString>, status: waddle_protocol::model::Status, window: &mut Window, cx: &mut App) -> Div {
+    let id = ElementId::from(id.into());
+    let c = gpui_kit::base::transition((id, "dot"), theme::dot_colours(status), over(FADE), window, cx);
+    theme::dot(c)
+}
+
+/// How far a chevron has turned from pointing right to pointing down, as degrees for `rotate`.
+pub fn turned(id: impl Into<SharedString>, open: bool, window: &mut Window, cx: &mut App) -> Radians {
+    let id = ElementId::from(id.into());
+    let degrees: f32 = gpui_kit::base::transition((id, "turn"), if open { 90. } else { 0. }, over(TURN), window, cx);
+    radians(degrees.to_radians())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    // The glob import brings gpui's own `test`.
+    use core::prelude::v1::test;
+
+    fn at(y: f32) -> Bounds<Pixels> {
+        Bounds::new(point(px(0.), px(y)), size(px(100.), px(20.)))
+    }
+
+    #[test]
+    fn cards_start_from_where_they_were_drawn() {
+        let order = Order::default();
+        let (a, b): (SharedString, SharedString) = ("a".into(), "b".into());
+        order.0.borrow_mut().view = px(500.);
+        assert!(!order.set(vec![a.clone(), b.clone()], false), "the first list is just there");
+        assert_eq!((order.offset(&a, at(0.)), order.offset(&b, at(30.))), (px(0.), px(0.)));
+        // A card above that grows pushes the next one down at once.
+        assert_eq!(order.offset(&b, at(50.)), px(0.));
+
+        assert!(order.set(vec![b.clone(), a.clone()], false));
+        let (up, down) = (order.offset(&b, at(0.)), order.offset(&a, at(30.)));
+        assert!(up > px(0.) && up <= px(50.), "{up}");
+        assert!(down < px(0.) && down >= px(-30.), "{down}");
+
+        order.set(vec![a.clone()], false);
+        assert_eq!(order.0.borrow().gone.len(), 1);
+    }
+
+    #[test]
+    fn a_highlight_glides_only_between_items_in_view() {
+        let (mut glide, view) = (Glide::default(), at(0.).dilate(px(100.)));
+        let at = |y| Place { bounds: at(y), radius: px(4.) };
+        assert!(!glide.to(Some("a".into()), false));
+        assert_eq!(glide.draw(Some(at(0.)), Point::default(), view), Some(at(0.)));
+        assert!(glide.to(Some("b".into()), false));
+        let y = glide.draw(Some(at(80.)), Point::default(), view).unwrap().bounds.origin.y;
+        assert!(y < px(80.), "{y}");
+        assert_eq!(glide.draw(Some(at(900.)), Point::default(), view), Some(at(900.)));
+        assert!(!glide.to(None, false), "a highlight that goes away is gone at once");
+    }
+}
