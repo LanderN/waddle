@@ -1037,7 +1037,7 @@ impl ChatView {
             let row = |i: usize, path: Option<String>| {
                 let (app, session, turn_id) = (self.app.clone(), self.session.clone(), turn.id.clone());
                 div()
-                    .id(("turn-file", turn_idx * 1024 + i))
+                    .id(("turn-file", turn_idx * (TURN_FILES + 1) + i))
                     .min_h(if touch { theme::TOUCH_SM } else { theme::LINE })
                     .px(theme::PANEL_PAD)
                     .flex()
@@ -1048,10 +1048,13 @@ impl ChatView {
                         app.update(cx, |app, cx| app.open_review(&session, Some(turn_id.clone()), path.clone(), window, cx)).ok();
                     })
             };
-            let rows = turn.files.iter().enumerate().map(|(i, f)| {
+            let rows = turn.files.iter().take(TURN_FILES).enumerate().map(|(i, f)| {
                 let short = tool_view::short_path(&f.path, cwd, &home);
                 row(i, Some(f.path.clone())).child(ui::file_label(&short, f.status, (!f.binary).then_some((f.added, f.removed)), 0))
             });
+            let more = turn.files.len().saturating_sub(TURN_FILES);
+            let more = (more > 0).then(|| row(TURN_FILES, None).text_sm().text_color(theme::secondary())
+                .child(format!("{more} more file{}", if more == 1 { "" } else { "s" })));
             div()
                 .border_t_1()
                 .border_color(theme::divider())
@@ -1059,6 +1062,7 @@ impl ChatView {
                 .flex()
                 .flex_col()
                 .children(rows)
+                .children(more)
         });
 
         div()
@@ -2132,6 +2136,9 @@ const RAIL_PAD: Rems = Rems(3. / theme::REM);
 const RAIL_INSET: Rems = Rems(RAIL_DOT.0 + theme::ICON_GAP.0);
 /// How many lines of an edit's diff an open run shows before the call is opened.
 const DIFF_PREVIEW: usize = 8;
+
+/// The most files a turn's change summary card lists; the Review pane lists them all.
+const TURN_FILES: usize = 50;
 /// The width of a call's verb in an open run's list.
 const CALL_VERB: Rems = Rems(62. / theme::REM);
 

@@ -357,8 +357,9 @@ track for a running subagent or the call claude's turn waits on, else the tool's
   stream while claude writes them.
 - **Turn change summary and Review pane**: at the end of any turn that changed files, a card shows
   the changed-file and line counts (`1 file changed +2 -2`) with a **Review** button. Clicking the
-  left side expands the file list inline; clicking **Review** (or a file) opens a Review pane beside
-  the chat filtered to that turn (`For Turn` chip). Clear the chip (or run *Review changes*, or click the Review icon in the
+  left side expands the file list inline (the first 50 files, then a row with how many more there
+  are); clicking **Review**, a file or that row opens a Review pane beside the chat filtered to that
+  turn (`For Turn` chip). Clear the chip (or run *Review changes*, or click the Review icon in the
   chat header, which a bot's chat leaves out) to view the full session's net diff, which updates live as new
   turns finish. The pane opens file-by-file with previous/next arrows and a file picker, or toggles
   to a virtualized stacked view of all files. In linked git repos, bridges snapshot working trees
