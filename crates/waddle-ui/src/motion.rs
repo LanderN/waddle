@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::base::animation::{Lerp, cubic_bezier};
-use gpui_kit::base::{Transition, TransitionState};
+use gpui_kit::base::{TextViewMotion, Transition, TransitionState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use web_time::Instant;
@@ -38,15 +38,12 @@ const UNLIT: Duration = ms(220);
 pub const TURN: Duration = ms(200);
 /// Content opening and closing below its row.
 pub const UNFOLD: Duration = ms(240);
-/// A message appearing in a chat.
+/// A row appearing in a chat.
 const ARRIVE: Duration = ms(280);
 
-/// How far a dialog rises while it opens, and an alert slides in from the right.
+/// How far a dialog or a chat's row rises while it opens, and an alert slides in from the right.
 const RISE: f32 = 10.;
 const SLIDE: f32 = 30.;
-/// How far a message rises: one sent from the composer, and one that comes in.
-const SENT: f32 = 40.;
-const CAME_IN: f32 = 10.;
 /// The size an image that comes from nowhere in particular grows from.
 const SMALLER: f32 = 0.95;
 
@@ -162,29 +159,30 @@ pub fn light(on: bool, hover: bool, colour: Hsla, radius: Rems) -> impl IntoElem
     ).absolute().inset_0()
 }
 
-/// A message on its way into a chat.
-#[derive(Clone, Copy)]
+/// A row on its way into a chat.
+#[derive(Clone)]
 pub struct Arrival {
     run: Run,
-    rise: f32,
+    content: Rc<Content>,
 }
 
 impl Arrival {
-    pub fn new(sent: bool) -> Self {
+    pub fn now() -> Self {
         let mut run = Run::default();
         run.start();
-        Arrival { run, rise: if sent { SENT } else { CAME_IN } }
+        Arrival { run, content: Rc::default() }
     }
 
     pub fn running(&self) -> bool {
         self.run.at(ARRIVE).is_some()
     }
 
-    /// `child` as it fades in and rises to its place, which it takes from the start.
+    /// `child` as it fades in and rises while its place opens.
     pub fn show(this: Option<&Self>, child: AnyElement, window: &Window, cx: &App) -> AnyElement {
-        let Some((t, rise)) = this.filter(|_| !cx.reduce_motion()).and_then(|a| Some((a.run.at(ARRIVE)?, a.rise))) else { return child };
+        let Some((shown, content)) = this.filter(|_| !cx.reduce_motion()).and_then(|a| Some((a.run.at(ARRIVE)?, a.content.clone()))) else { return child };
         window.request_animation_frame();
-        div().relative().top(px(rise * (1. - t))).opacity(t).child(child).into_any_element()
+        let fold = Fold { open: true, shown, closed: px(0.), content };
+        fold.show(|| div().relative().top(px(RISE * (1. - shown))).child(child)).unwrap_or_else(|| div().into_any_element())
     }
 }
 
@@ -449,8 +447,11 @@ pub struct Fold {
     content: Rc<Content>,
 }
 
+#[derive(Default)]
 struct Content {
-    height: Cell<Pixels>,
+    size: Cell<Size<Pixels>>,
+    /// The height of what stands in for it while it is closed (see `Fold::instead_of`).
+    closed: Cell<Pixels>,
     /// Whether it was laid out since it last opened. Its first frame can take longer than the whole
     /// animation, which waits for it.
     ready: Cell<bool>,
@@ -458,7 +459,7 @@ struct Content {
 
 pub fn fold(id: impl Into<ElementId>, open: bool, window: &mut Window, cx: &mut App) -> Fold {
     let id = id.into();
-    let content = window.use_keyed_state((id.clone(), "content"), cx, |_, _| Rc::new(Content { height: Cell::default(), ready: Cell::new(open) }))
+    let content = window.use_keyed_state((id.clone(), "content"), cx, |_, _| Rc::new(Content { ready: Cell::new(open), ..Content::default() }))
         .read(cx).clone();
     let on = open && content.ready.get();
     let shown = gpui_kit::base::transition((id, "fold"), if on { 1. } else { 0. }, over(UNFOLD), window, cx);
@@ -473,6 +474,11 @@ impl Fold {
         self
     }
 
+    /// How far it is open, from 0 to 1.
+    pub fn level(&self) -> f32 {
+        self.shown
+    }
+
     pub fn shut(&self) -> bool {
         !self.open && self.shown <= 0.
     }
@@ -480,18 +486,100 @@ impl Fold {
     /// The content as far as it is open; none when it is shut.
     pub fn show<E: IntoElement>(&self, content: impl FnOnce() -> E) -> Option<AnyElement> {
         if self.shut() { return None }
-        let laid_out = self.content.clone();
-        let content = div().w_full().child(content()).child(canvas(move |bounds, _, _| {
-            laid_out.height.set(bounds.size.height);
-            laid_out.ready.set(true);
-        }, |_, _, _, _| {}).absolute().inset_0());
-        let holder = div().flex_none().w_full().relative();
-        if self.shown >= 1. { return Some(holder.child(content.relative()).into_any_element()) }
-        let height = self.closed.lerp(&self.content.height.get().max(self.closed), self.shown);
+        let content = div().w_full().relative().child(content()).child(self.measure());
+        let holder = div().flex_none().w_full();
+        if self.shown >= 1. && self.open { return Some(holder.child(content).into_any_element()) }
+        let height = self.closed.lerp(&self.content.size.get().height.max(self.closed), self.shown);
         // What shows while closed stays as it is.
         let opacity = if self.closed > px(0.) { 1. } else { self.shown };
-        Some(holder.overflow_hidden().h(height).child(content.absolute().top_0().left_0().opacity(opacity)).into_any_element())
+        Some(self.held(holder.overflow_hidden().h(height).child(content.opacity(opacity))))
     }
+
+    /// As `show`, for something in a line, which makes room for it to the side.
+    pub fn show_across<E: IntoElement>(&self, content: impl FnOnce() -> E) -> Option<AnyElement> {
+        if self.shut() { return None }
+        let content = div().relative().flex_none().whitespace_nowrap().child(content()).child(self.measure());
+        if self.shown >= 1. && self.open { return Some(content.into_any_element()) }
+        let width = self.content.size.get().width * self.shown;
+        Some(self.held(div().flex_none().flex().overflow_hidden().w(width).child(content.opacity(self.shown))))
+    }
+
+    /// As `show`, for something that takes the place of what the last `over` drew: one fades into
+    /// the other. Their parent is `relative()`.
+    pub fn over<E: IntoElement>(&self, content: impl FnOnce() -> E) -> Option<AnyElement> {
+        if self.shut() { return None }
+        let content = div().opacity(self.shown).child(content());
+        Some(self.held(if self.open { content.min_w_0().child(self.measure()) } else { content.absolute().top_0().left_0().w(self.content.size.get().width) }))
+    }
+
+    /// The content, which opens from `short`: that stands in its place while it is shut.
+    pub fn instead_of<S: IntoElement, E: IntoElement>(mut self, short: impl FnOnce() -> S, content: impl FnOnce() -> E) -> Option<AnyElement> {
+        if self.shut() {
+            let laid_out = self.content.clone();
+            let probe = canvas(move |bounds, _, _| laid_out.closed.set(bounds.size.height), |_, _, _, _| {}).absolute().inset_0();
+            return Some(div().relative().child(short()).child(probe).into_any_element());
+        }
+        self.closed = self.content.closed.get();
+        self.show(content)
+    }
+
+    fn measure(&self) -> impl IntoElement + use<> {
+        let laid_out = self.content.clone();
+        canvas(move |bounds, _, _| {
+            laid_out.size.set(bounds.size);
+            laid_out.ready.set(true);
+        }, |_, _, _, _| {}).absolute().inset_0()
+    }
+
+    /// Something on its way out takes no clicks.
+    fn held(&self, child: Div) -> AnyElement {
+        if self.open { child.into_any_element() } else { inert(child).into_any_element() }
+    }
+}
+
+/// Things that come and go, by key: a new one opens, and one that is gone stays as it was last until
+/// it has closed. Those there when they first show are just there. Call it while their view renders.
+pub fn each<T: Clone + 'static>(id: impl Into<ElementId>, values: impl IntoIterator<Item = (SharedString, T)>, window: &mut Window, cx: &mut App) -> Vec<(T, Fold)> {
+    let id = id.into();
+    let state = window.use_keyed_state((id.clone(), "each"), cx, |_, _| None);
+    let last: Option<Vec<(SharedString, T)>> = state.update(cx, |s, _| s.take());
+    let values: Vec<_> = values.into_iter().collect();
+    for (key, _) in &values {
+        if last.as_ref().is_some_and(|l| l.iter().all(|(k, _)| k != key)) { fold((id.clone(), key.clone()), false, window, cx); }
+    }
+    let all: Vec<_> = lingering(last.unwrap_or_default(), values).into_iter().map(|(key, value, on)| (fold((id.clone(), key.clone()), on, window, cx), key, value))
+        .filter(|(fold, ..)| !fold.shut()).collect();
+    state.update(cx, |s, _| *s = Some(all.iter().map(|(_, key, value)| (key.clone(), value.clone())).collect()));
+    all.into_iter().map(|(fold, _, value)| (value, fold)).collect()
+}
+
+/// `values`, which are there, among those of `last` that are gone: each of these keeps its place
+/// after the one it followed.
+fn lingering<T>(last: Vec<(SharedString, T)>, values: Vec<(SharedString, T)>) -> Vec<(SharedString, T, bool)> {
+    let mut all: Vec<_> = values.into_iter().map(|(key, value)| (key, value, true)).collect();
+    let mut at = 0;
+    for (key, value) in last {
+        match all.iter().position(|(k, ..)| *k == key) {
+            Some(i) => at = i + 1,
+            None => { all.insert(at, (key, value, false)); at += 1 }
+        }
+    }
+    all
+}
+
+/// `each` for one thing that is there or not.
+pub fn maybe<T: Clone + 'static>(id: impl Into<ElementId>, value: Option<T>, window: &mut Window, cx: &mut App) -> Option<(T, Fold)> {
+    each(id, value.map(|v| (SharedString::default(), v)), window, cx).pop()
+}
+
+/// How lit something is, from 0 to 1, that shows while the pointer is `on` its row.
+pub fn lit(id: impl Into<ElementId>, on: bool, window: &mut Window, cx: &mut App) -> f32 {
+    gpui_kit::base::transition((id.into(), "lit"), if on { 1. } else { 0. }, over(if on { LIT } else { UNLIT }), window, cx)
+}
+
+/// Streamed text fades in piece by piece.
+pub fn streamed() -> TextViewMotion {
+    TextViewMotion::default().with_stream_fade(FADE)
 }
 
 #[cfg(test)]
@@ -521,6 +609,15 @@ mod tests {
 
         order.set(vec![a.clone()], false);
         assert_eq!(order.0.borrow().gone.len(), 1);
+    }
+
+    #[test]
+    fn what_is_gone_lingers_in_its_place() {
+        let list = |keys: &str| keys.chars().map(|c| (c.to_string().into(), ())).collect::<Vec<(SharedString, ())>>();
+        let all = |last, values| lingering(list(last), list(values)).into_iter().map(|(k, _, on)| if on { k.to_uppercase() } else { k.to_string() }).collect::<String>();
+        assert_eq!(all("abcd", "bde"), "aBcDE");
+        assert_eq!(all("ab", ""), "ab");
+        assert_eq!(all("", "ab"), "AB");
     }
 
     #[test]

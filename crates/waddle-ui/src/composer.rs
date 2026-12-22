@@ -17,6 +17,7 @@ use waddle_protocol::agent::Agent;
 use waddle_protocol::chat::{model_label, sniff_image_mime};
 use waddle_protocol::model::SessionOption;
 
+use crate::motion;
 use crate::platform::{self, Upload};
 use crate::{theme, ui};
 
@@ -156,8 +157,8 @@ pub fn card(
     input: &Entity<TextareaState>,
     images: &[(String, Vec<u8>)],
     choices: Option<OptionChoices>,
-    window: &Window,
-    cx: &App,
+    window: &mut Window,
+    cx: &mut App,
     outer_w: f32,
     compact: bool,
     touch: bool,
@@ -169,10 +170,13 @@ pub fn card(
     on_option: impl Fn(SessionOption, Option<String>, &mut App) + Clone + 'static,
     upload: Option<Upload>,
 ) -> Div {
-    let thumbs = images.iter().enumerate().map(|(i, (mime, bytes))| {
+    let thumbs = images.iter().enumerate().map(|(i, (mime, bytes))| (format!("{:p}", bytes.as_ptr()).into(), (i, attached(mime, bytes))));
+    let thumbs: Vec<_> = motion::each((id_prefix.into(), "thumbs"), thumbs, window, cx).into_iter().filter_map(|((i, image), fold)| {
         let on_remove = on_remove_image.clone();
-        thumbnail(mime, bytes, id_prefix, i, touch, move |_, _, cx| on_remove(i, cx))
-    });
+        fold.show_across(|| div().pr(theme::ICON_GAP).pb(theme::TIGHT_GAP).child(thumbnail(image, id_prefix, i, touch, move |_, _, cx| on_remove(i, cx))))
+    }).collect();
+    let thumbs = motion::maybe((id_prefix.into(), "attached"), (!images.is_empty()).then_some(()), window, cx)
+        .and_then(|(_, fold)| fold.show(|| div().flex().flex_wrap().children(thumbs)));
     let attach = {
         let pick_cb = on_images.clone();
         let paste_cb = on_images.clone();
@@ -213,7 +217,6 @@ pub fn card(
     let composer_box = div()
         .flex()
         .flex_col()
-        .gap(theme::TIGHT_GAP)
         .px(theme::PANEL_PAD)
         .py(theme::ICON_GAP)
         .drag_over::<ExternalPaths>(|s, _, _, _| s.border_color(theme::primary()))
@@ -236,7 +239,7 @@ pub fn card(
             .absolute()
             .size_0(),
         )
-        .when(!images.is_empty(), |d| d.child(div().flex().flex_wrap().gap(theme::ICON_GAP).children(thumbs)))
+        .children(thumbs)
         .child(
             div()
                 .capture_any_mouse_down({
@@ -258,6 +261,7 @@ pub fn card(
         )
         .child(
             div()
+                .mt(theme::TIGHT_GAP)
                 .h(if touch { theme::TOUCH } else { theme::BAR })
                 .min_w_0()
                 .overflow_hidden()
@@ -607,21 +611,24 @@ pub fn clipboard_images(item: &ClipboardItem) -> Vec<(String, Vec<u8>)> {
         .collect()
 }
 
-/// An attached image's thumbnail with a button that runs `remove`.
-fn thumbnail(
-    mime: &str,
-    bytes: &[u8],
-    id_prefix: &'static str,
-    i: usize,
-    touch: bool,
-    remove: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Div {
+fn attached(mime: &str, bytes: &[u8]) -> Arc<Image> {
     let format = match sniff_image_mime(bytes, mime) {
         "image/png" => ImageFormat::Png,
         "image/gif" => ImageFormat::Gif,
         "image/webp" => ImageFormat::Webp,
         _ => ImageFormat::Jpeg,
     };
+    Arc::new(Image::from_bytes(format, bytes.to_vec()))
+}
+
+/// An attached image's thumbnail with a button that runs `remove`.
+fn thumbnail(
+    image: Arc<Image>,
+    id_prefix: &'static str,
+    i: usize,
+    touch: bool,
+    remove: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Div {
     div()
         .relative()
         .size(if touch { rems(4.75) } else { theme::THUMB })
@@ -629,7 +636,7 @@ fn thumbnail(
         .overflow_hidden()
         .border_1()
         .border_color(theme::divider())
-        .child(img(Arc::new(Image::from_bytes(format, bytes.to_vec()))).size_full().object_fit(ObjectFit::Cover))
+        .child(img(image).size_full().object_fit(ObjectFit::Cover))
         .child(
             div()
                 .id(SharedString::from(format!("{id_prefix}-remove-image-{i}")))

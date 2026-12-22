@@ -426,7 +426,7 @@ impl Waddle {
         )
     }
 
-    pub(super) fn new_task_modal(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn new_task_modal(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let form = self.new_task.as_ref()?;
         let touch = crate::platform::is_touch(cx);
         let empty = form.text.read(cx).value().trim().is_empty();

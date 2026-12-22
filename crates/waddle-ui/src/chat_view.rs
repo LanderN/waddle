@@ -10,12 +10,13 @@ use std::time::Duration;
 
 use gpui_kit::component::input::{IndentInline, Input, InputEvent, InputState, MoveRight, OutdentInline, TextareaState};
 use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
+use gpui_kit::base::animation::Lerp;
 use gpui_kit::base::{SelectableText, TextView, TextViewState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use waddle_protocol::agent::Agent;
 use waddle_protocol::chat::{
-    Answer, BASH_MODE, Background, ImageBytes, ImageKind, Item, Outgoing, PartialKind, Run, Sender, Todo, TodoStatus, Tool, Transcript,
+    Answer, BASH_MODE, Background, ImageBytes, ImageKind, Item, Outgoing, PartialKind, Run, Sender, Shell, Todo, TodoStatus, Tool, Transcript,
     hc_message, is_agent_name, is_file_tool, looks_like_command, parse_todos, todo_summary, tokens,
     tool_summary, tool_target, user_message,
 };
@@ -82,10 +83,23 @@ pub struct ChatView {
     open_calls: HashSet<usize>,
     /// Folded runs whose calls are still on their way out, by their first call's index.
     closing: HashSet<usize>,
-    /// Messages that came in while the chat was open, by item index, and those on their way to
-    /// claude, by uuid.
+    /// Rows that came in while the chat was open, by item index, messages on their way to claude,
+    /// by uuid, and the text claude is writing.
     arrived: HashMap<usize, Arrival>,
     sent: HashMap<String, Arrival>,
+    streamed: Option<Arrival>,
+    /// The items that took over from what the partial row showed, by index, with how a message to
+    /// claude stood there, and the messages it never takes in; the next frame takes both to fade
+    /// that out.
+    taken: HashMap<usize, Option<Sending>>,
+    dropped: Vec<(String, Option<Rc<Outgoing>>)>,
+    /// Counts the times the transcript changed other than by what came in live: what shows then is
+    /// just there (see `key`).
+    epoch: u32,
+    /// The first row to lay out again once what came in has settled (see `settle`).
+    unsettled: Option<usize>,
+    /// The message the pointer is on, by item index.
+    hovered: Option<usize>,
     /// Whether the next chunk brings what was missed while the server was away.
     catching_up: bool,
     /// Which calls fold together, by item index (see `timeline::layout`).
@@ -182,7 +196,7 @@ impl ChatView {
             if alive.is_err() { break }
         });
         input.update(cx, |s, cx| s.focus(window, cx));
-        ChatView { session, agent, app, client, transcript, transcript_offset: 0, history_start: 0, raw: Vec::new(), history_pending: false, scroller, input, open: HashSet::new(), open_calls: HashSet::new(), closing: HashSet::new(), arrived: HashMap::new(), sent: HashMap::new(), catching_up: false, slots: Vec::new(), turns: Vec::new(), open_turn_cards: HashSet::new(), attach_comments: true, picked: HashMap::new(), pick: 0,
+        ChatView { session, agent, app, client, transcript, transcript_offset: 0, history_start: 0, raw: Vec::new(), history_pending: false, scroller, input, open: HashSet::new(), open_calls: HashSet::new(), closing: HashSet::new(), arrived: HashMap::new(), sent: HashMap::new(), streamed: None, taken: HashMap::new(), dropped: vec![], epoch: 0, unsettled: None, hovered: None, catching_up: false, slots: Vec::new(), turns: Vec::new(), open_turn_cards: HashSet::new(), attach_comments: true, picked: HashMap::new(), pick: 0,
             other: HashMap::new(), question_at: HashMap::new(), markdown: HashMap::new(), images: HashMap::new(), md_images: Default::default(), attachments: vec![], width: Default::default(), chat_width: None, background_open: false, todos_open: false, outputs: HashMap::new(),
             applied_title: None, selected_repo: None, _tick: tick, _subscription: subscription }
     }
@@ -208,6 +222,7 @@ impl ChatView {
     ) {
         // Only what comes in while the chat is open moves in, not what it opens or catches up with.
         let live = !std::mem::take(&mut self.catching_up) && !reset && self.transcript_offset > 0;
+        if !live { self.epoch += 1 }
         if reset {
             self.transcript.reset();
             self.closing.clear();
@@ -233,7 +248,7 @@ impl ChatView {
         let before = items.len();
         let running = items.iter().position(|i| matches!(i, Item::Tool(t) if t.result.is_none()));
         let streamed = self.streamed_text().is_some();
-        let outbox: HashSet<String> = self.transcript.outbox.iter().map(|o| o.uuid.clone()).collect();
+        let outbox: Vec<_> = self.transcript.unsent.iter().chain(&self.transcript.outbox).cloned().collect();
         let fed = self.transcript.feed(data.as_bytes());
         self.transcript.share_window(windows);
         if live { self.arrive(before, streamed, outbox) }
@@ -251,6 +266,7 @@ impl ChatView {
                     s.remeasure_items(from..after + 1, cx);
                 }
             });
+            if live { self.settle(from, cx) }
             if self.agent.is_none()
                 && let Some(title) = self.transcript.title.clone()
                 && self.applied_title.as_deref() != Some(title.as_str())
@@ -262,26 +278,57 @@ impl ChatView {
         }
     }
 
-    /// Starts the messages that a chunk brought: items from `before` on, and those the `outbox` did
-    /// not hold. One already on screen, `streamed` or in the outbox, only goes on where it was.
-    fn arrive(&mut self, before: usize, mut streamed: bool, outbox: HashSet<String>) {
+    /// The id of what comes and goes in the chat (see `motion::each`): row `ix`'s `name`.
+    fn key(&self, name: &'static str, ix: usize) -> ElementId {
+        (name, (self.epoch as u64) << 32 | ix as u64).into()
+    }
+
+    /// Lays out the rows from `from` on once more when what came in has opened: the list keeps the
+    /// height a row had when it left the view.
+    fn settle(&mut self, from: usize, cx: &mut Context<Self>) {
+        if cx.reduce_motion() { return }
+        let waiting = self.unsettled.is_some();
+        self.unsettled = Some(self.unsettled.map_or(from, |f| f.min(from)));
+        if waiting { return }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(2 * motion::UNFOLD).await;
+            this.update(cx, |this, cx| {
+                let Some(from) = this.unsettled.take() else { return };
+                this.scroller.update(cx, |s, cx| { let rows = s.item_count(); s.remeasure_items(from.min(rows)..rows, cx); });
+                cx.notify();
+            }).ok();
+        }).detach();
+    }
+
+    /// Starts the rows that a chunk brought: items from `before` on, and the messages the `outbox`
+    /// did not hold. One already on screen, `streamed` or in the outbox, only goes on where it was.
+    fn arrive(&mut self, before: usize, mut streamed: bool, outbox: Vec<Outgoing>) {
         self.arrived.retain(|_, a| a.running());
-        let now: HashSet<&str> = self.transcript.outbox.iter().map(|o| o.uuid.as_str()).collect();
-        let mut taken: Vec<_> = outbox.iter().filter(|id| !now.contains(id.as_str())).map(|id| self.sent.remove(id)).collect();
+        if self.streamed_text().is_none() { self.streamed = None } else if !streamed { self.streamed = Some(Arrival::now()) }
+        let t = &self.transcript;
+        let now: HashSet<String> = t.unsent.iter().chain(&t.outbox).map(|o| o.uuid.clone()).collect();
+        let (kept, mut left): (Vec<_>, Vec<_>) = outbox.into_iter().partition(|o| now.contains(&o.uuid));
         for (ix, item) in self.transcript.view(self.agent.as_deref()).iter().enumerate().skip(before) {
             let arrival = match item {
-                Item::Assistant { .. } if std::mem::take(&mut streamed) => None,
-                Item::User { .. } | Item::Message { .. } if !taken.is_empty() => taken.pop().flatten(),
-                Item::User { .. } | Item::Assistant { .. } | Item::Message { .. } => Some(Arrival::new(false)),
-                _ => None,
+                Item::Assistant { .. } if std::mem::take(&mut streamed) => {
+                    self.taken.insert(ix, None);
+                    None
+                }
+                Item::User { .. } | Item::Message { .. } if !left.is_empty() => {
+                    let o = left.remove(0);
+                    self.taken.insert(ix, Some(Sending::of(&o, false, self.transcript.bridge_queue_ops)));
+                    self.sent.remove(&o.uuid)
+                }
+                _ => Some(Arrival::now()),
             };
             if let Some(a) = arrival { self.arrived.insert(ix, a); }
         }
         for id in now {
-            if outbox.contains(id) { continue }
+            if kept.iter().any(|o| o.uuid == id) { continue }
             // Queued messages leave the outbox joined into a new one.
-            if let Some(a) = taken.pop().unwrap_or_else(|| Some(Arrival::new(true))) { self.sent.insert(id.to_string(), a); }
+            if left.is_empty() { self.sent.insert(id, Arrival::now()); } else { left.remove(0); }
         }
+        self.dropped.extend(left.into_iter().map(|o| (o.uuid.clone(), Some(Rc::new(o)))));
     }
 
     /// Asks for the page before `history_start`, once the list shows its top row.
@@ -318,6 +365,7 @@ impl ChatView {
         self.open_turn_cards.clear();
         self.closing.clear();
         self.arrived.clear();
+        self.epoch += 1;
         self.relayout();
         self.picked = self.picked.drain().map(|((ix, q), v)| ((ix + added, q), v)).collect();
         self.other = self.other.drain().map(|((ix, q), v)| ((ix + added, q), v)).collect();
@@ -717,7 +765,44 @@ impl ChatView {
                     .when(!on && !answer.is_empty(), |d| d.child(div().min_w_0().max_w(rems(10.)).truncate().text_color(theme::secondary()).child(answer)))
             }));
 
-        let Some(q) = questions.get(cur) else { return div().into_any_element() };
+        if questions.is_empty() { return div().into_any_element() }
+        let steps: Vec<_> = motion::each(self.key("step", ix), [(cur.to_string().into(), cur)], window, cx).into_iter().filter_map(|(qi, fold)| {
+            let step = questions.get(qi).map(|q| self.question_step(ix, qi, count, q, touch, window, cx));
+            fold.show(|| div().children(step))
+        }).collect();
+        let (rid, inp) = (request_id.to_string(), input.clone());
+        let (e_send, e_skip) = (entity.clone(), entity.clone());
+        let (rid2, inp2) = (rid.clone(), inp.clone());
+        let send = done == count || cur + 1 == count;
+        let foot = div().flex().gap(theme::ICON_GAP).items_center()
+            .child(div().flex_1().text_xs().text_color(theme::faint()).child(format!("{done} of {count} answered")))
+            .child(button(("skip", ix), "Skip", None, touch, move |w, cx| {
+                e_skip.update(cx, |this, cx| this.answer(&rid2, &inp2, false, None, w, cx)).ok();
+            }))
+            .child(if !send {
+                button(("next-question", ix), "Next", Some(theme::primary()), touch, { let e = entity.clone(); move |_, cx| {
+                    e.update(cx, |this, cx| { this.question_at.insert(ix, cur + 1); cx.notify() }).ok();
+                }})
+            } else if done < count {
+                button(("send-answers", ix), "Send answers", Some(theme::primary()), touch, |_, _| {}).opacity(0.4).cursor_default()
+            } else {
+                button(("send-answers", ix), "Send answers", Some(theme::primary()), touch, move |_, cx| {
+                    e_send.update(cx, |this, cx| this.answer_questions(ix, &rid, &inp, cx)).ok();
+                })
+            });
+
+        div().min_w_0().p(theme::PANEL_PAD).pt(theme::TIGHT_GAP).rounded(theme::card_radius()).border_1().border_color(theme::warning())
+            .flex().flex_col().gap(theme::ICON_GAP)
+            .child(tabs)
+            .child(div().flex().flex_col().children(steps))
+            .child(foot)
+            .into_any_element()
+    }
+
+    /// Question `cur` of the card's `count`, and its options.
+    #[allow(clippy::too_many_arguments)]
+    fn question_step(&mut self, ix: usize, cur: usize, count: usize, q: &Value, touch: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let entity = cx.entity().downgrade();
         let multi = q["multiSelect"] == true;
         let picked = self.picked.get(&(ix, cur)).cloned().unwrap_or_default();
         let opts = q["options"].as_array().cloned().unwrap_or_default();
@@ -756,35 +841,10 @@ impl ChatView {
             .child(key((opts.len() + 1).to_string()))
             .child(ui::field(Input::new(&other), other.read(cx).text_input_configuration(), theme::CAPSULE).min_w_0().flex_1());
 
-        let (rid, inp) = (request_id.to_string(), input.clone());
-        let (e_send, e_skip) = (entity.clone(), entity.clone());
-        let (rid2, inp2) = (rid.clone(), inp.clone());
-        let send = done == count || cur + 1 == count;
-        let foot = div().flex().gap(theme::ICON_GAP).items_center()
-            .child(div().flex_1().text_xs().text_color(theme::faint()).child(format!("{done} of {count} answered")))
-            .child(button(("skip", ix), "Skip", None, touch, move |w, cx| {
-                e_skip.update(cx, |this, cx| this.answer(&rid2, &inp2, false, None, w, cx)).ok();
-            }))
-            .child(if !send {
-                button(("next-question", ix), "Next", Some(theme::primary()), touch, { let e = entity.clone(); move |_, cx| {
-                    e.update(cx, |this, cx| { this.question_at.insert(ix, cur + 1); cx.notify() }).ok();
-                }})
-            } else if done < count {
-                button(("send-answers", ix), "Send answers", Some(theme::primary()), touch, |_, _| {}).opacity(0.4).cursor_default()
-            } else {
-                button(("send-answers", ix), "Send answers", Some(theme::primary()), touch, move |_, cx| {
-                    e_send.update(cx, |this, cx| this.answer_questions(ix, &rid, &inp, cx)).ok();
-                })
-            });
-
-        div().min_w_0().p(theme::PANEL_PAD).pt(theme::TIGHT_GAP).rounded(theme::card_radius()).border_1().border_color(theme::warning())
-            .flex().flex_col().gap(theme::ICON_GAP)
-            .child(tabs)
+        div().flex().flex_col().gap(theme::ICON_GAP)
             .child(div().min_w_0().pt(theme::TIGHT_GAP).text_sm().text_color(theme::text()).child(str_of(&q["question"]))
                 .when(multi, |d| d.child(div().text_xs().text_color(theme::faint()).child("Pick any"))))
             .child(div().min_w_0().flex().flex_col().gap(theme::ROW_GAP).children(rows).child(other_row))
-            .child(foot)
-            .into_any_element()
     }
 
     /// Sends AskUserQuestion's answers: each question's text maps to the picked label, the picked
@@ -1002,12 +1062,11 @@ impl ChatView {
         }
     }
 
-    /// The last row: what claude is writing and the working indicator, then the messages on their
-    /// way to it.
+    /// The last row: what claude is writing, the working indicator and the messages on their way to
+    /// it.
     #[allow(clippy::too_many_arguments)]
-    fn partial_row(&mut self, ix: usize, working: bool, ended: bool, links: Links, rem: Pixels, touch: bool, entity: WeakEntity<Self>, window: &Window, cx: &App) -> AnyElement {
+    fn partial_row(&mut self, ix: usize, working: bool, ended: bool, links: Links, rem: Pixels, touch: bool, entity: WeakEntity<Self>, window: &mut Window, cx: &mut App) -> AnyElement {
         let files = self.roots(cx).is_some();
-        let streaming = self.streaming(ix, working, links, touch, files, entity.clone());
         let room = self.image_room(BUBBLE, 2. * theme::PANEL_PAD.0);
         let md = self.md(room, entity.clone(), files);
         let queue_ops = self.transcript.bridge_queue_ops;
@@ -1015,33 +1074,57 @@ impl ChatView {
         let main = self.agent.is_none();
         let t = &self.transcript;
         let unsent = t.unsent.iter().map(|o| (o, Sending::Unsent));
-        let outbox = t.outbox.iter().map(|o| (o, match () {
-            _ if ended => Sending::Unsent,
-            _ if o.queued && queue_ops => Sending::QueuedOps,
-            _ if o.queued => Sending::Queued,
-            _ => Sending::Pending,
-        }));
-        let rows: Vec<_> = unsent.chain(outbox).filter(|_| main).collect();
+        let outbox = t.outbox.iter().map(|o| (o, Sending::of(o, ended, queue_ops)));
+        // Each is there for one frame more, and closes from there.
+        let mut dropped = Vec::new();
+        self.dropped.retain_mut(|(uuid, o)| {
+            if o.is_some() { window.request_animation_frame() }
+            let going = motion::maybe(ElementId::from(SharedString::from(format!("dropped-{uuid}"))), o.take(), window, cx);
+            going.map(|g| dropped.push(g)).is_some()
+        });
+        let mut rows: Vec<_> = unsent.chain(outbox).filter(|_| main).collect();
+        // Those claude takes in next go before the indicator, where their items come.
+        rows.sort_by_key(|(_, state)| *state != Sending::Pending);
+        let next = rows.partition_point(|(_, state)| *state == Sending::Pending);
         let peers: Vec<_> = rows.iter().map(|(o, _)| hc_message(&o.text).map(|(from, _)| self.peer(&Sender::Terminal(from.into()), cx))).collect();
-        let rows: Vec<_> = rows.into_iter().zip(peers)
+        let mut rows: Vec<_> = rows.into_iter().zip(peers)
             .enumerate()
             .map(|(i, ((o, state), peer))| {
-                let row = outgoing(o, i, state, peer, &mut self.images, self.app.clone(), entity.clone(), touch, room, rem, &md);
+                let row = outgoing(o, i, state, peer, &mut self.images, self.app.clone(), entity.clone(), touch, room, rem, &md, window, cx);
                 Arrival::show(self.sent.get(&o.uuid), row.into_any_element(), window, cx)
             })
             .collect();
-        div().flex().flex_col().pb(theme::PANEL_PAD).child(streaming).children(rows).into_any_element()
+        let gone: Vec<_> = dropped.into_iter().enumerate().filter_map(|(i, (o, fold))| {
+            let peer = hc_message(&o.text).map(|(from, _)| self.peer(&Sender::Terminal(from.into()), cx));
+            let row = outgoing(&o, usize::MAX - i, Sending::of(&o, ended, queue_ops), peer, &mut self.images, self.app.clone(), entity.clone(), touch, room, rem, &md, window, cx);
+            fold.show(|| row)
+        }).collect();
+        let links = Links { up: links.up && next == 0, ..links };
+        let (text, indicator) = self.streaming(ix, working, links, touch, files, entity, window, cx);
+        let waiting = rows.split_off(next);
+        div().flex().flex_col().pb(theme::PANEL_PAD).children(text).children(rows).children(indicator).children(waiting).children(gone).into_any_element()
     }
 
     /// The text claude is writing, then while it works the indicator of what it does, unless the
     /// row of the call it waits on shows that (see `live_row`).
-    fn streaming(&self, ix: usize, working: bool, links: Links, touch: bool, files: bool, entity: WeakEntity<Self>) -> AnyElement {
+    #[allow(clippy::too_many_arguments)]
+    fn streaming(&self, ix: usize, working: bool, links: Links, touch: bool, files: bool, entity: WeakEntity<Self>, window: &mut Window, cx: &mut App) -> (Option<AnyElement>, Option<AnyElement>) {
         let md = self.md(self.image_room(1., 0.), entity, files);
         let text = self.streamed_text().map(|t| div().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y)
-            .child(markdown::dress(TextView::markdown(("partial", ix), t.to_string()).selectable(true), &md)));
+            .child(markdown::dress(TextView::markdown(("partial", ix), t.to_string()).selectable(true).motion(motion::streamed()), &md)))
+            .map(|t| Arrival::show(self.streamed.as_ref(), t.into_any_element(), window, cx));
         let links = Links { up: links.up && text.is_none(), down: false };
-        let indicator = (self.turn_running(working) && self.live_row(working).is_none()).then(|| rail_row(links, touch, Some(dot_orbit()), false, shimmer_line(touch, self.phase(), self.turn_started())));
-        div().flex().flex_col().children(text).children(indicator).into_any_element()
+        let phase = (self.turn_running(working) && self.live_row(working).is_none()).then(|| (self.phase(), self.turn_started()));
+        let indicator = motion::maybe(self.key("indicator", 0), phase, window, cx).and_then(|((phase, started), fold)| {
+            // Its first word changes with what claude does; the rest can change with every token.
+            let word = phase.split(' ').next().unwrap_or_default().to_string();
+            let label = motion::each(self.key("phase", 0), [(word.into(), phase)], window, cx).into_iter()
+                .filter_map(|(phase, fold)| fold.over(|| shimmer(div().min_w_0().truncate(), phase)));
+            fold.show(|| rail_row(links, touch, Some(dot_orbit()), false, div().min_h(line_h(touch)).flex().items_center().gap(theme::ICON_GAP).text_sm()
+                .child(div().relative().min_w_0().children(label))
+                .children(started.map(run_time))))
+        });
+        (text, indicator)
     }
 
     /// `item_el` with the transcript's right-click menu (see `chat_menu`) and, at the end of a
@@ -1053,8 +1136,11 @@ impl ChatView {
         let source = self.transcript.view(self.agent.as_deref()).get(ix).filter(|_| !head).and_then(copy_source);
         let view = self.markdown.get(&ix).map(|m| (m.state.clone(), m.shown.clone()));
         let row = Arrival::show(self.arrived.get(&ix), chat_menu::wrap(row, source, view), window, cx);
-        let Some(turn) = self.turn_card_at(ix) else { return row };
-        div().flex().flex_col().child(row).child(self.turn_summary_card(ix, turn, window, cx)).into_any_element()
+        let turn = self.turn_card_at(ix).map(|t| t.index);
+        let Some((turn, fold)) = motion::maybe(self.key("turn-card", ix), turn, window, cx) else { return row };
+        let Some(turn) = self.turns.iter().find(|t| t.index == turn) else { return row };
+        let card = self.turn_summary_card(ix, turn, window, cx);
+        div().flex().flex_col().child(row).children(fold.show(|| card)).into_any_element()
     }
 
     /// End-of-turn summary card (`1 file changed +2 -2 >   [Review]`): clicking the left side
@@ -1174,6 +1260,8 @@ impl ChatView {
         let links = self.links(ix, working);
         let live = (self.live_row(working) == Some(ix)).then(|| self.call_started());
         let session_ended = self.status(cx) == Status::Ended;
+        let taken = self.taken.remove(&ix);
+        let (fresh, taken) = (taken.is_some(), taken.flatten());
         let Some(item) = self.transcript.view(self.agent.as_deref()).get(ix) else {
             let ended = self.ended(cx);
             return self.partial_row(ix, working, ended, links, rem, touch, entity, window, cx);
@@ -1204,7 +1292,8 @@ impl ChatView {
                         (IconName::FilePen, head.child(live_verb(verb, live.is_some(), theme::text())).child(ui::line_counts(added, removed)))
                     }
                 };
-                let head = head.when_some(live, |d, s| d.child(div().flex_1()).children(s.map(run_time)));
+                let time = motion::maybe(self.key("time", ix), live.flatten(), window, cx).and_then(|(s, fold)| fold.show_across(|| run_time(s)));
+                let head = head.when_some(time, |d, t| d.child(div().flex_1()).child(t));
                 return rail_row(links, touch, Some(dot_icon(icon, None)), false, div().flex().flex_col().child(head).children(call.and_then(|c| fold.show(|| c))))
                     .into_any_element();
             }
@@ -1216,12 +1305,15 @@ impl ChatView {
                 let roots = self.roots(cx);
                 let md = self.md(bubble_room, entity.clone(), roots.is_some());
                 let body = (!text.is_empty()).then(|| markdown::dress(cached_markdown(&mut self.markdown, ix, text, roots, cx), &md));
-                div().group("message").relative().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).flex().flex_col().items_end().child(
-                    bubble()
+                let stood = self.stood(ix, taken, window, cx);
+                let faint = stood.as_ref().map_or(0., |(_, fold)| fold.level());
+                message_row(ix, cx).px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).flex().flex_col().items_end().child(
+                    bubble().opacity(1.0.lerp(&ON_ITS_WAY, faint))
                         .children(imgs)
                         .children(body)
                         .child(theme::highlight(theme::card_radius())))
-                    .when(!text.is_empty(), |d| d.child(message_actions(touch)
+                    .children(stood.and_then(|(s, fold)| fold.show(|| div().pt(theme::TIGHT_GAP).flex().justify_end().child(s.label()))))
+                    .when(!text.is_empty(), |d| d.child(self.message_actions(ix, touch, fresh, window, cx)
                         .child(copy_action(ix, copy, touch, window, cx))
                         .when(self.agent.is_none(), |d| d.child(action(("edit", ix), IconName::Pencil, "Edit", touch, move |window, cx| {
                             entity.update(cx, |this, cx| this.input.update(cx, |s, cx| { s.set_value(edit.clone(), window, cx); s.focus(window, cx) })).ok();
@@ -1234,10 +1326,10 @@ impl ChatView {
                 let md = self.md(self.image_room(1., 0.), entity.clone(), roots.is_some());
                 let body = markdown::dress(cached_markdown(&mut self.markdown, ix, text, roots, cx), &md);
                 // Markdown text takes no colour of its own, so the mark gets its own line.
-                div().group("message").relative().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).flex().flex_col()
+                message_row(ix, cx).px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).flex().flex_col()
                     .child(body)
                     .when(*summary, |d| d.child(div().text_sm().text_color(theme::faint()).child("summary")))
-                    .child(message_actions(touch)
+                    .child(self.message_actions(ix, touch, fresh, window, cx)
                         .child(copy_action(ix, copy, touch, window, cx)))
                     .into_any_element()
             }
@@ -1264,12 +1356,14 @@ impl ChatView {
                 let dot = motion::swap(("dot", ix), tool.result.is_none(), done, dot_orbit, window, cx);
                 let below = tool.run.as_ref().and_then(|r| subagent_activity(tool, r))
                     .or_else(|| tool.result.as_deref().and_then(|r| r.lines().map(str::trim).find(|l| !l.is_empty())).map(String::from));
+                let below = motion::maybe(self.key("below", ix), below, window, cx);
+                let stats = motion::maybe(self.key("stats", ix), (!stats.is_empty()).then(|| stats.join(" · ")), window, cx);
                 let head = rail_head(("tool", ix), entity, ix, touch)
                     .when(self.narrow(), |d| d.flex_wrap())
                     .child(div().min_w_0().flex().items_center().gap(theme::ICON_GAP)
                         .child(verb_el(tool_summary(&tool.name, &tool.input, &home), theme::text()).flex_shrink_1().min_w_0().truncate()))
                     .children(kind.map(|k| arg_el(k, false)))
-                    .when(!stats.is_empty(), |d| d.child(right_el(stats.join(" · "), theme::faint()).ml_auto()));
+                    .children(stats.and_then(|(s, fold)| fold.show_across(|| right_el(s, theme::faint()))).map(|s| div().ml_auto().child(s)));
                 let (app, session, tool_id) = (self.app.clone(), self.session.clone(), tool.id.clone());
                 let steps_list = fold.show(|| div().pt(theme::TIGHT_GAP).flex().flex_col()
                     .children(tool.children.iter().filter_map(|c| match c { Item::Tool(t) => Some(t), _ => None }).map(|t| step_line(t, tool_view::background(t, session_ended), cwd, &home)))
@@ -1280,7 +1374,7 @@ impl ChatView {
                         .on_click(move |_, window, cx| { app.update(cx, |app, cx| app.open_subagent(&session, &tool_id, window, cx)).ok(); })))));
                 rail_row(links, touch, Some(dot), false, div().flex().flex_col()
                     .child(head)
-                    .children(below.map(|b| div().min_w_0().truncate().text_xs().text_color(if failed { theme::error() } else { theme::faint() }).child(b)))
+                    .children(below.and_then(|(b, fold)| fold.show(|| div().min_w_0().truncate().text_xs().text_color(if failed { theme::error() } else { theme::faint() }).child(b))))
                     .children(steps_list))
                     .into_any_element()
             }
@@ -1321,31 +1415,45 @@ impl ChatView {
                 let summary = command.then(|| timeline::command_summary(tool)).flatten();
                 let excerpt = (command && failed && background.is_none())
                     .then(|| timeline::error_excerpt(&format!("{}\n{}", tool.result.as_deref().unwrap_or(""), tool.stderr))).flatten();
-                let header = div().flex().items_center().gap(theme::ICON_GAP)
-                    .child(tool_head(tool, background, ix, entity, live.is_some(), cwd, &home, touch).flex_1().min_w_0()
-                        .when_some(summary, |d, s| d.child(right_el(s, if failed { theme::error() } else { theme::faint() }))))
-                    .children(live.flatten().or(tool.started.filter(|_| in_background)).map(run_time))
-                    .when(foreground, |d| d.child(ui::ghost_button(Button::new(("background-tool", ix)))
+                let stats = timeline::edit_stats(tool).filter(|_| tool.result.is_some() && !tool.is_error).map(|(_, added, removed)| (added, removed));
+                let stats = motion::maybe(self.key("counts", ix), stats, window, cx)
+                    .and_then(|((added, removed), fold)| fold.show_across(|| ui::line_counts(added, removed)));
+                let summary = motion::maybe(self.key("summary", ix), summary, window, cx)
+                    .and_then(|(s, fold)| fold.show_across(|| right_el(s, if failed { theme::error() } else { theme::faint() })));
+                let time = motion::maybe(self.key("time", ix), live.flatten().or(tool.started.filter(|_| in_background)), window, cx)
+                    .and_then(|(started, fold)| fold.show_across(|| div().pl(theme::ICON_GAP).child(run_time(started))));
+                let to_background = motion::maybe(self.key("foreground", ix), foreground.then_some(()), window, cx)
+                    .and_then(|(_, fold)| fold.show_across(|| div().pl(theme::ICON_GAP).child(ui::ghost_button(Button::new(("background-tool", ix)))
                         .when(!touch, |b| b.xsmall())
                         .when(touch, |b| b.h(theme::TOUCH_SM).px(theme::ROW_PAD_X))
                         .label("Background")
-                        .on_click(move |_, _, cx| { app.update(cx, |app, cx| app.background(&session, Some(&tool_id), cx)).ok(); })));
+                        .on_click(move |_, _, cx| { app.update(cx, |app, cx| app.background(&session, Some(&tool_id), cx)).ok(); }))));
+                let header = div().flex().items_center()
+                    .child(tool_head(tool, background, ix, entity, live.is_some(), cwd, &home, touch).children(stats).child(div().flex_1()).flex_1().min_w_0()
+                        .children(summary))
+                    .children(time)
+                    .children(to_background);
+                let line = |text: String, colour: Hsla| div().min_w_0().truncate().text_xs().text_color(colour).child(text);
+                let excerpt = motion::maybe(self.key("excerpt", ix), excerpt, window, cx)
+                    .and_then(|(e, fold)| fold.show(|| line(e, theme::error()).font_family(theme::font_mono())));
+                let activity = motion::maybe(self.key("activity", ix), tool.run.as_ref().and_then(|r| r.activity.clone()), window, cx)
+                    .and_then(|(a, fold)| fold.show(|| line(a, theme::faint())));
+                let denied = motion::maybe(self.key("denied", ix), tool.denied.clone(), window, cx)
+                    .and_then(|(why, fold)| fold.show(|| line(format!("Denied: {why}"), theme::error())));
+                let images = motion::maybe(self.key("images", ix), (!tool.images.is_empty()).then_some(()), window, cx)
+                    .and_then(|(_, fold)| fold.show(|| div().children(tool.images.iter().map(|i| div().pt(theme::TIGHT_GAP).child(image_el(i, &mut self.images, self.app.clone(), tool_room, rem))))));
                 let call = div().flex().flex_col()
-                    .child(header)
-                    .when_some(excerpt, |d, e| d.child(div().min_w_0().truncate().font_family(theme::font_mono()).text_xs().text_color(theme::error()).child(e)))
-                    .when_some(tool.run.as_ref().and_then(|r| r.activity.clone()), |d, p| d.child(div().text_xs().text_color(theme::faint()).truncate().child(p)))
-                    .when_some(tool.denied.clone(), |d, why| d.child(div().text_xs().text_color(theme::error()).truncate().child(format!("Denied: {why}"))))
+                    .child(header).children(excerpt).children(activity).children(denied)
                     .children(fold.show(|| tool_body(tool, ix, cx)))
-                    .children(tool.images.iter().map(|i| div().pt(theme::TIGHT_GAP).child(image_el(i, &mut self.images, self.app.clone(), tool_room, rem))));
+                    .children(images);
                 rail_row(links, touch, Some(dot), false, call).into_any_element()
             }
-            // A request claude withdrew needs nothing from the owner any more.
-            Item::Permission { answer: Answer::Withdrawn, .. } | Item::Question { answer: Answer::Withdrawn, .. } =>
-                div().into_any_element(),
             Item::Permission { request_id, tool, input, suggestions, options, answer } => {
                 let rules = suggestions.as_array().filter(|s| !s.is_empty()).map(|_| suggestions.clone());
                 let acp_opts = options.as_array().filter(|o| !o.is_empty()).cloned();
-                let pending = *answer == Answer::Pending;
+                // A request claude withdrew needs nothing from the owner any more.
+                let Some((_, shown)) = motion::maybe(self.key("asks", ix), (*answer != Answer::Withdrawn).then_some(()), window, cx) else { return div().into_any_element() };
+                let pending = matches!(answer, Answer::Pending | Answer::Withdrawn);
                 let noted = !self.input.read(cx).value().trim().is_empty();
                 let agent_name = self.session_agent(cx).label();
                 let buttons = |e: &WeakEntity<Self>| {
@@ -1383,33 +1491,45 @@ impl ChatView {
                     .child(div().p(theme::ICON_GAP).rounded(theme::RADIUS_SM).bg(theme::sidebar())
                         .child(div().max_h(theme::LIST).overflow_y_scrollbar().id(("permission-input", ix))
                             .child(tool_input(("permission-text", ix), tool, input, &tool_view::input_hunks(tool, input), cx))))
-                    .child(match answer {
-                        Answer::Pending => buttons(&entity),
-                        Answer::Allowed => div().text_sm().text_color(theme::success()).child("Allowed"),
-                        Answer::AlwaysAllowed => div().text_sm().text_color(theme::success()).child("Always allowed"),
-                        _ => div().text_sm().text_color(theme::faint()).child("Denied"),
-                    })
-                    .when_some(rules.as_ref().filter(|_| pending), |d, r| d.child(div().text_xs().text_color(theme::faint())
-                        .child(format!("Don't ask again: {}", describe_rules(r, &home)))));
-                rail_row(links, touch, Some(dot_icon(IconName::Shield, Some(if pending { theme::warning() } else { theme::faint() }))), false, card)
-                    .into_any_element()
+                    .child(div().flex().flex_col().children(motion::each(self.key("answer", ix), [(pending.to_string().into(), pending)], window, cx).into_iter()
+                        .filter_map(|(open, fold)| fold.show(|| if open {
+                            div().child(buttons(&entity)).children(rules.as_ref().map(|r| div().pt(theme::ICON_GAP).text_xs().text_color(theme::faint())
+                                .child(format!("Don't ask again: {}", describe_rules(r, &home)))))
+                        } else {
+                            let (text, colour) = match answer {
+                                Answer::Allowed => ("Allowed", theme::success()),
+                                Answer::AlwaysAllowed => ("Always allowed", theme::success()),
+                                _ => ("Denied", theme::faint()),
+                            };
+                            div().text_sm().text_color(colour).child(text)
+                        }))));
+                let row = rail_row(links, touch, Some(dot_icon(IconName::Shield, Some(if pending { theme::warning() } else { theme::faint() }))), false, card);
+                shown.show(|| row).unwrap_or_else(|| div().into_any_element())
             }
             Item::Question { request_id, input, answer, answers, .. } => {
-                let dot = dot_icon(IconName::CircleQuestionMark, (*answer == Answer::Pending).then(theme::warning));
-                if *answer != Answer::Pending {
+                let Some((_, shown)) = motion::maybe(self.key("asks", ix), (*answer != Answer::Withdrawn).then_some(()), window, cx) else { return div().into_any_element() };
+                let pending = matches!(answer, Answer::Pending | Answer::Withdrawn);
+                let dot = dot_icon(IconName::CircleQuestionMark, pending.then(theme::warning));
+                let answered = || {
                     let lines: Vec<String> = answers.as_object().into_iter().flatten().map(|(q, a)| {
                         let a = match a { Value::Array(v) => v.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", "),
                             v => v.as_str().unwrap_or("").to_string() };
                         format!("{q}  →  {a}")
                     }).collect();
-                    return rail_row(links, touch, Some(dot), false, div().p(theme::PANEL_PAD).rounded(theme::card_radius()).border_1().border_color(theme::divider())
+                    div().p(theme::PANEL_PAD).rounded(theme::card_radius()).border_1().border_color(theme::divider())
                         .flex().flex_col().gap(theme::TIGHT_GAP).text_sm()
                         .child(div().text_color(theme::faint()).child(if *answer == Answer::Denied { "Question skipped" } else { "Answered" }))
-                        .children(lines.into_iter().map(|l| div().text_color(theme::secondary()).child(l))))
-                        .into_any_element();
-                }
-                let (rid, inp) = (request_id.clone(), input.clone());
-                rail_row(links, touch, Some(dot), false, self.question_card(ix, &rid, &inp, touch, window, cx)).into_any_element()
+                        .children(lines.into_iter().map(|l| div().text_color(theme::secondary()).child(l)))
+                        .into_any_element()
+                };
+                let (rid, inp, answered) = (request_id.clone(), input.clone(), (!pending).then(answered));
+                let mut answered = answered;
+                let cards: Vec<_> = motion::each(self.key("answer", ix), [(pending.to_string().into(), pending)], window, cx).into_iter()
+                    .filter_map(|(open, fold)| {
+                        let card = if open { Some(self.question_card(ix, &rid, &inp, touch, window, cx)) } else { answered.take() };
+                        fold.show(|| div().children(card))
+                    }).collect();
+                shown.show(|| rail_row(links, touch, Some(dot), false, div().children(cards))).unwrap_or_else(|| div().into_any_element())
             }
             Item::Restarted => div().px(theme::CONTENT_PAD).py(theme::PANEL_PAD).text_sm().text_color(theme::faint()).flex().justify_center()
                 .child("── context restarted with MEMORY.md ──").into_any_element(),
@@ -1425,14 +1545,15 @@ impl ChatView {
                     (None, Some(t)) => format!("Usage limit · resets {}", clock_at(*t, now)),
                     (None, None) => "Usage limit".to_string(),
                 };
+                let cancel = motion::maybe(self.key("cancel", ix), resume.map(|_| ()), window, cx);
                 rail_row(links, touch, Some(dot_icon(IconName::Clock, Some(theme::warning()))), false, rail_line(touch).text_color(theme::warning())
                     .child(text)
-                    .when(resume.is_some(), |d| d.child(ui::ghost_button(Button::new(("limit-cancel", ix)))
+                    .children(cancel.and_then(|(_, fold)| fold.show_across(|| ui::ghost_button(Button::new(("limit-cancel", ix)))
                         .when(!touch, |b| b.xsmall())
                         .when(touch, |b| b.h(theme::TOUCH_SM).px(theme::ICON_GAP))
                         .label("Cancel")
                         .text_color(theme::secondary())
-                        .on_click(move |_, _, cx| { entity.update(cx, |this, cx| this.cancel_resume(cx)).ok(); }))))
+                        .on_click(move |_, _, cx| { entity.update(cx, |this, cx| this.cancel_resume(cx)).ok(); })))))
                     .into_any_element()
             }
             Item::Compacted { trigger, pre_tokens } => {
@@ -1456,20 +1577,23 @@ impl ChatView {
                     Sender::Subagent(_) => text.lines().count() > REPORT_LINES,
                     _ => long && (1. ..PHONE_WIDTH).contains(&self.width.get()),
                 };
-                let folded = fold && !self.open.contains(&ix);
-                let body = if folded {
+                let preview = || {
                     let preview: String = text.lines().take(3).collect::<Vec<_>>().join("\n");
                     div().flex().flex_col().gap(theme::TIGHT_GAP)
                         .child(markdown::dress(TextView::markdown(("peer-preview", ix), preview).selectable(true), &md))
                         .child(div().id(("show-all", ix)).text_sm().text_color(theme::primary()).cursor_pointer()
                             .on_click(move |_, _, cx| { entity.update(cx, |this, cx| this.toggle(ix, cx)).ok(); })
                             .child("Show all"))
-                        .into_any_element()
-                } else {
-                    markdown::dress(cached_markdown(&mut self.markdown, ix, text, roots, cx), &md).into_any_element()
                 };
-                div().group("message").relative().child(peer_row(&peer, *at, body))
-                    .child(message_actions(touch).child(copy_action(ix, text.clone(), touch, window, cx)))
+                let body = motion::fold(("show-all", ix), !fold || self.open.contains(&ix), window, cx)
+                    .instead_of(preview, || markdown::dress(cached_markdown(&mut self.markdown, ix, text, roots, cx), &md));
+                let body = body.unwrap_or_else(|| div().into_any_element());
+                let stood = self.stood(ix, taken, window, cx);
+                let faint = stood.as_ref().map_or(0., |(_, fold)| fold.level());
+                message_row(ix, cx)
+                    .child(peer_row(&peer, *at, body).opacity(1.0.lerp(&ON_ITS_WAY, faint)))
+                    .children(stood.and_then(|(s, fold)| fold.show(|| div().pl(PEER_TEXT).pb(theme::ROW_PAD_Y).child(s.label()))))
+                    .child(self.message_actions(ix, touch, fresh, window, cx).child(copy_action(ix, text.clone(), touch, window, cx)))
                     .into_any_element()
             }
             Item::Folded { label, body } => {
@@ -1553,12 +1677,12 @@ impl Render for ChatView {
                 .size_full())
                 .children(theme::edge_fade(theme::pane())))
             .child(column(div(), cap).flex().flex_col()
-                .when(ended, |d| d.child(self.ended_line(cx)))
+                .children(motion::maybe(self.key("ended", 0), ended.then_some(()), window, cx).and_then(|(_, fold)| fold.show(|| self.ended_line(cx))))
                 .when(self.agent.is_none(), |d| d
-                    .children(self.subagents(cx))
-                    .children(self.todos(working, cx))
-                    .children(self.background(cx))
-                    .children(self.review_comments_bar(cx))
+                    .child(self.subagents(window, cx))
+                    .children(self.todos(working, window, cx))
+                    .children(self.background(window, cx))
+                    .children(self.review_comments_bar(window, cx))
                     .child(self.composer(working, window, cx))))
             .into_any_element()
     }
@@ -1601,20 +1725,20 @@ impl ChatView {
     /// its type unless it is general-purpose, and its time; the second, faint, its latest call (see
     /// `subagent_activity`) and its tokens. A click opens its view. In a narrow pane the
     /// description wraps onto two lines and the type and second line drop.
-    fn subagents(&self, cx: &App) -> Option<Div> {
-        let running = self.transcript.running();
-        if running.is_empty() { return None }
+    fn subagents(&self, window: &mut Window, cx: &mut App) -> Div {
         let touch = platform::is_touch(cx);
         let narrow = self.narrow();
         let now = platform::now_secs();
         let home = self.home(cx);
-        let rows = running.into_iter().enumerate().map(|(i, (tool, run))| {
+        let running = self.transcript.running().into_iter().map(|(tool, run)| {
             let description = SharedString::from(match tool_summary(&tool.name, &tool.input, &home) {
                 d if d.is_empty() => run.kind.clone(),
                 d => d,
             });
-            let activity = subagent_activity(tool, run);
-            let (app, session, id) = (self.app.clone(), self.session.clone(), tool.id.clone());
+            (tool.id.clone().into(), (description, subagent_activity(tool, run), run.clone(), tool.id.clone()))
+        });
+        let rows = motion::each(self.key("subagents", 0), running, window, cx).into_iter().enumerate().filter_map(|(i, ((description, activity, run, id), fold))| {
+            let (app, session) = (self.app.clone(), self.session.clone());
             let line = div().flex().items_start().gap_x(theme::ICON_GAP).when(narrow, |d| d.flex_wrap())
                 .child(div().min_w_0().font_weight(FontWeight::MEDIUM)
                     .when(narrow, |d| d.w_full().line_clamp(2).text_ellipsis()).when(!narrow, |d| d.truncate())
@@ -1627,24 +1751,25 @@ impl ChatView {
             let below = (!narrow).then(|| div().flex().gap(theme::ICON_GAP).text_xs().text_color(theme::faint())
                 .child(div().flex_1().min_w_0().truncate().child(activity.unwrap_or_default()))
                 .when(run.tokens > 0, |d| d.child(div().flex_none().child(format!("↓ {}", tokens(run.tokens))))));
-            div().id(("subagent", i)).flex().items_start().gap(theme::ICON_GAP).px(theme::TIGHT_GAP).py(theme::TIGHT_GAP).text_sm()
+            let row = div().id(("subagent", i)).flex().items_start().gap(theme::ICON_GAP).px(theme::TIGHT_GAP).py(theme::TIGHT_GAP).text_sm()
                 .when(touch, |d| d.min_h(theme::TOUCH_SM)).cursor_pointer().rounded(theme::RADIUS_SM)
                 .child(motion::light(false, true, theme::surface(), theme::RADIUS_SM))
                 .child(div().flex_none().w(theme::ICON).h(theme::LINE).flex().items_center().justify_center().child(orbit(Rems(14. / theme::REM))))
                 .on_click(move |_, window, cx| { app.update(cx, |app, cx| app.open_subagent(&session, &id, window, cx)).ok(); })
-                .child(div().flex_1().min_w_0().flex().flex_col().child(line).children(below))
+                .child(div().flex_1().min_w_0().flex().flex_col().child(line).children(below));
+            fold.show(|| div().when(i == 0, |d| d.pt(theme::TIGHT_GAP)).child(row))
         });
-        Some(div().px(theme::CONTENT_PAD).pt(theme::TIGHT_GAP).flex().flex_col().children(rows))
+        div().px(theme::CONTENT_PAD).flex().flex_col().children(rows)
     }
 
     /// The agent's current checklist from its latest `TodoWrite`/`update_steps` call, shown above
     /// the composer while active and collapsed to a summary pill until tapped.
-    fn todos(&self, working: bool, cx: &mut Context<Self>) -> Option<Div> {
+    fn todos(&self, working: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let items = &self.transcript.todos;
         let active = items.iter().any(|t| matches!(t.status, TodoStatus::Pending | TodoStatus::InProgress | TodoStatus::Failed));
-        if items.is_empty() || (!working && !active) {
-            return None;
-        }
+        let shown = (!items.is_empty() && (working || active)).then(|| items.clone());
+        let (items, fold) = motion::maybe(self.key("todos", 0), shown, window, cx)?;
+        let items = &items;
         let touch = platform::is_touch(cx);
         let icon_color = if items.iter().any(|t| t.status == TodoStatus::Failed) {
             theme::error()
@@ -1668,22 +1793,21 @@ impl ChatView {
                 this.todos_open = !this.todos_open;
                 cx.notify();
             }));
-        let panel = self.todos_open.then(|| {
-            ui::card(div().p(theme::PANEL_PAD)
+        let panel = motion::fold(self.key("todos-panel", 0), self.todos_open, window, cx).show(|| {
+            div().pt(theme::TIGHT_GAP).child(ui::card(div().p(theme::PANEL_PAD)
                 .child(div().max_h(theme::LIST_SM).overflow_y_scrollbar().id("todos-panel")
-                    .child(todo_list(items))), theme::card_radius())
+                    .child(todo_list(items))), theme::card_radius()).w_full())
         });
-        Some(div().px(theme::CONTENT_PAD).pt(theme::TIGHT_GAP).flex().flex_col().items_start().gap(theme::TIGHT_GAP)
-            .child(pill).children(panel.map(|p| p.w_full())))
+        fold.show(|| div().px(theme::CONTENT_PAD).pt(theme::TIGHT_GAP).flex().flex_col().items_start().child(pill).children(panel))
     }
 
     /// While shell commands run in the background, as in Claude Code: a pill counting them, its
     /// tooltip listing what each does. In a narrow pane its text truncates. A click opens a panel
     /// under it with each command: what it does, how long it has run, a Stop button, the command
     /// (whole in a tooltip) and the last lines of its output.
-    fn background(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let shells = self.transcript.background();
-        if shells.is_empty() { return None }
+    fn background(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let shells: Vec<Shell> = self.transcript.background().into_iter().cloned().collect();
+        let (shells, fold) = motion::maybe(self.key("background", 0), (!shells.is_empty()).then_some(shells), window, cx)?;
         let touch = platform::is_touch(cx);
         let label = match shells.len() { 1 => "1 background task".to_string(), n => format!("{n} background tasks") };
         let lines: Vec<String> = shells.iter().map(|c| c.description.clone()).collect();
@@ -1704,14 +1828,15 @@ impl ChatView {
                 Tooltip::element(move |_, _| div().flex().flex_col().children(lines.iter().cloned())).build(window, cx)
             }));
         let now = platform::now_secs();
-        let entries = shells.iter().enumerate().map(|(i, c)| {
+        let entries = motion::each(self.key("commands", 0), shells.into_iter().map(|c| (c.task.clone().into(), c)), window, cx);
+        let entries: Vec<_> = entries.into_iter().enumerate().filter_map(|(i, (c, fold))| {
             let output = match self.outputs.get(&c.task) {
                 Some(text) if !text.is_empty() => (text.clone(), theme::secondary()),
                 _ => ("No output yet".to_string(), theme::faint()),
             };
             let command = c.command.clone();
             let task = c.task.clone();
-            div().flex().flex_col().gap(theme::TIGHT_GAP)
+            fold.show(|| div().when(i > 0, |d| d.pt(theme::SECTION_GAP)).flex().flex_col().gap(theme::TIGHT_GAP)
                 .child(div().flex().items_center().gap(theme::ICON_GAP)
                     .child(div().flex_1().min_w_0().truncate().text_sm().font_weight(FontWeight::MEDIUM).text_color(theme::text())
                         .child(c.description.clone()))
@@ -1726,13 +1851,12 @@ impl ChatView {
                     .tooltip(move |window, cx| Tooltip::new(command.clone()).build(window, cx)))
                 .child(div().p(theme::ICON_GAP).rounded(theme::RADIUS_SM).bg(theme::sidebar())
                     .child(div().max_h(theme::LIST_SM).overflow_y_scrollbar().id(("background-output", i))
-                        .child(mono(output.0, output.1))))
-        });
-        let panel = self.background_open.then(|| ui::card(div().p(theme::PANEL_PAD)
-            .child(div().max_h(theme::LIST).overflow_y_scrollbar().id("background-panel")
-                .flex().flex_col().gap(theme::SECTION_GAP).children(entries)), theme::card_radius()));
-        Some(div().px(theme::CONTENT_PAD).pt(theme::TIGHT_GAP).flex().flex_col().items_start().gap(theme::TIGHT_GAP)
-            .child(pill).children(panel.map(|p| p.w_full())))
+                        .child(mono(output.0, output.1)))))
+        }).collect();
+        let panel = motion::fold(self.key("background-panel", 0), self.background_open, window, cx).show(|| div().pt(theme::TIGHT_GAP)
+            .child(ui::card(div().p(theme::PANEL_PAD).child(div().max_h(theme::LIST).overflow_y_scrollbar().id("background-panel")
+                .flex().flex_col().children(entries)), theme::card_radius()).w_full()));
+        fold.show(|| div().px(theme::CONTENT_PAD).pt(theme::TIGHT_GAP).flex().flex_col().items_start().child(pill).children(panel))
     }
 
     fn read_outputs(&mut self) {
@@ -1758,17 +1882,15 @@ impl ChatView {
 
     /// While draft review comments exist for this session: a compact bar above the composer to
     /// open Review, toggle whether comments attach to the next message, or send them now.
-    fn review_comments_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
+    fn review_comments_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let count = self.app.upgrade().map(|a| a.read(cx).review_comments(&self.session).len()).unwrap_or(0);
-        if count == 0 {
-            return None;
-        }
+        let (count, fold) = motion::maybe(self.key("comments", 0), (count > 0).then_some(count), window, cx)?;
         let touch = platform::is_touch(cx);
         let label = format!("{count} review comment{}", if count == 1 { "" } else { "s" });
         let (app_open, session_open) = (self.app.clone(), self.session.clone());
         let attach = self.attach_comments;
 
-        Some(
+        fold.show(||
             div()
                 .px(theme::CONTENT_PAD)
                 .pt(theme::TIGHT_GAP)
@@ -1871,9 +1993,10 @@ impl ChatView {
         let stop = composer::stop_button("stop", touch, cx.listener(|this, _, _, cx| this.interrupt(cx)));
         let send = composer::send_button("send", !empty, touch, None, cx.listener(|this, _, window, cx| this.submit(true, window, cx)));
         let action = motion::swap("send-stop", working && empty, || send, || stop, window, cx);
-        let commands = self.commands(cx);
-        let pick = self.pick.min(commands.len().saturating_sub(1));
-        let menu = (!commands.is_empty()).then(|| div().p(theme::TIGHT_GAP).rounded(theme::RADIUS_XL).border_1().border_color(theme::edge())
+        let commands = Some(self.commands(cx)).filter(|c| !c.is_empty());
+        let menu = motion::maybe(self.key("commands-menu", 0), commands, window, cx).and_then(|(commands, fold)| {
+            let pick = self.pick.min(commands.len().saturating_sub(1));
+            fold.show(|| div().pb(theme::TIGHT_GAP).child(div().p(theme::TIGHT_GAP).rounded(theme::RADIUS_XL).border_1().border_color(theme::edge())
             .bg(theme::surface()).flex().flex_col()
             .children(commands.into_iter().enumerate().map(|(i, c)| div().id(("command", i)).px(theme::ROW_PAD_X).py(theme::TIGHT_GAP)
                 .when(touch, |d| d.min_h(theme::TOUCH).flex().items_center())
@@ -1881,7 +2004,10 @@ impl ChatView {
                 .text_color(if i == pick { theme::text() } else { theme::secondary() })
                 .child(motion::light(i == pick, true, theme::selected(), theme::RADIUS_LG))
                 .child(format!("/{c}"))
-                .on_click(cx.listener(move |this, _, window, cx| this.complete(&c, window, cx))))));
+                .on_click(cx.listener(move |this, _, window, cx| this.complete(&c, window, cx)))))))
+        });
+        let hint = motion::maybe(self.key("hint", 0), hint, window, cx).and_then(|(h, fold)| fold.show(||
+            div().px(theme::TIGHT_GAP).pb(theme::TIGHT_GAP).text_xs().text_color(theme::warning()).child(h)));
         let pane_w = self.width.get();
         let compact = touch || pane_w < 34.0;
         let choices = self.option_choices(cx);
@@ -1940,11 +2066,11 @@ impl ChatView {
             upload,
         );
         let keyboard_open = platform::touch_keyboard_open(window, cx);
-        div().px(theme::CONTENT_PAD).pb(if keyboard_open { theme::TIGHT_GAP } else { theme::PANEL_PAD }).pt(theme::TIGHT_GAP).flex().flex_col().gap(theme::TIGHT_GAP)
-            .when_some(hint, |d, h| d.child(div().px(theme::TIGHT_GAP).text_xs().text_color(theme::warning()).child(h)))
+        div().px(theme::CONTENT_PAD).pb(if keyboard_open { theme::TIGHT_GAP } else { theme::PANEL_PAD }).pt(theme::TIGHT_GAP).flex().flex_col()
+            .children(hint)
             .children(menu)
             .child(composer_box)
-            .when(!keyboard_open, |d| d.child(self.footer(cwd, compact, touch, cx)))
+            .when(!keyboard_open, |d| d.child(div().pt(theme::TIGHT_GAP).child(self.footer(cwd, compact, touch, cx))))
     }
 }
 
@@ -1977,8 +2103,11 @@ fn edit_parts(o: &Outgoing) -> (String, Vec<(String, Vec<u8>)>) {
     (o.text.clone(), o.images.iter().map(|i| (i.kind.mime().to_string(), i.bytes.to_vec())).collect())
 }
 
+/// How visible a message is until claude takes it in.
+const ON_ITS_WAY: f32 = 0.6;
+
 /// Where a message on its way to claude stands, for its row.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Sending {
     Pending,
     /// Held by a bridge that can't send, edit or drop it on request.
@@ -1987,6 +2116,25 @@ enum Sending {
     QueuedOps,
     /// Never taken in by a claude that has since exited (see `Transcript::unsent`).
     Unsent,
+}
+
+impl Sending {
+    fn of(o: &Outgoing, ended: bool, queue_ops: bool) -> Self {
+        match () {
+            _ if ended => Sending::Unsent,
+            _ if o.queued && queue_ops => Sending::QueuedOps,
+            _ if o.queued => Sending::Queued,
+            _ => Sending::Pending,
+        }
+    }
+
+    fn label(self) -> Div {
+        div().text_xs().text_color(theme::faint()).child(match self {
+            Sending::Pending => "Pending",
+            Sending::Queued | Sending::QueuedOps => "Queued",
+            Sending::Unsent => "Not sent",
+        })
+    }
 }
 
 /// A message on its way to claude; one from another session (`peer`, see `hc_message`) shows as
@@ -2004,9 +2152,10 @@ fn outgoing(
     room: Rems,
     rem: Pixels,
     md: &markdown::Context,
+    window: &mut Window,
+    cx: &mut App,
 ) -> Div {
     let imgs: Vec<_> = o.images.iter().map(|img| image_el(img, images, app.clone(), room, rem)).collect();
-    let label = |text: &'static str| div().text_xs().text_color(theme::faint()).child(text);
     let qbtn = |id: (&'static str, usize), icon: IconName, text: &'static str| {
         ui::ghost_button(Button::new(id))
             .when(!touch, |b| b.xsmall())
@@ -2014,12 +2163,13 @@ fn outgoing(
             .icon(icon)
             .label(text)
     };
-    let buttons = || div().flex().flex_wrap().items_center().justify_end().gap(theme::TIGHT_GAP);
-    let (u1, u2, u3) = (o.uuid.clone(), o.uuid.clone(), o.uuid.clone());
-    let (e1, e2, e3) = (entity.clone(), entity.clone(), entity);
-    let footer = match state {
+    let buttons = || div().flex().flex_wrap().items_center().gap(theme::TIGHT_GAP);
+    let footer = |state: Sending| {
+      let (u1, u2, u3) = (o.uuid.clone(), o.uuid.clone(), o.uuid.clone());
+      let (e1, e2, e3) = (entity.clone(), entity.clone(), entity.clone());
+      match state {
         Sending::QueuedOps => buttons()
-            .child(label("Queued").pr(theme::TIGHT_GAP))
+            .child(state.label().pr(theme::TIGHT_GAP))
             .child(qbtn(("q-now", i), IconName::ArrowUp, "Send now")
                 .text_color(theme::primary())
                 .on_click(move |_, _, cx| { e1.update(cx, |this, cx| this.send_queued_now(Some(&u1), cx)).ok(); }))
@@ -2030,28 +2180,31 @@ fn outgoing(
                 .text_color(theme::secondary())
                 .on_click(move |_, _, cx| { e3.update(cx, |this, cx| this.drop_queued(&u3, cx)).ok(); })),
         Sending::Unsent => buttons()
-            .child(label("Not sent").pr(theme::TIGHT_GAP))
+            .child(state.label().pr(theme::TIGHT_GAP))
             .child(qbtn(("u-edit", i), IconName::Pencil, "Edit")
                 .text_color(theme::secondary())
                 .on_click(move |_, window, cx| { e2.update(cx, |this, cx| this.edit_unsent(&u2, window, cx)).ok(); }))
             .child(qbtn(("u-drop", i), IconName::Close, "Drop")
                 .text_color(theme::secondary())
                 .on_click(move |_, _, cx| { e3.update(cx, |this, _| this.drop_unsent(&u3)).ok(); })),
-        Sending::Queued => label("Queued"),
-        Sending::Pending => label("Pending"),
+        Sending::Queued | Sending::Pending => state.label(),
+      }
     };
+    let peered = peer.is_some();
+    let footers = motion::each(ElementId::from(SharedString::from(format!("stands-{}", o.uuid))), [(format!("{state:?}").into(), state)], window, cx).into_iter()
+        .filter_map(|(state, fold)| fold.show(|| div().flex().when(!peered, |d| d.justify_end()).child(footer(state))));
     let text = |text: &str| markdown::dress(TextView::markdown(("outgoing", i), text.to_string()).selectable(true), md);
     if let Some((peer, (_, body))) = peer.zip(hc_message(&o.text)) {
         return div().flex().flex_col()
-            .child(peer_row(&peer, None, text(body)).opacity(0.6))
-            .child(footer.justify_start().pl(theme::CONTENT_PAD + PEER_AVATAR + theme::ICON_GAP).pb(theme::ROW_PAD_Y));
+            .child(peer_row(&peer, None, text(body)).opacity(ON_ITS_WAY))
+            .child(div().pl(PEER_TEXT).pb(theme::ROW_PAD_Y).children(footers));
     }
     div().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).flex().flex_col().items_end().gap(theme::TIGHT_GAP)
-        .child(bubble().opacity(0.6)
+        .child(bubble().opacity(ON_ITS_WAY)
             .children(imgs)
             .when(!o.text.is_empty(), |d| d.child(text(&o.text)))
             .child(theme::highlight(theme::card_radius())))
-        .child(footer)
+        .child(div().w_full().children(footers))
 }
 
 /// A message's markdown view as `cached_markdown` keeps it: the message's `text`, and the `shown`
@@ -2188,16 +2341,34 @@ fn copy_source(item: &Item) -> Option<(&'static str, String)> {
     (!text.is_empty()).then_some(("Copy message", text))
 }
 
-/// A message's buttons: on desktop over the message's bottom right corner while the pointer is on
-/// it, taking no room of their own; on touch under the message, always shown. The message's row
-/// must be `relative`.
-fn message_actions(touch: bool) -> Div {
-    if touch {
-        div().flex().gap(theme::ICON_GAP).opacity(0.75)
-    } else {
+fn message_row(ix: usize, cx: &mut Context<ChatView>) -> Stateful<Div> {
+    div().id(("message", ix)).relative()
+        // Not when `on_hover` says so: it also tells of each row that scrolls under a still pointer,
+        // which would draw every step twice.
+        .on_mouse_move(cx.listener(move |this, _, _, cx| if this.hovered.replace(ix) != Some(ix) { cx.notify() }))
+        .on_hover(cx.listener(move |this, on: &bool, _, cx| if !on && this.hovered.take_if(|h| *h == ix).is_some() { cx.notify() }))
+}
+
+impl ChatView {
+    /// The buttons of message `ix`: on desktop over its bottom right corner while the pointer is on
+    /// it (see `message_row`), taking no room of their own; on touch under the message, always
+    /// shown, making room for themselves under a `fresh` one. The message's row must be `relative`.
+    fn message_actions(&self, ix: usize, touch: bool, fresh: bool, window: &mut Window, cx: &mut App) -> Div {
+        if touch {
+            if fresh { window.request_animation_frame() }
+            let room = motion::lit(self.key("actions", ix), !fresh, window, cx);
+            return div().flex().gap(theme::ICON_GAP).opacity(0.75 * room).when(room < 1., |d| d.overflow_hidden().h(Rems(theme::ROW.0 * room)));
+        }
+        let lit = motion::lit(("actions", ix), self.hovered == Some(ix), window, cx);
         div().absolute().bottom(theme::TIGHT_GAP).right(theme::CONTENT_PAD).flex().gap(theme::TIGHT_GAP).p(px(1.))
             .rounded(theme::RADIUS_SM).border_1().border_color(theme::edge()).bg(theme::pane())
-            .invisible().group_hover("message", |s| s.visible())
+            .opacity(lit).when(lit <= 0., |d| d.invisible())
+    }
+
+    /// How message `ix` stood until claude took it in, as that fades out.
+    fn stood(&self, ix: usize, taken: Option<Sending>, window: &mut Window, cx: &mut App) -> Option<(Sending, motion::Fold)> {
+        if taken.is_some() { window.request_animation_frame() }
+        motion::maybe(self.key("stood", ix), taken, window, cx)
     }
 }
 
@@ -2267,14 +2438,6 @@ fn rail_row(links: Links, touch: bool, dot: Option<AnyElement>, tight: bool, bod
 /// A rail row's single line of text, centred on its dot.
 fn rail_line(touch: bool) -> Div {
     div().min_h(line_h(touch)).flex().flex_wrap().items_center().gap(theme::ICON_GAP).text_sm()
-}
-
-/// The working indicator's line: `label` with a soft highlight sweeping across it, then how long
-/// the work has run.
-fn shimmer_line(touch: bool, label: String, started: Option<i64>) -> impl IntoElement {
-    div().min_h(line_h(touch)).flex().items_center().gap(theme::ICON_GAP).text_sm()
-        .child(shimmer(div().min_w_0().truncate(), label))
-        .children(started.map(run_time))
 }
 
 /// `label` in `base`, in medium weight with the shimmer's highlight sweeping across it.
@@ -2401,7 +2564,7 @@ fn is_mono(name: &str) -> bool {
     is_file_tool(name) || matches!(name, "Bash" | "run_command" | "Grep" | "Glob" | "grep_search" | "find_by_name" | "list_dir" | "LS")
 }
 
-/// A tool call's first line: its verb and argument and an edit's line counts. `live` makes its verb shimmer, as the call claude's turn waits on.
+/// A tool call's first line: its verb and argument. `live` makes its verb shimmer, as the call claude's turn waits on.
 #[allow(clippy::too_many_arguments)]
 fn tool_head(tool: &Tool, background: Option<Background>, ix: usize, entity: WeakEntity<ChatView>, live: bool, cwd: Option<&Path>, home: &Path, touch: bool) -> Stateful<Div> {
     let look = tool_view::look(&tool.name);
@@ -2417,14 +2580,11 @@ fn tool_head(tool: &Tool, background: Option<Background>, ix: usize, entity: Wea
         _ if look.done == "Called" => (Some(tool_view::subject(&tool.name)), Some(tool_summary(&tool.name, &tool.input, home))),
         _ => (None, Some(tool_summary(&tool.name, &tool.input, home))),
     };
-    let stats = timeline::edit_stats(tool).filter(|_| tool.result.is_some() && !tool.is_error);
     let failed = tool.failed();
     rail_head(("tool", ix), entity, ix, touch)
         .child(live_verb(tool_view::verb(tool, background), live, if failed { theme::error() } else { theme::text() }))
         .when_some(subject, |d, s| d.child(div().flex_none().text_color(theme::secondary()).child(s)))
         .when_some(argument.filter(|a| !a.is_empty()), |d, a| d.child(arg_el(a, is_mono(&tool.name))))
-        .when_some(stats, |d, (_, added, removed)| d.child(ui::line_counts(added, removed)))
-        .child(div().flex_1())
 }
 
 /// One call in an open run: its verb and argument, below it the first lines of an edit's diff,
@@ -2625,6 +2785,8 @@ const PHONE_WIDTH: f32 = 32.;
 /// How many lines a subagent's report shows unfolded.
 const REPORT_LINES: usize = 12;
 const PEER_AVATAR: Rems = Rems(24. / theme::REM);
+/// Where its bubble's side starts.
+const PEER_TEXT: Rems = Rems(theme::CONTENT_PAD.0 + PEER_AVATAR.0 + theme::ICON_GAP.0);
 
 /// A message from another session: on the left, the sender's avatar beside a neutral bubble (the
 /// owner's mirrored), the sender's name, kind and time above it.

@@ -194,6 +194,7 @@ pub struct Todo {
 }
 
 /// A message on its way to claude, from the bridge's `sent` and `queued` lines.
+#[derive(Clone)]
 pub struct Outgoing {
     pub uuid: String,
     pub text: String,
@@ -203,6 +204,7 @@ pub struct Outgoing {
 
 /// A running subagent, from its `task_started` until its `task_notification` or a `task_updated`
 /// with a final status.
+#[derive(Clone)]
 pub struct Run {
     pub kind: String,
     pub activity: Option<String>,
@@ -306,6 +308,7 @@ pub struct Transcript {
 }
 
 /// A shell command claude runs as a task (`local_bash`).
+#[derive(Clone)]
 pub struct Shell {
     pub task: String,
     pub description: String,
