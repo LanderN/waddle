@@ -30,6 +30,7 @@ use crate::theme;
 
 mod automations;
 mod commands;
+mod folds;
 mod history;
 mod names;
 mod new_task;
@@ -135,7 +136,7 @@ pub struct Waddle {
     /// Zoom and pan of `images[0]`.
     image_view: crate::image_viewer::ImageView,
     drop_at: Option<(u64, waddle_protocol::layout::Drop)>,
-    widths: std::cell::RefCell<HashMap<u64, std::rc::Rc<std::cell::Cell<f32>>>>,
+    folds: folds::Folds,
     pub(crate) focus: FocusHandle,
     history: history::History,
     bot_name: Entity<InputState>,
@@ -409,7 +410,7 @@ impl Waddle {
             images: vec![],
             image_view: Default::default(),
             drop_at: None,
-            widths: Default::default(),
+            folds: Default::default(),
             focus: cx.focus_handle(),
             history: Default::default(),
             bot_name,
@@ -459,7 +460,7 @@ impl Waddle {
             && self.renaming.is_none()
             && self.automation_edit.is_none()
             && self.images.is_empty()
-            && matches!(self.layout.focused().1, Content::Chat(_))
+            && self.selected().is_some()
     }
 
     #[cfg(target_family = "wasm")]
@@ -471,7 +472,7 @@ impl Waddle {
             return;
         }
         if !self.accepts_pasted_images() { return }
-        if let Content::Chat(id) = self.layout.focused().1
+        if let Some(id) = self.selected()
             && let Some(chat) = self.chats.get(&id).cloned()
         {
             chat.update(cx, |c, cx| c.attach_images(images, cx));
@@ -793,8 +794,15 @@ impl Waddle {
         &self.bots_dir
     }
 
+    /// What the focused pane shows; none while it is folded, which takes no input and shows
+    /// nothing to read.
+    fn active(&self) -> Option<Content> {
+        let (pane, content) = self.layout.focused();
+        (!self.foldable(pane) || !self.layout.tab().folded.contains(&pane)).then_some(content)
+    }
+
     fn selected(&self) -> Option<String> {
-        match self.layout.focused().1 {
+        match self.active()? {
             Content::Chat(id) => Some(id),
             _ => None,
         }
@@ -899,7 +907,7 @@ impl Waddle {
 
     /// The terminal the focused pane shows: a terminal pane's, or a live CLI chat's.
     fn focused_terminal(&self) -> Option<String> {
-        match self.layout.focused().1 {
+        match self.active()? {
             Content::Terminal { address, .. } => Some(address),
             Content::Chat(id) => self.cli_terminal(&id),
             _ => None,
@@ -949,7 +957,7 @@ impl Waddle {
 
     fn focus_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let terminal = TextInputConfiguration::default();
-        let keyboard = match self.layout.focused().1 {
+        let keyboard = match self.active().unwrap_or(Content::Empty) {
             Content::Chat(id) if let Some(t) = self.cli_terminal(&id).and_then(|a| self.terms.get(&a)) => {
                 let handle = t.read(cx).focus.clone();
                 window.focus(&handle, cx);
@@ -997,6 +1005,7 @@ impl Waddle {
         let area = self.layout.area;
         self.layout = layout;
         self.layout.area = area;
+        self.folds.sync(&self.layout);
         self.server_focus = self.layout.tab().focus;
         self.show_tab();
     }
@@ -1011,7 +1020,7 @@ impl Waddle {
             self.shown = Some(focus);
         }
         match self.shown.filter(|&p| self.layout.tab().root.contains(p)) {
-            Some(p) => self.layout.focus(p),
+            Some(p) => self.layout.show(p),
             None => self.shown = Some(focus),
         }
     }
@@ -1024,7 +1033,7 @@ impl Waddle {
         if on {
             self.show_tab();
         } else if self.layout.tab().root.contains(self.server_focus) {
-            self.layout.focus(self.server_focus);
+            self.layout.show(self.server_focus);
         }
         self.layout.tab().focus != before
     }
@@ -1033,7 +1042,7 @@ impl Waddle {
     pub(super) fn show_tab_pane(&mut self, pane: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.shown = Some(pane);
         self.follow = false;
-        self.layout.focus(pane);
+        self.layout.show(pane);
         self.sync_views(window, cx);
     }
 
@@ -1323,7 +1332,7 @@ impl Waddle {
             }
         } else if m.control && !m.shift && !m.alt && k.key == "b" {
             self.prefix = true;
-        } else if let (_, Content::Empty) = self.layout.focused()
+        } else if let Some(Content::Empty) = self.active()
             && self.issue_task.is_none()
             && !self.bot_open
             && let Some(act) = if k.key == "escape" {
@@ -1406,7 +1415,7 @@ impl Waddle {
 
     fn mark_seen(&mut self, active: bool) {
         if !active { return }
-        let focused = self.layout.focused().1;
+        let Some(focused) = self.active() else { return };
         match &focused {
             Content::Chat(id) => {
                 let Some(t) = self.terminals.get(id).filter(|t| t.word() == "done") else { return };

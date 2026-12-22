@@ -7,9 +7,12 @@ use gpui_kit::component::popover::{Popover, PopoverState};
 use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use waddle_protocol::fold::{self, Form, Placed};
 use waddle_protocol::layout::{Content, Dir, Drop, Node};
+use waddle_protocol::model::Status;
 use waddle_protocol::wire::LayoutOp;
 
+use super::folds::Pose;
 use super::{Modal, Waddle, Target};
 use crate::actions::Act;
 use crate::{theme, ui};
@@ -75,12 +78,11 @@ impl Render for Waddle {
         }
         #[cfg(target_family = "wasm")]
         self.accepts_paste_images.set(self.accepts_pasted_images());
-        let focused = self.layout.tab().focus;
-        let alone = self.tabbed || self.zoomed == Some(focused);
-        let root = match alone {
-            true => Node::Pane { id: focused, content: self.layout.focused().1 },
-            false => self.layout.tab().root.clone(),
-        };
+        let weak = cx.entity().downgrade();
+        // Placed in the room that is left, whatever is docked under the panes on touch.
+        let panes = container_query(move |size, window, cx| {
+            weak.update(cx, |this, cx| this.panes(size, window, cx)).unwrap_or_else(|_| div().into_any_element())
+        });
         let overlay = self.new_task_modal(window, cx)
             .or_else(|| self.picker_overlay(cx))
             .or_else(|| self.removing_overlay(cx))
@@ -163,7 +165,7 @@ impl Render for Waddle {
             .child(div().relative().flex_1().min_h_0().flex()
                 .when(beside, |d| d.child(self.sidebar(rems(sidebar_w), cx)))
                 .child(div().flex_1().min_w_0().min_h_0().flex().p(theme::PANE_GAP).when(drop_bottom_gap, |d| d.pb_0())
-                    .child(self.node(&root, focused, !alone, vec![], cx)))
+                    .child(panes))
                 .when(beside, |d| d.child(sidebar_handle))
                 .when(!touch, |d| d.children(self.alerts(cx)))
                 .children(over))
@@ -314,7 +316,7 @@ impl Waddle {
             let s = theme::status_most_urgent(calling.iter().copied());
             let n = calling.iter().filter(|&&c| c == s).count();
             let text = match (n, s) {
-                (1, waddle_protocol::model::Status::Blocked) => "needs you".to_string(),
+                (1, Status::Blocked) => "needs you".to_string(),
                 (1, _) => s.label().to_string(),
                 _ => format!("{n} {}", s.label()),
             };
@@ -341,8 +343,7 @@ impl Waddle {
     }
 
     /// The status a pane shows in tab view's list, as the sidebar shows it; none for a pane with no agent.
-    fn pane_status(&self, content: &Content, cx: &App) -> Option<waddle_protocol::model::Status> {
-        use waddle_protocol::model::Status;
+    fn pane_status(&self, content: &Content, cx: &App) -> Option<Status> {
         match content {
             Content::Chat(id) => self.session(id).map(|s| self.status(s)),
             Content::Terminal { address, .. } => self.others.iter().find(|t| &t.address == address).map(|t| self.terminal_status(t)),
@@ -363,48 +364,52 @@ impl Waddle {
         }
     }
 
-    fn node(&self, node: &Node, focused: u64, movable: bool, path: Vec<bool>, cx: &mut Context<Self>) -> AnyElement {
-        let Node::Split { dir, ratio, first, second } = node else {
-            let Node::Pane { id, content } = node else { unreachable!() };
-            let corner = path.iter().all(|second| !second);
-            return self.pane(*id, content, *id == focused, movable, corner, cx).into_any_element();
+    /// The active tab's panes in `size`, or its zoomed or tab view's one pane, each where
+    /// `place_panes` puts it.
+    fn panes(&mut self, size: Size<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let rem = window.rem_size();
+        let area = (size.width / rem, size.height / rem);
+        let focused = self.layout.tab().focus;
+        let alone = self.tabbed || self.zoomed == Some(focused);
+        let root = match alone {
+            true => Node::Pane { id: focused, content: self.layout.focused().1 },
+            false => self.layout.tab().root.clone(),
         };
-        let mut a_path = path.clone();
-        a_path.push(false);
-        let mut b_path = path.clone();
-        b_path.push(true);
-        let (a, b) = (self.node(first, focused, movable, a_path, cx), self.node(second, focused, movable, b_path, cx));
-        let dir = *dir;
-        let key = path.iter().map(|&s| if s { '1' } else { '0' }).collect::<String>();
-        let border = div().id(SharedString::from(format!("border-{key}"))).flex_none()
-            .map(|d| match dir {
-                Dir::Right => d.w(theme::PANE_GAP).h_full().cursor_col_resize(),
-                Dir::Down => d.h(theme::PANE_GAP).w_full().cursor_row_resize(),
-            })
-            .on_drag(Border(path.clone()), |_, _, _, cx| cx.new(|_| Nothing));
-        let mine = path.clone();
-        let container = div().id(SharedString::from(format!("split-{key}"))).size_full().flex()
-            .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<Border>, _, cx| {
-                if e.drag(cx).0 != mine { return }
-                let b = e.bounds;
-                let ratio = match dir {
-                    Dir::Right => (e.event.position.x - b.left()) / b.size.width,
-                    Dir::Down => (e.event.position.y - b.top()) / b.size.height,
-                };
-                this.layout.set_ratio(&mine, ratio);
-                this.dragged = Some((mine.clone(), ratio));
+        let (placement, poses, moving) = self.place_panes(&root, alone, area, cx);
+        if moving { window.request_animation_frame() }
+        let mut contents = Vec::new();
+        root.panes(&mut contents);
+        let panes: Vec<_> = placement.panes.iter().filter_map(|placed| {
+            let content = &contents.iter().find(|c| c.0 == placed.pane)?.1;
+            Some(self.pane(placed, poses.get(&placed.pane)?, content, window, cx))
+        }).collect();
+        let dividers: Vec<_> = placement.dividers.iter().map(|d| {
+            let key = d.path.iter().map(|&s| if s { '1' } else { '0' }).collect::<String>();
+            div().id(SharedString::from(format!("border-{key}"))).absolute()
+                .left(rems(d.rect.x)).top(rems(d.rect.y)).w(rems(d.rect.w)).h(rems(d.rect.h))
+                .map(|e| match d.dir { Dir::Right => e.cursor_col_resize(), Dir::Down => e.cursor_row_resize() })
+                .on_drag(Border(d.path.clone()), |_, _, _, cx| cx.new(|_| Nothing))
+        }).collect();
+        div().id("panes").relative().size_full()
+            .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<Border>, window, cx| {
+                let path = e.drag(cx).0.clone();
+                let Some(d) = placement.dividers.iter().find(|d| d.path == path) else { return };
+                let at = match d.dir {
+                    Dir::Right => (e.event.position.x - e.bounds.left()) / window.rem_size(),
+                    Dir::Down => (e.event.position.y - e.bounds.top()) / window.rem_size(),
+                } - theme::PANE_GAP.0 / 2.;
+                let ratio = this.divider_ratio(&placement, &path, area, at, cx);
+                this.layout.set_ratio(&path, ratio);
+                this.dragged = Some((path, ratio));
                 cx.notify();
-            }));
-        match dir {
-            Dir::Right => container.flex_row()
-                .child(div().h_full().w(relative(*ratio)).flex_none().child(a))
-                .child(border)
-                .child(div().h_full().flex_1().min_w_0().child(b)),
-            Dir::Down => container.flex_col()
-                .child(div().w_full().h(relative(*ratio)).flex_none().child(a))
-                .child(border)
-                .child(div().w_full().flex_1().min_h_0().child(b)),
-        }.into_any_element()
+            }))
+            .children(panes)
+            .children(dividers)
+            .into_any_element()
+    }
+
+    fn exit_code(&self, address: &str) -> Option<i64> {
+        self.finished.iter().find(|t| t.address == address).and_then(|t| t.exit_code)
     }
 
     pub(super) fn header_text(&self, content: &Content, cx: &App) -> String {
@@ -434,7 +439,7 @@ impl Waddle {
                     .filter(|m| task_machine != Some(*m))
                     .map(|m| format!("  ·  {m}"));
                 let end = self.terms.get(address).filter(|t| t.read(cx).closed)
-                    .map(|_| match self.finished.iter().find(|t| &t.address == address).and_then(|t| t.exit_code) {
+                    .map(|_| match self.exit_code(address) {
                         Some(code) => format!("  ·  exited {code}"),
                         None => "  ·  ended".into(),
                     });
@@ -450,7 +455,104 @@ impl Waddle {
         }
     }
 
-    fn pane(&self, id: u64, content: &Content, focused: bool, movable: bool, corner: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    /// A pane drawn at `pose`: open, with its content at the size it has once in place, or folded.
+    fn pane(&self, placed: &Placed, pose: &Pose, content: &Content, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let id = placed.pane;
+        let open = matches!(placed.form, Form::Open { .. });
+        let focused = open && self.layout.tab().focus == id;
+        let preview = self.drop_at.filter(|d| d.0 == id).map(|(_, zone)| {
+            let half = relative(0.5);
+            let area = div().absolute().bg(theme::info().opacity(0.15)).border_2().border_color(theme::info());
+            match zone {
+                Drop::Swap => area.inset_0(),
+                Drop::Left => area.top_0().bottom_0().left_0().w(half),
+                Drop::Right => area.top_0().bottom_0().right_0().w(half),
+                Drop::Top => area.left_0().right_0().top_0().h(half),
+                Drop::Bottom => area.left_0().right_0().bottom_0().h(half),
+            }
+        });
+        let radius = if open { theme::panel_radius() } else { theme::RADIUS_XL };
+        let frame = div().id((if open { "pane" } else { "folded-pane" }, id as usize)).absolute()
+            .left(rems(pose.rect.x)).top(rems(pose.rect.y)).w(rems(pose.rect.w)).h(rems(pose.rect.h))
+            .rounded(radius).border_1().border_color(if focused { theme::edge().opacity(2.) } else { theme::edge() })
+            .shadow(theme::panel_shadow()).overflow_hidden()
+            .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<PaneDrag>, _, cx| {
+                let at = if e.bounds.contains(&e.event.position) && e.drag(cx).0 != id {
+                    let b = e.bounds;
+                    Some((id, zone((e.event.position.x - b.left()) / b.size.width, (e.event.position.y - b.top()) / b.size.height)))
+                } else { None };
+                let mine = this.drop_at.is_some_and(|d| d.0 == id);
+                if (at.is_some() || mine) && this.drop_at != at {
+                    this.drop_at = at;
+                    cx.notify();
+                }
+            }))
+            .on_drop(cx.listener(move |this, drag: &PaneDrag, _, cx| {
+                if let Some((target, zone)) = this.drop_at.take().filter(|d| d.0 == id) {
+                    this.send_layout(LayoutOp::MovePane { pane: drag.0, target, drop: zone });
+                }
+                cx.notify();
+            }));
+        let frame = if open {
+            self.open_pane(frame, placed, pose, content, window, cx)
+        } else {
+            self.folded_pane(frame, placed, pose, content, window, cx)
+        };
+        frame.children(preview).child(theme::highlight(radius)).into_any_element()
+    }
+
+    /// The header's arrow, which turns while the pane folds or opens.
+    fn fold_arrow(&self, pose: &Pose) -> Icon {
+        Icon::new(IconName::ChevronDown).size(theme::ICON_SM).flex_none().text_color(theme::faint())
+            .rotate(radians(pose.arrow.to_radians()))
+    }
+
+    /// A folded pane in `frame`: its arrow, status dot and name along a bar, with a terminal's last
+    /// line, or down a strip. A click opens it.
+    fn folded_pane(&self, frame: Stateful<Div>, placed: &Placed, pose: &Pose, content: &Content, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let id = placed.pane;
+        let name = self.header_text(content, cx);
+        let term = match content { Content::Terminal { address, .. } => self.terms.get(address), _ => None };
+        let failed = matches!(content, Content::Terminal { address, .. } if self.exit_code(address).is_some_and(|code| code != 0));
+        let status = match self.pane_status(content, cx) {
+            _ if failed => Status::Blocked,
+            Some(s @ (Status::Blocked | Status::Done | Status::Working)) => s,
+            _ if term.is_some_and(|t| t.read(cx).unread) => Status::Done,
+            s => s.unwrap_or(Status::Ended),
+        };
+        // It covers the pane, whose click opens it.
+        let toggle = (placed.rect.x == 0. && placed.rect.y == 0.)
+            .then(|| div().flex_none().occlude().child(self.header_button(id, Act::ToggleSidebar, IconName::PanelLeft, None, cx)));
+        let corner = toggle.is_some();
+        // Its size once folded, so a move doesn't shift it.
+        let rem = window.rem_size();
+        let label = div().w(rem * placed.rect.w - px(2.)).h(rem * placed.rect.h - px(2.)).flex().items_center().gap(theme::ICON_GAP).text_sm().text_color(theme::faint())
+            .children(toggle).child(self.fold_arrow(pose)).child(theme::status_dot(status));
+        // A bar beside others is too short for more than its name.
+        let roomy = placed.rect.w >= theme::HEADER_BUTTONS.0;
+        let label = if placed.form == Form::Strip {
+            // The strip's length less its padding, arrow and dot.
+            let room = placed.rect.h - 2. * theme::PANEL_PAD.0 - theme::ICON_SM.0 - theme::DOT.0 - 2. * theme::ICON_GAP.0;
+            label.flex_col().py(theme::PANEL_PAD).child(ui::sideways(&name, theme::TEXT_SIDE, room, theme::faint(), window))
+        } else {
+            label.pl(if corner { theme::TIGHT_GAP } else { theme::PANEL_PAD }).pr(theme::PANEL_PAD)
+                .child(div().flex_none().max_w(relative(0.7)).truncate().child(name))
+                .child(div().flex_1().min_w_0().flex().justify_end().font_family(theme::font_mono()).text_size(theme::TEXT_TINY)
+                    .child(div().min_w_0().truncate().children(term.filter(|_| roomy).map(|t| t.read(cx).last_line()))))
+        };
+        let (items, app) = (self.pane_menu(id, content), cx.entity().downgrade());
+        frame.bg(theme::folded()).cursor_pointer().hover(|s| s.bg(theme::card()))
+            .on_click(cx.listener(move |this, _, window, cx| this.focus_on(id, window, cx)))
+            .child(div().id(("folded-label", id as usize)).size_full().child(label)
+                .context_menu(move |menu, _, _| super::commands::fill_menu(menu, &app, &items)))
+    }
+
+    fn open_pane(&self, frame: Stateful<Div>, placed: &Placed, pose: &Pose, content: &Content, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let id = placed.pane;
+        let focused = self.layout.tab().focus == id;
+        let foldable = self.foldable(id);
+        let corner = placed.rect.x == 0. && placed.rect.y == 0.;
+        let width = placed.rect.w;
         let body: AnyElement = match content {
             Content::Chat(sid) => match self.chats.get(sid) {
                 Some(chat) => chat.clone().into_any_element(),
@@ -469,20 +571,19 @@ impl Waddle {
                 None => div().into_any_element(),
             },
             Content::Empty => self.chooser(id, cx),
-            Content::Todos => self.todos_pane(id, cx),
+            Content::Todos => self.todos_pane(id, width, cx),
         };
         let items = self.pane_menu(id, content);
         let weak = cx.entity().downgrade();
         let (items2, weak2) = (items.clone(), weak.clone());
-        let width = self.widths.borrow_mut().entry(id).or_default().clone();
         let touch = crate::platform::is_touch(cx);
-        let movable = !touch && movable && matches!(self.layout.tab().root, Node::Split { .. });
+        let movable = !touch && foldable;
         let grip = div().absolute().top_0().left_0().right_0().flex().justify_center()
             .child(div().id(("grip", id as usize)).px(theme::ICON_GAP).py(theme::TIGHT_GAP).cursor_grab()
                 .invisible().group_hover(SharedString::from(format!("header-{id}")), |s| s.visible())
                 .on_drag(PaneDrag(id), |_, _, _, cx| cx.new(|_| Nothing))
                 .child(div().w(theme::GRIP_W).h(theme::GRIP_H).rounded_full().bg(theme::faint())));
-        let roomy = width.get() >= if touch { theme::MAIN_MIN.0 } else { theme::HEADER_BUTTONS.0 };
+        let roomy = width >= if touch { theme::MAIN_MIN.0 } else { theme::HEADER_BUTTONS.0 };
         let zoomed = self.zoomed == Some(id) && focused;
         let mut buttons = vec![];
         if matches!(content, Content::Chat(s) if self.session(s).is_some_and(|s| s.bot.is_some())) {
@@ -494,6 +595,10 @@ impl Waddle {
         if roomy {
             buttons.push(self.header_button(id, Act::SplitRight, IconName::Columns2, None, cx));
             buttons.push(self.header_button(id, Act::SplitDown, IconName::Rows2, None, cx));
+            if foldable {
+                let pin = if self.layout.tab().pinned.contains(&id) { Act::LetFold } else { Act::KeepOpen };
+                buttons.push(self.header_button(id, pin, IconName::Pin, None, cx));
+            }
             // Tab view already shows one pane at a time.
             if !self.tabbed {
                 buttons.push(if zoomed { self.header_button(id, Act::ZoomPane, IconName::Minimize2, Some("Unzoom pane"), cx) }
@@ -514,11 +619,11 @@ impl Waddle {
             }
             _ => (None, None),
         };
+        let header_h = if touch { theme::TOUCH } else { theme::ROW };
         let header = div().id(("header", id as usize)).group(SharedString::from(format!("header-{id}"))).relative()
-            .h(if touch { theme::TOUCH } else { theme::ROW }).flex_none().pl(if corner { theme::TIGHT_GAP } else { theme::PANEL_PAD }).pr(theme::TIGHT_GAP)
+            .h(header_h).flex_none().pl(if corner { theme::TIGHT_GAP } else { theme::PANEL_PAD }).pr(theme::TIGHT_GAP)
             .flex().items_center().gap(theme::TIGHT_GAP)
             .text_sm().text_color(theme::faint())
-            .child(theme::width_probe(width, cx.entity_id()))
             .when(movable, |d| d.child(grip))
             .when(corner, |d| {
                 let urgent = touch.then(|| self.urgent_status()).flatten();
@@ -540,7 +645,10 @@ impl Waddle {
                         }),
                 )
             })
-            .child(div().flex_1().min_w_0().flex().items_center().gap(theme::ICON_GAP)
+            .child(div().id(("title", id as usize)).h_full().flex_1().min_w_0().flex().items_center().gap(theme::ICON_GAP)
+                .when(foldable, |d| d.cursor_pointer().child(self.fold_arrow(pose))
+                    // Letting go of the pane's grip over its own header is no click.
+                    .on_click(cx.listener(move |this, _, window, cx| if !cx.has_active_drag() { this.toggle_fold(id, window, cx) })))
                 .map(|d| match self.tabbed {
                     true => d.child(self.pane_selector(id, touch, cx)),
                     false => d.child(div().min_w_0().truncate().child(self.header_text(content, cx))),
@@ -549,50 +657,22 @@ impl Waddle {
             .children(todo_toggle)
             .child(header_buttons(buttons))
             .context_menu(move |menu, _, _| super::commands::fill_menu(menu, &weak2, &items2));
-        let preview = self.drop_at.filter(|d| d.0 == id).map(|(_, zone)| {
-            let half = relative(0.5);
-            let area = div().absolute().bg(theme::info().opacity(0.15)).border_2().border_color(theme::info());
-            match zone {
-                Drop::Swap => area.inset_0(),
-                Drop::Left => area.top_0().bottom_0().left_0().w(half),
-                Drop::Right => area.top_0().bottom_0().right_0().w(half),
-                Drop::Top => area.left_0().right_0().top_0().h(half),
-                Drop::Bottom => area.left_0().right_0().bottom_0().h(half),
-            }
-        });
-        let edge = if focused { theme::edge().opacity(2.) } else { theme::edge() };
-        div().id(("pane", id as usize)).relative().size_full().flex().flex_col().rounded(theme::panel_radius()).bg(theme::pane())
-            .border_1().border_color(edge).shadow(theme::panel_shadow()).overflow_hidden()
+        // The size once in place, less the rim and the header, so a move never wraps text again or
+        // resizes a terminal at each step. A chat's height follows the move, which wraps nothing and
+        // keeps its composer in view.
+        let rem = window.rem_size();
+        let height = match content {
+            Content::Chat(_) => pose.rect.h.max(placed.rect.h.min(fold::CHAT_MIN.1)),
+            _ => placed.rect.h,
+        };
+        let (w, h) = (rem * placed.rect.w - px(2.), rem * (height - header_h.0) - px(2.));
+        frame.flex().flex_col().bg(theme::pane())
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
-                if this.layout.tab().focus != id {
-                    this.layout.focus(id);
-                    this.send_layout(LayoutOp::Focus { pane: id });
-                    this.sync_views(window, cx);
-                }
-            }))
-            .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<PaneDrag>, _, cx| {
-                let at = if e.bounds.contains(&e.event.position) && e.drag(cx).0 != id {
-                    let b = e.bounds;
-                    Some((id, zone((e.event.position.x - b.left()) / b.size.width, (e.event.position.y - b.top()) / b.size.height)))
-                } else { None };
-                let mine = this.drop_at.is_some_and(|d| d.0 == id);
-                if (at.is_some() || mine) && this.drop_at != at {
-                    this.drop_at = at;
-                    cx.notify();
-                }
-            }))
-            .on_drop(cx.listener(move |this, drag: &PaneDrag, _, cx| {
-                if let Some((target, zone)) = this.drop_at.take().filter(|d| d.0 == id) {
-                    this.send_layout(LayoutOp::MovePane { pane: drag.0, target, drop: zone });
-                }
-                cx.notify();
+                if this.layout.tab().focus != id { this.focus_on(id, window, cx) }
             }))
             .child(header)
-            .child(div().flex_1().min_h_0().child(body))
-            .children(preview)
-            .child(theme::highlight(theme::panel_radius()))
+            .child(div().flex_none().w(w).h(h).child(body))
     }
-
 
     /// An empty pane's options in the order shown; digit N picks the Nth.
     pub(super) fn chooser_options(&self) -> Vec<Act> {
@@ -632,20 +712,24 @@ impl Waddle {
     fn header_button(&self, pane: u64, act: Act, icon: IconName, label: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
         let touch = crate::platform::is_touch(cx);
         let a = crate::actions::action(act);
+        // A pinned pane's pin is lit; the sidebar's button leaves the focus and a folded pane alone.
+        let colour = if act == Act::LetFold { theme::warning() } else { theme::faint() };
+        let target = if act == Act::ToggleSidebar { Target::Focused } else { Target::Pane(pane) };
         let tip = format!("{}{}", label.unwrap_or(a.label), a.key.map(|k| format!("  {}", crate::actions::hint(k))).unwrap_or_default());
         ui::ghost_button(Button::new(SharedString::from(format!("{act:?}-{pane}"))))
             .when(!touch, |b| b.xsmall())
             .when(touch, |b| b.size(theme::TOUCH_SM))
-            .icon(Icon::new(icon).size(if touch { theme::ICON_LG } else { theme::ICON_SM }).text_color(theme::faint()))
+            .icon(Icon::new(icon).size(if touch { theme::ICON_LG } else { theme::ICON_SM }).text_color(colour))
             .tooltip(tip)
-            .on_click(cx.listener(move |this, _, window, cx| this.run(act, Target::Pane(pane), window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.run(act, target.clone(), window, cx)))
             .into_any_element()
     }
 
     fn pane_menu(&self, pane: u64, content: &Content) -> Vec<Option<(Act, Target)>> {
         use Act::*;
         let t = Target::Pane(pane);
-        let mut items: Vec<Option<_>> = [SplitRight, SplitDown, ZoomPane, ClosePane].into_iter().map(|a| Some((a, t.clone()))).collect();
+        let mut items: Vec<Option<_>> = [SplitRight, SplitDown, ZoomPane].into_iter()
+            .chain(self.fold_acts(pane)).chain([ClosePane]).map(|a| Some((a, t.clone()))).collect();
         items.push(None);
         items.extend([FocusLeft, FocusRight, FocusUp, FocusDown, ResizeMode].into_iter().map(|a| Some((a, t.clone()))));
         if let Content::Chat(id) = content {
@@ -661,14 +745,13 @@ struct PaneRow {
     id: u64,
     icon: Icon,
     title: String,
-    status: Option<waddle_protocol::model::Status>,
+    status: Option<Status>,
     items: super::commands::MenuItems,
 }
 
 /// Tab view's list of the tab's panes in reading order, the shown one marked, then New pane. A
 /// tap shows the pane; a long press or right-click opens its pane menu.
 fn pane_list(rows: &[PaneRow], shown: u64, app: &WeakEntity<Waddle>, touch: bool, (width, max_h): (Rems, Rems), cx: &mut Context<PopoverState>) -> impl IntoElement + use<> {
-    use waddle_protocol::model::Status;
     let row_h = if touch { theme::TOUCH } else { theme::ROW };
     let icon_size = if touch { theme::ICON_LG } else { theme::ICON_SM };
     let row = |id: ElementId, on: bool| div().id(id).min_h(row_h).py(theme::TIGHT_GAP).px(theme::ROW_PAD_X).rounded(theme::RADIUS)

@@ -102,8 +102,7 @@ impl Waddle {
         (count, toggle)
     }
 
-    pub(super) fn todos_pane(&self, pane: u64, cx: &mut Context<Self>) -> AnyElement {
-        let width = self.widths.borrow().get(&pane).map(|w| w.get()).unwrap_or(0.);
+    pub(super) fn todos_pane(&self, pane: u64, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let split = width >= SPLIT_MIN;
         let selected = self.selected_todo();
         let body = div().id(("todos", pane as usize)).size_full().p(theme::PANEL_PAD).flex().gap(theme::PANE_GAP);

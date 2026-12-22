@@ -103,15 +103,15 @@ starts with the key. The folder and branches keep the slug. A key counts only as
 Herdr's keys, behind the `ctrl+b` prefix: `v` / `-` split right / down, `h/j/k/l` (or arrows) move
 focus, `x` close the pane, `X` close the task's tab, `a` a new empty pane in the task, `z` zoom
 (the focused pane fills the task's view until `z` again or focus moves; the others keep running;
-not kept across restarts), `r` resize mode (`h/j/k/l` move the pane's borders, any other key ends
+not kept across restarts), `f` fold or open it (see [Folded panes](#folded-panes)), `r` resize mode (`h/j/k/l` move the pane's borders, any other key ends
 it), `b` show or hide the sidebar, `1`–`9` the task at that place. While the prefix waits for its
 key, a sheet in the window's centre lists every key behind it; the key runs its action and Esc
 closes the sheet. In a terminal pane, or a chat showing its CLI, `ctrl+b` `ctrl+b` sends one
 `ctrl+b` to the terminal, as in tmux. The `ctrl+b` or resize mode floats over the bottom right of
 the panes on desktop.
 
-A pane's header has buttons for split right, split down, zoom and close beside its "⋯" menu; in a
-narrow pane the header's text truncates first, and below a minimum width the buttons fold into
+A pane's header has buttons for split right, split down, keep open, zoom and close beside its "⋯"
+menu; in a narrow pane the header's text truncates first, and below a minimum width the buttons fold into
 the menu.
 
 A split opens an empty pane, which takes the focus. Every new pane (a split, a chat, subagent or
@@ -134,6 +134,31 @@ outside another pane, cancels; a tab with one pane, or zoomed, has no grip. Clic
 it. Opening a chat or terminal from the sidebar focuses the pane that shows it, else puts it in the
 focused pane of its task's tab (beside it when that pane is a terminal). Shell outside any task
 opens in `~`.
+
+### Folded panes
+
+Panes side by side or stacked fold like an accordion. In a row a folded pane is a narrow strip with
+its name sideways; in a column it is a bar as high as a header, with a terminal's last line of
+output at its right end. A column in a row whose panes are all folded is one strip, its panes above
+each other, and a fully folded row in a column is one bar.
+
+A click on an open pane's title or arrow folds it, a click anywhere on a folded one opens and
+focuses it; `ctrl+b` `f` and Fold pane / Open pane in the pane's menu do the same. Folding gives the
+room to the open panes and never opens another. Folding the focused pane focuses the open pane used
+last; with none open, keys go to no pane until one opens. Whatever focuses a folded pane opens it:
+its sidebar row, the palette, `ctrl+b` `h/j/k/l`.
+
+Panes also fold by themselves when they would get narrower than 300 px or lower than 150 px (a chat:
+420 and 220 px, all at 100% zoom): the one used longest ago first, a kept-open pane or a chat last,
+the focused one never. They open again, the one used last first, when the window grows or a pane
+closes. A pane folded by hand stays folded until it is opened. The header's pin, or Keep open in the
+menu, marks a pane to fold last. Folds by hand and pins are kept across restarts and are the same in
+every window; panes that folded by themselves are each window's own.
+
+A folded pane doesn't count as seen, so a turn that ends there still marks its chat. Its dot has the
+usual status colours, blue also for a terminal's output since it folded and red also for a terminal
+that exited with an error. New output opens nothing. A folded terminal keeps its size. Only the
+border between two open panes drags. Tab view and zoom show panes as if none were folded.
 
 ### Tab view
 
@@ -170,7 +195,7 @@ terminal has already finished when Waddle starts.
 - **Links**: ctrl+click (cmd+click on macOS) opens a URL or an OSC 8 link; holding ctrl underlines
   the one under the pointer.
 - **Menu**: a right-click (a long press on touch) opens the pane's menu: Split right, Split down,
-  Zoom pane, Send right-clicks to pane, and Close pane, each with its key. Send right-clicks to pane
+  Zoom pane, Fold pane, Keep open, Send right-clicks to pane, and Close pane, each with its key. Send right-clicks to pane
   (`terminal_right_click_to_pane`, off by default) gives right-clicks to the program instead, and
   shift+right-click opens the menu.
 - **Mouse**: a program that asks for the mouse gets its other clicks, drags and wheel (shift keeps

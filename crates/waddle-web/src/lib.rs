@@ -70,7 +70,7 @@ pub fn start() {
         let hooks = web_hooks(base.clone(), push_rx, open_rx);
 
         gpui_kit::platform::single_threaded_web()
-            .with_assets(AppAssets::new(base))
+            .with_assets(AppAssets::new(base).with_svg_font(fonts.first().cloned()))
             .run(move |cx| {
                 if !fonts.is_empty() {
                     let _ = cx.text_system().add_fonts(fonts);

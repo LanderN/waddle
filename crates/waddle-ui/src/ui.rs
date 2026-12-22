@@ -262,6 +262,26 @@ pub fn lit_row(id: impl Into<ElementId>, on: bool, lit: Hsla) -> Stateful<Div> {
         .hover(|s| s.bg(lit))
 }
 
+/// `text` on one line reading downwards, at most `length` rems long. GPUI can't turn text, so an SVG
+/// draws it; its fonts are the system's (in the browser, see `AppAssets::with_svg_font`).
+pub fn sideways(text: &str, text_size: Rems, length: f32, colour: Hsla, window: &Window) -> Svg {
+    let rem = window.rem_size();
+    let font_size = text_size.to_pixels(rem);
+    // The SVG is XML, which control characters break.
+    let text: String = text.chars().filter(|c| !c.is_control()).collect();
+    let (text, _) = window.text_system().line_wrapper(font(theme::font_ui()), font_size)
+        .truncate_line(text.into(), rem * length, "…", &[], TruncateFrom::End);
+    let (w, h) = ((font_size * 1.4).ceil(), (rem * theme::text_width(&text, text_size, window)).ceil() + px(2.));
+    // The baseline, with capitals centred across the line.
+    let x = f32::from(w) / 2. - f32::from(font_size) * 0.36;
+    let escape = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;");
+    let data = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{0}" height="{1}" viewBox="0 0 {0} {1}"><text transform="translate({x} 0) rotate(90)" font-family="{2}" font-size="{3}">{4}</text></svg>"#,
+        f32::from(w), f32::from(h), escape(&theme::font_ui()), f32::from(font_size), escape(&text),
+    );
+    svg().data(data.as_bytes()).flex_none().w(w).h(h).text_color(colour)
+}
+
 /// A key hint.
 pub fn hint(key: impl Into<SharedString>) -> Div {
     div().flex_none().text_size(theme::TEXT_NOTE).text_color(theme::faint()).child(key.into())

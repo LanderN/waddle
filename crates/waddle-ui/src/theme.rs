@@ -57,6 +57,7 @@ roles! {
     pane = 0x37373a: "A pane's background.",
     surface = 0x3d3d41: "Raised things: composer, inputs, cards, menus.",
     code = 0x303033: "Code and inline code.",
+    folded = 0x323235: "A folded pane's background.",
     selected = 0x4b4b4e: "A selected or hovered row.",
     divider = 0x434346: "Borders and dividers.",
     text = 0xf2f2f4: "Primary text.",
@@ -339,6 +340,8 @@ pub fn terminal_font_size() -> Pixels {
 
 pub const TEXT: Rems = r(16.);
 pub const TEXT_ROW: Rems = r(15.);
+/// A folded pane's name down its strip, as `text_sm`.
+pub const TEXT_SIDE: Rems = r(14.);
 pub const TEXT_NOTE: Rems = r(12.5);
 pub const TEXT_TINY: Rems = r(11.5);
 

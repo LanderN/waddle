@@ -64,7 +64,9 @@ pub(crate) fn terminal_menu(mut menu: PopupMenu, app: &WeakEntity<Waddle>, addre
     }) else { return menu };
     let t = Target::Pane(pane);
     let item = |act| Some((act, t.clone()));
-    menu = fill_menu(menu, app, &vec![item(Act::SplitRight), item(Act::SplitDown), item(Act::ZoomPane)]);
+    let mut items = vec![item(Act::SplitRight), item(Act::SplitDown), item(Act::ZoomPane)];
+    if let Some(a) = app.upgrade() { items.extend(a.read(cx).fold_acts(pane).into_iter().map(item)) }
+    menu = fill_menu(menu, app, &items);
     let (toggle, app2) = (Act::ToggleTerminalRightClick, app.clone());
     let action = actions::action(toggle);
     // A left check would take the place of the toggle's icon.
@@ -149,6 +151,11 @@ impl Waddle {
     }
 
     pub fn run(&mut self, act: Act, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+        // Before the focus moves to the pane, which would open it.
+        if matches!(act, Act::FoldPane | Act::OpenPane) {
+            let pane = if let Target::Pane(id) = target { id } else { self.layout.tab().focus };
+            return self.toggle_fold(pane, window, cx);
+        }
         if let Target::Pane(id) = target
             && self.layout.tab().focus != id
         {
@@ -236,8 +243,11 @@ impl Waddle {
                 }
             }
             Act::ClosePane => self.close(Closing::Pane, false, window, cx),
+            Act::FoldPane | Act::OpenPane => {}
+            Act::KeepOpen | Act::LetFold => self.send_layout(LayoutOp::Pin { pane: self.layout.tab().focus, on: act == Act::KeepOpen }),
             Act::ZoomPane => {
                 let focus = self.layout.tab().focus;
+                if self.active().is_none() { self.focus_on(focus, window, cx) }
                 self.zoomed = if self.zoomed == Some(focus) { None } else { Some(focus) };
             }
             Act::ToggleSidebar => self.toggle_sidebar(window),
@@ -368,6 +378,7 @@ impl Waddle {
             Act::FocusLeft, Act::FocusRight, Act::FocusUp, Act::FocusDown, Act::ResizeMode,
             Act::NextTab, Act::PrevTab, Act::Back, Act::Forward, Act::CloseTab,
         ]);
+        acts.extend(self.fold_acts(self.layout.tab().focus));
         if let Some(task) = self.tab_task() {
             let machine = waddle_protocol::time::split_machine(&task).0;
             acts.push(Act::NewPane);

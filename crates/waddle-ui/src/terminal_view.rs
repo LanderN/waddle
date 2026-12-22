@@ -54,6 +54,8 @@ pub struct TerminalView {
     pub address: String,
     pub title: String,
     pub closed: bool,
+    /// It has output since it was last drawn.
+    pub unread: bool,
     client: Client,
     /// For the right-click menu and its setting (see `commands::terminal_menu`).
     app: WeakEntity<Waddle>,
@@ -68,7 +70,7 @@ pub struct TerminalView {
     focused: bool,
     /// Runs only while `focused`.
     _blink: Task<()>,
-    /// Last size sent to the server.
+    /// Last size sent to the server; zero until the first draw, which keeps the terminal's own.
     size: (u16, u16),
     /// Current screen size reported by the server.
     grid: (u16, u16),
@@ -102,11 +104,12 @@ pub struct TerminalView {
 impl TerminalView {
     pub fn new(address: String, client: Client, app: WeakEntity<Waddle>, cx: &mut Context<Self>) -> Self {
         ensure_key_bindings(cx);
-        client.send(ClientMsg::TermAttach { address: address.clone(), cols: 80, rows: 24 });
+        client.send(ClientMsg::TermAttach { address: address.clone(), cols: 0, rows: 0 });
         TerminalView {
             address,
             title: String::new(),
             closed: false,
+            unread: false,
             client,
             app,
             rows: Vec::new(),
@@ -116,7 +119,7 @@ impl TerminalView {
             blink_on: true,
             focused: false,
             _blink: Task::ready(()),
-            size: (80, 24),
+            size: (0, 0),
             grid: (80, 24),
             cell: size(px(8.), px(16.)),
             bounds: Rc::default(),
@@ -162,6 +165,7 @@ impl TerminalView {
         for id in frame.forget_images {
             self.images.remove(&id);
         }
+        self.unread |= !frame.full && !frame.rows_patch.is_empty();
         if frame.full {
             self.rows = vec![Vec::new(); frame.rows as usize];
         }
@@ -176,6 +180,14 @@ impl TerminalView {
             self.link = self.hover.and_then(|pos| self.link_under(pos));
         }
         cx.notify();
+    }
+
+    /// The last line on screen that isn't blank.
+    pub fn last_line(&self) -> String {
+        self.rows.iter().rev()
+            .map(|spans| spans.iter().map(|s| s.text.as_str()).collect::<String>())
+            .find(|line| !line.trim().is_empty())
+            .map_or(String::new(), |line| line.trim().to_string())
     }
 
     pub fn add_image(&mut self, id: u64, png: &str, cx: &mut Context<Self>) {
@@ -740,6 +752,7 @@ impl Drop for TerminalView {
 
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.unread = false;
         let font = font(theme::font_term());
         let font_size = theme::terminal_font_size();
         let id = window.text_system().resolve_font(&font);
