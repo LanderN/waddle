@@ -91,16 +91,21 @@ impl Waddle {
             );
             let repos = self.task_repos(task);
             let on = active_task.as_ref() == Some(task);
-            let card_bg = if on { theme::card_on() } else { theme::card() };
+            let colours = match on {
+                true => motion::Colours { fill: theme::card_on(), rim: theme::card_on_edge() },
+                false => motion::Colours { fill: theme::card(), rim: theme::edge() },
+            };
+            let colours = motion::card_colours(format!("card-{}", task.display()), colours, window, cx);
             let mut card = div()
+                .id(SharedString::from(format!("card-{}", task.display())))
                 .flex_none()
                 .flex()
                 .flex_col()
                 .mx(theme::LIST_PAD)
                 .mt(theme::LIST_PAD)
                 .mb(theme::CARD_GAP)
-                .when(!on, |d| d.hover(|s| s.bg(theme::card_hover())))
-                .child(self.task_heading(task, &repos, status, if on { card_bg } else { theme::card_hover() }, window, cx));
+                .child(motion::light(false, !on, theme::card_hover(), theme::card_radius()))
+                .child(self.task_heading(task, &repos, status, if on { theme::card_on() } else { theme::card_hover() }, window, cx));
             let mut lines = self.review_lines(task, &repos, platform::is_touch(cx), width.0 < theme::SIDEBAR_NARROW.0);
             if let Some(target) = self.task_target(task).filter(|_| self.timer.is_some()) {
                 let id = format!("timer-{}", task.display());
@@ -181,8 +186,7 @@ impl Waddle {
                         .children(rows),
                 );
             }
-            let card = ui::surface(card, theme::card_radius(), card_bg)
-                .when(on, |d| d.border_color(theme::card_on_edge()));
+            let card = ui::surface(card, theme::card_radius(), colours.fill).border_color(colours.rim);
             let key = SharedString::from(task.to_string_lossy().to_string());
             list = list.child(order.item(key.clone(), card.opacity(order.opacity(&key))));
         }
@@ -735,6 +739,10 @@ impl Waddle {
                 .bg(if on { theme::card_on() } else { theme::selected() })
                 .child(self.start_button(format!("{group}-timer-start"), t, cx))
         });
+        let level = if on { 1. } else { 0. };
+        let colours = motion::Colours { fill: theme::card_on().opacity(level), rim: theme::card_on_edge().opacity(level) };
+        // Lit like the active tab's task card.
+        let colours = motion::card_colours(group.clone(), colours, window, cx);
         div()
             .id(group.clone())
             .group(group.clone())
@@ -748,11 +756,11 @@ impl Waddle {
             .items_center()
             .gap(theme::ICON_GAP)
             .cursor_pointer()
-            // Lit like the active tab's task card.
             .border_1()
-            .border_color(if on { theme::card_on_edge() } else { transparent_black() })
-            .when(on, |d| d.bg(theme::card_on()).child(theme::highlight(theme::CAPSULE)))
-            .when(!on, |d| d.hover(|s| s.bg(theme::selected())))
+            .border_color(colours.rim)
+            .bg(colours.fill)
+            .child(motion::light(false, !on, theme::selected(), theme::CAPSULE))
+            .when(on, |d| d.child(theme::highlight(theme::CAPSULE)))
             .on_click(cx.listener(move |this, _, window, cx| this.open_bot(&n, window, cx)))
             .child(avatar.flex_none())
             .child(

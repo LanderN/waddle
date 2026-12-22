@@ -17,7 +17,7 @@ use waddle_protocol::wire::ClientMsg;
 use super::{Leaving, Waddle};
 use crate::ui::{self, list_row};
 use crate::composer::{self, OptionChoices};
-use crate::theme;
+use crate::{motion, theme};
 
 pub(super) struct NewTask {
     text: Entity<TextareaState>,
@@ -271,7 +271,8 @@ impl Waddle {
                     .border_1()
                     .border_color(theme::divider())
                     .bg(theme::surface())
-                    .when(failed, |d| d.cursor_pointer().hover(|s| s.bg(theme::selected())))
+                    .when(failed, |d| d.cursor_pointer())
+                    .child(motion::light(false, failed, theme::selected(), theme::RADIUS_LG))
                     .on_click(cx.listener(move |this, _, window, cx| this.reopen_task(id, window, cx)))
                     .child(div().flex_none().child(icon))
                     .child(

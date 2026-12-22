@@ -9,7 +9,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, BoxShadow, EntityId, Hsla, IntoElement, Pixels, Rems, canvas, point, px, rgb};
 use waddle_protocol::model::Status;
 
-use crate::motion::DotColours;
+use crate::motion::Colours;
 
 static UI_FONT: LazyLock<RwLock<String>> = LazyLock::new(|| RwLock::new("Inter".into()));
 static MONO_FONT: LazyLock<RwLock<String>> = LazyLock::new(|| RwLock::new("MonaspiceNe Nerd Font Mono".into()));
@@ -232,12 +232,12 @@ pub fn status_dot(s: Status) -> gpui_kit::Div {
 }
 
 /// An idle or ended agent's dot is hollow.
-pub fn dot_colours(s: Status) -> DotColours {
+pub fn dot_colours(s: Status) -> Colours {
     let rim = status_colour(s);
-    DotColours { fill: if matches!(s, Status::Idle | Status::Ended) { rim.opacity(0.) } else { rim }, rim }
+    Colours { fill: if matches!(s, Status::Idle | Status::Ended) { rim.opacity(0.) } else { rim }, rim }
 }
 
-pub fn dot(c: DotColours) -> gpui_kit::Div {
+pub fn dot(c: Colours) -> gpui_kit::Div {
     gpui_kit::div().flex_none().size(DOT).rounded_full().bg(c.fill).border_1().border_color(c.rim)
 }
 

@@ -31,6 +31,9 @@ pub const CLOSE: Duration = ms(140);
 pub const ALERT: Duration = ms(280);
 /// A colour changing.
 pub const FADE: Duration = ms(300);
+/// A row or card lighting up under the pointer or as the selected one, and going out.
+const LIT: Duration = ms(120);
+const UNLIT: Duration = ms(220);
 /// A chevron turning.
 pub const TURN: Duration = ms(200);
 
@@ -86,6 +89,58 @@ impl Shown {
 /// `child`, filling its parent, as a dialog that is `shown` this far: it fades in and rises.
 pub fn risen(shown: f32, child: impl IntoElement) -> Div {
     div().absolute().left_0().top(px(RISE * (1. - shown))).size_full().opacity(shown).child(child)
+}
+
+/// A light's level, from 0 to 1; none until it is first drawn.
+#[derive(Default)]
+struct Light {
+    from: f32,
+    to: Option<f32>,
+    run: Run,
+}
+
+impl Light {
+    /// Turns it `on` or off, at once when `still`; its level now and whether that still changes.
+    fn set(&mut self, on: bool, still: bool) -> (f32, bool) {
+        let target = f32::from(on);
+        let level = |s: &Self| {
+            let to = s.to.unwrap_or(target);
+            let t = s.run.at(if to > 0. { LIT } else { UNLIT });
+            (t.map_or(to, |t| s.from.lerp(&to, t)), t.is_some())
+        };
+        if self.to != Some(target) {
+            self.from = level(self).0;
+            if self.to.is_none() || still { self.run.stop() } else { self.run.start() }
+            self.to = Some(target);
+        }
+        level(self)
+    }
+}
+
+/// Fills its parent, rounded by `radius`, with `colour` while `on` or, with `hover`, under the
+/// pointer, fading in and out. It goes before the parent's other children, which it lies behind; the
+/// parent has an id.
+pub fn light(on: bool, hover: bool, colour: Hsla, radius: Rems) -> impl IntoElement {
+    canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        move |bounds, hitbox, window, cx| {
+            let under = hover && hitbox.is_hovered(window);
+            let state = window.use_keyed_state("light", cx, |_, _| Light::default());
+            let still = cx.reduce_motion();
+            let (level, moving) = state.update(cx, |s, _| s.set(on || under, still));
+            if moving { window.request_animation_frame() }
+            if level > 0. {
+                let radius = radius.to_pixels(window.rem_size()).min(bounds.size.height / 2.);
+                window.paint_quad(fill(bounds, colour.opacity(level)).corner_radii(radius));
+            }
+            if hover {
+                let view = window.current_view();
+                window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture && hitbox.is_hovered(window) != under { cx.notify(view) }
+                });
+            }
+        },
+    ).absolute().inset_0()
 }
 
 /// How far from its place an alert that is `shown` this far stands.
@@ -289,23 +344,30 @@ impl Element for Moved {
     }
 }
 
-/// A status dot's fill and rim: a hollow dot's fill is its colour, clear, so it fades without turning
-/// dark.
+/// A fill and its rim. Where there is none, it is the colour it fades to, clear, so it fades without
+/// turning dark.
 #[derive(Clone, PartialEq)]
-pub struct DotColours {
+pub struct Colours {
     pub fill: Hsla,
     pub rim: Hsla,
 }
 
-impl Lerp for DotColours {
+impl Lerp for Colours {
     fn lerp(&self, to: &Self, t: f32) -> Self {
         // As RGB: between two hues lie others that mean another status.
         let mix = |a: Hsla, b: Hsla| {
             let (a, b) = (a.to_rgb(), b.to_rgb());
             Hsla::from(Rgba { r: a.r.lerp(&b.r, t), g: a.g.lerp(&b.g, t), b: a.b.lerp(&b.b, t), a: a.a.lerp(&b.a, t) })
         };
-        DotColours { fill: mix(self.fill, to.fill), rim: mix(self.rim, to.rim) }
+        Colours { fill: mix(self.fill, to.fill), rim: mix(self.rim, to.rim) }
     }
+}
+
+/// The colours of a card or tile that is selected or not, fading from one to the other. Call it while
+/// its view renders.
+pub fn card_colours(id: impl Into<SharedString>, colours: Colours, window: &mut Window, cx: &mut App) -> Colours {
+    let id = ElementId::from(id.into());
+    gpui_kit::base::transition((id, "card"), colours, over(LIT), window, cx)
 }
 
 /// `theme::status_dot`, fading to its next colour. Call it while its view renders.
@@ -349,6 +411,17 @@ mod tests {
 
         order.set(vec![a.clone()], false);
         assert_eq!(order.0.borrow().gone.len(), 1);
+    }
+
+    #[test]
+    fn a_light_fades_from_where_it_is() {
+        let mut light = Light::default();
+        assert_eq!(light.set(true, false), (1., false), "lit from the start, it does not fade in");
+        let (level, moving) = light.set(false, false);
+        assert!(level > 0.5 && moving, "{level}");
+        let (level, moving) = light.set(true, false);
+        assert!(level > 0.5 && moving, "{level}");
+        assert_eq!(light.set(false, true), (0., false));
     }
 
     #[test]

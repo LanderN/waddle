@@ -26,7 +26,7 @@ use waddle_protocol::wire::ClientMsg;
 use crate::app::Waddle;
 use crate::client::Client;
 use crate::diff_view::{self, Line};
-use crate::{platform, theme, tool_view, ui};
+use crate::{motion, platform, theme, tool_view, ui};
 
 /// Viewer key used to subscribe `ReviewView` to a session's transcript independently of `ChatView`.
 pub const REVIEW_VIEWER: &str = "__waddle_review__";
@@ -989,7 +989,7 @@ impl ReviewView {
                     .gap(theme::ICON_GAP)
                     .bg(theme::surface())
                     .cursor_pointer()
-                    .hover(|s| s.bg(theme::card_hover()))
+                    .child(motion::light(false, true, theme::card_hover(), Rems::default()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !this.collapsed_files.remove(&path_toggle) {
                             this.collapsed_files.insert(path_toggle.clone());

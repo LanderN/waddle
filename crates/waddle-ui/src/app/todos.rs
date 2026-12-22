@@ -19,7 +19,7 @@ use waddle_protocol::todo::{LinkState, Todo, TodoStatus, link_label};
 use waddle_protocol::wire::ClientMsg;
 
 use super::Waddle;
-use crate::{platform, theme, ui};
+use crate::{motion, platform, theme, ui};
 
 /// From this pane width, in rems, the details show beside the list.
 const SPLIT_MIN: f32 = 760. / theme::REM;
@@ -184,7 +184,7 @@ impl Waddle {
         let row = div().id(SharedString::from(format!("todo-{id}"))).flex_none().flex().flex_col().gap(theme::ROW_GAP)
             .px(theme::CARD_ROW_PAD_X).py(theme::CARD_ROW_PAD_Y).rounded(theme::card_radius()).border_1().border_color(transparent_black())
             .cursor_pointer()
-            .when(!on, |d| d.hover(|s| s.bg(theme::card_hover())))
+            .child(motion::light(false, !on, theme::card_hover(), theme::card_radius()))
             .child(div().text_sm().text_color(theme::text()).line_clamp(2).child(todo.title.clone()))
             .children(note)
             .child(div().flex().items_center().gap(theme::ICON_GAP)
@@ -212,8 +212,7 @@ impl Waddle {
             div().id(SharedString::from(format!("todo-closed-{id}"))).flex_none().flex().items_center().gap(theme::ICON_GAP)
                 .px(theme::CARD_ROW_PAD_X).py(theme::ROW_GAP).rounded(theme::CAPSULE).cursor_pointer()
                 .text_xs().text_color(theme::secondary())
-                .when(on, |d| d.bg(theme::selected()))
-                .hover(|s| s.bg(theme::selected()))
+                .child(motion::light(on, true, theme::selected(), theme::CAPSULE))
                 .child(status_mark(t.status))
                 .child(div().flex_1().min_w_0().truncate().line_through().child(t.title.clone()))
                 .child(div().flex_none().text_color(theme::faint()).child(t.closed_at.as_deref().map(ago).unwrap_or_default()))

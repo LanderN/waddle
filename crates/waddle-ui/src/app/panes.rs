@@ -601,7 +601,7 @@ impl Waddle {
                     .child(div().min_w_0().truncate().children(term.filter(|_| roomy).map(|t| t.read(cx).last_line()))))
         };
         let (items, app) = (self.pane_menu(id, content), cx.entity().downgrade());
-        frame.bg(theme::folded()).cursor_pointer().hover(|s| s.bg(theme::card()))
+        frame.bg(theme::folded()).cursor_pointer().child(motion::light(false, true, theme::card(), theme::panel_radius()))
             .on_click(cx.listener(move |this, _, window, cx| this.focus_on(id, window, cx)))
             .child(div().id(("folded-label", id as usize)).size_full().child(label)
                 .context_menu(move |menu, _, _| super::commands::fill_menu(menu, &app, &items)))
@@ -822,7 +822,7 @@ fn pane_list(rows: &[PaneRow], shown: u64, app: &WeakEntity<Waddle>, touch: bool
     let icon_size = if touch { theme::ICON_LG } else { theme::ICON_SM };
     let row = |id: ElementId, on: bool| div().id(id).min_h(row_h).py(theme::TIGHT_GAP).px(theme::ROW_PAD_X).rounded(theme::RADIUS)
         .flex().items_center().gap(theme::ICON_GAP).cursor_pointer()
-        .when(on, |d| d.bg(theme::selected())).hover(|s| s.bg(theme::selected()));
+        .child(motion::light(on, true, theme::selected(), theme::RADIUS));
     let panes = rows.iter().map(|r| {
         let (id, app2, items, menu_app) = (r.id, app.clone(), r.items.clone(), app.clone());
         row(("pane-list-row", r.id as usize).into(), r.id == shown)

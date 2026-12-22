@@ -822,7 +822,8 @@ under its label. A change applies at once and is kept in `settings.json` (zoom p
 - **Look**: Waddle has one look, built in: grey glass panels on a darker window, a floating
   sidebar, capsule controls and a glass chat view.
 - **Animations**: the sidebar, panes, task cards, dialogs and alerts move to their place
-  in up to a third of a second. With the system's reduced motion setting on, nothing does.
+  in up to a third of a second; rows, cards and bot tiles fade as the pointer or the selection comes
+  and goes. With the system's reduced motion setting on, everything changes at once.
 - **Size**: Zoom in (`ctrl+=`), Zoom out (`ctrl+-`) and Reset zoom (`ctrl+0`), in Settings and the
   palette, scale the whole window, terminals included, in steps of 0.1. The scale is kept as
   `ui_scale` (1.0 by default).

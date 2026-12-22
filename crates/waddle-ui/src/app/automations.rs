@@ -17,7 +17,7 @@ use waddle_protocol::wire::ClientMsg;
 use super::commands::dialog_with;
 use super::{Leaving, Target, Waddle};
 use crate::actions::Act;
-use crate::{platform, theme, ui};
+use crate::{motion, platform, theme, ui};
 use crate::composer::OptionChoices;
 use crate::ui::CONTROL;
 
@@ -107,7 +107,7 @@ impl Waddle {
             .child(div().text_color(outcome_colour(r.outcome)).child(r.outcome.label())));
         let card = div().id(("automation", i)).flex().flex_col().gap(theme::ROW_GAP)
             .px(theme::CARD_ROW_PAD_X).py(theme::CARD_ROW_PAD_Y).cursor_pointer()
-            .hover(|s| s.bg(theme::card_hover()))
+            .child(motion::light(false, true, theme::card_hover(), theme::card_radius()))
             .child(div().flex().items_center().gap(theme::ICON_GAP)
                 .child(div().flex_1().min_w_0().truncate().text_sm().text_color(theme::text()).child(name))
                 .children(next.map(|n| div().flex_none().text_xs().text_color(theme::secondary()).child(n)))
@@ -374,17 +374,17 @@ impl Waddle {
 
     fn runs_tab(&self, runs: &[AutomationRun], cx: &mut Context<Self>) -> Div {
         let now = platform::now_secs();
-        let hover = theme::glass_hover();
         let rows = runs.iter().enumerate().map(|(i, r)| {
             let task = r.task.clone().filter(|t| self.tasks.iter().any(|x| x.path == *t));
             let note = r.note.clone().or_else(|| (r.cleaned && task.is_none()).then(|| "removed".into()));
             div().id(("automation-run", i)).flex().items_center().gap(theme::ICON_GAP).px(theme::ROW_PAD_X).py(theme::ROW_GAP)
                 .rounded(theme::CAPSULE).text_sm()
+                .child(motion::light(false, task.is_some(), theme::glass_hover(), theme::CAPSULE))
                 .child(run_dot(r.outcome))
                 .child(div().w(theme::DIALOG / 6.).flex_none().text_color(outcome_colour(r.outcome)).child(r.outcome.label()))
                 .child(div().flex_none().text_color(theme::text()).child(when(r.at, now)))
                 .child(div().flex_1().min_w_0().truncate().text_xs().text_color(theme::faint()).children(note))
-                .when_some(task, |d, task| d.cursor_pointer().hover(move |s| s.bg(hover))
+                .when_some(task, |d, task| d.cursor_pointer()
                     .child(Icon::new(IconName::Folder).size(theme::ICON_SM).text_color(theme::faint()))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.close_modal(window, cx);

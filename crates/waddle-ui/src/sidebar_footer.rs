@@ -15,7 +15,7 @@ use waddle_protocol::model::{Heavy, Limit, Power, Resources, Status, Usage};
 use waddle_protocol::time;
 
 use crate::app::Waddle;
-use crate::{platform, theme, ui};
+use crate::{motion, platform, theme, ui};
 
 const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const BAR_H: Pixels = px(4.);
@@ -159,7 +159,7 @@ fn chat_list(chats: &[Chat], app: &WeakEntity<Waddle>, touch: bool, cx: &mut Con
         .children(chats.iter().enumerate().map(|(i, chat)| {
             let (app, chat) = (app.clone(), chat.clone());
             div().id(("count-chat", i)).h(row_h).px(theme::ROW_PAD_X).rounded(theme::RADIUS).flex().items_center().gap(theme::ICON_GAP)
-                .cursor_pointer().hover(|s| s.bg(theme::selected()))
+                .cursor_pointer().child(motion::light(false, true, theme::selected(), theme::RADIUS))
                 .child(theme::status_dot(chat.status))
                 .child(div().flex_1().min_w_0().truncate().text_color(theme::text()).child(chat.title.clone()))
                 .when_some(chat.ago.clone(), |d, a| d.child(div().flex_none().text_xs().text_color(theme::faint()).child(a)))

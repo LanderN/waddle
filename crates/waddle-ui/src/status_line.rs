@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::platform::{self, OpenDir, OpenTarget};
-use crate::{theme, ui};
+use crate::{motion, theme, ui};
 
 const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MAX_POPOVER_FILES: usize = 60;
@@ -656,9 +656,9 @@ fn git_popover_body(
                     .rounded(theme::RADIUS_SM)
                     .border_1()
                     .border_color(if i == idx { theme::faint() } else { theme::divider() })
-                    .when(i == idx, |d| d.bg(theme::selected()).text_color(theme::text()))
+                    .when(i == idx, |d| d.text_color(theme::text()))
                     .cursor_pointer()
-                    .hover(|s| s.bg(theme::selected()))
+                    .child(motion::light(i == idx, true, theme::selected(), theme::RADIUS_SM))
                     .flex()
                     .items_center()
                     .gap(px(5.))

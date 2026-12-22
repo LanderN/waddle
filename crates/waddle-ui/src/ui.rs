@@ -271,8 +271,7 @@ pub fn lit_row(id: impl Into<ElementId>, on: bool, lit: Hsla) -> Stateful<Div> {
         .flex()
         .gap(theme::ICON_GAP)
         .cursor_pointer()
-        .when(on, |d| d.bg(lit))
-        .hover(|s| s.bg(lit))
+        .child(motion::light(on, true, lit, theme::CAPSULE))
 }
 
 /// `text` on one line reading downwards, at most `length` rems long. GPUI can't turn text, so an SVG
