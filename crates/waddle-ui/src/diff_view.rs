@@ -96,9 +96,11 @@ pub(crate) fn hunk_lines(old_start: Option<usize>, new_start: Option<usize>, lin
     }
     if let Some(language) = language {
         let (old, new) = (styles(language, &old, highlight), styles(language, &new, highlight));
+        let (mut old, mut new) = (old.as_slice(), new.as_slice());
         for (l, at) in out.iter_mut().zip(spans) {
-            let side = if l.side == Some(CommentSide::Added) { &new } else { &old };
-            l.styles = side.iter().filter_map(|(r, s)| {
+            let side = if l.side == Some(CommentSide::Added) { &mut new } else { &mut old };
+            *side = &side[side.partition_point(|(r, _)| r.end <= at.start)..];
+            l.styles = side.iter().take_while(|(r, _)| r.start < at.end).filter_map(|(r, s)| {
                 let (start, end) = (r.start.max(at.start), r.end.min(at.end));
                 (start < end).then(|| (start - at.start..end - at.start, *s))
             }).collect();

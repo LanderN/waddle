@@ -82,7 +82,7 @@ enum ReviewRow {
         collapsed: bool,
     },
     Notice {
-        text: &'static str,
+        text: SharedString,
     },
     Separator,
     GapBar {
@@ -657,11 +657,11 @@ impl ReviewView {
         highlight: &HighlightTheme,
     ) {
         if file.binary {
-            rows.push(ReviewRow::Notice { text: "Binary file changed" });
+            rows.push(ReviewRow::Notice { text: "Binary file changed".into() });
             return;
         }
         if file.hunks.is_empty() {
-            rows.push(ReviewRow::Notice { text: "No textual diff available" });
+            rows.push(ReviewRow::Notice { text: if file.cut { "Diff too large to show" } else { "No textual diff available" }.into() });
             return;
         }
 
@@ -750,7 +750,10 @@ impl ReviewView {
             }
         }
 
-        if can_expand
+        if file.cut {
+            let shown: usize = file.hunks.iter().map(|h| h.lines.len()).sum();
+            rows.push(ReviewRow::Notice { text: format!("Diff cut · first {shown} lines shown").into() });
+        } else if can_expand
             && let Some(last) = file.hunks.last()
             && let (Some(ls), Some(total)) = (last.new_start, file.new_total_lines)
         {
@@ -936,7 +939,7 @@ impl ReviewView {
                 .py(theme::PANEL_PAD)
                 .text_xs()
                 .text_color(theme::faint())
-                .child(*text)
+                .child(text.clone())
                 .into_any_element(),
             ReviewRow::Separator => div()
                 .px(theme::PANEL_PAD)

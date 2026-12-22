@@ -14,6 +14,11 @@ use crate::timeline;
 /// How many changed files of a repo a turn's summary and a diff list.
 pub const MAX_FILES: usize = 2000;
 
+/// How much of a file's diff is listed, and of all the diffs of a repo together.
+const MAX_FILE_LINES: usize = 5000;
+const MAX_FILE_BYTES: usize = 512 << 10;
+const MAX_DIFF_BYTES: usize = 4 << 20;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FileStatus {
@@ -113,6 +118,9 @@ pub struct ReviewFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub old_path: Option<String>,
     pub hunks: Vec<DiffHunk>,
+    /// `hunks` leaves out lines over the limits; `added` and `removed` count them.
+    #[serde(default)]
+    pub cut: bool,
     /// Total line count of the new version when known, so trailing unchanged lines can be expanded.
     #[serde(default)]
     pub new_total_lines: Option<usize>,
@@ -123,6 +131,25 @@ pub struct ReviewFile {
     pub after_tree: Option<String>,
     #[serde(default)]
     pub repo_rel: Option<String>,
+}
+
+/// What a file's hunks can still take in.
+struct Room {
+    lines: usize,
+    bytes: usize,
+}
+
+impl Room {
+    /// Whether `line` fits; once one didn't, no later one does.
+    fn take(&mut self, line: &str) -> bool {
+        if self.lines == 0 || line.len() > self.bytes {
+            self.lines = 0;
+            return false;
+        }
+        self.lines -= 1;
+        self.bytes -= line.len();
+        true
+    }
 }
 
 /// Summary of one turn in a chat transcript.
@@ -409,12 +436,18 @@ pub fn tool_review_files(transcript: &Transcript, range: Range<usize>) -> Vec<Re
                 binary: false,
                 old_path: None,
                 hunks,
+                cut: false,
                 new_total_lines: None,
                 repo: None,
                 after_tree: None,
                 repo_rel: None,
             });
         }
+    }
+    for f in &mut out {
+        let mut room = Room { lines: MAX_FILE_LINES, bytes: MAX_FILE_BYTES };
+        for h in &mut f.hunks { h.lines.retain(|l| room.take(l) || { f.cut = true; false }) }
+        f.hunks.retain(|h| !h.lines.is_empty());
     }
     out
 }
@@ -546,20 +579,21 @@ fn normalize_path(path: &Path) -> String {
     out.to_string_lossy().into_owned()
 }
 
-/// Parses `git diff` output (with git's default `a/` and `b/` prefixes and no colour) into
-/// `ReviewFile` entries for `repo` at `after_tree`.
-pub fn parse_git_diff(repo: &str, after_tree: &str, diff: &str) -> Vec<ReviewFile> {
+/// Parses the lines of `git diff` (with git's default `a/` and `b/` prefixes and no colour) into
+/// `ReviewFile` entries for `repo` at `after_tree`: the first `MAX_FILES` files, and of those what
+/// fits the limits.
+pub fn parse_git_diff(repo: &str, after_tree: &str, diff: impl IntoIterator<Item = String>) -> Vec<ReviewFile> {
     let repo_clean = repo.trim_end_matches('/');
     let mut files: Vec<ReviewFile> = Vec::new();
     let mut cur: Option<ReviewFile> = None;
     let mut cur_hunk: Option<DiffHunk> = None;
+    let mut left = MAX_DIFF_BYTES;
+    let mut room = Room { lines: 0, bytes: 0 };
 
     let flush_hunk = |cur: &mut Option<ReviewFile>, hunk: &mut Option<DiffHunk>| {
         if let (Some(f), Some(h)) = (cur.as_mut(), hunk.take())
             && !h.lines.is_empty()
         {
-            f.added += h.added();
-            f.removed += h.removed();
             f.hunks.push(h);
         }
     };
@@ -570,9 +604,11 @@ pub fn parse_git_diff(repo: &str, after_tree: &str, diff: &str) -> Vec<ReviewFil
         }
     };
 
-    for line in diff.lines() {
+    for line in diff {
         if let Some(rest) = line.strip_prefix("diff --git ") {
             flush_file(&mut cur, &mut cur_hunk, &mut files);
+            if files.len() == MAX_FILES { return files }
+            room = Room { lines: MAX_FILE_LINES, bytes: MAX_FILE_BYTES.min(left) };
             let rel = parse_diff_git_b_path(rest).unwrap_or_default();
             let full = format!("{repo_clean}/{rel}");
             cur = Some(ReviewFile {
@@ -583,6 +619,7 @@ pub fn parse_git_diff(repo: &str, after_tree: &str, diff: &str) -> Vec<ReviewFil
                 binary: false,
                 old_path: None,
                 hunks: Vec::new(),
+                cut: false,
                 new_total_lines: None,
                 repo: Some(repo_clean.to_string()),
                 after_tree: Some(after_tree.to_string()),
@@ -639,11 +676,18 @@ pub fn parse_git_diff(repo: &str, after_tree: &str, diff: &str) -> Vec<ReviewFil
             continue;
         }
         if let Some(h) = cur_hunk.as_mut() {
-            if line.starts_with(' ') || line.starts_with('+') || line.starts_with('-') {
-                h.lines.push(line.to_string());
-            } else if line.starts_with('\\') {
+            match line.as_bytes().first() {
+                Some(b'+') => f.added += 1,
+                Some(b'-') => f.removed += 1,
+                Some(b' ') => {}
                 // "\ No newline at end of file"
-                continue;
+                _ => continue,
+            }
+            if room.take(&line) {
+                left -= line.len();
+                h.lines.push(line);
+            } else {
+                f.cut = true;
             }
         }
     }
@@ -827,7 +871,7 @@ similarity index 100%
 rename from from.rs
 rename to to.rs
 ";
-        let files = parse_git_diff("/repo", "abc123", diff);
+        let files = parse_git_diff("/repo", "abc123", diff.lines().map(String::from));
         assert_eq!(files.len(), 6);
         assert_eq!((files[4].path.as_str(), files[4].repo_rel.as_deref()), ("/repo/with space.txt", Some("with space.txt")));
         assert_eq!((files[5].path.as_str(), files[5].old_path.as_deref()), ("/repo/to.rs", Some("/repo/from.rs")));
@@ -841,6 +885,21 @@ rename to to.rs
         assert_eq!(files[2].status, FileStatus::Deleted);
         assert_eq!((files[2].added, files[2].removed), (0, 1));
         assert!(files[3].binary);
+    }
+
+    #[test]
+    fn a_diff_over_the_limits_is_cut_with_its_files_and_counts_kept() {
+        let file = |name: &str, lines: usize, len: usize| {
+            let text = format!("+{}", "x".repeat(len - 1));
+            [format!("diff --git a/{name} b/{name}"), format!("@@ -0,0 +1,{lines} @@")].into_iter().chain(std::iter::repeat_n(text, lines)).collect::<Vec<_>>()
+        };
+        let mut diff = [file("lines", MAX_FILE_LINES + 1, 10), file("bytes", 3, MAX_FILE_BYTES / 2)].concat();
+        for i in 0..8 { diff.extend(file(&format!("full{i}"), 1, MAX_FILE_BYTES)) }
+        diff.extend(file("small", 1, 10));
+        let files = parse_git_diff("/repo", "abc", diff);
+        let shown: Vec<_> = files.iter().map(|f| (f.added, f.hunks.iter().map(|h| h.lines.len()).sum::<usize>(), f.cut)).collect();
+        assert_eq!(shown[..3], [(MAX_FILE_LINES + 1, MAX_FILE_LINES, true), (3, 2, true), (1, 1, false)]);
+        assert_eq!(shown[9..], [(1, 0, true), (1, 1, false)], "over the repo's limit");
     }
 
     #[test]

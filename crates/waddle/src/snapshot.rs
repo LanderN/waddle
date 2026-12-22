@@ -395,15 +395,14 @@ pub fn load_diff(store: &Path, repos: &[RepoSnapshot]) -> Vec<ReviewFile> {
     let mut all = Vec::new();
     for snap in repos {
         let Some(repo) = Repo::find(Path::new(&snap.repo)) else { continue };
-        let Some(diff) = read_diff(&repo, store, snap) else { continue };
-        let mut files = parse_git_diff(&snap.repo, &snap.after, &String::from_utf8_lossy(&diff));
+        let Some(mut files) = read_diff(&repo, store, snap) else { continue };
         populate_line_counts(&repo, store, &snap.after, &mut files);
         all.extend(files);
     }
     all
 }
 
-fn read_diff(repo: &Repo, store: &Path, snap: &RepoSnapshot) -> Option<Vec<u8>> {
+fn read_diff(repo: &Repo, store: &Path, snap: &RepoSnapshot) -> Option<Vec<ReviewFile>> {
     // The parser reads git's default format, whatever the user's config says.
     let mut child = repo.git(store)
         .args(["diff", "-U3", "--no-ext-diff", "--no-textconv", "--no-color", "--find-renames", "--submodule=short",
@@ -413,22 +412,18 @@ fn read_diff(repo: &Repo, store: &Path, snap: &RepoSnapshot) -> Option<Vec<u8>> 
         .spawn()
         .ok()?;
     let mut out = BufReader::new(child.stdout.take()?);
-    let (mut diff, mut files) = (Vec::new(), 0);
-    loop {
-        let start = diff.len();
-        if out.read_until(b'\n', &mut diff).ok()? == 0 {
-            return child.wait().ok()?.success().then_some(diff);
-        }
-        if diff[start..].starts_with(b"diff --git ") {
-            files += 1;
-            if files > MAX_FILES {
-                diff.truncate(start);
-                child.kill().ok();
-                child.wait().ok();
-                return Some(diff);
-            }
-        }
-    }
+    let mut ended = false;
+    let lines = std::iter::from_fn(|| {
+        let mut line = Vec::new();
+        ended = out.read_until(b'\n', &mut line).ok()? == 0;
+        let text = String::from_utf8_lossy(&line);
+        (!ended).then(|| text.lines().next().unwrap_or("").to_string())
+    });
+    let files = parse_git_diff(&snap.repo, &snap.after, lines);
+    // The parser stops at `MAX_FILES`.
+    if !ended { child.kill().ok(); }
+    let status = child.wait().ok()?;
+    (!ended || status.success()).then_some(files)
 }
 
 /// Populates `ReviewFile::new_total_lines` for non-deleted, non-binary files using a single
