@@ -136,7 +136,7 @@ pub struct Waddle {
     image_view: crate::image_viewer::ImageView,
     drop_at: Option<(u64, waddle_protocol::layout::Drop)>,
     widths: std::cell::RefCell<HashMap<u64, std::rc::Rc<std::cell::Cell<f32>>>>,
-    focus: FocusHandle,
+    pub(crate) focus: FocusHandle,
     history: history::History,
     bot_name: Entity<InputState>,
     bot_agent: Agent,

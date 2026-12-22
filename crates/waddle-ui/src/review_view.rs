@@ -147,6 +147,8 @@ pub struct ReviewView {
     search_open: bool,
     search_input: Entity<InputState>,
     active_draft: Option<DraftTarget>,
+    /// `active_draft` has a row, or gets one with the next frame.
+    draft_shown: bool,
     draft_input: Entity<TextareaState>,
     /// Bumped whenever `files`, `collapsed_files`, or `expanded_lines` changes.
     data_epoch: u64,
@@ -230,6 +232,7 @@ impl ReviewView {
             search_open: false,
             search_input,
             active_draft: None,
+            draft_shown: false,
             draft_input,
             data_epoch: 0,
             reset_scroll: true,
@@ -252,9 +255,22 @@ impl ReviewView {
         if self.loading && !self.scope_cut() { self.request_diff() }
     }
 
-    /// Whether the keyboard types into one of the pane's fields.
+    /// Whether the keyboard types into one of the fields the pane shows.
     pub fn typing(&self, window: &Window, cx: &App) -> bool {
-        self.search_input.focus_handle(cx).is_focused(window) || self.draft_input.focus_handle(cx).is_focused(window)
+        self.search_open && self.search_input.focus_handle(cx).is_focused(window)
+            || self.draft_shown && self.draft_input.focus_handle(cx).is_focused(window)
+    }
+
+    /// Gives the focus of a field that went away back to the app: its shortcuts don't reach an
+    /// element that isn't drawn.
+    fn release_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let held = self.search_input.focus_handle(cx).is_focused(window) || self.draft_input.focus_handle(cx).is_focused(window);
+        if held && !self.typing(window, cx) && let Some(app) = self.app.upgrade() {
+            window.defer(cx, move |window, cx| {
+                let focus = app.read(cx).focus.clone();
+                window.focus(&focus, cx);
+            });
+        }
     }
 
     fn request_diff(&mut self) {
@@ -480,6 +496,7 @@ impl ReviewView {
         cx: &mut Context<Self>,
     ) {
         self.active_draft = Some(target);
+        self.draft_shown = true;
         self.reveal_draft = true;
         self.draft_input.update(cx, |s, cx| {
             s.set_value(initial_text.to_string(), window, cx);
@@ -587,6 +604,7 @@ impl ReviewView {
         query: &str,
         comments: &[ReviewComment],
         highlight: &HighlightTheme,
+        draft_focus: FocusHandle,
     ) {
         let resolved_selected = if self.single_file_mode && !visible.is_empty() {
             let pos = self.resolved_selected_pos(visible);
@@ -671,8 +689,11 @@ impl ReviewView {
                 self.list_state.scroll_to(clamped);
             }
         }
-        if reveal && let Some(ix) = draft_row_ix {
-            self.list_state.scroll_to_reveal_item(ix);
+        self.draft_shown = draft_row_ix.is_some();
+        if let Some(ix) = draft_row_ix {
+            // Drawn while it has the focus, also when scrolled away.
+            self.list_state.splice_focusable(ix..ix + 1, [Some(draft_focus)]);
+            if reveal { self.list_state.scroll_to_reveal_item(ix) }
         }
     }
 
@@ -1608,7 +1629,7 @@ impl ReviewView {
 }
 
 impl Render for ReviewView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let touch = platform::is_touch(cx);
         let home = self.home(cx);
         let highlight = cx.theme().highlight_theme.clone();
@@ -1620,7 +1641,9 @@ impl Render for ReviewView {
 
         let query = self.search_input.read(cx).value().trim().to_lowercase();
         let visible = self.visible_indices(&home, &query);
-        self.ensure_rows(&visible, &home, &query, &comments, &highlight);
+        let draft_focus = self.draft_input.focus_handle(cx);
+        self.ensure_rows(&visible, &home, &query, &comments, &highlight, draft_focus);
+        self.release_focus(window, cx);
 
         let search_bar = self.search_open.then(|| {
             let config = self.search_input.read(cx).text_input_configuration();
