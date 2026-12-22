@@ -280,9 +280,9 @@ While claude works, Enter queues the message: it waits at the bottom of the chat
 goes when the turn ends (an interrupted one too), all queued messages joined into one as Claude
 Code does. Ctrl+Enter (Cmd+Enter on macOS) sends it now, and claude takes it in at its next tool
 call; in a Claude chat it also moves the Bash calls the turn waits on to the background first, and
-everything when a subagent runs, as Claude Code's ctrl+b does. With the composer empty, Ctrl+Enter
-sends the queued messages now instead, each as its "Send now" does and in their order, after moving
-them to the background the same way; queued `!` commands stay queued. A slash command always goes
+everything when a subagent runs, as Claude Code's ctrl+b does. "Send now" on a queued message, or on
+review comments above the composer, does the same. With the composer empty, Ctrl+Enter sends all
+queued messages now, in their order; queued `!` commands stay queued. A slash command always goes
 at once, and so does a message to a chat whose bridge predates queueing.
 
 In a Claude chat a message starting with `!` runs as a shell command, as in Claude Code's bash

@@ -1648,7 +1648,7 @@ impl ReviewView {
                 .child(
                     ui::text_button("review-send-comments", send_label, Some(theme::primary()), touch).on_click(
                         cx.listener(|this, _, _, cx| {
-                            this.app.update(cx, |app, cx| app.send_review_comments(&this.session, &this.transcript, cx)).ok();
+                            this.app.update(cx, |app, cx| app.send_review_comments(&this.session, &this.transcript, true, cx)).ok();
                         }),
                     ),
                 ),

@@ -1189,11 +1189,12 @@ impl Waddle {
         self.notify_review_session(session, cx);
     }
 
-    /// Sends `session`'s draft comments as a message of their own; `transcript` is the session's.
-    pub fn send_review_comments(&mut self, session: &str, transcript: &Transcript, cx: &mut Context<Self>) {
+    /// Sends `session`'s draft comments as a message of their own; `transcript` is the session's
+    /// and `queue` as in `message_line`.
+    pub fn send_review_comments(&mut self, session: &str, transcript: &Transcript, queue: bool, cx: &mut Context<Self>) {
         let comments = self.review_comments(session);
         if comments.is_empty() { return }
-        let line = self.message_line(session, transcript, &review::format_comments(comments), &[], true);
+        let line = self.message_line(session, transcript, &review::format_comments(comments), &[], queue);
         if self.send(session, line, false, cx).is_ok() {
             self.review_comments.remove(session);
             self.notify_review_session(session, cx);

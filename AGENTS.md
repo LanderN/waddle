@@ -151,7 +151,7 @@ doesn't say it.
   through `turn/start` overrides. The chips' defaults come from claude's `get_settings` answer
   (effort and `permissions.defaultMode`) and the mode in claude's latest `init`.
 - **Queueing and backgrounding**: a bridge whose `started` line has no `queue` predates queueing,
-  and the window sends its messages at once. Ctrl+Enter and `ctrl+b` `ctrl+b` send claude
+  and the window sends its messages at once. Ctrl+Enter, "Send now" and `ctrl+b` `ctrl+b` send claude
   `background_tasks` (per Bash call id, or without an id, moving everything, while a subagent
   runs); the background panel's Stop sends `stop_task`. A command's output file is its Bash call's
   `backgroundOutputPath`.

@@ -357,11 +357,11 @@ impl ChatView {
     /// the turn ends (see `bridge::release`); a slash command, or a bridge that cannot hold it
     /// (`bridge_queues`), sends it at once. Without `queue` (Ctrl+Enter), the Bash calls claude's
     /// turn waits on also move to the background first, as in Claude Code. Ctrl+Enter with nothing in the
-    /// composer sends the queued messages (`send_all_queued_now`).
+    /// composer sends the queued messages (`send_queued_now`).
     fn submit(&mut self, queue: bool, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.input.read(cx).value().trim().to_string();
         if text.is_empty() && self.attachments.is_empty() {
-            if !queue { self.send_all_queued_now(cx) }
+            if !queue { self.send_queued_now(None, cx) }
             return;
         }
         // While claude waits on a request, typing answers it, as in Claude Code's own prompts.
@@ -405,14 +405,20 @@ impl ChatView {
         }
     }
 
-    /// Ctrl+Enter in the empty composer: "Send now" on each queued message in order, after moving
-    /// the Bash calls the turn waits on to the background as a steering message does.
-    fn send_all_queued_now(&mut self, cx: &mut Context<Self>) {
+    /// "Send now" on queued message `only`, or with Ctrl+Enter in the empty composer on each in
+    /// order, after moving the Bash calls the turn waits on to the background as a steering
+    /// message does.
+    fn send_queued_now(&mut self, only: Option<&str>, cx: &mut Context<Self>) {
         if self.agent.is_some() { return }
-        let uuids = sendable_queued(&self.transcript.outbox, self.transcript.bridge_queue_ops);
+        let mut uuids = sendable_queued(&self.transcript.outbox, self.transcript.bridge_queue_ops);
+        uuids.retain(|u| only.is_none_or(|o| o == u));
         if uuids.is_empty() { return }
         self.background_commands(cx);
-        for uuid in uuids { self.send_queued_now(&uuid, cx) }
+        let id = self.session.clone();
+        for uuid in uuids {
+            let line = serde_json::json!({"type": "waddle_queue_now", "uuid": uuid}).to_string();
+            self.app.update(cx, |app, cx| app.send(&id, line, true, cx).ok()).ok();
+        }
     }
 
     /// Moves what claude's turn waits on to the background (`background_tasks`): each running Bash
@@ -495,12 +501,6 @@ impl ChatView {
 
     fn cancel_resume(&mut self, cx: &mut Context<Self>) {
         let line = serde_json::json!({"type": "waddle_resume_cancel"}).to_string();
-        let id = self.session.clone();
-        self.app.update(cx, |app, cx| app.send(&id, line, true, cx).ok()).ok();
-    }
-
-    fn send_queued_now(&mut self, uuid: &str, cx: &mut Context<Self>) {
-        let line = serde_json::json!({"type": "waddle_queue_now", "uuid": uuid}).to_string();
         let id = self.session.clone();
         self.app.update(cx, |app, cx| app.send(&id, line, true, cx).ok()).ok();
     }
@@ -1722,7 +1722,8 @@ impl ChatView {
                         .when(touch, |b| b.h(theme::TOUCH_SM).px(theme::ROW_PAD_X))
                         .label("Send now")
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.app.update(cx, |app, cx| app.send_review_comments(&this.session, &this.transcript, cx)).ok();
+                            this.background_commands(cx);
+                            this.app.update(cx, |app, cx| app.send_review_comments(&this.session, &this.transcript, false, cx)).ok();
                         })),
                 ),
         )
@@ -1945,7 +1946,7 @@ fn outgoing(
             .child(label("Queued").pr(theme::TIGHT_GAP))
             .child(qbtn(("q-now", i), IconName::ArrowUp, "Send now")
                 .text_color(theme::primary())
-                .on_click(move |_, _, cx| { e1.update(cx, |this, cx| this.send_queued_now(&u1, cx)).ok(); }))
+                .on_click(move |_, _, cx| { e1.update(cx, |this, cx| this.send_queued_now(Some(&u1), cx)).ok(); }))
             .child(qbtn(("q-edit", i), IconName::Pencil, "Edit")
                 .text_color(theme::secondary())
                 .on_click(move |_, window, cx| { e2.update(cx, |this, cx| this.edit_queued(&u2, window, cx)).ok(); }))
