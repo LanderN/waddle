@@ -326,6 +326,11 @@ impl State {
         }
     }
 
+    /// Ends the turn's snapshot, if one is open.
+    fn log_snapshot(&mut self) {
+        if let Some(snap) = self.snapshots.finish() { self.write_log(&snap) }
+    }
+
     fn send_user_message(&mut self, message: &Value, joined: &[String], skip_log: bool) {
         let Some(tid) = self.thread_id.clone() else { return };
         let input = to_codex_input(&message["message"]["content"], &self.skills);
@@ -439,6 +444,7 @@ impl State {
         }
         let command = text.trim();
         if !queued_explicit && (command == "/clear" || command == "/new") {
+            self.log_snapshot();
             self.write_log(&json!({"type": "waddle", "event": "command", "text": command}));
             print!("\r\n> {command}\r\n");
             std::io::stdout().flush().ok();
@@ -727,6 +733,7 @@ impl State {
                     "result": why,
                     "written_at": crate::probes::format_utc(crate::probes::now()),
                 }));
+                self.log_snapshot();
                 status("error");
             } else if let Some(turn_id) = msg["result"]["turn"]["id"].as_str() {
                 self.active_turn_id = Some(turn_id.to_string());
@@ -1376,9 +1383,7 @@ impl State {
                 self.write_log(&res);
             }
         }
-        if let Some(snap) = self.snapshots.finish() {
-            self.write_log(&snap);
-        }
+        self.log_snapshot();
 
         if self.saving_memory {
             self.saving_memory = false;
@@ -1508,6 +1513,7 @@ pub fn run(args: Args) -> ! {
             Event::Interrupt => state.handle_interrupt(),
             Event::Server(line) => state.handle_server_line(&line),
             Event::Exited => {
+                state.log_snapshot();
                 state.write_log(&json!({"type": "waddle", "event": "exited"}));
                 status("idle");
                 print!("\x1b[?2004l");
