@@ -115,6 +115,22 @@ pub fn save(sessions: &[Session]) {
     }
 }
 
+fn claude_models_path() -> PathBuf {
+    state_dir().join("claude_models.json")
+}
+
+/// The models claude on this machine last offered a chat, value and name; empty before the first.
+pub fn claude_models() -> Vec<(String, String)> {
+    std::fs::read(claude_models_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+pub fn save_claude_models(models: &[(String, String)]) {
+    let tmp = state_dir().join(format!("claude_models.json.{}.tmp", std::process::id()));
+    if std::fs::write(&tmp, serde_json::to_string(models).unwrap()).is_ok() {
+        std::fs::rename(tmp, claude_models_path()).ok();
+    }
+}
+
 /// Atomically loads, mutates, and saves `sessions.json` under an advisory file lock.
 pub fn update_sessions(f: impl FnOnce(&mut Vec<Session>) -> bool) {
     let lock_path = state_dir().join("sessions.lock");

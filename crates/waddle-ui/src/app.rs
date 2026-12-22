@@ -75,6 +75,8 @@ pub struct Waddle {
     links: Vec<(PathBuf, PathBuf)>,
     machines: Vec<MachineStatus>,
     projects: Vec<ProjectInfo>,
+    /// See `wire::Snapshot::claude_models`; other machines' are in `machines`.
+    claude_models: Vec<(String, String)>,
     bots: Vec<BotInfo>,
     /// Decoded `BotInfo::avatar` by bot name; a bot missing here gets the letter avatar.
     avatars: HashMap<String, Arc<Image>>,
@@ -391,6 +393,7 @@ impl Waddle {
             link_states: HashMap::new(),
             automations: vec![],
             timer: None,
+            claude_models: vec![],
             issue_teams: Vec::new(),
             linear_url_key: None,
             todo_view: Default::default(),
@@ -533,11 +536,12 @@ impl Waddle {
                 self.notify_chats(cx);
                 cx.notify();
             }
-            ServerMsg::TasksChanged { tasks, links, machines, projects } => {
+            ServerMsg::TasksChanged { tasks, links, machines, projects, claude_models } => {
                 self.tasks = tasks;
                 self.links = links;
                 self.machines = machines;
                 self.projects = projects;
+                self.claude_models = claude_models;
                 self.reconcile_new_task();
                 self.reconcile_bot_form();
                 cx.notify();
@@ -681,6 +685,7 @@ impl Waddle {
         self.links = snap.links;
         self.machines = snap.machines;
         self.projects = snap.projects;
+        self.claude_models = snap.claude_models;
         self.reviews = snap.reviews;
         self.set_bots(snap.bots);
         self.pending = snap.pending_tasks;
@@ -1524,6 +1529,16 @@ impl Waddle {
                 .find(|m| m.name == name && m.error.is_none())
                 .map(|m| m.projects.as_slice())
                 .unwrap_or(&[]),
+        }
+    }
+
+    /// The models `agent` last offered on `machine`, for a picker without a running chat; empty
+    /// when unknown, as for Antigravity and Codex.
+    pub(crate) fn last_models(&self, agent: Agent, machine: Option<&str>) -> &[(String, String)] {
+        match machine {
+            _ if agent != Agent::Claude => &[],
+            None => &self.claude_models,
+            Some(name) => self.machines.iter().find(|m| m.name == name).map_or(&[], |m| &m.claude_models),
         }
     }
 

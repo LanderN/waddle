@@ -31,6 +31,10 @@ pub struct Snapshot {
     pub machines: Vec<MachineStatus>,
     #[serde(default)]
     pub projects: Vec<ProjectInfo>,
+    /// The models claude on the server's machine last offered, value and name; empty until a chat
+    /// there got them.
+    #[serde(default)]
+    pub claude_models: Vec<(String, String)>,
     pub reviews: HashMap<PathBuf, Vec<RepoStatus>>,
     pub bots: Vec<BotInfo>,
     pub pending_tasks: Vec<PendingTask>,
@@ -81,6 +85,8 @@ pub enum ServerMsg {
         machines: Vec<MachineStatus>,
         #[serde(default)]
         projects: Vec<ProjectInfo>,
+        #[serde(default)]
+        claude_models: Vec<(String, String)>,
     },
     ReviewsChanged {
         task: PathBuf,

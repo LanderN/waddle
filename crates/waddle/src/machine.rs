@@ -55,6 +55,9 @@ pub struct Listing {
     pub sessions: Option<Vec<Session>>,
     #[serde(default)]
     pub projects: Vec<ProjectInfo>,
+    /// See `store::claude_models`.
+    #[serde(default)]
+    pub claude_models: Vec<(String, String)>,
 }
 
 impl Listing {
@@ -82,6 +85,7 @@ impl Listing {
                     .collect()
             }),
             projects: self.projects,
+            claude_models: self.claude_models,
         }
     }
 }
@@ -426,6 +430,7 @@ pub fn serve(args: &[String]) -> i32 {
                 bots: bots::list_info(),
                 sessions: Some(sessions),
                 projects: projects::scan_projects(),
+                claude_models: store::claude_models(),
             };
             Ok(serde_json::to_string(&listing).unwrap())
         }

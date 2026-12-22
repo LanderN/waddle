@@ -435,11 +435,14 @@ impl Waddle {
         let form = self.new_task.as_ref()?;
         let touch = crate::platform::is_touch(cx);
         let empty = form.text.read(cx).value().trim().is_empty();
-        let choices = OptionChoices::from_agent(
+        let choices = OptionChoices::from_live(
             form.agent,
             form.model.clone(),
             form.effort.clone(),
             form.mode.clone(),
+            self.last_models(form.agent, form.machine.as_deref()),
+            &[],
+            &[],
         );
         let action = composer::send_button(
             "new-task-send",

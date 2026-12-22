@@ -252,6 +252,9 @@ pub struct MachineStatus {
     pub bots_dir: Option<PathBuf>,
     #[serde(default)]
     pub projects: Vec<ProjectInfo>,
+    /// See `wire::Snapshot::claude_models`.
+    #[serde(default)]
+    pub claude_models: Vec<(String, String)>,
 }
 
 /// A bot folder on this or a connected machine.

@@ -18,6 +18,7 @@ use super::commands::dialog_with;
 use super::{Target, Waddle};
 use crate::actions::Act;
 use crate::{platform, theme, ui};
+use crate::composer::OptionChoices;
 use crate::ui::CONTROL;
 
 /// How many runs a card shows as dots.
@@ -447,22 +448,24 @@ impl Waddle {
     fn model_menu(&self, edit: &Edit, cx: &mut Context<Self>) -> AnyElement {
         let agent = edit.agent.unwrap_or(self.settings.agent);
         let (model, effort) = (edit.model.clone(), edit.effort.clone());
-        let name = |list: &[(Option<&str>, &str)], v: &Option<String>| {
-            list.iter().find(|(x, _)| x.is_some() && x.map(String::from) == *v).map_or("default", |(_, l)| l).to_lowercase()
+        let OptionChoices { models, efforts, .. } =
+            OptionChoices::from_live(agent, model.clone(), effort.clone(), None, self.last_models(agent, None), &[], &[]);
+        let name = |list: &[(Option<String>, String)], v: &Option<String>| {
+            list.iter().find(|(x, _)| x.is_some() && x == v).map_or("default", |(_, l)| l).to_lowercase()
         };
         let shown = match (&model, &effort) {
             (None, None) => "Default".to_string(),
-            _ => format!("{} · {}", name(agent.models(), &model), name(agent.efforts(), &effort)),
+            _ => format!("{} · {}", name(&models, &model), name(&efforts, &effort)),
         };
         let weak = cx.entity().downgrade();
         ui::field_button("automation-model", &shown, cx).min_w(px(0.)).w_full()
             .dropdown_menu(move |mut menu, _, _| {
-                for (choices, is_model) in [(agent.models(), true), (agent.efforts(), false)] {
+                for (choices, is_model) in [(&models, true), (&efforts, false)] {
                     menu = menu.label(if is_model { "Model" } else { "Effort" });
                     for (value, label) in choices {
-                        let (weak, value) = (weak.clone(), value.map(String::from));
+                        let (weak, value) = (weak.clone(), value.clone());
                         let checked = if is_model { value == model } else { value == effort };
-                        menu = menu.item(PopupMenuItem::new(*label).checked(checked).on_click(move |_, _, cx| {
+                        menu = menu.item(PopupMenuItem::new(label.clone()).checked(checked).on_click(move |_, _, cx| {
                             let value = value.clone();
                             weak.update(cx, |this, cx| {
                                 if let Some(e) = &mut this.automation_edit {

@@ -29,7 +29,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc;
 
 use serde_json::{Value, json};
-use waddle_protocol::chat::looks_like_command;
+use waddle_protocol::chat::{looks_like_command, model_label};
 
 use crate::store;
 
@@ -285,6 +285,9 @@ fn run_claude(mut args: Args) -> ! {
     let mut claude = Claude::start(&args, resume_id.as_deref(), fresh_id.as_deref(), generation, tx.clone());
     // Marks where claude started and ended, for the chat's running subagents and its clock; `queue` / `queue_ops` advertise queue capabilities.
     writeln!(log, "{}", json!({"type": "waddle", "event": "started", "queue": true, "queue_ops": true, "written_at": crate::probes::format_utc(crate::probes::now())})).ok();
+    // The last list, until claude answers.
+    let models = store::claude_models();
+    if !models.is_empty() { writeln!(log, "{}", models_line(&models)).ok(); }
     status("idle");
 
     if let Ok(text) = std::fs::read_to_string(&first) {
@@ -412,6 +415,7 @@ fn run_claude(mut args: Args) -> ! {
                 if let Some(kept) = keep_line(&v, &line, &mut tool_input) {
                     writeln!(log, "{kept}").ok();
                 }
+                if let Some(models) = claude_models(&v) { store::save_claude_models(&models) }
                 show(&v);
                 match v["type"].as_str() {
                     Some("control_request") if v["request"]["subtype"] == "can_use_tool" => {
@@ -606,7 +610,16 @@ impl Claude {
         });
         let mut claude = Claude { child, stdin };
         claude.ask_defaults();
+        claude.ask_models();
         claude
+    }
+
+    /// Asks claude for the models it offers; `keep_line` logs the answer as a `models` line. claude
+    /// takes `initialize` once per run. Prompt suggestions and subagent text are flags of `start`
+    /// that `initialize` has as options too, so it asks for the same.
+    fn ask_models(&mut self) {
+        self.send(&json!({"type": "control_request", "request_id": MODELS_REQUEST,
+            "request": {"subtype": "initialize", "promptSuggestions": true, "forwardSubagentText": true}}).to_string());
     }
 
     /// Asks claude for the effort and permission mode it falls back to, and its spinner verbs;
@@ -807,6 +820,37 @@ pub(crate) fn release(queue: &mut Vec<Value>) -> Option<(Value, Vec<String>)> {
     Some((message, ids))
 }
 
+const MODELS_REQUEST: &str = "waddle-models";
+
+/// The models in claude's answer to `ask_models`, value and name, in the menu's order; none for any
+/// other line. Older versions (`overflow`) are left out: their value is a full model id, which
+/// `model_label` names.
+fn claude_models(v: &Value) -> Option<Vec<(String, String)>> {
+    let r = &v["response"];
+    if v["type"] != "control_response" || r["request_id"] != MODELS_REQUEST { return None }
+    let mut models: Vec<(String, String)> = r["response"]["models"].as_array()?.iter()
+        .filter(|m| m["overflow"] != true)
+        .filter_map(|m| {
+            let value = m["value"].as_str()?;
+            let name = match m["resolvedModel"].as_str() {
+                Some(id) if value == "default" => format!("Default ({})", model_label(id)),
+                _ => m["displayName"].as_str()?.to_string(),
+            };
+            Some((value.to_string(), name))
+        })
+        .collect();
+    let order = crate::agent::Agent::Claude.models();
+    models.sort_by_key(|(value, _)| match value.as_str() {
+        "default" => 0,
+        value => order.iter().position(|(v, _)| *v == Some(value)).unwrap_or(order.len()),
+    });
+    (!models.is_empty()).then_some(models)
+}
+
+fn models_line(models: &[(String, String)]) -> String {
+    json!({"type": "waddle", "event": "models", "models": models}).to_string()
+}
+
 /// The transcript line for one of claude's lines: every line as it is, except partial messages,
 /// which become small `delta` lines (Waddle shows them until the whole block arrives) or, for the
 /// partial-message events Waddle doesn't stream, nothing, and `ui_invalidate`, which is dropped.
@@ -823,6 +867,8 @@ fn keep_line(v: &Value, line: &str, tool: &mut Option<ToolInput>) -> Option<Stri
                 "effort": r["applied"]["effort"], "mode": r["effective"]["permissions"]["defaultMode"],
                 "spinner_verbs": r["effective"]["spinnerVerbs"]}).to_string())
         }
+        // The rest of the answer lists every command and agent and names the account.
+        "control_response" if v["response"]["request_id"] == MODELS_REQUEST => claude_models(v).map(|m| models_line(&m)),
         // Partial messages keep what Waddle streams: text, the start of a thinking block, which
         // tool claude starts calling, and what that call works on once claude has written it. A
         // subagent's partials are not forwarded by claude.
@@ -1448,6 +1494,21 @@ mod tests {
             Some(r#"{"type":"waddle","event":"defaults","effort":"medium","mode":"auto","spinner_verbs":{"mode":"append","verbs":["Waddling"]}}"#));
         let refused = json!({"type": "control_response", "response": {"subtype": "error", "request_id": DEFAULTS_REQUEST, "error": "no"}});
         assert_eq!(keep_line(&refused, "", &mut None), None);
+    }
+
+    #[test]
+    fn keeps_the_current_models_and_their_versions_from_claudes_initialize_answer() {
+        let model = |value: &str, id: &str, name: &str| json!({"value": value, "resolvedModel": id, "displayName": name});
+        let mut older = model("claude-opus-5-5", "claude-opus-5-5", "Opus 5.5");
+        older["overflow"] = true.into();
+        let answer = |response: Value| json!({"type": "control_response",
+            "response": {"subtype": "success", "request_id": MODELS_REQUEST, "response": response}});
+        let models = answer(json!({"account": {"email": "a@b.c"}, "models": [
+            model("default", "claude-opus-5-6", "Default (recommended)"), model("opus", "claude-opus-5-6", "Opus 5.6"),
+            model("fable", "claude-fable-5-2", "Fable 5.2"), model("sonnet", "claude-sonnet-5-6", "Sonnet 5.6"), older]}));
+        assert_eq!(keep_line(&models, "", &mut None).as_deref(),
+            Some(r#"{"type":"waddle","event":"models","models":[["default","Default (Opus 5.6)"],["opus","Opus 5.6"],["sonnet","Sonnet 5.6"],["fable","Fable 5.2"]]}"#));
+        assert_eq!(keep_line(&answer(json!({"commands": []})), "", &mut None), None);
     }
 
     #[test]

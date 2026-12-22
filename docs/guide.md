@@ -314,10 +314,16 @@ over it.
 
 ### Model, effort and mode
 
-The composer's dropdowns pick the model (Claude Code's aliases, or the models Antigravity and
-Codex report live), effort and permission mode (including bypass permissions / full access,
+The composer's dropdowns pick the model (Claude Code's aliases, which follow its newest versions,
+or the models Antigravity and Codex report live), effort and permission mode (including bypass permissions / full access,
 highlighted in the warning colour), and Shift+Tab steps through the active agent's modes. A change
 reaches the running agent at once and is kept for its next start.
+
+Claude's models are named with the versions claude reports when a chat starts: `Default (Opus 5.6)`,
+`Opus 5.6`, `Sonnet 5.6`. New task, the automation editor and a chat not started yet use the last
+names a chat in Waddle's chat got on the same machine, and plain `Opus` before there are any. A chat
+whose bridge predates this shows the version claude reports for its picked model once it has
+answered, else plain `Opus`.
 
 While a Claude chat has no effort or mode picked, its chips show what claude runs at, as
 `Medium · default`: the effort and default permission mode claude's settings give (asked at start,

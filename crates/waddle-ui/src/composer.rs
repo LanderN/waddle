@@ -70,8 +70,9 @@ impl OptionChoices {
         let models = if live_models.is_empty() {
             from_static(agent.models())
         } else {
-            let live = live_models.iter().map(|(v, l)| (Some(v.clone()), l.clone()));
-            if model.is_some() {
+            // claude names its own unset entry, `default`.
+            let live = live_models.iter().map(|(v, l)| ((v != "default").then(|| v.clone()), l.clone()));
+            if model.is_some() || live_models.iter().any(|(v, _)| v == "default") {
                 live.collect()
             } else {
                 std::iter::once((None, "Default model".to_string())).chain(live).collect()
@@ -102,6 +103,18 @@ impl OptionChoices {
             modes
         };
         Self { agent, model, effort, mode, models, efforts, modes, default_effort: None, default_mode: None }
+    }
+
+    /// Names the picked alias after the model claude reports when that is of its family (`opus`,
+    /// `claude-opus-5-5`), for a chat whose bridge sends no models.
+    pub fn with_reported_model(mut self, reported: Option<&str>) -> Self {
+        if let (Some(alias), Some(id)) = (&self.model, reported)
+            && id.strip_prefix("claude-").and_then(|r| r.strip_prefix(alias.as_str())).is_some_and(|r| r.starts_with('-'))
+            && let Some((_, label)) = self.models.iter_mut().find(|(v, _)| v.as_ref() == Some(alias))
+        {
+            *label = model_label(id);
+        }
+        self
     }
 
     /// Takes the effort and permission mode the agent reports it runs at while the chat picked
@@ -765,6 +778,21 @@ mod tests {
                 (Some("bypass-permissions".into()), "Bypass permissions".into()),
             ]
         );
+    }
+
+    #[test]
+    fn claude_models_read_with_their_versions() {
+        let list = [("default", "Default (Opus 5.6)"), ("opus", "Opus 5.6")].map(|(v, l)| (v.to_string(), l.to_string()));
+        let chat = |model: Option<&str>, list: &[(String, String)]| OptionChoices::from_live(Agent::Claude, model.map(String::from), None, None, list, &[], &[]);
+        let chip = |c: OptionChoices| super::chip_texts(&c, false)[0].clone();
+        assert_eq!(chat(Some("opus"), &list).models, [(None, "Default (Opus 5.6)".into()), (Some("opus".into()), "Opus 5.6".into())]);
+        assert_eq!(chip(chat(None, &list)), "Default (Opus 5.6)");
+        assert_eq!(chip(chat(Some("opus"), &list)), "Opus 5.6");
+        assert_eq!(chip(chat(Some("claude-haiku-4-5-20251001"), &list)), "Haiku 4.5");
+        // No list: a bridge started by an older Waddle.
+        assert_eq!(chip(chat(Some("opus"), &[]).with_reported_model(Some("claude-opus-5-5"))), "Opus 5.5");
+        assert_eq!(chip(chat(Some("sonnet"), &[]).with_reported_model(Some("claude-opus-5-5"))), "Sonnet");
+        assert_eq!(chip(chat(Some("opus"), &[]).with_reported_model(None)), "Opus");
     }
 
     #[test]

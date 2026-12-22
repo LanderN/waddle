@@ -104,6 +104,8 @@ pub struct ServerState {
     /// What the Todos pane shows (see `shown_todos`).
     todos: Vec<Todo>,
     link_states: HashMap<String, LinkState>,
+    /// See `store::claude_models`.
+    claude_models: Vec<(String, String)>,
     /// See `links::teams`.
     issue_teams: Vec<String>,
     linear_url_key: Option<String>,
@@ -198,6 +200,7 @@ impl ServerState {
                 vec![]
             }),
             link_states: HashMap::new(),
+            claude_models: store::claude_models(),
             issue_teams: Vec::new(),
             linear_url_key: None,
             automations: vec![],
@@ -274,6 +277,7 @@ impl ServerState {
             links: self.links.clone(),
             machines: self.machine_statuses(),
             projects: self.projects.clone(),
+            claude_models: self.claude_models.clone(),
             reviews: self.reviews.clone(),
             bots: self.bots.clone(),
             pending_tasks: self.pending.clone(),
@@ -359,6 +363,7 @@ impl ServerState {
                 home: res.as_ref().ok().and_then(|l| l.home.clone()),
                 bots_dir: res.as_ref().ok().and_then(|l| l.bots_dir.clone()),
                 projects: res.as_ref().ok().map(|l| l.projects.clone()).unwrap_or_default(),
+                claude_models: res.as_ref().ok().map(|l| l.claude_models.clone()).unwrap_or_default(),
             })
             .collect();
         out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -399,7 +404,8 @@ impl ServerState {
         let links = self.links.clone();
         let machines = self.machine_statuses();
         let projects = self.projects.clone();
-        self.broadcast(ServerMsg::TasksChanged { tasks, links, machines, projects });
+        let claude_models = self.claude_models.clone();
+        self.broadcast(ServerMsg::TasksChanged { tasks, links, machines, projects, claude_models });
     }
 
     fn remote_legacy_sessions(&self, machine: &str) -> bool {
@@ -2771,11 +2777,13 @@ fn spawn_background_loops(
                 .await
                 .unwrap_or_default();
             {
-                let local_projects = tokio::task::spawn_blocking(projects::scan_projects)
-                    .await
-                    .unwrap_or_default();
+                let (local_projects, claude_models) =
+                    tokio::task::spawn_blocking(|| (projects::scan_projects(), store::claude_models()))
+                        .await
+                        .unwrap_or_default();
                 let mut st = st_mach.lock().await;
                 let prev_projects = std::mem::replace(&mut st.projects, local_projects);
+                let prev_models = std::mem::replace(&mut st.claude_models, claude_models);
                 let had_listings = !st.listings.is_empty();
                 let has_listings = !listings.is_empty();
                 for (m, listing) in &listings {
@@ -2792,7 +2800,7 @@ fn spawn_background_loops(
                 st.listings = listings.into_iter().collect();
                 st.transcripts.clear_legacy_machines();
                 st.load_folders();
-                if had_listings || has_listings || st.projects != prev_projects {
+                if had_listings || has_listings || st.projects != prev_projects || st.claude_models != prev_models {
                     st.emit_tasks();
                 }
                 if st.refresh_bots() {

@@ -22,6 +22,9 @@ pub struct Carry {
     capabilities: Option<String>,
     /// The `defaults` line since that `started`.
     defaults: Option<String>,
+    /// The latest `models` line.
+    #[serde(default)]
+    models: Option<String>,
     /// The messages on their way to claude and those left unsent, as `sent`, `queued` and `unsent`
     /// lines.
     outbox: Vec<String>,
@@ -101,6 +104,7 @@ impl Carry {
                     self.tasks.clear();
                 }
                 Some("defaults") => self.defaults = Some(String::from_utf8_lossy(line).into()),
+                Some("models") => self.models = Some(String::from_utf8_lossy(line).into()),
                 Some("exited" | "restarted") => self.tasks.clear(),
                 _ => {}
             }
@@ -155,7 +159,7 @@ impl Carry {
     pub fn lines(&self, head: bool, data: &[u8], cut: u64, sent: &mut HashSet<String>) -> String {
         let mut state = String::new();
         if head {
-            state.extend(self.capabilities.iter().chain(&self.defaults).chain(&self.outbox).chain(self.tasks.values()).cloned());
+            state.extend(self.capabilities.iter().chain(&self.defaults).chain(&self.models).chain(&self.outbox).chain(self.tasks.values()).cloned());
         }
         let mut wanted: Vec<&str> = refs(data).chain(refs(state.as_bytes())).collect();
         let mut calls = Vec::new();

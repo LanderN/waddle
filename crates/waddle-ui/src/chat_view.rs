@@ -1332,15 +1332,21 @@ impl ChatView {
         let s = app.read(cx).session(&self.session).cloned()?;
         let active_model = s.model.clone().or_else(|| self.transcript.model.clone());
         let active_effort = s.effort.clone().or_else(|| self.transcript.effort.clone());
-        Some(OptionChoices::from_live(
+        // The last list is for a chat not started yet: a bridge that sends none may run an older claude.
+        let models = match self.transcript.models.is_empty() && !self.transcript.bridge_queues {
+            true => app.read(cx).last_models(s.agent, s.machine()),
+            false => &self.transcript.models,
+        };
+        let choices = OptionChoices::from_live(
             s.agent,
             active_model,
             active_effort,
-            s.mode,
-            &self.transcript.models,
+            s.mode.clone(),
+            models,
             &self.transcript.efforts,
             &self.transcript.modes,
-        ).with_defaults(self.transcript.default_effort.as_deref(), self.transcript.default_mode()))
+        ).with_defaults(self.transcript.default_effort.as_deref(), self.transcript.default_mode());
+        Some(if models.is_empty() { choices.with_reported_model(self.transcript.model.as_deref()) } else { choices })
     }
 
     /// While subagents run: two lines per subagent. The first has what it does (its Agent call's description, shimmering), a chip with

@@ -377,6 +377,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("t.jsonl");
         let started = |at: &str| format!(r#"{{"type":"waddle","event":"started","queue":true,"queue_ops":true,"written_at":"2026-12-16T15:{at}Z"}}"#);
+        let models = r#"{"type":"waddle","event":"models","models":[["opus","Opus 5.6"]]}"#;
         let defaults = |effort: &str| format!(r#"{{"type":"waddle","event":"defaults","effort":"{effort}","mode":"auto"}}"#);
         let filler = format!("{{\"type\":\"system\",\"subtype\":\"x\",\"pad\":\"{}\"}}\n", "x".repeat(999)).repeat(3 * TAIL_BYTES as usize / 1000);
         let msg = |event: &str, uuid: &str| format!(r#"{{"type":"waddle","event":"{event}","uuid":"{uuid}","message":{{"role":"user","content":[{{"type":"text","text":"{uuid}"}}]}}}}"#);
@@ -385,7 +386,7 @@ mod tests {
         let task = |sub: &str, id: &str| format!(r#"{{"type":"system","subtype":"task_{sub}","task_id":"t-{id}","tool_use_id":"{id}","task_type":"local_agent","written_at":"2026-12-16T15:27:00Z"}}"#);
         let launched = |id: &str| format!(r#"{{"type":"user","parent_tool_use_id":null,"message":{{"content":[{{"type":"tool_result","tool_use_id":"{id}","content":"Async agent launched"}}]}}}}"#);
         let said = |id: &str| format!(r#"{{"type":"assistant","parent_tool_use_id":"{id}","message":{{"content":[{{"type":"text","text":"Working."}}]}}}}"#);
-        let before = [started("00:00"), defaults("high"), started("26:41"), msg("sent", "taken"), echo.into(), msg("queued", "held"),
+        let before = [started("00:00"), defaults("high"), started("26:41"), models.into(), msg("sent", "taken"), echo.into(), msg("queued", "held"),
             call("done"), task("started", "done"), launched("done"), task("notification", "done"),
             call("running"), task("started", "running"), launched("running")].join("\n");
         std::fs::write(&path, format!("{before}\n{filler}{}\n", said("running"))).unwrap();
@@ -408,6 +409,7 @@ mod tests {
         assert!(t.bridge_queues && t.bridge_queue_ops);
         assert_eq!(t.started, waddle_protocol::time::parse_utc("2026-12-16T15:26:41Z"));
         assert_eq!(t.default_effort, None);
+        assert_eq!(t.models, [("opus".to_string(), "Opus 5.6".to_string())]);
         assert_eq!(t.outbox.iter().map(|o| o.text.as_str()).collect::<Vec<_>>(), ["held"]);
         let calls: Vec<_> = t.items.iter().filter_map(|i| match i { Item::Tool(c) => Some(c), _ => None }).collect();
         assert_eq!(calls.len(), 1, "only the running subagent's call is carried");

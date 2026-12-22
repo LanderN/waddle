@@ -231,6 +231,7 @@ pub struct Transcript {
     pub title: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// The models the agent offers, value and name; claude's from the bridge's `models` line.
     pub models: Vec<(String, String)>,
     pub efforts: Vec<(String, String)>,
     pub modes: Vec<(String, String)>,
@@ -327,6 +328,7 @@ impl Transcript {
                     self.settings_mode = v["mode"].as_str().map(String::from);
                     self.spinner_verbs = v["spinner_verbs"].clone();
                 }
+                Some("models") => self.models = serde_json::from_value(v["models"].clone()).unwrap_or_default(),
                 Some("exited") => { self.started = None; self.awaiting_start = false; self.resume = None; self.end_compacting() }
                 Some("auto_resume") => {
                     self.resume = v["at"].as_i64();
@@ -620,7 +622,7 @@ impl Transcript {
                 let (text, images) = text_and_images(&v["message"]["content"]);
                 self.unsent.push(Outgoing { uuid, text, images, queued: false });
             }
-            Some("waddle") if matches!(v["event"].as_str(), Some("auto_resume" | "capabilities" | "defaults" | "mode")) => {}
+            Some("waddle") if matches!(v["event"].as_str(), Some("auto_resume" | "capabilities" | "defaults" | "mode" | "models")) => {}
             Some("waddle") if v["event"] == "title" => {
                 if let Some(title) = v["title"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
                     self.title = Some(title.to_string());
@@ -1737,6 +1739,8 @@ mod tests {
         t.add(&json!({"type": "waddle", "event": "defaults", "effort": "high", "mode": "acceptEdits"}));
         assert_eq!(t.default_mode(), Some("auto"));
         assert_eq!(t.default_effort.as_deref(), Some("high"));
+        t.add(&json!({"type": "waddle", "event": "models", "models": [["opus", "Opus 5.6"]]}));
+        assert_eq!(t.models, [("opus".to_string(), "Opus 5.6".to_string())]);
         t.add(&json!({"type": "waddle", "event": "restarted"}));
         assert_eq!(t.default_mode(), Some("acceptEdits"));
         assert!(t.items.iter().all(|i| !matches!(i, Item::Folded { .. })));
