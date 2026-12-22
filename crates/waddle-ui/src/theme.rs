@@ -237,8 +237,8 @@ fn apply(cx: &mut App) {
         t.mono_font_size = px(code_size().0 * REM * scale());
         t.radius = px(7.);
         t.radius_lg = px(9.);
-        // Every scrollbar shows while its content overflows, and draws nothing when it fits.
-        t.scrollbar_mode = ScrollbarMode::Always;
+        // A scrollbar shows while its area scrolls or the pointer is on it, then fades out.
+        t.scrollbar_mode = ScrollbarMode::Hover;
         let k = &mut t.colors;
         k.background = pane();
         k.foreground = text();
@@ -299,11 +299,10 @@ pub fn separator() -> gpui_kit::Div {
 
 /// A vertical scrollbar for a scroll area that tracks `handle`, for areas that scroll from code
 /// (`scroll_to_item`), which `overflow_y_scrollbar` can't since it owns its handle. Place it as a
-/// sibling of the area in a `relative()` parent the area's size. It shows whenever the content
-/// overflows, and not at all when it fits.
+/// sibling of the area in a `relative()` parent the area's size.
 pub fn scrollbar(handle: &gpui_kit::ScrollHandle) -> gpui_kit::Div {
-    use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
-    gpui_kit::div().absolute().inset_0().child(Scrollbar::vertical(handle).mode(ScrollbarMode::Always).viewport_from_layout())
+    use gpui_kit::component::scroll::Scrollbar;
+    gpui_kit::div().absolute().inset_0().child(Scrollbar::vertical(handle).viewport_from_layout())
 }
 
 pub fn text_width(text: &str, size: Rems, window: &gpui_kit::Window) -> f32 {
