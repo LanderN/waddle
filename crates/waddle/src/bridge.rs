@@ -368,7 +368,7 @@ fn run_claude(mut args: Args) -> ! {
                 let command = text.trim();
                 match classify(command, &v) {
                     Typed::Command => {
-                        writeln!(log, "{}", json!({"type": "waddle", "event": "command", "text": command})).ok();
+                        writeln!(log, "{}", json!({"type": "waddle", "event": "command", "text": command, "uuid": new_uuid()})).ok();
                         print!("\r\n> {command}\r\n");
                     }
                     // claude would start a turn on it before the `!` command's output.
@@ -446,12 +446,14 @@ fn run_claude(mut args: Args) -> ! {
                     }
                     Some("system") => {
                         if track_task(&v, &mut tasks) && tasks.is_empty() && !turn_running {
+                            if let Some(snap) = snapshots.finish() { writeln!(log, "{snap}").ok(); }
                             status("done");
                         }
                     }
                     Some("result") => {
                         turn_running = false;
-                        if let Some(snap) = snapshots.finish() {
+                        // Subagents left running still edit files for this turn. A restart ends them.
+                        if (tasks.is_empty() || saving_memory) && let Some(snap) = snapshots.finish() {
                             writeln!(log, "{snap}").ok();
                         }
                         claude.ask_defaults();
@@ -506,6 +508,7 @@ fn run_claude(mut args: Args) -> ! {
                 }
             }
             Event::Exited(_) => {
+                if let Some(snap) = snapshots.finish() { writeln!(log, "{snap}").ok(); }
                 writeln!(log, "{}", json!({"type": "waddle", "event": "exited"})).ok();
                 status("idle");
                 print!("\x1b[?2004l");

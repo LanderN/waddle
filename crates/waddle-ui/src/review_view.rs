@@ -315,12 +315,12 @@ impl ReviewView {
         if request_id != self.diff_req_id {
             return;
         }
-        let (repos, range) = self.scope_inputs();
+        let (_, range) = self.scope_inputs();
         if git_files.is_empty() {
             // Snapshot trees may have been pruned or remote binary predates `waddle remote diff`.
-            self.files = review::tool_review_files(&self.transcript, range, &[]);
+            self.files = review::tool_review_files(&self.transcript, range);
         } else {
-            let fallback = review::tool_review_files(&self.transcript, range, &repos);
+            let fallback = review::tool_review_files(&self.transcript, range);
             for f in fallback {
                 if !git_files.iter().any(|g| g.path == f.path) {
                     git_files.push(f);
@@ -353,7 +353,7 @@ impl ReviewView {
 
     fn sync_diff(&mut self, cx: &mut Context<Self>) {
         let (repos, range) = self.scope_inputs();
-        let fallback = review::tool_review_files(&self.transcript, range, &repos);
+        let fallback = review::tool_review_files(&self.transcript, range);
         let fallback_lines: usize = fallback.iter().map(|f| f.added + f.removed).sum();
         let key = LoadedKey {
             turn: self.turn,

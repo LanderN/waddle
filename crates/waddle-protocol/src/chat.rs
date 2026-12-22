@@ -1,7 +1,7 @@
 //! A session's transcript (the JSONL its bridge writes) read into chat items.
 //! Pure state machine with no filesystem or GPUI dependencies.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -234,6 +234,8 @@ pub struct Transcript {
     pub partial: Partial,
     tools: HashMap<String, (usize, Option<usize>)>,
     tasks: HashMap<String, String>,
+    /// The tasks of the subagents running, their own subagents included.
+    agents: HashSet<String>,
     permissions: HashMap<String, usize>,
     pub context: Option<(u64, u64)>,
     last_used: u64,
@@ -287,6 +289,13 @@ pub struct Transcript {
     pub resume: Option<i64>,
     /// Git turn snapshots recorded by the bridge at the end of turns that changed files.
     pub snapshots: Vec<TurnSnapshot>,
+    /// The messages that started a turn, by item, with their uuids. A turn lasts from its message
+    /// until claude's `result` with no subagent left running, as the bridge's snapshots of it do;
+    /// a message that arrives before that belongs to it.
+    pub turn_starts: Vec<(usize, Option<String>)>,
+    pub turn_open: bool,
+    /// The last main-chat item when a subagent made a call, by the call's id.
+    pub(crate) child_at: HashMap<String, usize>,
 }
 
 /// A shell command claude runs as a task (`local_bash`).
@@ -381,7 +390,7 @@ impl Transcript {
         }
         let main = v["parent_tool_use_id"].is_null() && !carried;
         match v["type"].as_str() {
-            Some("result") => { self.turn_ended = true; self.end_compacting() }
+            Some("result") => { self.turn_ended = true; self.end_compacting(); self.close_turn() }
             Some("delta" | "user" | "assistant") if main => self.turn_ended = false,
             Some("system") if v["subtype"] == "init" => self.turn_ended = false,
             // `/compact` between turns: claude compacts before the turn's `init`.
@@ -556,6 +565,7 @@ impl Transcript {
                         let tool = tool.as_str();
                         match subtype {
                             "task_started" => {
+                                if v["task_type"] == "local_agent" && let Some(task) = v["task_id"].as_str() { self.agents.insert(task.into()); }
                                 // The server carries a running task's start in front of a tail: once the page
                                 // holding it loaded, it arrives twice.
                                 if v["task_type"] == "local_bash" && let Some(task) = v["task_id"].as_str()
@@ -587,6 +597,7 @@ impl Transcript {
                                 run.tokens = v["usage"]["total_tokens"].as_u64().unwrap_or(run.tokens);
                             },
                             "task_notification" => {
+                                self.end_agent(v);
                                 self.shells.retain(|c| v["task_id"] != c.task.as_str());
                                 self.end_background(tool, &v["status"]);
                                 if let Some(t) = self.tool_mut(tool) {
@@ -595,6 +606,7 @@ impl Transcript {
                                 }
                             }
                             "task_updated" if !matches!(v["patch"]["status"].as_str(), None | Some("pending" | "running")) => {
+                                self.end_agent(v);
                                 self.shells.retain(|c| v["task_id"] != c.task.as_str());
                                 self.end_background(tool, &v["patch"]["status"]);
                                 if let Some(t) = self.tool_mut(tool) { t.run = None }
@@ -619,7 +631,6 @@ impl Transcript {
             Some("result") => {
                 self.partial = Partial::default();
                 self.withdraw_pending(false);
-                if !self.items.is_empty() { self.touch(self.items.len() - 1) }
                 let window = v["modelUsage"].as_object()
                     .and_then(|m| m.values().filter_map(|u| u["contextWindow"].as_u64()).max());
                 if let Some(window) = window {
@@ -657,8 +668,10 @@ impl Transcript {
             Some("waddle") if v["event"] == "turn_snapshot" => {
                 let repos: Vec<RepoSnapshot> = serde_json::from_value(v["repos"].clone()).unwrap_or_default();
                 let files: Vec<SnapshotFile> = serde_json::from_value(v["files"].clone()).unwrap_or_default();
-                if !repos.is_empty() || !files.is_empty() {
-                    self.snapshots.push(TurnSnapshot { at_item: self.items.len(), repos, files });
+                let omitted = v["omitted"].as_u64().unwrap_or(0) as usize;
+                let links = serde_json::from_value(v["links"].clone()).unwrap_or_default();
+                if !repos.is_empty() || !files.is_empty() || omitted > 0 {
+                    self.snapshots.push(TurnSnapshot { at_item: self.items.len(), repos, files, omitted, links });
                     if !self.items.is_empty() { self.touch(self.items.len() - 1) }
                 }
             }
@@ -670,12 +683,16 @@ impl Transcript {
             Some("waddle") if v["event"] == "command" => {
                 let text = v["text"].as_str().unwrap_or("").to_string();
                 self.command = Some(text.clone());
+                // One typed in claude's own CLI has no uuid (see `add_user` on those).
+                let uuid = v["uuid"].as_str();
+                self.start_turn(uuid, uuid.is_some());
                 self.items.push(Item::User { text, images: vec![] });
             }
             Some("conversation_reset") => {
                 self.context = None;
                 self.cache_at = None;
                 self.todos.clear();
+                self.turn_open = false;
                 self.items.push(Item::Cleared);
             }
             Some("waddle") if v["event"] == "restarted" => {
@@ -785,6 +802,7 @@ impl Transcript {
             return;
         }
         if parent.is_none() && v["carried"] != true {
+            self.turn_open = true;
             self.limit = None;
             self.partial = Partial::default();
             // claude labels the messages it makes up itself (errors, command output) `<synthetic>`.
@@ -845,6 +863,7 @@ impl Transcript {
                     Item::Tool(t) => {
                         t.children.push(item);
                         let c = t.children.len() - 1;
+                        if is_tool { self.child_at.insert(id.clone(), self.items.len() - 1); }
                         self.touch(p);
                         (p, Some(c))
                     }
@@ -886,6 +905,8 @@ impl Transcript {
     /// Called when the agent process ends: nothing is left to answer its pending requests.
     fn end_runs(&mut self) {
         self.withdraw_pending(true);
+        self.agents.clear();
+        self.turn_open = false;
         self.shells.clear();
         let tools: Vec<String> = self.tasks.values().cloned().collect();
         for id in tools {
@@ -910,6 +931,24 @@ impl Transcript {
                 _ => Background::Stopped,
             });
         }
+    }
+
+    /// Notes that the message about to be pushed starts a turn, unless `joins` and one is open.
+    fn start_turn(&mut self, uuid: Option<&str>, joins: bool) {
+        if !(joins && self.turn_open) { self.turn_starts.push((self.items.len(), uuid.map(String::from))) }
+        self.turn_open = true;
+    }
+
+    fn close_turn(&mut self) {
+        if !self.turn_ended || !self.agents.is_empty() { return }
+        self.turn_open = false;
+        // The turn's change summary shows under its last item.
+        if !self.items.is_empty() { self.touch(self.items.len() - 1) }
+    }
+
+    /// A subagent's task ended, by its `task_notification` or `task_updated`.
+    fn end_agent(&mut self, v: &Value) {
+        if v["task_id"].as_str().is_some_and(|task| self.agents.remove(task)) { self.close_turn() }
     }
 
     /// Marks pending permissions and questions withdrawn; ACP prompts only when `acp` is set,
@@ -987,7 +1026,7 @@ impl Transcript {
         if let Some(text) = content.as_str() {
             match subagent {
                 Some(p) => self.push_child(p, Item::User { text: text.into(), images: vec![] }),
-                None => self.push_user(text.into(), vec![], line_time(v)),
+                None => self.push_user(text.into(), vec![], v),
             }
             return;
         }
@@ -1043,7 +1082,7 @@ impl Transcript {
         } else if let Some(info) = text.strip_prefix("[waddle] ") {
             self.items.push(Item::Info(info.to_string()));
         } else if !text.is_empty() || !images.is_empty() {
-            self.push_user(text, images, line_time(v));
+            self.push_user(text, images, v);
         }
     }
 
@@ -1097,7 +1136,8 @@ impl Transcript {
         if !prompt { t.children.push(item) }
     }
 
-    fn push_user(&mut self, mut text: String, images: Vec<ImageBytes>, at: Option<i64>) {
+    /// Pushes the main chat's user message of line `v`.
+    fn push_user(&mut self, mut text: String, images: Vec<ImageBytes>, v: &Value) {
         while let Some((before, rest)) = text.split_once("<task-notification>") {
             let Some((block, after)) = rest.split_once("</task-notification>") else { break };
             if let Some(stopped) = self.limit_stopped(block) {
@@ -1132,9 +1172,12 @@ impl Transcript {
                 self.touch(i);
             }
         }
+        // The turns the owner ran in claude's own CLI have no `result`, and their messages, unlike
+        // those claude replays to the bridge, no `isReplay`.
+        self.start_turn(v["uuid"].as_str(), v["isReplay"] == true || self.agent != Agent::Claude);
         match hc_message(&text) {
             Some((from, body)) if images.is_empty() =>
-                self.items.push(Item::Message { from: Sender::Terminal(from.into()), text: body.into(), at }),
+                self.items.push(Item::Message { from: Sender::Terminal(from.into()), text: body.into(), at: line_time(v) }),
             _ => self.items.push(Item::User { text, images }),
         }
     }
