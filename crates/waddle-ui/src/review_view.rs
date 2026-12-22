@@ -309,13 +309,17 @@ impl ReviewView {
             self.reset_scroll = true;
             self.data_epoch += 1;
         }
-        if let Some(p) = focus_file {
+        self.focus_file(focus_file, cx);
+        self.sync_diff(cx);
+    }
+
+    pub fn focus_file(&mut self, path: Option<String>, cx: &mut Context<Self>) {
+        if let Some(p) = path {
             self.collapsed_files.remove(&p);
             self.selected_file = Some(p);
             self.single_file_mode = true;
             self.reset_scroll = true;
         }
-        self.sync_diff(cx);
         cx.notify();
     }
 

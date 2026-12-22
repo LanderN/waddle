@@ -1139,7 +1139,8 @@ impl Waddle {
         });
     }
 
-    /// Opens (or updates the turn filter of) `session`'s Review pane beside its chat.
+    /// Opens (or updates the turn filter of) `session`'s Review pane beside its chat. An open pane
+    /// takes the turn from the layout that comes back: one already on its way still has the old one.
     pub fn open_review(
         &mut self,
         session: &str,
@@ -1149,7 +1150,7 @@ impl Waddle {
         cx: &mut Context<Self>,
     ) {
         if let Some(rv) = self.review_views.get(session).cloned() {
-            rv.update(cx, |r, cx| r.set_scope(turn.clone(), focus_file, cx));
+            rv.update(cx, |r, cx| r.focus_file(focus_file, cx));
         } else if let Some(path) = focus_file {
             self.pending_review_focus.insert(session.to_string(), path);
         }
