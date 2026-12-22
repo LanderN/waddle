@@ -2624,8 +2624,8 @@ pub(crate) fn image_el(
 }
 
 /// A `ui::text_button` that runs `on_click`.
-fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, fill: Option<Hsla>, touch: bool, on_click: impl Fn(&mut Window, &mut App) + 'static) -> Stateful<Div> {
-    ui::text_button(id, label, fill, touch).on_click(move |_, window, cx| on_click(window, cx))
+fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, tint: Option<Hsla>, touch: bool, on_click: impl Fn(&mut Window, &mut App) + 'static) -> Stateful<Div> {
+    ui::text_button(id, label, tint, touch).on_click(move |_, window, cx| on_click(window, cx))
 }
 
 /// The " (Recommended)" suffix AskUserQuestion puts on the option it recommends. The answer

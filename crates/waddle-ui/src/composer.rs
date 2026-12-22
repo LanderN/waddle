@@ -551,7 +551,7 @@ pub fn send_button(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let size = if touch { theme::TOUCH_SM } else { theme::BAR };
-    let (fill, hover) = if active { tinted(theme::primary()) } else { (theme::glass(), theme::glass()) };
+    let (fill, hover) = if active { ui::tinted(theme::primary()) } else { (theme::glass(), theme::glass()) };
     let arrow = Icon::new(IconName::ArrowUp)
         .size(if touch { theme::ICON_LG } else { theme::ICON })
         .text_color(if active { theme::primary() } else { theme::faint() });
@@ -563,11 +563,6 @@ pub fn send_button(
         .into_any_element()
 }
 
-/// Glass tinted with `colour` for the send and stop buttons, and under the pointer.
-fn tinted(colour: Hsla) -> (Hsla, Hsla) {
-    (colour.opacity(0.18), colour.opacity(0.3))
-}
-
 /// In the send button's place while a turn runs: red-tinted glass with a stop square.
 pub fn stop_button(
     id: impl Into<ElementId>,
@@ -576,7 +571,7 @@ pub fn stop_button(
 ) -> AnyElement {
     let size = if touch { theme::TOUCH_SM } else { theme::BAR };
     let square = div().size(theme::ICON_SM).rounded(theme::RADIUS_XS).bg(theme::error());
-    let (fill, hover) = tinted(theme::error());
+    let (fill, hover) = ui::tinted(theme::error());
     ui::round_button(id, size, fill, hover, square)
         .on_click(on_click)
         .into_any_element()

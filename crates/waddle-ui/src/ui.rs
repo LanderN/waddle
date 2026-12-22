@@ -71,16 +71,24 @@ pub fn ghost_button(b: Button) -> Button {
     b.ghost().rounded(px(theme::CAPSULE.0 * theme::REM))
 }
 
-/// A text button whose label may wrap: glass, or filled with `fill` (text in `pane`).
-pub fn text_button(id: impl Into<ElementId>, label: impl Into<SharedString>, fill: Option<Hsla>, touch: bool) -> Stateful<Div> {
+/// Glass tinted with `colour`, and the same under the pointer.
+pub fn tinted(colour: Hsla) -> (Hsla, Hsla) {
+    (colour.opacity(0.18), colour.opacity(0.3))
+}
+
+/// A text button whose label may wrap: glass, with `tint` tinted glass and its text in that colour.
+pub fn text_button(id: impl Into<ElementId>, label: impl Into<SharedString>, tint: Option<Hsla>, touch: bool) -> Stateful<Div> {
     let d = div().id(id).min_w_0().max_w_full()
         .min_h(if touch { theme::TOUCH } else { theme::CHIP })
         .px(if touch { theme::CONTENT_PAD } else { theme::ROW_PAD_X })
         .py(if touch { theme::ROW_PAD_Y } else { theme::TIGHT_GAP })
         .flex().flex_col().justify_center().text_sm().font_weight(FontWeight::MEDIUM).cursor_pointer()
         .child(div().min_w_0().child(label.into()));
-    match fill {
-        Some(fill) => d.rounded(theme::CAPSULE).bg(fill).text_color(theme::pane()).hover(|s| s.opacity(0.9)),
+    match tint {
+        Some(colour) => {
+            let (fill, hover) = tinted(colour);
+            surface(d.text_color(colour).hover(move |s| s.bg(hover)), theme::CAPSULE, fill)
+        }
         None => glass(d.text_color(theme::text()).hover(|s| s.bg(theme::glass_hover())), theme::CAPSULE),
     }
 }

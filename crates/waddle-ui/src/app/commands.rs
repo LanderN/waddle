@@ -848,7 +848,7 @@ pub(super) fn dialog_with(
     title: String,
     body: Option<AnyElement>,
     left: Option<AnyElement>,
-    (confirm, confirm_bg): (&'static str, Hsla),
+    (confirm, confirm_tint): (&'static str, Hsla),
     cancel_label: &'static str,
     touch: bool,
     on_confirm: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -877,7 +877,7 @@ pub(super) fn dialog_with(
                 .when_some(left, |d, left| d.child(left).child(div().flex_1()))
                 .child(ui::text_button("dialog-cancel", cancel_label, None, touch)
                     .on_click(move |_, window, cx| cancel2(&(), window, cx)))
-                .child(ui::text_button("dialog-confirm", confirm, Some(confirm_bg), touch).on_click(on_confirm)),
+                .child(ui::text_button("dialog-confirm", confirm, Some(confirm_tint), touch).on_click(on_confirm)),
         );
     let card = ui::panel(card, theme::surface());
     div()

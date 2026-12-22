@@ -1202,9 +1202,10 @@ impl ReviewView {
                                         ui::text_button(
                                             "draft-submit",
                                             if is_edit { "Save" } else { "Add Comment" },
-                                            Some(if has_text { theme::primary() } else { theme::selected() }),
+                                            has_text.then(theme::primary),
                                             touch,
                                         )
+                                        .when(!has_text, |b| b.text_color(theme::faint()).cursor_default())
                                         .on_click(cx.listener(|this, _, window, cx| this.submit_draft(window, cx))),
                                     ),
                             ),
