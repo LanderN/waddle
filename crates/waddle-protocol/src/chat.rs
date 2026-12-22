@@ -153,6 +153,8 @@ pub struct Tool {
     /// For a Bash call whose command runs, or ran, in the background: `result` is then claude's
     /// answer that it does, given while the command still runs.
     pub background: Option<Background>,
+    /// Whether this is the server's stand-in for a call before the loaded lines.
+    pub carried: bool,
 }
 
 /// How a command in the background is doing.
@@ -849,7 +851,7 @@ impl Transcript {
                         name: block["name"].as_str().unwrap_or("?").into(),
                         input: block["input"].clone(),
                         result: None, stderr: String::new(), is_error: false, images: vec![], children: vec![], run: None, denied: None,
-                        patch: Value::Null, duration_ms: None, background: None,
+                        patch: Value::Null, duration_ms: None, background: None, carried: v["carried"] == true,
                         started: line_time(v),
                     };
                     if is_agent_name(&t.name) && let Some(prompt) = t.input["prompt"].as_str() {
@@ -1223,7 +1225,7 @@ impl Transcript {
             self.items.push(Item::Tool(Tool {
                 id: BASH_MODE.into(), name: "Bash".into(), input: serde_json::json!({"command": unescape(command.trim())}),
                 result: None, stderr: String::new(), is_error: false, images: vec![], children: vec![], run: None, denied: None,
-                patch: Value::Null, duration_ms: None, started: None, background: None,
+                patch: Value::Null, duration_ms: None, started: None, background: None, carried: false,
             }));
         }
         if !text.contains("<bash-stdout>") && !text.contains("<bash-stderr>") { return }

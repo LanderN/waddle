@@ -422,6 +422,7 @@ mod tests {
         assert_eq!(t.outbox.iter().map(|o| o.text.as_str()).collect::<Vec<_>>(), ["held"]);
         let calls: Vec<_> = t.items.iter().filter_map(|i| match i { Item::Tool(c) => Some(c), _ => None }).collect();
         assert_eq!(calls.len(), 1, "only the running subagent's call is carried");
+        assert!(calls[0].carried);
         assert!(calls[0].children.iter().any(|c| matches!(c, Item::Assistant { text, .. } if text == "Working.")));
         assert!(!t.items.iter().any(|i| matches!(i, Item::Assistant { .. })), "a subagent's line shows in the main chat");
         assert_eq!(t.running().len(), 1);
@@ -448,6 +449,7 @@ mod tests {
         }
         let mut paged = Transcript::new();
         paged.feed(&raw);
+        assert!(!paged.subagent("running").unwrap().carried, "the call itself is loaded");
         let command = |t: &Transcript| t.items.iter().find_map(|i| match i { Item::Tool(c) if c.id == "sh" => c.background, _ => None });
         assert_eq!((paged.background().len(), command(&paged)), (1, Some(Background::Running)));
         let mut whole = Transcript::new();

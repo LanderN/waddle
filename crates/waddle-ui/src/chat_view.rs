@@ -245,6 +245,8 @@ impl ChatView {
     /// Asks for the page before `history_start`, once the list shows its top row.
     fn request_history(&mut self) {
         if self.history_start == 0 || self.history_pending { return }
+        // Nothing of a subagent comes before the call that started it.
+        if self.agent.as_deref().and_then(|a| self.transcript.subagent(a)).is_some_and(|t| !t.carried) { return }
         self.history_pending = true;
         self.client.send(ClientMsg::LoadTranscriptHistory { session: self.session.clone(), before: self.history_start, agent: self.agent.clone() });
     }
@@ -276,7 +278,10 @@ impl ChatView {
         self.picked = self.picked.drain().map(|((ix, q), v)| ((ix + added, q), v)).collect();
         self.other = self.other.drain().map(|((ix, q), v)| ((ix + added, q), v)).collect();
         self.question_at = self.question_at.drain().map(|(ix, q)| (ix + added, q)).collect();
-        self.markdown.clear();
+        // Kept, as a long text parsed anew draws empty until it is done. A subagent's prompt stays
+        // its first row.
+        let prompt = self.agent.is_some();
+        self.markdown = self.markdown.drain().map(|(ix, m)| (if prompt && ix == 0 { 0 } else { ix + added }, m)).collect();
         self.images.clear();
         let rows = self.transcript.view(self.agent.as_deref()).len() + 1;
         self.scroller.update(cx, |s, cx| {
@@ -2668,7 +2673,7 @@ mod tests {
         use serde_json::{Value, json};
         use waddle_protocol::chat::{Item, Run, Tool};
         let tool = |name: &str, input: Value, children: Vec<Item>| Tool { id: String::new(), name: name.into(), input, result: None, stderr: String::new(),
-            is_error: false, images: vec![], children, run: None, denied: None, patch: Value::Null, duration_ms: None, started: None, background: None };
+            is_error: false, images: vec![], children, run: None, denied: None, patch: Value::Null, duration_ms: None, started: None, background: None, carried: false };
         let run = Run { kind: "general-purpose".into(), activity: Some("Running Check the branch".into()), tokens: 0, started: None };
         assert_eq!(super::subagent_activity(&tool("Agent", json!({}), vec![]), &run).as_deref(), Some("Check the branch"));
         let calls = |c: Tool| tool("Agent", json!({}), vec![Item::Tool(tool("Read", json!({"file_path": "/w/a.rs"}), vec![])), Item::Tool(c)]);
