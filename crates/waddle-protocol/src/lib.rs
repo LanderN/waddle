@@ -3,6 +3,7 @@
 
 pub mod agent;
 pub mod chat;
+pub mod fold;
 pub mod layout;
 pub mod model;
 pub mod review;

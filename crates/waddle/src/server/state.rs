@@ -372,6 +372,7 @@ impl ServerState {
 
     fn emit_layout(&mut self) {
         self.layout_rev += 1;
+        self.layout.prune_folds();
         // Forget chats closed before their first message (matching original app::sync).
         let open_panes = self.layout.all();
         let before = self.sessions.len();
@@ -2013,6 +2014,15 @@ impl ServerState {
                 if self.layout.move_pane(pane, target, drop) {
                     self.emit_layout();
                 }
+            }
+            LayoutOp::Fold { pane, focus } => {
+                self.layout.fold(pane);
+                if let Some(focus) = focus { self.layout.focus(focus) }
+                self.emit_layout();
+            }
+            LayoutOp::Pin { pane, on } => {
+                self.layout.pin(pane, on);
+                self.emit_layout();
             }
             LayoutOp::StepTask { by, nth } => {
                 let tasks = self.tasks_ordered();

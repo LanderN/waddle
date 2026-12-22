@@ -2,7 +2,7 @@
 //! task's one view, named by its folder (`Session::task`). Pure data structure shared by server
 //! and clients; persistence lives on the server.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -76,6 +76,12 @@ pub struct Tab {
     pub task: Option<PathBuf>,
     pub root: Node,
     pub focus: u64,
+    /// The panes folded by hand; a window folds more when they don't fit (see `fold::settle`).
+    #[serde(default)]
+    pub folded: BTreeSet<u64>,
+    /// The panes marked "Keep open", which windows fold last.
+    #[serde(default)]
+    pub pinned: BTreeSet<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -106,8 +112,8 @@ pub fn fit(dir: Dir, w: f32, h: f32) -> Dir {
     if !fits(dir) && fits(other) { other } else { dir }
 }
 
-/// A pane's place in its tab, as fractions of the tab's area.
-#[derive(Clone, Copy, Debug)]
+/// A pane's place in its tab: fractions of the tab's area here, rems in `fold`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rect {
     pub x: f32,
     pub y: f32,
@@ -118,7 +124,7 @@ pub struct Rect {
 impl Default for Layout {
     fn default() -> Self {
         Layout {
-            tabs: vec![Tab { task: None, root: Node::Pane { id: 1, content: Content::Empty }, focus: 1 }],
+            tabs: vec![Tab::empty(1)],
             active: 0,
             next_id: 2,
             seen: Default::default(),
@@ -129,6 +135,22 @@ impl Default for Layout {
 }
 
 impl Tab {
+    fn empty(pane: u64) -> Tab {
+        Tab { task: None, root: Node::Pane { id: pane, content: Content::Empty }, focus: pane, folded: BTreeSet::new(), pinned: BTreeSet::new() }
+    }
+
+    /// The first pane not folded by hand, else the first.
+    fn first(&self) -> u64 {
+        let mut panes = Vec::new();
+        self.root.panes(&mut panes);
+        panes.iter().find(|p| !self.folded.contains(&p.0)).unwrap_or(&panes[0]).0
+    }
+
+    fn focus(&mut self, pane: u64) {
+        self.focus = pane;
+        self.folded.remove(&pane);
+    }
+
     /// No task and nothing shown.
     pub fn blank(&self) -> bool {
         self.task.is_none() && matches!(self.root, Node::Pane { content: Content::Empty, .. })
@@ -237,6 +259,15 @@ impl Node {
         }
     }
 
+    /// Sets the ratio of the split at `path` (false: the first child, true: the second).
+    pub(crate) fn set_ratio(&mut self, path: &[bool], ratio: f32) {
+        match (self, path) {
+            (Node::Split { ratio: r, .. }, []) => *r = ratio.clamp(0.1, 0.9),
+            (Node::Split { first, second, .. }, [to_second, rest @ ..]) => if *to_second { second } else { first }.set_ratio(rest, ratio),
+            (Node::Pane { .. }, _) => {}
+        }
+    }
+
     /// Moves the border of the closest split along `dir` around the pane by `delta`.
     fn resize(&mut self, pane: u64, dir: Dir, delta: f32) -> bool {
         let Node::Split { dir: d, ratio, first, second } = self else { return false };
@@ -298,11 +329,7 @@ impl Layout {
     fn remove(&mut self, pane: u64) {
         let Some(tab) = self.tabs.iter_mut().find(|t| t.root.contains(pane)) else { return };
         if tab.root.remove(pane) {
-            if tab.focus == pane {
-                let mut panes = Vec::new();
-                tab.root.panes(&mut panes);
-                tab.focus = panes[0].0;
-            }
+            if tab.focus == pane { tab.focus = tab.first() }
         } else {
             tab.root = Node::Pane { id: pane, content: Content::Empty };
         }
@@ -331,18 +358,42 @@ impl Layout {
         }
     }
 
-    /// Focuses a pane in whichever tab holds it.
+    /// Focuses a pane in whichever tab holds it, and opens it when folded.
     pub fn focus(&mut self, pane: u64) {
+        self.show(pane);
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.root.contains(pane)) { tab.folded.remove(&pane); }
+    }
+
+    /// Moves the focus to a pane without opening it, for tab view, where folds do not apply.
+    pub fn show(&mut self, pane: u64) {
         if let Some(i) = self.tabs.iter().position(|t| t.root.contains(pane)) {
             self.active = i;
             self.tabs[i].focus = pane;
         }
     }
 
+    pub fn fold(&mut self, pane: u64) {
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.root.contains(pane)) { tab.folded.insert(pane); }
+    }
+
+    pub fn pin(&mut self, pane: u64, on: bool) {
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.root.contains(pane)) else { return };
+        if on { tab.pinned.insert(pane); } else { tab.pinned.remove(&pane); }
+    }
+
+    /// Forgets the folds and pins of panes that are gone, and the fold of a tab's only pane.
+    pub fn prune_folds(&mut self) {
+        for tab in &mut self.tabs {
+            let root = &tab.root;
+            tab.folded.retain(|&p| matches!(root, Node::Split { .. }) && root.contains(p));
+            tab.pinned.retain(|&p| root.contains(p));
+        }
+    }
+
     /// Splits the focused pane; the new pane takes the focus. Returns its id.
     pub fn split(&mut self, dir: Dir, content: Content) -> u64 {
         let id = self.split_beside(self.tab().focus, dir, content);
-        self.tab_mut().focus = id;
+        self.tab_mut().focus(id);
         id
     }
 
@@ -375,7 +426,7 @@ impl Layout {
                 tab.root.insert(target, dir, moved, before);
             }
         }
-        tab.focus = pane;
+        tab.focus(pane);
         true
     }
 
@@ -406,7 +457,7 @@ impl Layout {
         let id = self.next_id;
         self.next_id += 1;
         self.tabs.retain(|t| !t.blank());
-        self.tabs.push(Tab { task: None, root: Node::Pane { id, content: Content::Empty }, focus: id });
+        self.tabs.push(Tab::empty(id));
         self.active = self.tabs.len() - 1;
     }
 
@@ -414,9 +465,7 @@ impl Layout {
         let tab = self.tab_mut();
         let focus = tab.focus;
         if tab.root.remove(focus) {
-            let mut panes = Vec::new();
-            tab.root.panes(&mut panes);
-            tab.focus = panes.first().map(|p| p.0).unwrap_or(0);
+            tab.focus = tab.first();
         } else {
             self.close_tab();
         }
@@ -477,16 +526,11 @@ impl Layout {
             let d = |r: &Rect| ((r.x + r.w / 2. - cx).powi(2) + (r.y + r.h / 2. - cy).powi(2)).sqrt();
             d(a).total_cmp(&d(b))
         });
-        if let Some((id, _)) = best { tab.focus = *id }
+        if let Some((id, _)) = best { tab.focus(*id) }
     }
 
     pub fn set_ratio(&mut self, path: &[bool], ratio: f32) {
-        let mut node = &mut self.tab_mut().root;
-        for &second in path {
-            let Node::Split { first, second: s, .. } = node else { return };
-            node = if second { s } else { first };
-        }
-        if let Node::Split { ratio: r, .. } = node { *r = ratio.clamp(0.1, 0.9) }
+        self.tab_mut().root.set_ratio(path, ratio);
     }
 
     pub fn resize(&mut self, dir: Dir, delta: f32) {
@@ -523,6 +567,28 @@ mod tests {
             "first":{"Pane":{"id":1,"content":"Settings"}},"second":{"Pane":{"id":2,"content":"Automations"}}}},"focus":1}],"active":0,"next_id":3}"#;
         let l: Layout = serde_json::from_str(json).unwrap();
         assert_eq!(l.all().into_iter().map(|p| p.2).collect::<Vec<_>>(), [Content::Empty, Content::Empty]);
+        assert!(l.tab().folded.is_empty() && l.tab().pinned.is_empty());
+    }
+
+    #[test]
+    fn focusing_opens_a_folded_pane_and_closing_one_forgets_it() {
+        let mut l = Layout::default();
+        l.place(Content::Chat("a".into()));
+        let b = l.split(Dir::Right, Content::Todos);
+        let c = l.split(Dir::Right, Content::Empty);
+        for pane in [1, b] { l.fold(pane) }
+        l.pin(c, true);
+        let mut l: Layout = serde_json::from_str(&serde_json::to_string(&l).unwrap()).unwrap();
+        l.focus_toward(-1., 0.);
+        assert_eq!((l.tab().focus, &l.tab().folded), (b, &BTreeSet::from([1])));
+        l.show(1);
+        assert!(l.tab().folded.contains(&1));
+        l.focus(c);
+        l.close();
+        assert_eq!(l.tab().focus, b, "the first open pane");
+        l.close();
+        l.prune_folds();
+        assert!(l.tab().folded.is_empty() && l.tab().pinned.is_empty());
     }
 
     #[test]

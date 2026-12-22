@@ -254,6 +254,11 @@ pub enum LayoutOp {
     MovePane { pane: u64, target: u64, drop: Drop },
     StepTask { by: isize, nth: Option<usize> },
     Close { what: Closing },
+    /// Folds a pane by hand; `focus` takes the focus when the folded pane had it. Focusing a folded
+    /// pane opens it.
+    Fold { pane: u64, focus: Option<u64> },
+    /// Marks a pane "Keep open", or takes the mark off.
+    Pin { pane: u64, on: bool },
     MarkSeen { content: Content },
 }
 
