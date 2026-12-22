@@ -1525,13 +1525,12 @@ impl ServerState {
                 let shared = shared.clone();
                 let req = machine::ReviewDiffReq { session: session.clone(), repos };
                 self.rt.spawn(async move {
-                    let files = tokio::task::spawn_blocking(move || {
-                        machine::review_diff(sess_machine.as_deref(), &req)
-                    })
-                    .await
-                    .unwrap_or_default();
+                    let load = tokio::task::spawn_blocking(move || machine::review_diff(sess_machine.as_deref(), &req));
+                    // Git waits forever on a dead mount.
+                    let diff = tokio::time::timeout(Duration::from_secs(40), load).await.ok()
+                        .and_then(Result::ok).and_then(Result::ok);
                     let st = shared.lock().await;
-                    st.send_to(client, ServerMsg::ReviewDiff { session, request_id, files });
+                    st.send_to(client, ServerMsg::ReviewDiff { session, request_id, diff });
                 });
             }
             ClientMsg::ReadReviewLines { session, request_id, path, repo, after_tree, repo_rel, start_line, end_line } => {

@@ -49,6 +49,9 @@ pub struct RepoSnapshot {
     /// The repo was linked during the turn and has uncommitted changes that can be older.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub earlier: bool,
+    /// The repo's git folder, which outlives a worktree that is removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_dir: Option<String>,
 }
 
 /// One changed file's summary counts, stored in a `turn_snapshot` line or derived from tool calls.
@@ -136,6 +139,15 @@ pub struct ReviewFile {
     pub repo_rel: Option<String>,
 }
 
+/// The diffs of a turn's or session's git snapshots.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewDiff {
+    pub files: Vec<ReviewFile>,
+    /// The repos whose snapshots can't be read.
+    #[serde(default)]
+    pub unread: Vec<String>,
+}
+
 /// What a file's hunks can still take in.
 struct Room {
     lines: usize,
@@ -192,8 +204,13 @@ impl TurnSummary {
 
 /// Says which of `repos` list changes that can be older than the first of their turns.
 pub fn earlier_notice(repos: &[RepoSnapshot]) -> Option<String> {
-    let names: Vec<&str> = repos.iter().filter(|r| r.earlier).map(|r| r.repo.rsplit('/').next().unwrap_or(&r.repo)).collect();
-    (!names.is_empty()).then(|| format!("May include earlier changes · {}", names.join(", ")))
+    repo_notice("May include earlier changes", repos.iter().filter(|r| r.earlier).map(|r| r.repo.as_str()))
+}
+
+/// `text` with the folder names of `repos`, if any.
+pub fn repo_notice<'a>(text: &str, repos: impl Iterator<Item = &'a str>) -> Option<String> {
+    let names: Vec<&str> = repos.map(|r| r.rsplit('/').next().unwrap_or(r)).collect();
+    (!names.is_empty()).then(|| format!("{text} · {}", names.join(", ")))
 }
 
 /// Which side of a diff line an inline review comment attaches to.

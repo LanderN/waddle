@@ -670,9 +670,9 @@ impl Waddle {
                     chat.update(cx, |c, cx| c.apply_background_output(task_id, text, cx));
                 }
             }
-            ServerMsg::ReviewDiff { session, request_id, files } => {
+            ServerMsg::ReviewDiff { session, request_id, diff } => {
                 if let Some(rv) = self.review_views.get(&session).cloned() {
-                    rv.update(cx, |r, cx| r.apply_review_diff(request_id, files, cx));
+                    rv.update(cx, |r, cx| r.apply_review_diff(request_id, diff, cx));
                 }
             }
             ServerMsg::ReviewLines { session, request_id, lines } => {

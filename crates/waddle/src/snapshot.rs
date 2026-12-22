@@ -14,7 +14,7 @@ use std::time::SystemTime;
 
 use serde_json::{Value, json};
 use waddle_protocol::model::Session;
-use waddle_protocol::review::{FileStatus, MAX_FILES, RepoSnapshot, ReviewFile, SnapshotFile, parse_git_diff};
+use waddle_protocol::review::{FileStatus, MAX_FILES, RepoSnapshot, ReviewDiff, ReviewFile, SnapshotFile, parse_git_diff};
 
 /// Git's well-known empty tree OID (used as `before` for a brand-new repo with no commits).
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
@@ -111,7 +111,8 @@ impl TurnTracker {
             }
             omitted += repo_files.len().saturating_sub(MAX_FILES);
             repo_files.truncate(MAX_FILES);
-            repos.push(RepoSnapshot { repo: repo.root.to_string_lossy().into_owned(), before: before_oid, after: after.tree, earlier });
+            repos.push(RepoSnapshot { repo: repo.root.to_string_lossy().into_owned(), before: before_oid, after: after.tree, earlier,
+                git_dir: Some(repo.git_dir.to_string_lossy().into_owned()) });
             files.extend(repo_files);
         }
 
@@ -134,21 +135,34 @@ struct Repo {
     root: PathBuf,
     index: PathBuf,
     objects: PathBuf,
+    /// The git folder all worktrees of the repo share.
+    git_dir: PathBuf,
 }
 
 impl Repo {
     fn find(dir: &Path) -> Option<Repo> {
         let out = Command::new("git").arg("-C").arg(dir)
-            .args(["rev-parse", "--show-toplevel", "--git-path", "index", "--git-path", "objects"])
+            .args(["rev-parse", "--show-toplevel", "--git-path", "index", "--git-path", "objects", "--git-common-dir"])
             .output().ok()?;
         if !out.status.success() {
             return None;
         }
         let text = String::from_utf8(out.stdout).ok()?;
-        // Git gives the last two relative to `dir`.
+        // Git gives the last three relative to `dir`.
         let mut lines = text.lines().map(|l| dir.join(l));
-        let (root, index, objects) = (lines.next()?, lines.next()?, lines.next()?);
-        Some(Repo { root: std::fs::canonicalize(&root).unwrap_or(root), index, objects: std::fs::canonicalize(objects).ok()? })
+        let (root, index, objects, git_dir) = (lines.next()?, lines.next()?, lines.next()?, lines.next()?);
+        Some(Repo {
+            root: std::fs::canonicalize(&root).unwrap_or(root),
+            index,
+            objects: std::fs::canonicalize(objects).ok()?,
+            git_dir: std::fs::canonicalize(git_dir).ok()?,
+        })
+    }
+
+    /// The repo of `git_dir`, without a working tree: for reading trees when that is gone.
+    fn bare(git_dir: &Path) -> Option<Repo> {
+        let objects = std::fs::canonicalize(git_dir.join("objects")).ok()?;
+        Some(Repo { root: git_dir.into(), index: git_dir.join("index"), objects, git_dir: git_dir.into() })
     }
 
     /// Git in this repo, reading and writing objects in `store` on top of the repo's own.
@@ -420,16 +434,28 @@ fn diff_statuses(repo: &Repo, store: &Path, before: &str, after: &str) -> HashMa
 }
 
 /// Loads unified diffs + trailing line counts for one or more git snapshot ranges of the session
-/// whose objects are in `store`: the first `MAX_FILES` files of each repo.
-pub fn load_diff(store: &Path, repos: &[RepoSnapshot]) -> Vec<ReviewFile> {
-    let mut all = Vec::new();
+/// whose objects are in `store` (see `parse_git_diff` on their limits), and which repos' snapshots
+/// can't be read.
+pub fn load_diff(store: &Path, repos: &[RepoSnapshot]) -> ReviewDiff {
+    let mut diff = ReviewDiff::default();
     for snap in repos {
-        let Some(repo) = Repo::find(Path::new(&snap.repo)) else { continue };
-        let Some(mut files) = read_diff(&repo, store, snap) else { continue };
-        populate_line_counts(&repo, store, &snap.after, &mut files);
-        all.extend(files);
+        let read = |repo: Repo| {
+            let mut files = read_diff(&repo, store, snap)?;
+            populate_line_counts(&repo, store, &snap.after, &mut files);
+            Some(files)
+        };
+        let from_git_dir = || {
+            let dir = snap.git_dir.as_ref()?;
+            let mut files = read(Repo::bare(Path::new(dir))?)?;
+            for f in &mut files { f.repo = Some(dir.clone()) }
+            Some(files)
+        };
+        match Repo::find(Path::new(&snap.repo)).and_then(read).or_else(from_git_dir) {
+            Some(files) => diff.files.extend(files),
+            None => diff.unread.push(snap.repo.clone()),
+        }
     }
-    all
+    diff
 }
 
 fn read_diff(repo: &Repo, store: &Path, snap: &RepoSnapshot) -> Option<Vec<ReviewFile>> {
@@ -533,7 +559,7 @@ pub fn read_lines(
         .zip(after_tree)
         .zip(repo_rel)
         .and_then(|((r, tree), rel)| {
-            let out = Repo::find(Path::new(r))?
+            let out = Repo::find(Path::new(r)).or_else(|| Repo::bare(Path::new(r)))?
                 .git(store)
                 .args(["cat-file", "blob", &format!("{tree}:{rel}")])
                 .output()
@@ -657,7 +683,7 @@ mod tests {
         assert!(git_dir == f.git_dir(), "the snapshot wrote into .git");
 
         // Verify load_diff & read_lines from the captured snapshot trees.
-        let loaded = load_diff(&f.store(), &repos);
+        let loaded = load_diff(&f.store(), &repos).files;
         assert_eq!(loaded.len(), 4);
         let blank = loaded.iter().find(|f| f.path.ends_with("/blank.txt")).unwrap();
         assert_eq!(blank.hunks[0].lines, [" a", " ", "-c", "+d"]);
@@ -707,10 +733,9 @@ mod tests {
             f.git(&["-C", &f.0.join(dir).to_string_lossy(), "add", file]);
             f.git(&["-C", &f.0.join(dir).to_string_lossy(), "commit", "-q", "-m", file]);
         };
-        let changed = |tracker: &mut TurnTracker| {
-            let snap = tracker.finish().unwrap();
-            let names: Vec<String> = files(&snap).iter().map(|f| f.path.rsplit('/').next().unwrap().into()).collect();
-            (names, repos(&snap).iter().any(|r| r.earlier))
+        let changed = |snap: &Value| {
+            let names: Vec<String> = files(snap).iter().map(|f| f.path.rsplit('/').next().unwrap().into()).collect();
+            (names, repos(snap).iter().any(|r| r.earlier))
         };
         f.write("a.txt", "the owner's edit\n");
         commit("repo", "before.txt");
@@ -724,14 +749,26 @@ mod tests {
         next_second();
         commit("task/made", "committed.txt");
         std::fs::write(task.join("made/edited.txt"), "new\n").unwrap();
-        assert_eq!(changed(&mut tracker), (vec!["committed.txt".into(), "edited.txt".into()], false));
+        let snap = tracker.finish().unwrap();
+        assert_eq!(changed(&snap), (vec!["committed.txt".into(), "edited.txt".into()], false));
+
+        // The branch lands and its worktree goes.
+        f.git(&["worktree", "remove", "--force", "../task/made"]);
+        let made = repos(&snap);
+        let loaded = load_diff(&f.store(), &made);
+        assert_eq!((loaded.files.len(), loaded.unread.len()), (2, 0));
+        let edited = &loaded.files[1];
+        assert_eq!((edited.path.as_str(), edited.new_total_lines), (task.join("made/edited.txt").to_str().unwrap(), Some(1)));
+        assert_eq!(read_lines(&f.store(), &edited.path, edited.repo.as_deref(), edited.after_tree.as_deref(), edited.repo_rel.as_deref(), 1, 1), ["new"]);
 
         tracker.begin();
         next_second();
-        std::fs::remove_dir_all(task.join("made")).unwrap();
         std::os::unix::fs::symlink(f.repo(), task.join("checkout")).unwrap();
         commit("repo", "committed.txt");
-        assert_eq!(changed(&mut tracker), (["a.txt", "committed.txt", "pre_untracked.txt"].map(String::from).into(), true));
+        assert_eq!(changed(&tracker.finish().unwrap()), (["a.txt", "committed.txt", "pre_untracked.txt"].map(String::from).into(), true));
+
+        std::fs::remove_dir_all(f.store()).unwrap();
+        assert_eq!(load_diff(&f.store(), &made).unread, [task.join("made").to_str().unwrap()]);
     }
 
     #[test]
@@ -782,7 +819,7 @@ mod tests {
         for i in 0..MAX_FILES + 10 { f.write(&format!("{dir}{i:05}.txt"), &format!("{i}!\n").repeat(100)) }
         let snap = tracker.finish().unwrap();
         assert_eq!((files(&snap).len(), &snap["omitted"]), (MAX_FILES, &json!(10)));
-        let loaded = load_diff(&f.store(), &repos(&snap));
+        let loaded = load_diff(&f.store(), &repos(&snap)).files;
         assert_eq!(loaded.len(), MAX_FILES);
         assert!(loaded.iter().all(|f| f.new_total_lines == Some(100)));
     }

@@ -11,7 +11,7 @@ use crate::model::{
     Automation, BotInfo, Closing, Fonts, TaskAutomation, MachineStatus, PendingTask, ProbesSnapshot, ProjectInfo, RepoStatus,
     SessionOption, SessionView, SharedSettings, TaskInfo, TerminalInfo, TimerState,
 };
-use crate::review::{RepoSnapshot, ReviewFile};
+use crate::review::{RepoSnapshot, ReviewDiff};
 use crate::terminal::{
     TermFrame, TermKeyEvent, TermMods, TermMouseAction, TermMouseButton, TermPointer, TermSelect,
 };
@@ -163,11 +163,12 @@ pub enum ServerMsg {
         task_id: String,
         text: Option<String>,
     },
-    /// Reply to `LoadReviewDiff`: unified diffs for the requested git snapshot ranges.
+    /// Reply to `LoadReviewDiff`: unified diffs for the requested git snapshot ranges, none when
+    /// they could not be loaded.
     ReviewDiff {
         session: String,
         request_id: u64,
-        files: Vec<ReviewFile>,
+        diff: Option<ReviewDiff>,
     },
     /// Reply to `ReadReviewLines`: 1-based slice of unchanged context lines for expansion.
     ReviewLines {

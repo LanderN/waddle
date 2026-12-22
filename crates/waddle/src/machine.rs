@@ -13,7 +13,7 @@
 use std::path::{Path, PathBuf};
 
 use waddle_protocol::model::{BotInfo, ProjectInfo, Session, SessionOption};
-use waddle_protocol::review::{RepoSnapshot, ReviewFile};
+use waddle_protocol::review::{RepoSnapshot, ReviewDiff};
 use serde::{Deserialize, Serialize};
 
 use crate::agent::Agent;
@@ -405,21 +405,16 @@ pub struct ReviewDiffReq {
 }
 
 impl ReviewDiffReq {
-    fn load(&self) -> Vec<ReviewFile> {
+    fn load(&self) -> ReviewDiff {
         crate::snapshot::load_diff(&crate::snapshot::store_dir(&self.session), &self.repos)
     }
 }
 
 /// Loads unified diffs for git snapshot ranges on `machine` (or locally when `machine` is None).
-pub fn review_diff(machine: Option<&str>, req: &ReviewDiffReq) -> Vec<ReviewFile> {
-    match machine {
-        None => req.load(),
-        Some(m) => {
-            let Ok(json) = serde_json::to_string(req) else { return vec![] };
-            let Ok(out) = remote(m, &["diff", &json], 30) else { return vec![] };
-            serde_json::from_str(&out).unwrap_or_default()
-        }
-    }
+pub fn review_diff(machine: Option<&str>, req: &ReviewDiffReq) -> Result<ReviewDiff, String> {
+    let Some(m) = machine else { return Ok(req.load()) };
+    let json = serde_json::to_string(req).map_err(|e| e.to_string())?;
+    serde_json::from_str(&remote(m, &["diff", &json], 30)?).map_err(|e| format!("{m}: {e}"))
 }
 
 #[derive(Serialize, Deserialize)]

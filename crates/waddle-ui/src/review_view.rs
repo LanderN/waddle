@@ -19,7 +19,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use waddle_protocol::chat::Transcript;
 use waddle_protocol::review::{
-    self, CommentSide, FileStatus, RepoSnapshot, ReviewComment, ReviewFile, TurnSummary,
+    self, CommentSide, FileStatus, RepoSnapshot, ReviewComment, ReviewDiff, ReviewFile, TurnSummary,
 };
 use waddle_protocol::wire::ClientMsg;
 
@@ -128,6 +128,10 @@ pub struct ReviewView {
     turns: Vec<TurnSummary>,
     files: Vec<ReviewFile>,
     loading: bool,
+    /// The diff of `loaded_key` could not be loaded.
+    diff_failed: bool,
+    /// The repos of `loaded_key` whose snapshots can't be read.
+    unread: Vec<String>,
     diff_req_id: u64,
     line_req_id: u64,
     loaded_key: Option<LoadedKey>,
@@ -213,6 +217,8 @@ impl ReviewView {
             turns: Vec::new(),
             files: Vec::new(),
             loading: false,
+            diff_failed: false,
+            unread: Vec::new(),
             diff_req_id: 0,
             line_req_id: 0,
             loaded_key: None,
@@ -241,8 +247,21 @@ impl ReviewView {
             from_offset: self.transcript_offset,
             agent: Some(REVIEW_VIEWER.to_string()),
         });
-        // A page asked for before the connection dropped won't come.
+        // A page or diff asked for before the connection dropped won't come.
         self.request_history();
+        if self.loading && !self.scope_cut() { self.request_diff() }
+    }
+
+    fn request_diff(&mut self) {
+        let Some(key) = &self.loaded_key else { return };
+        self.loading = true;
+        self.diff_failed = false;
+        self.diff_req_id += 1;
+        self.client.send(ClientMsg::LoadReviewDiff {
+            session: self.session.clone(),
+            request_id: self.diff_req_id,
+            repos: key.repos.clone(),
+        });
     }
 
     fn request_history(&mut self) {
@@ -330,10 +349,19 @@ impl ReviewView {
         cx.notify();
     }
 
-    pub fn apply_review_diff(&mut self, request_id: u64, git_files: Vec<ReviewFile>, cx: &mut Context<Self>) {
+    pub fn apply_review_diff(&mut self, request_id: u64, diff: Option<ReviewDiff>, cx: &mut Context<Self>) {
         if request_id != self.diff_req_id {
             return;
         }
+        self.loading = false;
+        self.data_epoch += 1;
+        let Some(ReviewDiff { files: git_files, unread }) = diff else {
+            self.diff_failed = true;
+            self.files.clear();
+            cx.notify();
+            return;
+        };
+        self.unread = unread;
         let trees = |files: &[ReviewFile]| -> Vec<_> {
             files.iter().filter_map(|f| Some((f.path.clone(), f.after_tree.clone()?))).collect()
         };
@@ -344,8 +372,6 @@ impl ReviewView {
         }
         let (_, range) = self.scope_inputs();
         self.files = review::merge_files(git_files, review::tool_review_files(&self.transcript, range));
-        self.loading = false;
-        self.data_epoch += 1;
         cx.notify();
     }
 
@@ -402,7 +428,12 @@ impl ReviewView {
         // Only the tool calls changed: git's files, loaded or on their way, still hold.
         let same_repos = self.loaded_key.as_ref().is_some_and(|prev| prev.turn == key.turn && prev.repos == key.repos);
         self.loaded_key = Some(key);
-        if !same_repos { self.diff_req_id += 1 }
+        if !same_repos {
+            self.diff_req_id += 1;
+            self.diff_failed = false;
+            self.unread.clear();
+        }
+        if self.diff_failed { return }
         if repos.is_empty() || same_repos {
             let git = if same_repos { std::mem::take(&mut self.files).into_iter().filter(|f| f.repo.is_some()).collect() } else { vec![] };
             self.files = review::merge_files(git, tools);
@@ -411,12 +442,7 @@ impl ReviewView {
             cx.notify();
             return;
         }
-        self.loading = true;
-        self.client.send(ClientMsg::LoadReviewDiff {
-            session: self.session.clone(),
-            request_id: self.diff_req_id,
-            repos,
-        });
+        self.request_diff();
         cx.notify();
     }
 
@@ -1531,7 +1557,10 @@ impl ReviewView {
                 .then(|| format!("Incomplete diff · first {} files per repo", review::MAX_FILES)))
             .or_else(|| self.scope_turns().iter().any(|t| t.omitted > 0)
                 .then(|| "Incomplete diff · some changed files left out".into()));
-        text.into_iter().chain(review::earlier_notice(&self.scope_inputs().0)).collect()
+        text.into_iter()
+            .chain(review::repo_notice("Snapshot can't be read · only the agent's own edits shown", self.unread.iter().map(String::as_str)))
+            .chain(review::earlier_notice(&self.scope_inputs().0))
+            .collect()
     }
 
     fn comments_footer(&self, comments: &[ReviewComment], touch: bool, cx: &mut Context<Self>) -> Option<Div> {
@@ -1610,7 +1639,12 @@ impl Render for ReviewView {
 
         let file_nav = self.file_nav_bar(&visible, &home, &query, &comments, touch, cx);
 
-        let body: AnyElement = if self.history_failed && self.scope_cut() {
+        let failed = if self.history_failed && self.scope_cut() {
+            Some("Could not load the chat's older messages")
+        } else {
+            self.diff_failed.then_some("Could not load the diff")
+        };
+        let body: AnyElement = if let Some(text) = failed {
             div()
                 .flex_1()
                 .flex()
@@ -1620,12 +1654,12 @@ impl Render for ReviewView {
                 .gap(theme::ICON_GAP)
                 .text_sm()
                 .text_color(theme::faint())
-                .child("Could not load the chat's older messages")
+                .child(text)
                 .child(
-                    ui::small_button("review-history-retry", IconName::RefreshCw, "Retry", cx)
+                    ui::small_button("review-retry", IconName::RefreshCw, "Retry", cx)
                         .when(touch, |b| b.h(theme::TOUCH_SM).px(theme::ROW_PAD_X))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.request_history();
+                            if this.scope_cut() { this.request_history() } else { this.request_diff() }
                             cx.notify();
                         })),
                 )
@@ -1643,7 +1677,7 @@ impl Render for ReviewView {
         } else if visible.is_empty() {
             let msg = if !query.is_empty() {
                 "No files match filter"
-            } else if self.scope_turns().iter().any(|t| t.omitted > 0) {
+            } else if !self.notices().is_empty() {
                 "No files to show"
             } else if self.turn.is_some() {
                 "No file changes in this turn"
