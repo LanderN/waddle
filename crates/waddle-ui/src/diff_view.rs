@@ -207,13 +207,16 @@ mod wasm_syntect {
             if range.is_empty() {
                 return;
             }
-            let Some(name) = scopes
+            let mut found = scopes
                 .scopes
                 .iter()
                 .rev()
-                .find_map(|scope| *names.entry(*scope).or_insert_with(|| semantic_name(*scope)))
-            else {
-                return;
+                .filter_map(|scope| *names.entry(*scope).or_insert_with(|| semantic_name(*scope)));
+            let name = match found.next() {
+                None => return,
+                Some("string") if found.any(|n| n == "property") => "property",
+                Some("type") if DECLARATIONS.contains(&text[range.clone()].trim()) => "keyword",
+                Some(name) => name,
             };
             let Some(style) = theme.style.syntax.style(name) else { return };
             match out.last_mut() {
@@ -239,6 +242,12 @@ mod wasm_syntect {
         out
     }
 
+    /// Words that declare something, which some syntaxes scope as they do a type (`storage.type.rust`
+    /// is both `let` and `i32`).
+    const DECLARATIONS: [&str; 18] = ["class", "const", "enum", "function", "impl", "interface", "keyword", "let", "module",
+        "namespace", "struct", "template", "trait", "type", "typename", "union", "using", "var"];
+
+    /// The theme's name for `scope`, `None` when it has no colour of its own.
     fn semantic_name(scope: Scope) -> Option<&'static str> {
         let scope = scope.build_string();
         let is = |prefix: &str| {
@@ -247,7 +256,6 @@ mod wasm_syntect {
         if is("punctuation.definition.string")
             || is("punctuation.definition.comment")
             || is("invalid")
-            || is("meta")
             || is("source")
             || is("text")
         {
@@ -276,18 +284,10 @@ mod wasm_syntect {
         } else if is("keyword") || is("storage.modifier") {
             "keyword"
         } else if is("storage.type") {
-            if ["class", "enum", "function", "impl", "interface", "module", "namespace", "struct", "trait", "type", "let", "var", "const"]
-                .iter()
-                .any(|w| scope.contains(w))
-            {
-                "keyword"
-            } else {
-                "type"
-            }
+            if scope.split('.').skip(2).any(|part| DECLARATIONS.contains(&part)) { "keyword" } else { "type" }
         } else if is("entity.name.function")
             || is("support.function")
             || is("variable.function")
-            || is("meta.function-call")
         {
             "function"
         } else if is("entity.name.type")

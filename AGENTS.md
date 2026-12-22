@@ -36,7 +36,8 @@ not instructions for this repo.
 
 The UI uses [gpui-kit](https://crates.io/crates/gpui-kit) (gpui-component on Zed's official `gpui`
 crates) for text input, menus, the message list and markdown. `control.rs` adapts code from
-herdr-app (Apache-2.0); see `THIRD-PARTY-NOTICES`.
+herdr-app (Apache-2.0) and `diff_view.rs` from gpui-component (Apache-2.0); see
+`THIRD-PARTY-NOTICES`.
 
 ### The binary's roles
 

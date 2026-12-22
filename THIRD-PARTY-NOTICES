@@ -25,6 +25,19 @@ is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND
 or implied. See the License for the specific language governing permissions and limitations under
 the License.
 
+gpui-component
+--------------
+
+Source: https://github.com/longbridge/gpui-kit
+Copyright 2024 - 2026 Longbridge <https://longbridge.com>
+License: Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0; the terms are the
+ones quoted under herdr-app)
+
+Waddle files that contain code adapted from gpui-component:
+
+- crates/waddle-ui/src/diff_view.rs: the browser build's syntax highlighter, `wasm_syntect` (from
+  gpui-component's src/highlighter/syntect_backend.rs), with changes to how scopes map to colours.
+
 tcode
 -----
 
