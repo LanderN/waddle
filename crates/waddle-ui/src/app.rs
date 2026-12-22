@@ -23,6 +23,7 @@ use waddle_protocol::wire::{ClientMsg, LayoutOp, ServerMsg, Snapshot};
 use crate::actions::{self, Act};
 use crate::chat_view::ChatView;
 use crate::client::{Client, TransportEvent};
+use crate::motion::Shown;
 use crate::platform::HostHooks;
 use crate::review_view::{REVIEW_VIEWER, ReviewView};
 use crate::terminal_view::TerminalView;
@@ -48,6 +49,35 @@ pub(crate) use commands::terminal_menu;
 pub(super) enum Modal {
     Settings,
     Automations,
+}
+
+/// The state of the dialog that closed last, which draws it while it fades out.
+#[derive(Default)]
+struct Leaving {
+    new_task: Option<new_task::NewTask>,
+    picker: Option<commands::Picker>,
+    removing: Option<(PathBuf, Vec<String>)>,
+    removing_bot: Option<String>,
+    renaming: Option<commands::Renaming>,
+    automation_edit: Option<automations::Edit>,
+    closing: Option<Closing>,
+    shown: Shown,
+    /// How many dialogs closed before: it tells a dialog's elements from the next one's.
+    nth: usize,
+}
+
+/// How far each thing over the panes is shown.
+#[derive(Default)]
+struct Overlays {
+    dialog: Shown,
+    modal: Shown,
+    /// The open modal, or the one fading out.
+    last_modal: Option<Modal>,
+    prefix: Shown,
+    sidebar: Shown,
+    alert: Shown,
+    /// The key mode and error the alert showed last.
+    last_alert: (Option<&'static str>, Option<String>),
 }
 
 pub struct Waddle {
@@ -137,6 +167,9 @@ pub struct Waddle {
     image_view: crate::image_viewer::ImageView,
     drop_at: Option<(u64, waddle_protocol::layout::Drop)>,
     folds: folds::Folds,
+    leaving: Leaving,
+    overlays: Overlays,
+    side_motion: sidebar::SideMotion,
     pub(crate) focus: FocusHandle,
     history: history::History,
     bot_name: Entity<InputState>,
@@ -175,6 +208,8 @@ impl Waddle {
             .and_then(|s| s.parse::<f32>().ok())
             .unwrap_or(1.0);
         theme::install(initial_scale, cx);
+        #[cfg(target_family = "wasm")]
+        cx.set_reduce_motion(crate::platform::prefers_reduced_motion());
         cx.set_global(crate::markdown::Server { url: hooks.server_url.clone(), local: hooks.local_server });
         let sidebar = (hooks.load_pref)("sidebar")
             .and_then(|s| s.parse::<bool>().ok())
@@ -411,6 +446,9 @@ impl Waddle {
             image_view: Default::default(),
             drop_at: None,
             folds: Default::default(),
+            leaving: Default::default(),
+            overlays: Default::default(),
+            side_motion: Default::default(),
             focus: cx.focus_handle(),
             history: Default::default(),
             bot_name,
@@ -818,8 +856,31 @@ impl Waddle {
             || self.modal.is_some()
     }
 
+    /// Fades out the dialog whose state was taken into `gone`. The keyboard leaves it at once.
+    fn leave(&mut self, gone: Leaving, window: &mut Window, cx: &mut Context<Self>) {
+        self.leaving = Leaving { shown: std::mem::take(&mut self.overlays.dialog), nth: self.leaving.nth + 1, ..gone };
+        // The modal behind it takes keys through `command_key`; without one, the pane is focused next.
+        if self.modal.is_some() { window.focus(&self.focus, cx) }
+        cx.notify();
+    }
+
+    /// Puts the leaving dialog's state in place of the open one's, or back.
+    fn swap_leaving(&mut self) {
+        use std::mem::swap;
+        let l = &mut self.leaving;
+        swap(&mut self.new_task, &mut l.new_task);
+        swap(&mut self.picker, &mut l.picker);
+        swap(&mut self.removing, &mut l.removing);
+        swap(&mut self.removing_bot, &mut l.removing_bot);
+        swap(&mut self.renaming, &mut l.renaming);
+        swap(&mut self.automation_edit, &mut l.automation_edit);
+        swap(&mut self.closing, &mut l.closing);
+    }
+
     pub(super) fn open_modal(&mut self, modal: Modal, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar_over = false;
+        // One fading out holds an old form.
+        if self.modal.is_none() { self.settings_form = None }
         self.modal = Some(modal);
         self.sync_settings_form(window, cx);
         // Off the pane behind, so typing never reaches its terminal or composer.
@@ -829,7 +890,10 @@ impl Waddle {
 
     pub(super) fn close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.modal = None;
-        self.automation_edit = None;
+        if self.automation_edit.is_some() {
+            let gone = Leaving { automation_edit: self.automation_edit.take(), ..Default::default() };
+            self.leave(gone, window, cx);
+        }
         self.sync_settings_form(window, cx);
         if !self.overlay() { self.focus_pane(window, cx) }
         cx.notify();
@@ -1241,7 +1305,10 @@ impl Waddle {
             window.focus(&self.focus, cx);
             return cx.notify();
         }
-        self.closing = None;
+        if self.closing.is_some() {
+            let gone = Leaving { closing: self.closing.take(), ..Default::default() };
+            self.leave(gone, window, cx);
+        }
         if self.tabbed && what == Closing::Pane {
             let mut panes = Vec::new();
             self.layout.tab().root.panes(&mut panes);
@@ -1283,19 +1350,19 @@ impl Waddle {
             }
         } else if let Some(what) = self.closing {
             match k.key.as_str() {
-                "escape" => { self.closing = None; self.sync_views(window, cx) }
+                "escape" => self.cancel_closing(window, cx),
                 "enter" => self.close(what, true, window, cx),
                 _ => {}
             }
         } else if let Some((task, leftovers)) = self.removing.clone() {
             match k.key.as_str() {
-                "escape" => { self.removing = None; self.sync_views(window, cx) }
+                "escape" => self.cancel_removing(window, cx),
                 "enter" => self.remove_task(task, !leftovers.is_empty(), window, cx),
                 _ => {}
             }
         } else if let Some(name) = self.removing_bot.clone() {
             match k.key.as_str() {
-                "escape" => { self.removing_bot = None; self.sync_views(window, cx) }
+                "escape" => self.cancel_removing_bot(window, cx),
                 "enter" => self.remove_bot(name, window, cx),
                 _ => {}
             }
@@ -1551,9 +1618,8 @@ impl Waddle {
     }
 
     fn remove_bot(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.removing_bot = None;
         self.client.send(ClientMsg::RemoveBot { name });
-        self.sync_views(window, cx);
+        self.cancel_removing_bot(window, cx);
     }
 
     fn create_bot(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -1776,9 +1842,8 @@ impl Waddle {
     }
 
     fn remove_task(&mut self, task: PathBuf, trash_leftovers: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.removing = None;
         self.client.send(ClientMsg::RemoveTask { task, trash_leftovers });
-        self.sync_views(window, cx);
+        self.cancel_removing(window, cx);
     }
 
     fn repo_names(&self, task: &Path) -> Option<Vec<String>> {

@@ -15,7 +15,7 @@ use waddle_protocol::model::Closing;
 use waddle_protocol::time;
 use waddle_protocol::wire::{ClientMsg, LayoutOp};
 
-use super::{Modal, Waddle};
+use super::{Leaving, Modal, Waddle};
 use crate::actions::{self, Act};
 use crate::theme;
 use crate::ui::{self, hint, item_row, list_row};
@@ -250,7 +250,7 @@ impl Waddle {
                 if self.active().is_none() { self.focus_on(focus, window, cx) }
                 self.zoomed = if self.zoomed == Some(focus) { None } else { Some(focus) };
             }
-            Act::ToggleSidebar => self.toggle_sidebar(window),
+            Act::ToggleSidebar => self.toggle_sidebar(window, cx),
             // Tab view has no directions: left and up show the tab before, right and down the next.
             Act::FocusLeft | Act::FocusUp if self.tabbed => self.step_tab_pane(-1, window, cx),
             Act::FocusRight | Act::FocusDown if self.tabbed => self.step_tab_pane(1, window, cx),
@@ -343,9 +343,7 @@ impl Waddle {
     }
 
     fn toggle_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.picker.take().is_some() {
-            return self.sync_views(window, cx);
-        }
+        if self.picker.is_some() { return self.close_picker(window, cx) }
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search actions, tasks and panes"));
         let sub = cx.subscribe_in(&query, window, |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::Change => {
@@ -358,6 +356,30 @@ impl Waddle {
         query.update(cx, |s, cx| s.focus(window, cx));
         self.picker = Some(Picker { query, selected: 0, scroll: ScrollHandle::new(), _sub: sub });
         cx.notify();
+    }
+
+    fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let gone = Leaving { picker: self.picker.take(), ..Default::default() };
+        self.leave(gone, window, cx);
+        self.sync_views(window, cx);
+    }
+
+    pub(super) fn cancel_removing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let gone = Leaving { removing: self.removing.take(), ..Default::default() };
+        self.leave(gone, window, cx);
+        self.sync_views(window, cx);
+    }
+
+    pub(super) fn cancel_removing_bot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let gone = Leaving { removing_bot: self.removing_bot.take(), ..Default::default() };
+        self.leave(gone, window, cx);
+        self.sync_views(window, cx);
+    }
+
+    pub(super) fn cancel_closing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let gone = Leaving { closing: self.closing.take(), ..Default::default() };
+        self.leave(gone, window, cx);
+        self.sync_views(window, cx);
     }
 
     fn palette_items(&self) -> Vec<Pick> {
@@ -472,9 +494,10 @@ impl Waddle {
 
     fn pick(&mut self, index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let picks = self.picks(cx);
-        let Some(p) = self.picker.take() else { return };
-        self.sync_views(window, cx);
-        let Some(pick) = picks.get(index.unwrap_or(p.selected)).cloned() else { return };
+        let Some(p) = &self.picker else { return };
+        let pick = picks.get(index.unwrap_or(p.selected)).cloned();
+        self.close_picker(window, cx);
+        let Some(pick) = pick else { return };
         match pick.run {
             PickRun::Act(act) => self.run(act, Target::Focused, window, cx),
             PickRun::ShellTab(machine) => self.shell_tab(machine, window, cx),
@@ -488,7 +511,7 @@ impl Waddle {
         let count = self.picks(cx).len();
         let Some(p) = &mut self.picker else { return };
         match ev.keystroke.key.as_str() {
-            "escape" => { self.picker = None; self.sync_views(window, cx) }
+            "escape" => self.close_picker(window, cx),
             "down" => p.select((p.selected + 1).min(count.saturating_sub(1))),
             "up" => p.select(p.selected.saturating_sub(1)),
             _ => return,
@@ -500,7 +523,7 @@ impl Waddle {
     pub(super) fn removing_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (task, leftovers) = self.removing.clone()?;
         let name = super::sidebar::task_name(&task, &self.home);
-        let cancel = cx.listener(|this, _: &(), window, cx| { this.removing = None; this.sync_views(window, cx) });
+        let cancel = cx.listener(|this, _: &(), window, cx| this.cancel_removing(window, cx));
         if !leftovers.is_empty() {
             return Some(dialog(
                 format!("{name} still holds {}", leftovers.join(", ")),
@@ -566,7 +589,7 @@ impl Waddle {
             "Cancel",
             crate::platform::is_touch(cx),
             cx.listener(move |this, _, window, cx| this.remove_bot(confirm.clone(), window, cx)),
-            cx.listener(|this, _: &(), window, cx| { this.removing_bot = None; this.sync_views(window, cx) }),
+            cx.listener(|this, _: &(), window, cx| this.cancel_removing_bot(window, cx)),
         ))
     }
 
@@ -581,24 +604,27 @@ impl Waddle {
         if let Some(title) = title {
             self.rename_field.update(cx, |f, cx| { f.set_value(title, window, cx); f.focus(window, cx) });
         }
+        if what.is_none() {
+            let gone = Leaving { renaming: self.renaming.take(), ..Default::default() };
+            self.leave(gone, window, cx);
+            self.sync_views(window, cx);
+        }
         self.renaming = what;
-        if self.renaming.is_none() { self.sync_views(window, cx) }
         cx.notify();
     }
 
     /// Sends the dialog's field as its chat's title, unless empty, or as its task's title, which
     /// an empty field clears; closes the dialog.
     pub(super) fn save_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(what) = self.renaming.take() else { return };
+        let Some(what) = &self.renaming else { return };
         let title = self.rename_field.read(cx).value().trim().to_string();
         match what {
-            Renaming::Chat(session) => if !title.is_empty() { self.client.send(ClientMsg::Rename { session, title }) },
-            Renaming::Task(task) => if title != self.heading_name(&task, &self.task_repos(&task)).name {
-                self.client.send(ClientMsg::SetTaskTitle { task, title: (!title.is_empty()).then_some(title) });
+            Renaming::Chat(session) => if !title.is_empty() { self.client.send(ClientMsg::Rename { session: session.clone(), title }) },
+            Renaming::Task(task) => if title != self.heading_name(task, &self.task_repos(task)).name {
+                self.client.send(ClientMsg::SetTaskTitle { task: task.clone(), title: (!title.is_empty()).then_some(title) });
             },
         }
-        self.sync_views(window, cx);
-        cx.notify();
+        self.renaming(None, window, cx);
     }
 
     pub(super) fn renaming_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -629,7 +655,7 @@ impl Waddle {
             "Cancel",
             crate::platform::is_touch(cx),
             cx.listener(move |this, _, window, cx| this.close(what, true, window, cx)),
-            cx.listener(|this, _: &(), window, cx| { this.closing = None; this.sync_views(window, cx) }),
+            cx.listener(|this, _: &(), window, cx| this.cancel_closing(window, cx)),
         ))
     }
 
@@ -829,8 +855,7 @@ impl Waddle {
                 .flex()
                 .flex_col()
                 .items_center()
-                .bg(theme::scrim())
-                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| { this.picker = None; this.sync_views(window, cx) }))
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_picker(window, cx)))
                 .child(card)
                 .into_any_element(),
         )
@@ -902,7 +927,6 @@ pub(super) fn dialog_with(
         .flex()
         .items_center()
         .justify_center()
-        .bg(theme::scrim())
         .on_mouse_down(MouseButton::Left, move |_, window, cx| cancel(&(), window, cx))
         .child(card)
         .into_any_element()

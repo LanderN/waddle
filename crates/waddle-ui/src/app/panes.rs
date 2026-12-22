@@ -13,9 +13,9 @@ use waddle_protocol::model::Status;
 use waddle_protocol::wire::LayoutOp;
 
 use super::folds::Pose;
-use super::{Modal, Waddle, Target};
+use super::{Leaving, Modal, Waddle, Target};
 use crate::actions::Act;
-use crate::{theme, ui};
+use crate::{motion, theme, ui};
 
 #[derive(Clone)]
 struct Border(Vec<bool>);
@@ -83,28 +83,28 @@ impl Render for Waddle {
         let panes = container_query(move |size, window, cx| {
             weak.update(cx, |this, cx| this.panes(size, window, cx)).unwrap_or_else(|_| div().into_any_element())
         });
-        let overlay = self.new_task_modal(window, cx)
-            .or_else(|| self.picker_overlay(cx))
-            .or_else(|| self.removing_overlay(cx))
-            .or_else(|| self.removing_bot_overlay(cx))
-            .or_else(|| self.renaming_overlay(cx))
-            .or_else(|| self.automation_overlay(cx))
-            .or_else(|| self.closing_overlay(cx))
-            .or_else(|| self.image_overlay(cx));
-        // Under `overlay`: the automation editor opens over the Automations modal.
-        let modal = self.modal.map(|m| match m {
-            Modal::Settings => self.settings_modal(cx),
-            Modal::Automations => self.automations_modal(cx),
+        let layers: Vec<_> = self.layers(window, cx).into_iter()
+            .map(|l| div().absolute().top(top_inset).left(left_inset).right(right_inset).bottom(bottom_inset).child(l)).collect();
+        let beside_shown = if roomy { self.folds.sidebar(self.sidebar) } else { 0. };
+        if beside_shown > 0. && beside_shown < 1. { window.request_animation_frame() }
+        let over_shown = self.overlays.sidebar.sample(self.sidebar_over, motion::PLACE, motion::PLACE, window, cx);
+        let side = (beside_shown > 0.).then(|| {
+            div().absolute().top_0().bottom_0().left(rems((beside_shown - 1.) * sidebar_w)).flex().opacity(beside_shown)
+                .child(self.sidebar(rems(sidebar_w), window, cx))
         });
-        let over_w = rems(self.sidebar_width.clamp(theme::SIDEBAR_MIN.0, theme::SIDEBAR_MAX.0));
-        let over = self.sidebar_over.then(|| {
-            div().absolute().inset_0().occlude()
+        let over = (over_shown > 0. && !roomy).then(|| {
+            let over_w = self.sidebar_width.clamp(theme::SIDEBAR_MIN.0, theme::SIDEBAR_MAX.0).min(width * 0.85);
+            let over = div().absolute().inset_0().occlude()
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| { this.sidebar_over = false; cx.notify() }))
-                .child(div().absolute().inset_0().bg(theme::scrim()))
-                .child(div().absolute().top_0().bottom_0().left_0().w(over_w).max_w(relative(0.85)).flex().shadow(theme::shadow())
+                .child(div().absolute().inset_0().bg(theme::scrim()).opacity(over_shown))
+                .child(div().absolute().top_0().bottom_0().left(rems((over_shown - 1.) * over_w)).w(rems(over_w)).flex().shadow(theme::shadow())
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(self.sidebar(over_w, cx)))
+                    .child(self.sidebar(rems(over_w), window, cx)));
+            if self.sidebar_over { over.into_any_element() } else { motion::inert(over).into_any_element() }
         });
+        // Out of sight, its cards and highlight move at once.
+        if side.is_none() && over.is_none() { self.side_motion = Default::default() }
+        let alert = (!touch).then(|| self.alerts(window, cx)).flatten();
         let dragging_sidebar = self.sidebar_drag.is_some();
         let sidebar_handle = div()
             .id("sidebar-border")
@@ -163,11 +163,11 @@ impl Render for Waddle {
                 }
             }))
             .child(div().relative().flex_1().min_h_0().flex()
-                .when(beside, |d| d.child(self.sidebar(rems(sidebar_w), cx)))
-                .child(div().flex_1().min_w_0().min_h_0().flex().p(theme::PANE_GAP).when(drop_bottom_gap, |d| d.pb_0())
+                .children(side)
+                .child(div().flex_1().when(beside, |d| d.ml(rems(sidebar_w))).min_w_0().min_h_0().flex().p(theme::PANE_GAP).when(drop_bottom_gap, |d| d.pb_0())
                     .child(panes))
                 .when(beside, |d| d.child(sidebar_handle))
-                .when(!touch, |d| d.children(self.alerts(cx)))
+                .children(alert)
                 .children(over))
             .when_some(key_bar, |d, t| d.child(crate::terminal_view::key_bar(t, keyboard_open, cx)))
             .when(touch && !keyboard_open && self.error.is_some(), |d| {
@@ -192,8 +192,7 @@ impl Render for Waddle {
                         .child(err),
                 )
             })
-            .children([modal, overlay.or_else(|| self.prefix_sheet(cx))].into_iter().flatten()
-                .map(|o| div().absolute().top(top_inset).left(left_inset).right(right_inset).bottom(bottom_inset).child(o)))
+            .children(layers)
     }
 }
 
@@ -226,9 +225,66 @@ fn zone(x: f32, y: f32) -> Drop {
 }
 
 impl Waddle {
-    pub(super) fn toggle_sidebar(&mut self, window: &Window) {
-        if roomy(window.fully_visible_bounds().size.width / window.rem_size()) {
+    /// What covers the window, bottom to top: the Settings or Automations modal, the image viewer,
+    /// the prefix sheet, then a dialog fading out and the open one. The modal comes first since the
+    /// automation editor opens over it.
+    fn layers(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let layer = |id: ElementId, open: bool, shown: f32, scrim: bool, child: AnyElement| {
+            let layer = div().id(id).absolute().inset_0()
+                .when(scrim, |d| d.child(div().absolute().inset_0().bg(theme::scrim()).opacity(shown)))
+                .child(motion::risen(shown, child));
+            if open { layer.into_any_element() } else { motion::inert(layer).into_any_element() }
+        };
+        let mut layers = vec![];
+
+        let shown = self.overlays.modal.sample(self.modal.is_some(), motion::OPEN, motion::CLOSE, window, cx);
+        self.overlays.last_modal = self.modal.or(self.overlays.last_modal.filter(|_| shown > 0.));
+        match self.overlays.last_modal {
+            Some(m) => {
+                let modal = match m { Modal::Settings => self.settings_modal(cx), Modal::Automations => self.automations_modal(cx) };
+                layers.push(layer("modal-layer".into(), self.modal.is_some(), shown, true, modal));
+            }
+            None => self.settings_form = None,
+        }
+
+        let dialog = self.dialog(window, cx);
+        if dialog.is_none() { layers.extend(self.image_overlay(cx)) }
+
+        let shown = self.overlays.prefix.sample(self.prefix, motion::OPEN, motion::CLOSE, window, cx);
+        if shown > 0. { layers.push(layer("prefix-layer".into(), self.prefix, shown, false, self.prefix_sheet(cx))) }
+
+        let shown = self.leaving.shown.sample(false, motion::OPEN, motion::CLOSE, window, cx);
+        self.swap_leaving();
+        let leaving = self.dialog(window, cx);
+        self.swap_leaving();
+        let nth = self.leaving.nth;
+        match leaving {
+            Some(d) if shown > 0. => layers.push(layer(("dialog-layer", nth).into(), false, shown, true, d)),
+            Some(_) => self.leaving = Leaving { nth, ..Default::default() },
+            None => {}
+        }
+
+        let shown = self.overlays.dialog.sample(dialog.is_some(), motion::OPEN, motion::CLOSE, window, cx);
+        layers.extend(dialog.map(|d| layer(("dialog-layer", nth + 1).into(), true, shown, true, d)));
+        layers
+    }
+
+    /// The open dialog.
+    fn dialog(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.new_task_modal(window, cx)
+            .or_else(|| self.picker_overlay(cx))
+            .or_else(|| self.removing_overlay(cx))
+            .or_else(|| self.removing_bot_overlay(cx))
+            .or_else(|| self.renaming_overlay(cx))
+            .or_else(|| self.automation_overlay(cx))
+            .or_else(|| self.closing_overlay(cx))
+    }
+
+    pub(super) fn toggle_sidebar(&mut self, window: &Window, cx: &App) {
+        let width = window.fully_visible_bounds().size.width / window.rem_size();
+        if roomy(width) {
             self.sidebar = !self.sidebar;
+            if !cx.reduce_motion() { self.folds.slide(self.sidebar, clamp_sidebar(self.sidebar_width, width)) }
             if let Err(e) = (self.hooks.save_pref)("sidebar", if self.sidebar { "true" } else { "false" }) {
                 self.error = Some(format!("settings: {e}"));
             }
@@ -253,8 +309,7 @@ impl Waddle {
 
     /// Every action behind ctrl+b with its key, centred over the window while the prefix waits
     /// for its next key; clicking anywhere dismisses it.
-    fn prefix_sheet(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.prefix { return None }
+    fn prefix_sheet(&self, cx: &mut Context<Self>) -> AnyElement {
         let in_terminal = self.focused_terminal().is_some();
         let mut rows: Vec<(String, &str)> = crate::actions::prefix_actions()
             .map(|(key, a)| (key, if a.act == Act::Background && in_terminal { "Send ctrl+b" } else { a.label }))
@@ -271,24 +326,29 @@ impl Waddle {
         let card = ui::panel(div().p(theme::CARD_PAD).flex().flex_col().gap(theme::SECTION_GAP)
             .child(div().text_size(theme::TEXT_NOTE).text_color(theme::faint()).font_family(theme::font_mono()).child("ctrl+b"))
             .child(div().flex().gap(theme::HINT_GAP).child(column(&rows[..half])).child(column(&rows[half..]))), theme::surface());
-        Some(div().id("prefix-sheet").absolute().inset_0().occlude().flex().items_center().justify_center()
+        div().id("prefix-sheet").absolute().inset_0().occlude().flex().items_center().justify_center()
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| { this.prefix = false; cx.notify() }))
-            .child(card).into_any_element())
+            .child(card).into_any_element()
     }
 
     /// The key mode and the last error, floating over the main area's bottom right corner so
-    /// they never resize panes; None when there is neither.
-    fn alerts(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+    /// they never resize panes; None when there is neither, once the last has slid out.
+    fn alerts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let mode = self.resizing.then_some("RESIZE  h/j/k/l, any other key ends");
-        if mode.is_none() && self.error.is_none() { return None }
-        Some(div().absolute().bottom(theme::PANE_GAP * 2.).right(theme::PANE_GAP * 2.).max_w(relative(0.6)).px(theme::ICON_GAP).py(theme::TIGHT_GAP)
+        let on = mode.is_some() || self.error.is_some();
+        let shown = self.overlays.alert.sample(on, motion::ALERT, motion::ALERT, window, cx);
+        if on { self.overlays.last_alert = (mode, self.error.clone()) }
+        if shown == 0. { return None }
+        let (mode, error) = self.overlays.last_alert.clone();
+        let alert = div().absolute().bottom(theme::PANE_GAP * 2.).right(theme::PANE_GAP.to_pixels(window.rem_size()) * 2. + motion::alert_offset(shown)).opacity(shown).max_w(relative(0.6)).px(theme::ICON_GAP).py(theme::TIGHT_GAP)
             .rounded(theme::RADIUS).bg(theme::surface()).border_1().border_color(theme::divider()).shadow(theme::shadow()).text_size(theme::TEXT_NOTE)
             .flex().items_center().gap(theme::ICON_GAP).min_w_0()
             .when_some(mode, |d, m| d.child(div().flex_none().px(theme::ICON_GAP).rounded(theme::RADIUS_SM).bg(theme::warning()).text_xs()
                 .text_color(theme::pane()).font_weight(FontWeight::SEMIBOLD).child(m)))
-            .when_some(self.error.clone(), |d, e| d.child(div().id("error").min_w_0().truncate()
+            .when_some(error, |d, e| d.child(div().id("error").min_w_0().truncate()
                 .text_color(theme::error()).cursor_pointer().child(e)
-                .on_click(cx.listener(|this, _, _, cx| { this.error = None; cx.notify() })))))
+                .on_click(cx.listener(|this, _, _, cx| { this.error = None; cx.notify() }))));
+        Some(if on { alert.into_any_element() } else { motion::inert(alert).into_any_element() })
     }
 
     pub(super) fn terminal_title(&self, address: &str, cx: &App) -> String {
@@ -666,12 +726,18 @@ impl Waddle {
             _ => placed.rect.h,
         };
         let (w, h) = (rem * placed.rect.w - px(2.), rem * (height - header_h.0) - px(2.));
+        // A chat's centred column stays centred in the frame while it moves.
+        let margin = |w: f32| match (content, self.settings.chat_width) {
+            (Content::Chat(_) | Content::Subagent { .. }, Some(cap)) => (w - cap as f32 / theme::REM).max(0.) / 2.,
+            _ => 0.,
+        };
+        let shift = rems(margin(pose.rect.w) - margin(placed.rect.w));
         frame.flex().flex_col().bg(theme::pane())
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
                 if this.layout.tab().focus != id { this.focus_on(id, window, cx) }
             }))
             .child(header)
-            .child(div().flex_none().w(w).h(h).child(body))
+            .child(div().flex_none().ml(shift).w(w).h(h).child(body))
     }
 
     /// An empty pane's options in the order shown; digit N picks the Nth.

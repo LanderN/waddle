@@ -241,7 +241,8 @@ impl Waddle {
     pub(super) fn sync_settings_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let shown = self.modal == Some(Modal::Settings);
         match (shown, self.settings_form.is_some()) {
-            (false, true) => self.settings_form = None,
+            // Drawn until the modal has faded out, but it saves nothing more.
+            (false, true) => if let Some(form) = &mut self.settings_form { form._subs.clear() },
             (true, false) => {
                 let timer = cx.new(|cx| InputState::new(window, cx).placeholder("~/bin/tracker"));
                 let fonts = [FontField::Terminal, FontField::Code, FontField::Ui]

@@ -14,7 +14,7 @@ use waddle_protocol::agent::Agent;
 use waddle_protocol::model::{ProjectInfo, SessionOption};
 use waddle_protocol::wire::ClientMsg;
 
-use super::Waddle;
+use super::{Leaving, Waddle};
 use crate::ui::{self, list_row};
 use crate::composer::{self, OptionChoices};
 use crate::theme;
@@ -199,7 +199,8 @@ impl Waddle {
     }
 
     fn close_new_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.new_task = None;
+        let gone = Leaving { new_task: self.new_task.take(), ..Default::default() };
+        self.leave(gone, window, cx);
         self.sync_views(window, cx);
     }
 
@@ -218,28 +219,21 @@ impl Waddle {
             }
             return cx.notify();
         }
-        let Some(form) = &mut self.new_task else { return };
-        let agent = form.agent;
-        let model = form.model.take();
-        let effort = form.effort.take();
-        let mode = form.mode.take();
-        let machine = form.machine.take();
-        let projects = std::mem::take(&mut form.projects);
-        let images = std::mem::take(&mut form.images);
-        self.new_task = None;
-        self.history.leave(self.layout.focused().0);
-        self.client.send(ClientMsg::CreateTask {
+        // Copies: the form still shows them while it fades out.
+        let msg = ClientMsg::CreateTask {
             text,
-            images,
-            agent,
-            model,
-            effort,
-            mode,
-            machine,
-            projects,
+            images: form.images.clone(),
+            agent: form.agent,
+            model: form.model.clone(),
+            effort: form.effort.clone(),
+            mode: form.mode.clone(),
+            machine: form.machine.clone(),
+            projects: form.projects.clone(),
             area: self.layout.area,
-        });
-        self.sync_views(window, cx);
+        };
+        self.history.leave(self.layout.focused().0);
+        self.client.send(msg);
+        self.close_new_task(window, cx);
     }
 
     fn reopen_task(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
@@ -615,7 +609,6 @@ impl Waddle {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(theme::scrim())
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_new_task(window, cx)))
                 .child(ui::panel(card, theme::pane()))
                 .into_any_element(),

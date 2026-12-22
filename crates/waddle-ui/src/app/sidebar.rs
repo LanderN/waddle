@@ -1,8 +1,10 @@
 //! The sidebar: actions on top, pinned bots, task cards with merge requests/chats/terminals,
 //! loose terminals, and the footer (see `sidebar_footer`) with the automations, clock and settings row.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
@@ -23,15 +25,74 @@ use super::commands::{MenuItems, fill_menu};
 use crate::ui::{self, hint, item_row, list_row, lit_row};
 use super::{Waddle, Target, names};
 use crate::actions::{self, Act};
-use crate::{platform, theme};
+use crate::{motion, platform, theme};
+
+/// What moves in the sidebar: the highlights of the active tab's task card or bot tile and of the row
+/// shown, and the order of the task cards.
+#[derive(Default)]
+pub(super) struct SideMotion {
+    card: Highlight,
+    row: Highlight,
+    order: motion::Order,
+}
+
+/// What comes after the task cards and moves along with them, among their keys.
+const REST: &str = "rest";
+
+#[derive(Default)]
+struct Highlight {
+    glide: Rc<RefCell<motion::Glide>>,
+    mark: motion::Mark,
+    /// The gliding highlight stands in for the item's own.
+    moving: bool,
+}
+
+impl Highlight {
+    fn to(&mut self, on: Option<String>, still: bool) -> bool {
+        self.moving = self.glide.borrow_mut().to(on.map(|k| SharedString::from(k).into()), still);
+        self.moving
+    }
+
+    /// The highlight on its way, over the list's items; it goes after them. Its colours are the
+    /// clear equals of the item's own, which it can't be drawn under.
+    fn over(&self, fill: Hsla, rim: Option<Hsla>) -> impl IntoElement + use<> {
+        let (glide, mark, moving) = (self.glide.clone(), self.mark.clone(), self.moving);
+        canvas(|_, _, _| {}, move |bounds, _, window, _| {
+            let at = glide.borrow_mut().draw(mark.take(), bounds.origin, window.content_mask().bounds);
+            let Some(at) = at.filter(|_| moving) else { return };
+            // The mark lies inside the item's rim.
+            let bounds = if rim.is_some() { at.bounds.dilate(px(1.)) } else { at.bounds };
+            window.paint_quad(quad(bounds, at.radius, fill, px(1.), rim.unwrap_or_default(), BorderStyle::default()));
+        }).absolute().inset_0()
+    }
+}
 
 impl Waddle {
-    pub(super) fn sidebar(&self, width: Rems, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn sidebar(&mut self, width: Rems, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let selected = self.selected();
         let shown = match self.layout.focused().1 {
             Content::Terminal { address, .. } => Some(address),
             _ => None,
         };
+        let tasks = self.tasks();
+        let on = |key: &Path| key.to_string_lossy().to_string();
+        // A bot's chat has its tile; any other has a row, in its task's card.
+        let bot = selected.clone().filter(|id| self.sessions.iter().any(|sv| &sv.session.id == id && sv.session.bot.is_some()));
+        let row = selected.clone().filter(|_| bot.is_none()).or(shown.clone());
+        let card = bot.or(self.layout.tab().task.as_deref().map(on));
+        let (motion, still) = (&mut self.side_motion, cx.reduce_motion());
+        let moving = [
+            motion.card.to(card, still),
+            motion.row.to(row, still),
+            motion.order.set(tasks.iter().map(|t| on(t).into()).chain((!tasks.is_empty()).then(|| REST.into())).collect(), still),
+        ];
+        if moving.contains(&true) { window.request_animation_frame() }
+        let this = &*self;
+        this.sidebar_panel(width, tasks, selected, shown, window, cx)
+    }
+
+    fn sidebar_panel(&self, width: Rems, tasks: Vec<PathBuf>, selected: Option<String>, shown: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let motion = &self.side_motion;
         let now_ms = platform::now_ms();
         let active_task = self.layout.tab().task.clone();
         let mut list = div()
@@ -43,17 +104,17 @@ impl Waddle {
             .flex_col()
             .gap(theme::ROW_GAP)
             .p(theme::LIST_PAD)
+            .child(motion.order.start(theme::card(), theme::card_radius()))
             .child(self.bots_heading(cx));
         let tiles: Vec<AnyElement> = self
             .bots
             .iter()
-            .map(|b| self.bot_tile(b, selected.as_deref(), cx))
+            .map(|b| self.bot_tile(b, selected.as_deref(), window, cx))
             .collect();
         if !tiles.is_empty() {
             list = list.child(div().grid().grid_cols(2).gap(theme::ROW_GAP).children(tiles));
         }
 
-        let tasks = self.tasks();
         let owner_task = |t: &TerminalInfo| owner_task(t, &tasks, &self.layout.split_tasks);
         if !tasks.is_empty() || !self.pending.is_empty() {
             list = list.child(section("Tasks"));
@@ -78,7 +139,9 @@ impl Waddle {
             );
             let repos = self.task_repos(task);
             let on = active_task.as_ref() == Some(task);
-            let card_bg = if on { theme::card_on() } else { theme::card() };
+            // While the highlight is on its way, the card waits for it unlit.
+            let lit = on && !motion.card.moving;
+            let card_bg = if lit { theme::card_on() } else { theme::card() };
             let mut card = div()
                 .flex_none()
                 .flex()
@@ -87,7 +150,7 @@ impl Waddle {
                 .mt(theme::LIST_PAD)
                 .mb(theme::CARD_GAP)
                 .when(!on, |d| d.hover(|s| s.bg(theme::card_hover())))
-                .child(self.task_heading(task, &repos, status, if on { card_bg } else { theme::card_hover() }, cx));
+                .child(self.task_heading(task, &repos, status, if on { card_bg } else { theme::card_hover() }, window, cx));
             let mut lines = self.review_lines(task, &repos, platform::is_touch(cx), width.0 < theme::SIDEBAR_NARROW.0);
             if let Some(target) = self.task_target(task).filter(|_| self.timer.is_some()) {
                 let id = format!("timer-{}", task.display());
@@ -147,14 +210,15 @@ impl Waddle {
                     time::ago_ms(sv.activity_ms, now_ms),
                     place,
                     items,
+                    window,
                     cx,
                     move |this, window, cx| this.select(&id, window, cx),
                 ));
             }
             for t in terminals {
-                rows.push(self.terminal_row(t, Some((task.clone(), &repos)), shown.as_deref(), cx));
+                rows.push(self.terminal_row(t, Some((task.clone(), &repos)), shown.as_deref(), window, cx));
             }
-            rows.extend(self.archived_rows(task, now_ms, cx));
+            rows.extend(self.archived_rows(task, now_ms, window, cx));
             if !rows.is_empty() {
                 card = card.child(
                     div()
@@ -167,21 +231,29 @@ impl Waddle {
                         .children(rows),
                 );
             }
-            let card = ui::surface(card, theme::card_radius(), card_bg);
-            list = list.child(if on { card.border_color(theme::card_on_edge()) } else { card });
+            let card = ui::surface(card, theme::card_radius(), card_bg)
+                .when(lit, |d| d.border_color(theme::card_on_edge()))
+                .when(on, |d| d.child(motion::mark(&motion.card.mark, theme::card_radius())));
+            let key = SharedString::from(task.to_string_lossy().to_string());
+            list = list.child(motion.order.item(key.clone(), card.opacity(motion.order.opacity(&key))));
         }
-        list = list.children(self.pending_rows(cx));
+        let mut rest = self.pending_rows(cx);
         let loose: Vec<&TerminalInfo> = self
             .others
             .iter()
             .filter(|t| owner_task(t).is_none() && !self.bots.iter().any(|b| self.in_bot_folder(t, b)))
             .collect();
         if !loose.is_empty() {
-            list = list.child(section("Terminals"));
+            rest.push(section("Terminals").into_any_element());
         }
         for t in loose {
-            list = list.child(self.terminal_row(t, None, shown.as_deref(), cx));
+            rest.push(self.terminal_row(t, None, shown.as_deref(), window, cx));
         }
+        if !rest.is_empty() {
+            list = list.child(motion.order.item(REST.into(), div().flex_none().flex().flex_col().gap(theme::ROW_GAP).children(rest)));
+        }
+        list = list.child(motion.card.over(theme::card_on_tint(), Some(theme::card_on_edge())))
+            .child(motion.row.over(theme::glass_hover(), None));
 
         let top = div()
             .flex()
@@ -324,7 +396,7 @@ impl Waddle {
     }
 
     /// `under` is the card's colour while the heading is hovered, which its hover actions sit on.
-    fn task_heading(&self, task: &Path, repos: &[String], status: Status, under: Hsla, cx: &mut Context<Self>) -> impl IntoElement {
+    fn task_heading(&self, task: &Path, repos: &[String], status: Status, under: Hsla, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let touch = platform::is_touch(cx);
         let key = task.to_string_lossy().to_string();
         let slug = task_name(task, &self.home);
@@ -421,7 +493,7 @@ impl Waddle {
                     .child(div().min_w_0().truncate().child(name.name)),
             )
             .when_some(time::split_machine(task).0, |d, m| d.child(machine_mark(format!("{key}-machine"), m.to_string())))
-            .child(theme::status_dot(status))
+            .child(motion::status_dot(format!("{key}-dot"), status, window, cx))
             .when(touch && editing, |d| d.child(self.issue_popover(task, "issue", cx)))
             .when_some(issue.filter(|_| !touch), |d, label| {
                 d.child(
@@ -603,7 +675,7 @@ impl Waddle {
             .when(self.can_create_bot(), |d| d.child(div().pt(theme::SECTION_GAP).child(popover)))
     }
 
-    fn bot_tile(&self, bot: &BotInfo, selected: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
+    fn bot_tile(&self, bot: &BotInfo, selected: Option<&str>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let name = bot.name.clone();
         let machine = bot.machine.clone();
         let session = self
@@ -617,6 +689,8 @@ impl Waddle {
             })
             .map(|sv| &sv.session);
         let on = session.is_some_and(|s| selected == Some(s.id.as_str()));
+        let highlight = &self.side_motion.card;
+        let lit = on && !highlight.moving;
         let mut items: MenuItems = vec![Some((Act::Open, Target::Bot(name.clone())))];
         if let Some(s) = session {
             items.extend(self.session_acts(&s.id).into_iter().map(|a| Some((a, Target::Bot(name.clone())))));
@@ -655,7 +729,7 @@ impl Waddle {
         let avatar = avatar
             .when_some(dot, |d, s| {
                 d.child(
-                    theme::status_dot(s)
+                    motion::status_dot(format!("bot-{name}-dot"), s, window, cx)
                         .size(theme::BOT_DOT)
                         .absolute()
                         .top(-theme::ROW_GAP)
@@ -729,10 +803,13 @@ impl Waddle {
             .items_center()
             .gap(theme::ICON_GAP)
             .cursor_pointer()
-            // Lit like the active tab's task card.
+            // Lit like the active tab's task card. While the highlight is on its way, the tile waits
+            // for it on a card's fill, which it is tinted over.
             .border_1()
-            .border_color(if on { theme::card_on_edge() } else { transparent_black() })
-            .when(on, |d| d.bg(theme::card_on()).child(theme::highlight(theme::CAPSULE)))
+            .border_color(if lit { theme::card_on_edge() } else { transparent_black() })
+            .when(on, |d| d.child(motion::mark(&highlight.mark, theme::CAPSULE)))
+            .when(on && !lit, |d| d.bg(theme::card()))
+            .when(lit, |d| d.bg(theme::card_on()).child(theme::highlight(theme::CAPSULE)))
             .when(!on, |d| d.hover(|s| s.bg(theme::selected())))
             .on_click(cx.listener(move |this, _, window, cx| this.open_bot(&n, window, cx)))
             .child(avatar.flex_none())
@@ -769,7 +846,7 @@ impl Waddle {
             .into_any_element()
     }
 
-    fn archived_rows(&self, task: &Path, now_ms: u64, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn archived_rows(&self, task: &Path, now_ms: u64, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let touch = platform::is_touch(cx);
         let mut chats: Vec<&SessionView> = self
             .sessions
@@ -789,7 +866,7 @@ impl Waddle {
                 if !this.show_archived.remove(&key) { this.show_archived.insert(key.clone()); }
                 cx.notify();
             }))
-            .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size(theme::ICON_XS))
+            .child(Icon::new(IconName::ChevronRight).size(theme::ICON_XS).rotate(motion::turned(format!("archived-{}", task.display()), open, window, cx)))
             .child(format!("Archived ({})", chats.len()));
         let mut rows = vec![toggle.into_any_element()];
         if open {
@@ -814,7 +891,7 @@ impl Waddle {
         rows
     }
 
-    fn terminal_row(&self, t: &TerminalInfo, task: Option<(PathBuf, &[String])>, shown: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
+    fn terminal_row(&self, t: &TerminalInfo, task: Option<(PathBuf, &[String])>, shown: Option<&str>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let name = self.terminal_title(&t.address, cx);
         let badge = task.is_none().then(|| t.machine()).flatten().map(|m| {
             machine_mark(format!("term-{}-machine", t.address), m.into()).into_any_element()
@@ -844,6 +921,7 @@ impl Waddle {
             None,
             place,
             vec![Some((Act::Open, target))],
+            window,
             cx,
             move |this, window, cx| this.run(Act::Open, open.clone(), window, cx),
         )
@@ -861,6 +939,7 @@ impl Waddle {
         right: Option<String>,
         note: Option<String>,
         items: MenuItems,
+        window: &mut Window,
         cx: &mut Context<Self>,
         click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> AnyElement {
@@ -868,12 +947,20 @@ impl Waddle {
         let waiting = theme::status_wants_owner(status);
         let id = SharedString::from(id);
         let weak = cx.entity().downgrade();
-        let row = if in_card {
-            card_row(id, on).py(if touch { theme::ROW_PAD_Y } else { theme::CARD_ROW_PAD_Y })
-        } else {
-            list_row(id, on).py(theme::ROW_PAD_Y)
+        let dot = motion::status_dot(format!("{id}-dot"), status, window, cx);
+        // While the highlight is on its way, the row waits for it unlit, under the pointer too.
+        let highlight = &self.side_motion.row;
+        let row = match (on && highlight.moving, in_card) {
+            (true, _) => lit_row(id, false, transparent_black()),
+            (_, true) => card_row(id, on),
+            (_, false) => list_row(id, on),
         };
-        row.items_center()
+        let (pad_x, pad_y) = match in_card {
+            true => (theme::CARD_ROW_PAD_X, if touch { theme::ROW_PAD_Y } else { theme::CARD_ROW_PAD_Y }),
+            false => (theme::ROW_PAD_X, theme::ROW_PAD_Y),
+        };
+        row.px(pad_x).py(pad_y).relative().items_center()
+            .when(on, |d| d.child(motion::mark(&highlight.mark, theme::CAPSULE)))
             .when(touch, |d| d.min_h(theme::TOUCH))
             .on_click(cx.listener(move |this, _, window, cx| click(this, window, cx)))
             .child(
@@ -884,7 +971,7 @@ impl Waddle {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(theme::status_dot(status)),
+                    .child(dot),
             )
             .child(
                 div()

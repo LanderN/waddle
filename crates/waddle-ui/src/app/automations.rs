@@ -15,7 +15,7 @@ use waddle_protocol::model::{Automation, AutomationRun, RunOutcome, TaskAutomati
 use waddle_protocol::wire::ClientMsg;
 
 use super::commands::dialog_with;
-use super::{Target, Waddle};
+use super::{Leaving, Target, Waddle};
 use crate::actions::Act;
 use crate::{platform, theme, ui};
 use crate::composer::OptionChoices;
@@ -127,11 +127,9 @@ impl Waddle {
         match automation {
             Some(a) => self.open_automation(Some(a), Tab::Settings, window, cx),
             None => {
-                self.automation_edit = None;
+                let gone = Leaving { automation_edit: self.automation_edit.take(), ..Default::default() };
+                self.leave(gone, window, cx);
                 self.sync_views(window, cx);
-                // Back on the Automations modal, whose keys `command_key` takes.
-                if self.modal.is_some() { window.focus(&self.focus, cx) }
-                cx.notify();
             }
         }
     }
