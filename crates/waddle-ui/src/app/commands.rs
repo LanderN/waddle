@@ -665,7 +665,7 @@ impl Waddle {
                 .occlude()
                 .p(if touch { theme::PANEL_PAD } else { theme::CARD_PAD })
                 .bg(theme::scrim())
-                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_image(window, cx)))
+                .on_click(cx.listener(|this, _, window, cx| this.close_image(window, cx)))
                 .child(
                     div()
                         .id("image-view")
@@ -685,6 +685,8 @@ impl Waddle {
                         )
                         .child(picture)
                         .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                            // A click beside the image is the scrim's, which closes it.
+                            if !this.image_view.is_over_image(ev.position) { return }
                             cx.stop_propagation();
                             if ev.click_count >= 2 {
                                 this.image_view.reset();
@@ -748,7 +750,7 @@ impl Waddle {
                         .cursor_pointer()
                         .bg(theme::selected())
                         .hover(|s| s.opacity(0.9))
-                        // Else the scrim's mouse down closes this image and the click the next.
+                        // Else the scrim's click closes the next image too.
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(close)
                         .child(Icon::new(IconName::Close).size(if touch { theme::ICON_LG } else { theme::ICON }).text_color(theme::text())),

@@ -90,6 +90,12 @@ impl ImageView {
         ))
     }
 
+    /// Whether the window position `at` is on the image.
+    pub fn is_over_image(&self, at: Point<Pixels>) -> bool {
+        let Some(view) = self.view.get() else { return false };
+        self.image_bounds().is_some_and(|b| b.contains(&(at - view.origin)))
+    }
+
     /// Whether the image is larger than the view on some side.
     pub fn pannable(&self) -> bool {
         self.view().is_some_and(|v| {
@@ -211,6 +217,9 @@ mod tests {
         assert_eq!(view(800., 600., None).scale(), Some(1.));
         let b = view(800., 600., Some((200., 100.))).image_bounds().unwrap();
         assert_eq!((b.origin, b.size), (point(px(300.), px(250.)), size(px(200.), px(100.))));
+        // In the window, the image starts at (400, 300).
+        let v = view(800., 600., Some((200., 100.)));
+        assert!(v.is_over_image(point(px(401.), px(301.))) && !v.is_over_image(point(px(399.), px(301.))));
     }
 
     #[test]
