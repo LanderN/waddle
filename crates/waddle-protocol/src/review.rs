@@ -64,6 +64,11 @@ pub struct RepoSnapshot {
     /// The repo's git folder, which outlives a worktree that is removed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git_dir: Option<String>,
+    /// The tree each turn began with and that tree with what the turn brought in by a rebase, pull
+    /// or branch switch, for turns that did. A turn's `before` is the latter; a session's is its
+    /// first turn's, and the diff takes it through each of these.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moved: Vec<(String, String)>,
 }
 
 /// One changed file's summary counts, stored in a `turn_snapshot` line or derived from tool calls.
@@ -398,16 +403,20 @@ pub fn find_turn<'a>(transcript: &Transcript, turns: &'a [TurnSummary], id: &str
         .or_else(|| turns.iter().find(|t| t.repos.iter().any(|r| r.after == id)))
 }
 
-/// Each repo's net range: its first `before` to its last `after`, unless those are the same.
+/// Each repo's net range: its first `before` to its last `after`, unless those are the same and
+/// nothing was brought in.
 fn merge_repos<'a>(repos: impl Iterator<Item = &'a RepoSnapshot>) -> Vec<RepoSnapshot> {
     let mut out: Vec<RepoSnapshot> = Vec::new();
     for r in repos {
         match out.iter_mut().find(|e| e.repo == r.repo) {
-            Some(known) => known.after = r.after.clone(),
+            Some(known) => {
+                known.after = r.after.clone();
+                known.moved.extend(r.moved.iter().cloned());
+            }
             None => out.push(r.clone()),
         }
     }
-    out.retain(|r| r.before != r.after);
+    out.retain(|r| r.before != r.after || !r.moved.is_empty());
     out
 }
 
@@ -1020,6 +1029,16 @@ rename to to.rs
             ..tool_review_files(&t, 0..t.items.len()).remove(0) };
         let merged = merge_files(vec![git], tool_review_files(&t, 0..t.items.len()));
         assert_eq!(merged.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["/repo/src/new.rs", "/etc/other.json", "/repo/.env", "/private/tmp/x"]);
+    }
+
+    #[test]
+    fn a_sessions_range_keeps_what_each_turn_brought_in() {
+        let repo = |before: &str, after: &str, moved: &[(&str, &str)]| RepoSnapshot { repo: "/repo".into(), before: before.into(), after: after.into(),
+            earlier: false, git_dir: None, moved: moved.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect() };
+        // The middle turn only pulled.
+        let turns = [repo("1", "2", &[]), repo("3", "3", &[("2", "3")]), repo("5", "6", &[("4", "5")])];
+        assert_eq!(merge_repos(turns.iter()), [repo("1", "6", &[("2", "3"), ("4", "5")])]);
+        assert!(merge_repos([repo("1", "2", &[]), repo("2", "1", &[])].iter()).is_empty());
     }
 
     #[test]

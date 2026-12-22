@@ -149,23 +149,28 @@ impl Captures {
             };
             let Some(after) = capture(repo, &self.store, start) else { unrecorded = true; continue };
             omitted += after.omitted;
-            let (before_oid, earlier) = match start {
-                Some(c) => (c.tree.clone(), false),
+            let (start_oid, head, earlier) = match start {
+                Some(c) => (c.tree.clone(), c.head.clone(), false),
                 None => {
-                    let (tree, existed) = tree_at(repo, &self.store, before.at);
-                    (tree, existed && commit_tree(repo, &self.store, "HEAD").as_ref() != Some(&after.tree))
+                    let (commit, existed) = commit_at(repo, &self.store, "HEAD", before.at);
+                    let tree = commit.as_ref().and_then(|c| commit_tree(repo, &self.store, c)).unwrap_or_else(|| EMPTY_TREE.to_string());
+                    let head = commit.zip(repo.head.as_ref()).map(|(commit, h)| Head { commit, branch: h.branch.clone() });
+                    (tree, head, existed && commit_tree(repo, &self.store, "HEAD").as_ref() != Some(&after.tree))
                 }
             };
-            if before_oid == after.tree {
+            let before_oid = head.and_then(|h| without_incoming(repo, &self.store, &h, &start_oid, before.at)).unwrap_or_else(|| start_oid.clone());
+            let moved = if before_oid == start_oid { vec![] } else { vec![(start_oid, before_oid.clone())] };
+            if before_oid == after.tree && moved.is_empty() {
                 continue;
             }
             let mut repo_files = diff_summary(repo, &self.store, &before_oid, &after.tree);
-            if repo_files.is_empty() {
+            // Without files, the session's diff still needs to know what came in.
+            if repo_files.is_empty() && moved.is_empty() {
                 continue;
             }
             omitted += repo_files.len().saturating_sub(MAX_FILES);
             repo_files.truncate(MAX_FILES);
-            repos.push(RepoSnapshot { repo: repo.root.to_string_lossy().into_owned(), before: before_oid, after: after.tree, earlier,
+            repos.push(RepoSnapshot { repo: repo.root.to_string_lossy().into_owned(), before: before_oid, after: after.tree, earlier, moved,
                 git_dir: Some(repo.git_dir.to_string_lossy().into_owned()) });
             files.extend(repo_files);
         }
@@ -192,17 +197,30 @@ struct Repo {
     objects: PathBuf,
     /// The git folder all worktrees of the repo share.
     git_dir: PathBuf,
+    /// None without commits or on no branch.
+    head: Option<Head>,
+}
+
+#[derive(Clone)]
+struct Head {
+    commit: String,
+    /// In full, `refs/heads/…`.
+    branch: String,
 }
 
 impl Repo {
     fn find(dir: &Path) -> Option<Repo> {
         let out = Command::new("git").arg("-C").arg(dir)
-            .args(["rev-parse", "--show-toplevel", "--git-path", "index", "--git-path", "objects", "--git-common-dir"])
+            .args(["rev-parse", "--show-toplevel", "--git-path", "index", "--git-path", "objects", "--git-common-dir",
+                "HEAD", "--symbolic-full-name", "HEAD"])
             .output().ok()?;
-        if !out.status.success() {
-            return None;
-        }
+        // Git fails on `HEAD` in a repo without commits, after printing the paths.
         let text = String::from_utf8(out.stdout).ok()?;
+        let head = text.lines().skip(4).collect::<Vec<_>>();
+        let head = match head[..] {
+            [commit, branch] if branch.starts_with("refs/heads/") => Some(Head { commit: commit.into(), branch: branch.into() }),
+            _ => None,
+        };
         // Git gives the last three relative to `dir`.
         let mut lines = text.lines().map(|l| dir.join(l));
         let (root, index, objects, git_dir) = (lines.next()?, lines.next()?, lines.next()?, lines.next()?);
@@ -211,13 +229,14 @@ impl Repo {
             index,
             objects: std::fs::canonicalize(objects).ok()?,
             git_dir: std::fs::canonicalize(git_dir).ok()?,
+            head,
         })
     }
 
     /// The repo of `git_dir`, without a working tree: for reading trees when that is gone.
     fn bare(git_dir: &Path) -> Option<Repo> {
         let objects = std::fs::canonicalize(git_dir.join("objects")).ok()?;
-        Some(Repo { root: git_dir.into(), index: git_dir.join("index"), objects, git_dir: git_dir.into() })
+        Some(Repo { root: git_dir.into(), index: git_dir.join("index"), objects, git_dir: git_dir.into(), head: None })
     }
 
     /// Git in this repo, reading and writing objects in `store` on top of the repo's own.
@@ -279,23 +298,77 @@ fn commit_tree(repo: &Repo, store: &Path, commit: &str) -> Option<String> {
     stdout_line(repo.git(store).args(["rev-parse", "--verify"]).arg(format!("{commit}^{{tree}}")))
 }
 
-/// The tree of the commit `repo` was at when the turn began at `since`, for a repo linked during the
-/// turn, and whether its checkout existed then. A worktree or clone made since starts at its first
-/// commit in the reflog.
-fn tree_at(repo: &Repo, store: &Path, since: i64) -> (String, bool) {
-    let log = repo.git(store).args(["log", "-g", "--no-show-signature", "--date=unix", "--format=%gd %H %gs", "HEAD"])
+/// The commit `name` (`HEAD` or a branch) was at when the turn began at `since`, none for one that
+/// had no commits, and whether it existed then. A worktree, clone or branch made since starts at its
+/// first commit in the reflog.
+fn commit_at(repo: &Repo, store: &Path, name: &str, since: i64) -> (Option<String>, bool) {
+    let log = repo.git(store).args(["log", "-g", "--no-show-signature", "--date=unix", "--format=%gd %H %gs", name, "--"])
         .output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
-    let mut commit = Some("HEAD".to_string());
+    let mut commit = Some(name.to_string());
     let mut existed = true;
-    // Newest first: `HEAD@{<seconds>} <commit> <what happened>`.
+    // Newest first: `<name>@{<seconds>} <commit> <what happened>`.
     for line in log.lines() {
-        let Some((at, (hash, what))) = line.strip_prefix("HEAD@{").and_then(|l| l.split_once("} "))
+        let Some((at, (hash, what))) = line.split_once("@{").and_then(|(_, l)| l.split_once("} "))
             .and_then(|(at, l)| Some((at.parse::<i64>().ok()?, l.split_once(' ')?))) else { continue };
         existed = at <= since;
         commit = (existed || !what.starts_with("commit (initial)")).then(|| hash.to_string());
         if existed { break }
     }
-    (commit.and_then(|c| commit_tree(repo, store, &c)).unwrap_or_else(|| EMPTY_TREE.to_string()), existed)
+    (commit, existed)
+}
+
+/// `tree`, the working tree at `start` when the turn began at `since`, with what the turn brought in
+/// but did not make: the branch it switched to, and the commits of the remotes' default branches
+/// that a rebase, pull or merge put under its own. None when `HEAD` did not move or git can't tell.
+fn without_incoming(repo: &Repo, store: &Path, start: &Head, tree: &str, since: i64) -> Option<String> {
+    let end = repo.head.as_ref().filter(|h| h.commit != start.commit)?;
+    let ident = stdout_line(repo.git(store).args(["var", "GIT_COMMITTER_IDENT"]))?;
+    let me = ident.split_once('<')?.1.split_once('>')?.0;
+    let (mut tree, mut from) = (tree.to_string(), start.commit.clone());
+    if end.branch != start.branch {
+        let there = commit_at(repo, store, &end.branch, since).0?;
+        tree = replay(repo, store, &tree, &from, &there, me, since)?;
+        from = there;
+    }
+    let defaults = repo.git(store).args(["for-each-ref", "--format=%(objectname)", "refs/remotes/*/HEAD"]).output().ok()?;
+    let defaults = String::from_utf8(defaults.stdout).ok()?;
+    let base = |commit: &str| {
+        if defaults.is_empty() { return None }
+        stdout_line(repo.git(store).args(["merge-base", commit]).args(defaults.lines()))
+    };
+    let rebased = base(&from).zip(base(&end.commit)).and_then(|(old, new)| replay(repo, store, &tree, &old, &new, me, since));
+    Some(rebased.unwrap_or(tree))
+}
+
+/// `tree` with the changes between the commits `from` and `to`, except those of commits `me` made
+/// since the turn began: one it pushed to the default branch is still its own. Commits are told by
+/// date and email, since the worktree they were made in can be gone with its reflog.
+fn replay(repo: &Repo, store: &Path, tree: &str, from: &str, to: &str, me: &str, since: i64) -> Option<String> {
+    if from == to { return Some(tree.to_string()) }
+    let log = repo.git(store).args(["log", "--no-show-signature", "--no-merges", "--topo-order", "--format=%ct%x09%ae%x09%ce%x09%H%x09%P"])
+        .arg(format!("{from}..{to}")).arg("--").output().ok().filter(|o| o.status.success())?;
+    let mut incoming = to.to_string();
+    for line in String::from_utf8_lossy(&log.stdout).lines() {
+        let [at, author, committer, commit, parent] = line.split('\t').collect::<Vec<_>>()[..] else { return None };
+        if at.parse::<i64>().ok()? >= since && (author == me || committer == me) {
+            incoming = merge(repo, store, commit, &incoming, if parent.is_empty() { EMPTY_TREE } else { parent })?;
+        }
+    }
+    merge(repo, store, from, &incoming, tree)
+}
+
+/// The tree of `ours` with the changes from `base` to `theirs`. Lines both changed are as in
+/// `theirs`, so that a conflict the turn resolved shows as an edit of the lines it began with. None
+/// on any other conflict, such as an edited file that was deleted.
+fn merge(repo: &Repo, store: &Path, base: &str, ours: &str, theirs: &str) -> Option<String> {
+    if ours == theirs { return Some(ours.to_string()) }
+    // Without it git would write to the repo.
+    if !store.join("objects").is_dir() { return None }
+    // No attributes: they can name a merge driver, a command of the repo's. No directory renames:
+    // they would move untracked files that the real merge leaves in place.
+    stdout_line(repo.git(store).args(["-c", "core.attributesFile=/dev/null", "-c", "merge.directoryRenames=false"])
+        .arg(format!("--attr-source={EMPTY_TREE}"))
+        .args(["merge-tree", "--write-tree", "--no-messages", "-X", "theirs"]).arg(format!("--merge-base={base}")).args([ours, theirs]))
 }
 
 /// A disposable copy of a repo's index.
@@ -330,6 +403,7 @@ impl Drop for TempIndex {
 /// A working tree as captured.
 struct Capture {
     tree: String,
+    head: Option<Head>,
     index: TempIndex,
     /// The untracked files in `tree`, relative to the repo, and their size together.
     untracked: Vec<PathBuf>,
@@ -405,7 +479,7 @@ fn capture(repo: &Repo, store: &Path, before: Option<&Capture>) -> Option<Captur
     update(&["--add", "--remove"], &added)?;
     let tree = stdout_line(git().arg("write-tree"));
     let _ = std::fs::remove_dir_all(&lfs);
-    Some(Capture { tree: tree?, index, untracked, bytes, skipped, omitted })
+    Some(Capture { tree: tree?, head: repo.head.clone(), index, untracked, bytes, skipped, omitted })
 }
 
 /// Computes per-file added/removed/status summary between two tree OIDs in `repo`.
@@ -514,10 +588,11 @@ pub fn load_diff(store: &Path, repos: &[RepoSnapshot]) -> ReviewDiff {
 }
 
 fn read_diff(repo: &Repo, store: &Path, snap: &RepoSnapshot) -> Option<Vec<ReviewFile>> {
+    let before = snap.moved.iter().try_fold(snap.before.clone(), |b, (from, to)| merge(repo, store, from, to, &b)).unwrap_or_else(|| snap.before.clone());
     // The parser reads git's default format, whatever the user's config says.
     let mut child = repo.git(store)
         .args(["-c", "diff.suppressBlankEmpty=false", "diff", "-U3", "--no-ext-diff", "--no-textconv", "--no-color", "--find-renames", "--submodule=short",
-            "--src-prefix=a/", "--dst-prefix=b/", &snap.before, &snap.after])
+            "--src-prefix=a/", "--dst-prefix=b/", &before, &snap.after])
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
@@ -824,6 +899,188 @@ mod tests {
 
         std::fs::remove_dir_all(f.store()).unwrap();
         assert_eq!(load_diff(&f.store(), &made).unread, [task.join("made").to_str().unwrap()]);
+    }
+
+    impl Fixture {
+        /// On `main`, with `origin`'s default branch at the same commit.
+        fn with_remote(name: &str) -> Fixture {
+            let f = Fixture::new(name);
+            f.git(&["branch", "-M", "main"]);
+            f.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+            f.git(&["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+            f.git(&["worktree", "add", "-q", "--detach", "../upstream"]);
+            f
+        }
+
+        /// A colleague's commit on `origin/main`, fetched.
+        fn incoming(&self, path: &str, text: &str) {
+            let dir = self.0.join("upstream");
+            let git = |args: &[&str]| self.git(&[&["-C", dir.to_str().unwrap(), "-c", "user.email=colleague@example.com"], args].concat());
+            git(&["reset", "-q", "--hard", "origin/main"]);
+            std::fs::write(dir.join(path), text).unwrap();
+            git(&["add", "."]);
+            git(&["commit", "-q", "-m", path]);
+            git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        }
+
+        fn commit(&self, path: &str, text: &str) {
+            self.write(path, text);
+            self.git(&["add", path]);
+            self.git(&["commit", "-q", "-m", path]);
+        }
+
+        /// What a turn that does `f` is said to change, as `<path> +<added> -<removed>`.
+        fn turn(&self, tracker: &mut TurnTracker, f: impl FnOnce()) -> (Vec<String>, Vec<RepoSnapshot>) {
+            // Commits and the reflog count in seconds.
+            let next_second = || std::thread::sleep(Duration::from_millis(1100));
+            next_second();
+            tracker.begin();
+            next_second();
+            f();
+            let Some(snap) = tracker.finish() else { return (vec![], vec![]) };
+            let root = format!("{}/", self.repo().display());
+            let changed = files(&snap).iter().map(|f| format!("{} +{} -{}", f.path.strip_prefix(&root).unwrap(), f.added, f.removed)).collect();
+            let repos = repos(&snap);
+            let loaded = load_diff(&self.store(), &repos).files;
+            assert_eq!(changed, loaded.iter().map(|f| format!("{} +{} -{}", f.repo_rel.as_deref().unwrap(), f.added, f.removed)).collect::<Vec<_>>());
+            (changed, repos)
+        }
+    }
+
+    #[test]
+    fn a_turn_leaves_out_what_a_rebase_pull_or_merge_brings_in() {
+        let f = Fixture::with_remote("rebase");
+        let mut t = f.tracker();
+        f.git(&["checkout", "-q", "-b", "feature"]);
+        f.commit("older.txt", "older\n");
+        f.write("a.txt", "dirty\nline2\nline3\nline4\nline5\n");
+        let (changed, first) = f.turn(&mut t, || f.commit("own.txt", "own\n"));
+        assert_eq!(changed, ["own.txt +1 -0"]);
+        assert!(first[0].moved.is_empty());
+
+        f.incoming("theirs.txt", "theirs\n");
+        let (changed, second) = f.turn(&mut t, || {
+            f.git(&["rebase", "-q", "--autostash", "origin/main"]);
+            f.commit("own2.txt", "own\n");
+            f.git(&["commit", "-q", "--amend", "-m", "amended"]);
+            f.write("uncommitted.txt", "own\n");
+        });
+        assert_eq!(changed, ["own2.txt +1 -0", "uncommitted.txt +1 -0"]);
+
+        // Fast-forwarding a dirty checkout makes no card, yet the session's diff knows of it.
+        f.git(&["checkout", "-q", "-B", "main", "origin/main"]);
+        f.incoming("theirs2.txt", "theirs\n");
+        let (changed, third) = f.turn(&mut t, || { f.git(&["merge", "-q", "--ff-only", "origin/main"]); });
+        assert!(changed.is_empty());
+        assert_eq!(third[0].before, third[0].after);
+
+        f.git(&["checkout", "-q", "feature"]);
+        let (changed, fourth) = f.turn(&mut t, || {
+            f.git(&["reset", "-q", "--soft", "HEAD~2"]);
+            f.git(&["commit", "-q", "-m", "squashed"]);
+            f.git(&["merge", "-q", "--no-edit", "origin/main"]);
+            f.commit("own.txt", "own\nmore\n");
+        });
+        assert_eq!(changed, ["own.txt +1 -0"]);
+
+        let session = RepoSnapshot { after: fourth[0].after.clone(), moved: [&second, &third, &fourth].iter().flat_map(|r| r[0].moved.clone()).collect(), ..first[0].clone() };
+        let files = load_diff(&f.store(), &[session]).files;
+        assert_eq!(files.iter().map(|f| f.repo_rel.as_deref().unwrap()).collect::<Vec<_>>(), ["own.txt", "own2.txt", "uncommitted.txt"]);
+    }
+
+    #[test]
+    fn commits_a_turn_makes_on_the_default_branch_stay_its_own_once_pushed() {
+        let f = Fixture::with_remote("pushed");
+        let mut t = f.tracker();
+        let git_dir = std::cell::RefCell::new(vec![]);
+        let (changed, _) = f.turn(&mut t, || {
+            f.commit("own.txt", "own\n");
+            f.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+            f.incoming("theirs.txt", "theirs\n");
+            f.git(&["merge", "-q", "--ff-only", "origin/main"]);
+            f.commit("own2.txt", "own\n");
+            *git_dir.borrow_mut() = f.git_dir();
+        });
+        assert_eq!(changed, ["own.txt +1 -0", "own2.txt +1 -0"]);
+        assert!(*git_dir.borrow() == f.git_dir(), "the snapshot wrote into .git");
+
+        // Without a remote's default branch, all of it counts.
+        f.git(&["symbolic-ref", "-d", "refs/remotes/origin/HEAD"]);
+        f.incoming("theirs2.txt", "theirs\n");
+        let (changed, _) = f.turn(&mut t, || { f.git(&["merge", "-q", "--no-edit", "origin/main"]); });
+        assert_eq!(changed, ["theirs2.txt +1 -0"]);
+    }
+
+    #[test]
+    fn a_conflict_resolved_in_a_rebase_is_the_turns_edit() {
+        let f = Fixture::with_remote("conflict");
+        let mut t = f.tracker();
+        f.git(&["checkout", "-q", "-b", "feature"]);
+        f.commit("a.txt", "line1\nmine\nline3\nline4\nline5\n");
+        f.incoming("a.txt", "line1\ntheirs\nline3\nline4\nline5 theirs\n");
+        f.incoming("theirs.txt", "theirs\n");
+        let rebase = |resolve: &dyn Fn()| {
+            let out = Command::new("git").arg("-C").arg(f.repo()).args(["rebase", "origin/main"]).output().unwrap();
+            assert!(!out.status.success());
+            resolve();
+            f.git(&["-c", "core.editor=true", "rebase", "--continue"]);
+        };
+        let (changed, _) = f.turn(&mut t, || rebase(&|| {
+            f.write("a.txt", "line1\nmine and theirs\nline3\nline4\nline5 theirs\n");
+            f.git(&["add", "a.txt"]);
+        }));
+        assert_eq!(changed, ["a.txt +1 -1"]);
+
+        // One that isn't of lines can't be replayed: everything counts.
+        f.incoming("theirs2.txt", "theirs\n");
+        f.git(&["-C", "../upstream", "rm", "-q", "a.txt"]);
+        f.git(&["-C", "../upstream", "-c", "user.email=colleague@example.com", "commit", "-q", "-m", "rm"]);
+        f.git(&["-C", "../upstream", "update-ref", "refs/remotes/origin/main", "HEAD"]);
+        let (changed, _) = f.turn(&mut t, || rebase(&|| { f.git(&["add", "a.txt"]); }));
+        assert_eq!(changed, ["theirs2.txt +1 -0"]);
+    }
+
+    #[test]
+    fn a_turn_that_switches_branch_is_compared_with_that_branch() {
+        let f = Fixture::with_remote("switch");
+        let mut t = f.tracker();
+        f.git(&["checkout", "-q", "-b", "other"]);
+        f.commit("other.txt", "other\n");
+        f.git(&["checkout", "-q", "main"]);
+        f.write("dirty.txt", "dirty\n");
+        f.incoming("theirs.txt", "theirs\n");
+        let (changed, _) = f.turn(&mut t, || {
+            f.git(&["checkout", "-q", "other"]);
+            f.git(&["rebase", "-q", "origin/main"]);
+            f.commit("own.txt", "own\n");
+        });
+        assert_eq!(changed, ["own.txt +1 -0"]);
+
+        // A branch made during the turn, stacked on one of another remote.
+        f.git(&["update-ref", "refs/remotes/fork/base", "HEAD"]);
+        f.git(&["checkout", "-q", "main"]);
+        let (changed, _) = f.turn(&mut t, || {
+            f.git(&["checkout", "-q", "-b", "stacked", "fork/base"]);
+            f.commit("own2.txt", "own\n");
+            f.git(&["checkout", "-q", "-b", "on-top"]);
+            f.commit("own3.txt", "own\n");
+        });
+        assert_eq!(changed, ["own2.txt +1 -0", "own3.txt +1 -0"]);
+
+        // Rebased with the branch it is stacked on.
+        f.incoming("theirs2.txt", "theirs\n");
+        let (changed, _) = f.turn(&mut t, || {
+            f.git(&["rebase", "-q", "--update-refs", "origin/main"]);
+            f.commit("own4.txt", "own\n");
+        });
+        assert_eq!(changed, ["own4.txt +1 -0"]);
+
+        f.incoming("theirs3.txt", "three\n");
+        let (changed, _) = f.turn(&mut t, || {
+            f.git(&["checkout", "-q", "--detach", "origin/main"]);
+            f.write("own5.txt", "five\n");
+        });
+        assert!(changed.contains(&"theirs3.txt +1 -0".to_string()) && changed.contains(&"own5.txt +1 -0".to_string()));
     }
 
     #[test]

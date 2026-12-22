@@ -392,8 +392,13 @@ track for a running subagent or the call claude's turn waits on, else the tool's
   writing to it; the agent's own edits show for files git doesn't list: those outside a repo,
   ignored or in a submodule, and those of older sessions. A turn lasts until its background subagents
   are done: its card comes then, and messages sent before that belong to it. Edits made in the same repo by others during
-  a turn (another chat, your editor) are attributed to it, and so are the files a rebase or pull
-  brings in. A repo linked during a turn is compared with
+  a turn (another chat, your editor) are attributed to it. What a rebase, pull or merge brings in from
+  the remote's default branch is left out, except commits made during the turn with your git email;
+  the lines of a conflict resolved on the way show as edits of the lines the turn began with. After a
+  switch to another branch, the turn is compared with that branch as it was when the turn began, or
+  where it was made during the turn. What comes in from any other branch counts as the turn's, and so
+  does everything when git can't tell: no remote with a default branch (`refs/remotes/<remote>/HEAD`),
+  a detached `HEAD`, a conflict over a deleted or renamed file, or git older than 2.45. A repo linked during a turn is compared with
   the commit it was at when the turn began; if its checkout is older than the turn and has uncommitted
   changes, the card and the pane say that the diff may include earlier ones. New files that git doesn't track are left
   out above 5 MiB each, or beyond 2000 files or 100 MiB per repo, and a turn lists at most 2000
