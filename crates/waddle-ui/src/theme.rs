@@ -111,11 +111,6 @@ pub fn glass_active() -> Hsla {
     rgba(0xffffff0a)
 }
 
-/// Over `card`, this makes `card_on`.
-pub fn card_on_tint() -> Hsla {
-    rgba(0x8fb4ff20)
-}
-
 /// The rim of the active tab's task card or bot tile.
 pub fn card_on_edge() -> Hsla {
     rgba(0x8fb4ff59)

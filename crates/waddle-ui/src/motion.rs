@@ -20,7 +20,7 @@ const fn ms(n: u64) -> Duration {
 
 /// The sidebar sliding and panes moving to a new place.
 pub const PLACE: Duration = ms(260);
-/// A highlight or thumb gliding to another item.
+/// The thumb of a segmented choice gliding to another option.
 pub const GLIDE: Duration = ms(240);
 /// Cards moving to a new place in their list.
 pub const REORDER: Duration = ms(320);

@@ -1,10 +1,8 @@
 //! The sidebar: actions on top, pinned bots, task cards with merge requests/chats/terminals,
 //! loose terminals, and the footer (see `sidebar_footer`) with the automations, clock and settings row.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
@@ -27,45 +25,8 @@ use super::{Waddle, Target, names};
 use crate::actions::{self, Act};
 use crate::{motion, platform, theme};
 
-/// What moves in the sidebar: the highlights of the active tab's task card or bot tile and of the row
-/// shown, and the order of the task cards.
-#[derive(Default)]
-pub(super) struct SideMotion {
-    card: Highlight,
-    row: Highlight,
-    order: motion::Order,
-}
-
 /// What comes after the task cards and moves along with them, among their keys.
 const REST: &str = "rest";
-
-#[derive(Default)]
-struct Highlight {
-    glide: Rc<RefCell<motion::Glide>>,
-    mark: motion::Mark,
-    /// The gliding highlight stands in for the item's own.
-    moving: bool,
-}
-
-impl Highlight {
-    fn to(&mut self, on: Option<String>, still: bool) -> bool {
-        self.moving = self.glide.borrow_mut().to(on.map(|k| SharedString::from(k).into()), still);
-        self.moving
-    }
-
-    /// The highlight on its way, over the list's items; it goes after them. Its colours are the
-    /// clear equals of the item's own, which it can't be drawn under.
-    fn over(&self, fill: Hsla, rim: Option<Hsla>) -> impl IntoElement + use<> {
-        let (glide, mark, moving) = (self.glide.clone(), self.mark.clone(), self.moving);
-        canvas(|_, _, _| {}, move |bounds, _, window, _| {
-            let at = glide.borrow_mut().draw(mark.take(), bounds.origin, window.content_mask().bounds);
-            let Some(at) = at.filter(|_| moving) else { return };
-            // The mark lies inside the item's rim.
-            let bounds = if rim.is_some() { at.bounds.dilate(px(1.)) } else { at.bounds };
-            window.paint_quad(quad(bounds, at.radius, fill, px(1.), rim.unwrap_or_default(), BorderStyle::default()));
-        }).absolute().inset_0()
-    }
-}
 
 impl Waddle {
     pub(super) fn sidebar(&mut self, width: Rems, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -76,23 +37,14 @@ impl Waddle {
         };
         let tasks = self.tasks();
         let on = |key: &Path| key.to_string_lossy().to_string();
-        // A bot's chat has its tile; any other has a row, in its task's card.
-        let bot = selected.clone().filter(|id| self.sessions.iter().any(|sv| &sv.session.id == id && sv.session.bot.is_some()));
-        let row = selected.clone().filter(|_| bot.is_none()).or(shown.clone());
-        let card = bot.or(self.layout.tab().task.as_deref().map(on));
-        let (motion, still) = (&mut self.side_motion, cx.reduce_motion());
-        let moving = [
-            motion.card.to(card, still),
-            motion.row.to(row, still),
-            motion.order.set(tasks.iter().map(|t| on(t).into()).chain((!tasks.is_empty()).then(|| REST.into())).collect(), still),
-        ];
-        if moving.contains(&true) { window.request_animation_frame() }
+        let keys = tasks.iter().map(|t| on(t).into()).chain((!tasks.is_empty()).then(|| REST.into())).collect();
+        if self.card_order.set(keys, cx.reduce_motion()) { window.request_animation_frame() }
         let this = &*self;
         this.sidebar_panel(width, tasks, selected, shown, window, cx)
     }
 
     fn sidebar_panel(&self, width: Rems, tasks: Vec<PathBuf>, selected: Option<String>, shown: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let motion = &self.side_motion;
+        let order = &self.card_order;
         let now_ms = platform::now_ms();
         let active_task = self.layout.tab().task.clone();
         let mut list = div()
@@ -104,7 +56,7 @@ impl Waddle {
             .flex_col()
             .gap(theme::ROW_GAP)
             .p(theme::LIST_PAD)
-            .child(motion.order.start(theme::card(), theme::card_radius()))
+            .child(order.start(theme::card(), theme::card_radius()))
             .child(self.bots_heading(cx));
         let tiles: Vec<AnyElement> = self
             .bots
@@ -139,9 +91,7 @@ impl Waddle {
             );
             let repos = self.task_repos(task);
             let on = active_task.as_ref() == Some(task);
-            // While the highlight is on its way, the card waits for it unlit.
-            let lit = on && !motion.card.moving;
-            let card_bg = if lit { theme::card_on() } else { theme::card() };
+            let card_bg = if on { theme::card_on() } else { theme::card() };
             let mut card = div()
                 .flex_none()
                 .flex()
@@ -232,10 +182,9 @@ impl Waddle {
                 );
             }
             let card = ui::surface(card, theme::card_radius(), card_bg)
-                .when(lit, |d| d.border_color(theme::card_on_edge()))
-                .when(on, |d| d.child(motion::mark(&motion.card.mark, theme::card_radius())));
+                .when(on, |d| d.border_color(theme::card_on_edge()));
             let key = SharedString::from(task.to_string_lossy().to_string());
-            list = list.child(motion.order.item(key.clone(), card.opacity(motion.order.opacity(&key))));
+            list = list.child(order.item(key.clone(), card.opacity(order.opacity(&key))));
         }
         let mut rest = self.pending_rows(cx);
         let loose: Vec<&TerminalInfo> = self
@@ -250,10 +199,8 @@ impl Waddle {
             rest.push(self.terminal_row(t, None, shown.as_deref(), window, cx));
         }
         if !rest.is_empty() {
-            list = list.child(motion.order.item(REST.into(), div().flex_none().flex().flex_col().gap(theme::ROW_GAP).children(rest)));
+            list = list.child(order.item(REST.into(), div().flex_none().flex().flex_col().gap(theme::ROW_GAP).children(rest)));
         }
-        list = list.child(motion.card.over(theme::card_on_tint(), Some(theme::card_on_edge())))
-            .child(motion.row.over(theme::glass_hover(), None));
 
         let top = div()
             .flex()
@@ -689,8 +636,6 @@ impl Waddle {
             })
             .map(|sv| &sv.session);
         let on = session.is_some_and(|s| selected == Some(s.id.as_str()));
-        let highlight = &self.side_motion.card;
-        let lit = on && !highlight.moving;
         let mut items: MenuItems = vec![Some((Act::Open, Target::Bot(name.clone())))];
         if let Some(s) = session {
             items.extend(self.session_acts(&s.id).into_iter().map(|a| Some((a, Target::Bot(name.clone())))));
@@ -803,13 +748,10 @@ impl Waddle {
             .items_center()
             .gap(theme::ICON_GAP)
             .cursor_pointer()
-            // Lit like the active tab's task card. While the highlight is on its way, the tile waits
-            // for it on a card's fill, which it is tinted over.
+            // Lit like the active tab's task card.
             .border_1()
-            .border_color(if lit { theme::card_on_edge() } else { transparent_black() })
-            .when(on, |d| d.child(motion::mark(&highlight.mark, theme::CAPSULE)))
-            .when(on && !lit, |d| d.bg(theme::card()))
-            .when(lit, |d| d.bg(theme::card_on()).child(theme::highlight(theme::CAPSULE)))
+            .border_color(if on { theme::card_on_edge() } else { transparent_black() })
+            .when(on, |d| d.bg(theme::card_on()).child(theme::highlight(theme::CAPSULE)))
             .when(!on, |d| d.hover(|s| s.bg(theme::selected())))
             .on_click(cx.listener(move |this, _, window, cx| this.open_bot(&n, window, cx)))
             .child(avatar.flex_none())
@@ -948,19 +890,12 @@ impl Waddle {
         let id = SharedString::from(id);
         let weak = cx.entity().downgrade();
         let dot = motion::status_dot(format!("{id}-dot"), status, window, cx);
-        // While the highlight is on its way, the row waits for it unlit, under the pointer too.
-        let highlight = &self.side_motion.row;
-        let row = match (on && highlight.moving, in_card) {
-            (true, _) => lit_row(id, false, transparent_black()),
-            (_, true) => card_row(id, on),
-            (_, false) => list_row(id, on),
+        let row = if in_card {
+            card_row(id, on).py(if touch { theme::ROW_PAD_Y } else { theme::CARD_ROW_PAD_Y })
+        } else {
+            list_row(id, on).py(theme::ROW_PAD_Y)
         };
-        let (pad_x, pad_y) = match in_card {
-            true => (theme::CARD_ROW_PAD_X, if touch { theme::ROW_PAD_Y } else { theme::CARD_ROW_PAD_Y }),
-            false => (theme::ROW_PAD_X, theme::ROW_PAD_Y),
-        };
-        row.px(pad_x).py(pad_y).relative().items_center()
-            .when(on, |d| d.child(motion::mark(&highlight.mark, theme::CAPSULE)))
+        row.items_center()
             .when(touch, |d| d.min_h(theme::TOUCH))
             .on_click(cx.listener(move |this, _, window, cx| click(this, window, cx)))
             .child(

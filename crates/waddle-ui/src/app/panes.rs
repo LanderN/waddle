@@ -102,8 +102,8 @@ impl Render for Waddle {
                     .child(self.sidebar(rems(over_w), window, cx)));
             if self.sidebar_over { over.into_any_element() } else { motion::inert(over).into_any_element() }
         });
-        // Out of sight, its cards and highlight move at once.
-        if side.is_none() && over.is_none() { self.side_motion = Default::default() }
+        // Out of sight, its cards move at once.
+        if side.is_none() && over.is_none() { self.card_order = Default::default() }
         let alert = (!touch).then(|| self.alerts(window, cx)).flatten();
         let dragging_sidebar = self.sidebar_drag.is_some();
         let sidebar_handle = div()
