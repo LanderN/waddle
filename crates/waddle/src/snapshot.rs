@@ -47,6 +47,8 @@ pub fn remove_archived(sessions: &[Session], own: &str, store: impl Fn(&str) -> 
 /// How long a capture may hold up the chat. The slowest measured, of repos with thousands of
 /// changed files, took a quarter of this.
 const CAPTURE_LIMIT: Duration = Duration::from_secs(30);
+/// The same once a capture of this bridge took longer than that: the next one likely does too.
+const LATE_LIMIT: Duration = Duration::from_secs(2);
 
 /// Tracks git tree snapshots across a single turn in a bridge process, which goes on without one
 /// when git takes too long: it never returns on a dead mount or a hook that hangs.
@@ -93,7 +95,7 @@ impl TurnTracker {
     }
 
     /// `f`'s result, none when it takes too long or an earlier one still runs.
-    fn run<T: Send + 'static>(&self, f: impl FnOnce(&mut Captures) -> T + Send + 'static) -> Option<T> {
+    fn run<T: Send + 'static>(&mut self, f: impl FnOnce(&mut Captures) -> T + Send + 'static) -> Option<T> {
         let mut captures = self.captures.1.try_recv().ok()?;
         let back = self.captures.0.clone();
         let (tx, rx) = mpsc::channel();
@@ -102,7 +104,9 @@ impl TurnTracker {
             back.send(captures).ok();
             tx.send(result).ok();
         });
-        rx.recv_timeout(self.limit).ok()
+        let result = rx.recv_timeout(self.limit).ok();
+        if result.is_none() { self.limit = LATE_LIMIT }
+        result
     }
 }
 
@@ -846,6 +850,7 @@ mod tests {
         tracker.limit = Duration::from_millis(300);
         tracker.begin();
         assert_eq!(tracker.finish().unwrap()["unrecorded"], true);
+        assert_eq!(tracker.limit, LATE_LIMIT);
 
         std::fs::remove_file(&gate).unwrap();
         tracker.limit = CAPTURE_LIMIT;
