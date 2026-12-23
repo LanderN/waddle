@@ -996,6 +996,37 @@ impl ServerState {
         }
     }
 
+    fn listed_panes(&self, session: &str) -> Result<Vec<control::ListedPane>, String> {
+        let s = self.session(session).ok_or("this session is not one of Waddle's")?;
+        let chat = |id: &str| {
+            let title = self.session(id).map(|s| s.title.clone()).unwrap_or_default();
+            let address = self.session_terms.get(id).filter(|t| t.live()).map(|t| t.address.clone());
+            (address, None, self.word(id).to_string(), title)
+        };
+        Ok(self.layout.around(session, s.folder()).into_iter().map(|(position, content)| {
+            let (kind, (address, name, status, title)) = match content {
+                Content::Empty => ("empty", Default::default()),
+                Content::Todos => ("todos", Default::default()),
+                Content::Review { .. } => ("review", Default::default()),
+                Content::Subagent { .. } => ("subagent", Default::default()),
+                Content::Chat(id) => ("chat", chat(&id)),
+                Content::Terminal { address, .. } => {
+                    let t = self.all_terminals.iter().find(|t| t.address == address);
+                    let status = match t {
+                        Some(t) if t.live() => "running".to_string(),
+                        t => match t.and_then(|t| t.exit_code) {
+                            Some(code) => format!("exited {code}"),
+                            None => "exited".to_string(),
+                        },
+                    };
+                    let (name, title) = t.map(|t| (t.split_name.clone(), t.title.clone().unwrap_or_else(|| t.agent.clone()))).unwrap_or_default();
+                    ("terminal", (Some(address), name, status, title))
+                }
+            };
+            control::ListedPane { position: position.into(), kind: kind.into(), address, name, status, title }
+        }).collect())
+    }
+
     /// The pane showing `session`'s chat; else its task's tab comes up and that tab's focused pane,
     /// or with no session the focused pane.
     fn pane_beside(&mut self, session: Option<&Session>) -> u64 {
@@ -2702,6 +2733,9 @@ fn spawn_background_loops(
                 control::Request::List { all, reply } => {
                     let st = st_ctrl.lock().await;
                     let _ = reply.send(st.listed_sessions(all));
+                }
+                control::Request::Panes { session, reply } => {
+                    let _ = reply.send(st_ctrl.lock().await.listed_panes(&session));
                 }
                 control::Request::Session { patch, reply } => {
                     let mut st = st_ctrl.lock().await;

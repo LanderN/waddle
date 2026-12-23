@@ -9,10 +9,12 @@
 //! - `waddle split` (`Split`, no reply): tells Waddle where to place a split terminal pane
 //!   beside the caller's chat (`WADDLE_SESSION`). Without a running Waddle the terminal still
 //!   starts, and the sidebar lists it under its task.
-//! - `waddle split --name` (`{"op":"replacing","address":…}`, replies `ok`): before it ends the
+//! - `waddle split --name`/`--pane` (`{"op":"replacing","address":…}`, replies `ok`): before it ends the
 //!   terminal its `Split` then `replaces`, so that terminal's pane stays open until the new one
 //!   takes it.
 //! - `waddle ls` (`{"op":"list","all":false}`): replies with one JSON line of `Vec<ListedSession>`.
+//! - `waddle panes` (`{"op":"panes","session":…}`): replies with one JSON line of the
+//!   `Vec<ListedPane>` in the session's tab, or `{"error":"…"}`. `waddle split --pane` asks it too.
 //! - `waddle todo` (`{"op":"todos"}`, no reply): the todo list changed; Waddle reloads it.
 //! - `waddle task new` (`{"op":"new_task","task":NewTask}`): starts a task as the New task
 //!   dialog does and replies, once its chat is made, with one JSON line: `Created`, or
@@ -73,6 +75,27 @@ pub struct ListedSession {
     pub bot: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repos: Vec<String>,
+}
+
+/// One pane returned by `waddle panes`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListedPane {
+    /// Its side of the caller's chat (see `Layout::around`).
+    pub position: String,
+    /// "terminal", "chat", "subagent", "review", "todos" or "empty".
+    pub kind: String,
+    /// The hc address of a terminal or chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    /// The `--name` of a `waddle split`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// A chat's status word; a terminal's "running" or "exited <code>".
+    #[serde(default)]
+    pub status: String,
+    /// A chat's title; a terminal's title or program.
+    #[serde(default)]
+    pub title: String,
 }
 
 /// A local task for `waddle serve` to start: the New task dialog's fields without images or a
@@ -172,6 +195,10 @@ pub enum Request {
     List {
         all: bool,
         reply: mpsc::SyncSender<Vec<ListedSession>>,
+    },
+    Panes {
+        session: String,
+        reply: mpsc::SyncSender<Result<Vec<ListedPane>, String>>,
     },
     Session {
         patch: SessionPatch,
@@ -318,6 +345,17 @@ fn handle_client(mut stream: UnixStream, tx: &async_channel::Sender<Request>) {
             let _ = writeln!(stream, "{encoded}");
             let _ = stream.flush();
         }
+    } else if v["op"].as_str() == Some("panes") {
+        let (reply, rx) = mpsc::sync_channel(1);
+        let session = v["session"].as_str().unwrap_or_default().to_string();
+        if tx.send_blocking(Request::Panes { session, reply }).is_err() { return }
+        let reply = match rx.recv_timeout(Duration::from_secs(2)) {
+            Ok(Ok(panes)) => serde_json::to_value(panes).unwrap(),
+            Ok(Err(e)) => serde_json::json!({ "error": e }),
+            Err(_) => serde_json::json!({ "error": "timed out" }),
+        };
+        let _ = writeln!(stream, "{reply}");
+        let _ = stream.flush();
     } else if v["op"].as_str() == Some("replacing") {
         let Some(address) = v["address"].as_str().map(String::from) else { return };
         let (reply, rx) = mpsc::sync_channel(1);
@@ -433,10 +471,15 @@ fn handle_client(mut stream: UnixStream, tx: &async_channel::Sender<Request>) {
     }
 }
 
-const USAGE: &str = "usage: waddle split [--place right|down] [--folder <dir>] [--name <name>] -- <command> [args…]
+const USAGE: &str = "usage: waddle split [--place right|down] [--folder <dir>] [--name <name> | --pane <address>] -- <command> [args…]
 
 --name <name>  a-z, 0-9, - and _, at most 25: runs the command in this task's split of that name,
-               ending what still runs there, else opens one by that name.";
+               ending what still runs there, else opens one by that name.
+--pane <address>  runs the command in the terminal pane that `waddle panes` lists with that
+               address, ending what still runs there.";
+const PANES_USAGE: &str = "usage: waddle panes [--json]
+
+Lists the panes beside this chat, left to right and top to bottom.";
 const LS_USAGE: &str = "usage: waddle ls [--all] [--json]";
 const SHOW_USAGE: &str = "usage: waddle show <file>…";
 const TASK_USAGE: &str = "usage: waddle task new [--project <dir>]… [--agent claude|antigravity|codex] [--model <m>] [--effort <e>] [--mode <mode>] --prompt <text>|-
@@ -447,7 +490,7 @@ const CHAT_USAGE: &str = "usage: waddle chat new [--place right|down] [--agent c
 
 /// The `waddle split` command: prints the terminal's hc address.
 pub fn split(args: &[String]) -> i32 {
-    let (mut down, mut folder, mut name, mut argv) = (false, None, None, vec![]);
+    let (mut down, mut folder, mut name, mut pane, mut argv) = (false, None, None, None, vec![]);
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -462,11 +505,12 @@ pub fn split(args: &[String]) -> i32 {
             },
             "--folder" => match it.next() { Some(f) => folder = Some(f.clone()), None => return fail(USAGE) },
             "--name" => match it.next() { Some(n) => name = Some(n.clone()), None => return fail(USAGE) },
+            "--pane" => match it.next() { Some(p) => pane = Some(p.clone()), None => return fail(USAGE) },
             "--" => { argv = it.by_ref().cloned().collect(); }
             _ => return fail(USAGE),
         }
     }
-    if argv.is_empty() { return fail(USAGE) }
+    if argv.is_empty() || (name.is_some() && pane.is_some()) { return fail(USAGE) }
     let here = std::env::current_dir().unwrap_or_else(|_| crate::store::home());
     let name = match name {
         Some(name) => {
@@ -479,10 +523,16 @@ pub fn split(args: &[String]) -> i32 {
         }
         None => None,
     };
-    let replaces = match name.as_deref().map(end_named) {
-        Some(Ok(old)) => old,
-        Some(Err(e)) => return fail(&format!("hc: {e}")),
-        None => None,
+    let (name, replaces) = match pane {
+        Some(address) => match end_pane(&address) {
+            Ok(name) => (name, Some(address)),
+            Err(e) => return fail(&e),
+        },
+        None => match name.as_deref().map(end_named) {
+            Some(Ok(old)) => (name, old),
+            Some(Err(e)) => return fail(&format!("hc: {e}")),
+            None => (None, None),
+        },
     };
     let folder = folder.map_or_else(|| here.clone(), |f| here.join(f));
     let address = match crate::hc::run(&folder, name.as_deref(), &argv) {
@@ -515,18 +565,69 @@ pub fn scope_code(scope: &str) -> String {
     format!("{:06x}", hash & 0xff_ffff)
 }
 
-/// Ends and removes the terminal going by `name`, if hc has one, so a new one can take the
-/// name; returns its address. A running Waddle first keeps its pane open for the new one.
+/// Ends the terminal going by `name`, if hc has one, so a new one can take the name; returns its
+/// address.
 fn end_named(name: &str) -> Result<Option<String>, String> {
     let Some(old) = crate::hc::named(name)? else { return Ok(None) };
+    end(&old)?;
+    Ok(Some(old))
+}
+
+/// Ends the terminal at `address`, which must be in a terminal pane beside the caller's chat, and
+/// returns its hc name for the one that takes its pane.
+fn end_pane(address: &str) -> Result<Option<String>, String> {
+    let panes = own_panes()?;
+    if !panes.iter().any(|p| p.kind == "terminal" && p.address.as_deref() == Some(address)) {
+        return Err(format!("no terminal pane {address} beside this chat; `waddle panes` lists them"));
+    }
+    let name = crate::hc::name_of(address).map_err(|e| format!("hc: {e}"))?;
+    end(address).map_err(|e| format!("hc: {e}"))?;
+    Ok(name)
+}
+
+/// Ends and removes a terminal. A running Waddle first keeps its pane open for a new one.
+fn end(old: &str) -> Result<(), String> {
     if std::env::var_os(RELAY).is_none() && let Ok(mut stream) = UnixStream::connect(socket()) {
         stream.set_read_timeout(Some(Duration::from_secs(3))).ok();
         writeln!(stream, "{}", serde_json::json!({"op": "replacing", "address": old})).ok();
         // Waits for `ok` (or the timeout) so the pane is kept before the terminal ends.
         let _ = BufReader::new(&stream).read_line(&mut String::new());
     }
-    crate::hc::remove(&old)?;
-    Ok(Some(old))
+    crate::hc::remove(old)
+}
+
+/// The panes beside the caller's chat (`WADDLE_SESSION`), from the running Waddle.
+fn own_panes() -> Result<Vec<ListedPane>, String> {
+    if std::env::var_os(RELAY).is_some() && std::env::var_os("WADDLE_SOCKET").is_none() {
+        return Err("panes are not available on a relayed machine".into());
+    }
+    let session = std::env::var("WADDLE_SESSION").map_err(|_| "not in a Waddle chat")?;
+    query_panes(&socket(), &session)
+}
+
+/// The `waddle panes` command.
+pub fn panes(args: &[String]) -> i32 {
+    let json = match args {
+        [] => false,
+        [flag] if flag == "--json" => true,
+        [flag] if flag == "-h" || flag == "--help" => {
+            println!("{PANES_USAGE}");
+            return 0;
+        }
+        _ => {
+            eprintln!("{PANES_USAGE}");
+            return 2;
+        }
+    };
+    match own_panes() {
+        Ok(panes) if json => println!("{}", serde_json::to_string_pretty(&panes).unwrap()),
+        Ok(panes) => print!("{}", panes_table(&panes)),
+        Err(e) => {
+            eprintln!("waddle panes: {e}");
+            return 1;
+        }
+    }
+    0
 }
 
 /// The `waddle ls` command: queries the running Waddle over `waddle.sock`.
@@ -999,6 +1100,42 @@ fn query_list(path: &Path, all: bool) -> Result<Vec<ListedSession>, String> {
     serde_json::from_str(&line).map_err(|e| format!("invalid response: {e}"))
 }
 
+fn query_panes(path: &Path, session: &str) -> Result<Vec<ListedPane>, String> {
+    let mut stream = UnixStream::connect(path)
+        .map_err(|e| format!("cannot connect to {}: {e} (is waddle serve running?)", path.display()))?;
+    stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
+    writeln!(stream, "{}", serde_json::json!({"op": "panes", "session": session}))
+        .map_err(|e| format!("write failed: {e}"))?;
+    let mut line = String::new();
+    BufReader::new((&stream).take(1024 * 1024))
+        .read_line(&mut line)
+        .map_err(|e| format!("read failed: {e}"))?;
+    if line.is_empty() {
+        return Err("empty response from Waddle (server may need restart)".into());
+    }
+    let v: serde_json::Value = serde_json::from_str(&line).map_err(|e| format!("invalid response: {e}"))?;
+    if let Some(e) = v["error"].as_str() {
+        return Err(e.to_string());
+    }
+    serde_json::from_value(v).map_err(|e| format!("invalid response: {e}"))
+}
+
+fn panes_table(panes: &[ListedPane]) -> String {
+    let or_dash = |s: &str| if s.is_empty() { "-".to_string() } else { s.to_string() };
+    let rows: Vec<[String; 6]> = panes
+        .iter()
+        .map(|p| [
+            p.position.clone(),
+            p.kind.clone(),
+            or_dash(p.address.as_deref().unwrap_or_default()),
+            or_dash(p.name.as_deref().unwrap_or_default()),
+            or_dash(&p.status),
+            or_dash(&single_line(&p.title, 72)),
+        ])
+        .collect();
+    table(["POSITION", "KIND", "ADDRESS", "NAME", "STATUS", "TITLE"], &rows)
+}
+
 fn format_table(items: &[ListedSession], current: Option<&str>) -> String {
     let rows: Vec<[String; 6]> = items
         .iter()
@@ -1016,9 +1153,12 @@ fn format_table(items: &[ListedSession], current: Option<&str>) -> String {
             [addr, item.status.clone(), item.agent.clone(), item.task.clone(), repos, title]
         })
         .collect();
-    let headers = ["ADDRESS", "STATUS", "AGENT", "TASK", "REPOS", "TITLE"];
+    table(["ADDRESS", "STATUS", "AGENT", "TASK", "REPOS", "TITLE"], &rows)
+}
+
+fn table(headers: [&str; 6], rows: &[[String; 6]]) -> String {
     let mut widths = headers.map(str::len);
-    for row in &rows {
+    for row in rows {
         for (i, cell) in row.iter().enumerate() {
             widths[i] = widths[i].max(cell.chars().count());
         }
@@ -1039,16 +1179,8 @@ fn format_table(items: &[ListedSession], current: Option<&str>) -> String {
         out.push('\n');
     };
     push_row(&mut out, &headers);
-    for row in &rows {
-        let refs = [
-            row[0].as_str(),
-            row[1].as_str(),
-            row[2].as_str(),
-            row[3].as_str(),
-            row[4].as_str(),
-            row[5].as_str(),
-        ];
-        push_row(&mut out, &refs);
+    for row in rows {
+        push_row(&mut out, &row.each_ref().map(String::as_str));
     }
     out
 }

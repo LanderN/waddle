@@ -890,7 +890,8 @@ Other agents reach a session through hc like any terminal: `hc send pd-<id8> "�
 ### `waddle split`
 
 An agent runs something the person should see (a dev server, a watcher, a test run, logs) with
-`waddle split [--place right|down] [--folder <dir>] [--name <name>] -- <command> [args…]`. It starts
+`waddle split [--place right|down] [--folder <dir>] [--name <name> | --pane <address>] -- <command>
+[args…]`. It starts
 the command in an hc terminal (in `--folder`, relative to the current folder, which is also the
 default), shows it right of (default) or under the calling chat's pane (the other way when only that
 fits; see [Panes](#panes)), and prints the terminal's address for `hc read`, `hc wait`, `hc send`
@@ -905,6 +906,10 @@ and shows the new one in its pane, in the same place; with no such pane it opens
 name is `<name>-<6 hex digits from the task>`, as hc names are unique on a machine; Waddle shows
 just `<name>` in the pane's header, the sidebar, the pane list and the command palette.
 
+With `--pane`, the command takes over a terminal pane beside the chat, by the address
+`waddle panes` gives, whoever opened it: what runs there ends, and the new terminal keeps its name.
+A pane without a terminal is refused.
+
 The focused pane keeps the focus; when no pane shows the calling chat, its task's tab comes up and
 the split goes beside that tab's focused pane. hc keeps no screen once a program exits, so
 `hc read` it while it runs. When the command exits, its pane stays with the screen it drew and
@@ -912,6 +917,13 @@ the split goes beside that tab's focused pane. hc keeps no screen once a program
 after, closes it too. After a restart, when the screen is gone, an exited one closes. From a shell
 that is not a chat's, the split goes beside the focused pane. Without a running Waddle the terminal
 still starts, and the sidebar lists it under its task once Waddle opens.
+
+### `waddle panes`
+
+`waddle panes [--json]` lists the panes in the calling chat's tab, from left to right and top to
+bottom: the side of the chat each is on (`right`, `left`, `above`, `below`, or `this chat`), what it
+shows, its hc address, its `--name`, its status and its title. When no pane shows the chat, it lists
+its task's tab, without sides. It is not available to chats on another machine.
 
 ### `waddle chat new`
 

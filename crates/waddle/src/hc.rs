@@ -305,6 +305,18 @@ pub fn named(name: &str) -> Result<Option<String>, String> {
     }
 }
 
+/// The name of the terminal at `address`; none when it has none or hc has forgotten it.
+pub fn name_of(address: &str) -> Result<Option<String>, String> {
+    match hc_kind(&["get", "--json", address]) {
+        Ok(out) => {
+            let v: serde_json::Value = serde_json::from_str(&out).map_err(|e| e.to_string())?;
+            Ok(v["name"].as_str().map(String::from))
+        }
+        Err((kind, _)) if kind == "not_found" => Ok(None),
+        Err((_, message)) => Err(message),
+    }
+}
+
 /// Ends the terminal's program (`hc kill` returns once it has ended) and removes the terminal,
 /// which frees its name.
 pub fn remove(address: &str) -> Result<(), String> {

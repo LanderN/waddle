@@ -328,6 +328,33 @@ impl Layout {
         self.all().into_iter().find(|p| p.2.same(content)).map(|p| p.1)
     }
 
+    /// The panes of the tab with `chat`'s pane, else of `task`'s tab, from left to right and top to
+    /// bottom, each with its side of that pane: "this chat", "left", "right", "above" or "below";
+    /// "-" without one.
+    pub fn around(&self, chat: &str, task: &Path) -> Vec<(&'static str, Content)> {
+        let chat = self.showing(&Content::Chat(chat.to_string()));
+        let tab = self.tabs.iter().find(|t| match chat {
+            Some(pane) => t.root.contains(pane),
+            None => t.task.as_deref() == Some(task),
+        });
+        let Some(tab) = tab else { return vec![] };
+        let (mut panes, mut rects) = (vec![], vec![]);
+        tab.root.panes(&mut panes);
+        tab.root.rects(Rect { x: 0., y: 0., w: 1., h: 1. }, &mut rects);
+        let own = rects.iter().find(|r| Some(r.0) == chat).map(|r| r.1);
+        let side = |r: Rect| match own {
+            None => "-",
+            Some(o) if r == o => "this chat",
+            Some(o) if r.x > o.x + o.w - 1e-3 => "right",
+            Some(o) if r.x + r.w < o.x + 1e-3 => "left",
+            Some(o) if r.y < o.y => "above",
+            Some(_) => "below",
+        };
+        let mut out: Vec<(Rect, Content)> = rects.into_iter().zip(panes).map(|(r, p)| (r.1, p.1)).collect();
+        out.sort_by(|(a, _), (b, _)| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+        out.into_iter().map(|(r, content)| (side(r), content)).collect()
+    }
+
     /// Closes each pane that repeats what an earlier pane shows.
     pub fn drop_duplicates(&mut self) {
         loop {
@@ -603,6 +630,11 @@ mod tests {
         l.tab().root.rects(Rect { x: 0., y: 0., w: 1., h: 1. }, &mut rects);
         assert_eq!(rects.iter().map(|r| r.0).collect::<Vec<_>>(), [chat, third, second, first, own]);
         assert!(rects[1..4].iter().all(|r| (r.1.x, r.1.w) == (0.25, 0.25)));
+        let below = l.split_beside(chat, Dir::Down, Content::Todos);
+        let around = l.around("a", Path::new("/t"));
+        assert_eq!(around.iter().map(|p| p.0).collect::<Vec<_>>(), ["this chat", "below", "right", "right", "right", "right"]);
+        assert!(around[2].1.same(&term("t3")));
+        l.remove(below);
         // Under the chat, where a narrow window puts the first one, they stack below it.
         let mut l = Layout::default();
         let chat = l.place(Content::Chat("a".into()));

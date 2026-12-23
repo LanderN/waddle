@@ -42,8 +42,9 @@ usage: waddle [--url <url>]
 
 Commands:
   ls [--all] [--json]               list active tasks and sessions
-  split [--place right|down] [--folder <dir>] [--name <name>] -- <cmd> [args…]
+  split [--place right|down] [--folder <dir>] [--name <name> | --pane <address>] -- <cmd> [args…]
                                     run a command in a split pane beside this chat
+  panes [--json]                    list the panes beside this chat
   chat new [--place right|down] [--agent <a>] [--model <m>] [--effort <e>] [--mode <mode>]
            [--prompt <text>|-]      open another agent chat in this chat's task beside it
   task new [--project <dir>]… [--agent <a>] [--model <m>] [--effort <e>] [--mode <mode>]
@@ -87,6 +88,7 @@ fn main() {
     let rest = args.get(1..).unwrap_or(&[]);
     match rest.first().map(String::as_str) {
         Some("split") => std::process::exit(control::split(&rest[1..])),
+        Some("panes") => std::process::exit(control::panes(&rest[1..])),
         Some("ls") => std::process::exit(control::ls(&rest[1..])),
         Some("task") => std::process::exit(control::task(&rest[1..])),
         Some("chat") => std::process::exit(control::chat(&rest[1..])),
