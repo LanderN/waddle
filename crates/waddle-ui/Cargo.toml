@@ -18,7 +18,9 @@ fancy-regex = "0.16"
 markdown = "1"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-gpui-kit = { version = "1.0", features = ["tree-sitter-rust", "tree-sitter-toml", "tree-sitter-markdown",
+# The default features without `x11`: on Linux the window is Wayland only.
+gpui-kit = { version = "1.0", default-features = false, features = ["gpui-pre", "component", "assets", "web-threads",
+  "tree-sitter-rust", "tree-sitter-toml", "tree-sitter-markdown",
   "tree-sitter-bash", "tree-sitter-python", "tree-sitter-javascript", "tree-sitter-typescript", "tree-sitter-tsx",
   "tree-sitter-c", "tree-sitter-cpp", "tree-sitter-cmake", "tree-sitter-yaml", "tree-sitter-html", "tree-sitter-css",
   "tree-sitter-proto", "tree-sitter-go"] }

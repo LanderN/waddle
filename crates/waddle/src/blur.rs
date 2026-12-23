@@ -1,6 +1,6 @@
 //! Whether the system blurs what is behind a window that asks for it. GPUI only repeats what was asked.
 
-/// The compositor offers blur, by the protocols GPUI uses. X11 has none.
+/// The compositor offers blur, by the protocols GPUI uses.
 #[cfg(target_os = "linux")]
 pub fn available() -> bool {
     use wayland_client::globals::{GlobalListContents, registry_queue_init};

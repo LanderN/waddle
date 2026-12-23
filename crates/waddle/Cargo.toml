@@ -7,7 +7,8 @@ license.workspace = true
 [dependencies]
 waddle-protocol.workspace = true
 waddle-ui.workspace = true
-gpui-kit = "1.0"
+# The default features without `x11`: on Linux the window is Wayland only.
+gpui-kit = { version = "1.0", default-features = false, features = ["gpui-pre", "component", "assets", "web-threads"] }
 serde.workspace = true
 serde_json.workspace = true
 base64.workspace = true
