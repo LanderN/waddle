@@ -1002,7 +1002,9 @@ mod tests {
             *git_dir.borrow_mut() = f.git_dir();
         });
         assert_eq!(changed, ["own.txt +1 -0", "own2.txt +1 -0"]);
-        assert!(*git_dir.borrow() == f.git_dir(), "the snapshot wrote into .git");
+        let (had, has) = (git_dir.take(), f.git_dir());
+        let changed: Vec<_> = had.iter().filter(|e| !has.contains(e)).chain(has.iter().filter(|e| !had.contains(e))).map(|e| &e.0).collect();
+        assert!(changed.is_empty(), "the snapshot wrote into .git: {changed:?}");
 
         // Without a remote's default branch, all of it counts.
         f.git(&["symbolic-ref", "-d", "refs/remotes/origin/HEAD"]);
