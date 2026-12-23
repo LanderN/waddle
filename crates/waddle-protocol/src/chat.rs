@@ -253,6 +253,8 @@ pub struct Transcript {
     pub started: Option<i64>,
     /// When claude's latest turn started, from its `init`.
     pub turn_started: Option<i64>,
+    /// The latest finished turn's errors: claude repeats a session's errors with every turn.
+    told_errors: Vec<String>,
     /// Whether claude's latest turn has its `result`; subagents left running in the background
     /// don't continue it.
     pub turn_ended: bool,
@@ -373,6 +375,7 @@ impl Transcript {
             match v["event"].as_str() {
                 Some("started" | "restarted") => {
                     self.end_compacting();
+                    self.told_errors.clear();
                     self.started = None;
                     self.awaiting_start = true;
                     self.resume = None;
@@ -671,10 +674,13 @@ impl Transcript {
                     // wrong is in `errors`, each ending in a `[code]`.
                     let errors: Vec<&str> = v["errors"].as_array().into_iter().flatten().filter_map(|e| e.as_str())
                         .map(|e| e.rsplit_once(" [").map_or(e, |(text, _)| text)).collect();
-                    let why = if v["terminal_reason"] == "completed" && !errors.is_empty() { errors.join("\n") } else {
-                        v["result"].as_str().or(v["subtype"].as_str()).unwrap_or("error").to_string()
-                    };
-                    self.items.push(Item::Notice(why));
+                    if v["terminal_reason"] == "completed" && !errors.is_empty() {
+                        let new: Vec<&str> = errors.iter().filter(|e| !self.told_errors.iter().any(|t| t == *e)).copied().collect();
+                        if !new.is_empty() { self.items.push(Item::Notice(new.join("\n"))) }
+                        self.told_errors = errors.into_iter().map(String::from).collect();
+                    } else {
+                        self.items.push(Item::Notice(v["result"].as_str().or(v["subtype"].as_str()).unwrap_or("error").to_string()));
+                    }
                 }
             }
             Some("waddle") if v["event"] == "sent" || v["event"] == "queued" => {
@@ -1781,11 +1787,15 @@ mod tests {
     }
 
     #[test]
-    fn a_finished_turns_errors_show_instead_of_its_reply_again() {
+    fn a_finished_turns_errors_show_once_and_not_its_reply_again() {
         let mut t = Transcript::default();
-        t.add(&json!({"type": "result", "subtype": "success", "is_error": true, "terminal_reason": "completed", "result": "All done.",
-            "errors": ["Auto mode could not check some actions, so they did not run: Bash (4 calls). [auto_mode_unchecked]"]}));
-        assert!(matches!(&t.items[..], [Item::Notice(n)] if n == "Auto mode could not check some actions, so they did not run: Bash (4 calls)."));
+        for calls in [3, 3, 4, 4] {
+            t.add(&json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "All done."}]}}));
+            t.add(&json!({"type": "result", "subtype": "success", "is_error": true, "terminal_reason": "completed", "result": "All done.",
+                "errors": [format!("Did not run: Bash ({calls} calls). [auto_mode_unchecked]")]}));
+        }
+        let notices: Vec<_> = t.items.iter().filter_map(|i| match i { Item::Notice(n) => Some(n.as_str()), _ => None }).collect();
+        assert_eq!(notices, ["Did not run: Bash (3 calls).", "Did not run: Bash (4 calls)."]);
     }
 
     #[test]
