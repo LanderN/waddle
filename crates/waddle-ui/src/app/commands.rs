@@ -696,13 +696,16 @@ impl Waddle {
         let view = &self.image_view;
         let picture = view.picture(shown)?;
         let label = view.scale().map(|s| format!("{:.0}%", s * 100.));
+        // The strip with the window buttons stays clear.
+        let strip = self.frame(window) != super::frame::Frame::System;
         let overlay =
-            div()
+            super::frame::round_corners(div(), super::frame::corners(window, cx))
                 .id("image-scrim")
                 .absolute()
                 .inset_0()
                 .occlude()
                 .p(if touch { theme::PANEL_PAD } else { theme::CARD_PAD })
+                .when(strip, |d| d.pt(theme::STRIP + theme::PANE_GAP * 2.))
                 .bg(theme::scrim().opacity(shown))
                 .on_click(cx.listener(|this, _, window, cx| this.close_image(window, cx)))
                 .child(
@@ -771,7 +774,7 @@ impl Waddle {
                     div()
                         .id("image-close")
                         .absolute()
-                        .top(theme::PANEL_PAD)
+                        .top(if strip { theme::STRIP + theme::PANE_GAP * 2. } else { theme::PANEL_PAD })
                         .right(theme::PANEL_PAD)
                         .when(touch, |d| d.size(theme::TOUCH).flex().items_center().justify_center())
                         .when(!touch, |d| d.p(theme::ICON_GAP))

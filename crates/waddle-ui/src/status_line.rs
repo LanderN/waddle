@@ -469,7 +469,7 @@ pub fn git_footer(
             )
             .child(
                 ui::outline_pill(theme::divider())
-                    .bg(theme::surface())
+                    .bg(theme::in_pane(theme::surface()))
                     .text_color(theme::secondary())
                     .when_some(hidden_dot, |d, col| d.child(dot(col)))
                     .child(format!("+{}", repos.len() - 1))
@@ -484,7 +484,7 @@ pub fn git_footer(
                     .px(px(5.))
                     .py(px(1.))
                     .rounded(theme::CAPSULE)
-                    .when(i == idx, |d| d.bg(theme::surface()).border_1().border_color(theme::divider()))
+                    .when(i == idx, |d| d.bg(theme::in_pane(theme::surface())).border_1().border_color(theme::divider()))
                     .flex()
                     .items_center()
                     .gap(px(4.))

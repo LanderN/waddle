@@ -79,7 +79,7 @@ pub fn resolve(source: Source, cwd: Option<&Path>) -> Option<Source> {
 
 /// The text views' style: Waddle's colours, cards for code, tables and quotes.
 pub fn style() -> TextViewStyle {
-    let (edge, card, radius) = (theme::edge(), theme::card(), theme::RADIUS_XL);
+    let (edge, card, radius) = (theme::edge(), theme::in_pane(theme::card()), theme::RADIUS_XL);
     // A 1px inset line along the top, as the timeline's glass cards have.
     let lit = |s: StyleRefinement| s.shadow(vec![BoxShadow { color: theme::highlight_colour(), offset: point(px(0.), px(1.)), blur_radius: px(0.), spread_radius: px(0.), inset: true }]);
     let framed = || lit(StyleRefinement::default().bg(card).border_1().border_color(edge).rounded(radius));
@@ -402,7 +402,7 @@ fn image_card(alt: String, target: Option<Source>, images: &Images, room: Rems, 
     chat: &WeakEntity<ChatView>, window: &mut Window, cx: &mut App) -> Div {
     let pad = theme::TIGHT_GAP;
     let card = div().flex_none().max_w_full().p(pad).flex().flex_col().gap(theme::TIGHT_GAP)
-        .bg(theme::card()).border_1().border_color(theme::edge()).rounded(theme::RADIUS_XL);
+        .bg(theme::in_pane(theme::card())).border_1().border_color(theme::edge()).rounded(theme::RADIUS_XL);
     let caption = |text: String| div().px(theme::TIGHT_GAP).text_xs().text_color(theme::faint()).child(text);
     let Some(target) = target else { return card.child(caption(format!("Can't load {alt}"))) };
     let key = key(&target);

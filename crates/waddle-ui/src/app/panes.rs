@@ -13,6 +13,7 @@ use waddle_protocol::model::Status;
 use waddle_protocol::wire::LayoutOp;
 
 use super::folds::Pose;
+use super::frame::{Frame, corners, dimmed, round_corners};
 use super::{Leaving, Modal, Waddle, Target};
 use crate::actions::Act;
 use crate::{motion, theme, ui};
@@ -36,7 +37,7 @@ impl Render for Nothing {
 
 impl Render for Waddle {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let viewport = window.viewport_size();
+        let viewport = crate::platform::viewport(window);
         let visible = window.fully_visible_bounds();
         let top_inset = visible.top().max(px(0.));
         let left_inset = visible.left().max(px(0.));
@@ -61,14 +62,17 @@ impl Render for Waddle {
         self.sidebar_over &= !roomy;
         let beside = roomy && self.sidebar;
         let sidebar_w = clamp_sidebar(self.sidebar_width, width);
-        let height = (viewport.height - top_inset - bottom_inset) / window.rem_size();
+        let frame = self.frame(window);
+        // What the strip takes from the panes' height.
+        let strip_h = if frame == Frame::System { 0. } else { theme::STRIP.0 + theme::PANE_GAP.0 };
+        let height = (viewport.height - top_inset - bottom_inset) / window.rem_size() - strip_h;
         let main_w = width - if beside { sidebar_w } else { 0. } - 2. * theme::PANE_GAP.0;
         self.layout.area = (
             main_w,
             height - if drop_bottom_gap { theme::PANE_GAP.0 } else { 2. * theme::PANE_GAP.0 },
         );
         // Measured as if the keyboard were closed, so opening it never switches tab view.
-        let plain_h = (viewport.height - top_inset - crate::platform::safe_area_bottom(window)) / window.rem_size() - 2. * theme::PANE_GAP.0;
+        let plain_h = (viewport.height - top_inset - crate::platform::safe_area_bottom(window)) / window.rem_size() - strip_h - 2. * theme::PANE_GAP.0;
         // On a desktop the splits stay however small they get, unless the window is too narrow
         // for two panes side by side.
         let narrow = crate::platform::is_touch(cx) || main_w < 2. * waddle_protocol::layout::PANE_MIN_REMS;
@@ -90,16 +94,16 @@ impl Render for Waddle {
         let over_shown = self.overlays.sidebar.sample(self.sidebar_over, motion::PLACE, motion::PLACE, window, cx);
         let side = (beside_shown > 0.).then(|| {
             div().absolute().top_0().bottom_0().left(rems((beside_shown - 1.) * sidebar_w)).flex().opacity(beside_shown)
-                .child(self.sidebar(rems(sidebar_w), window, cx))
+                .child(self.sidebar(rems(sidebar_w), theme::clear(theme::sidebar(), theme::window()), window, cx))
         });
         let over = (over_shown > 0. && !roomy).then(|| {
             let over_w = self.sidebar_width.clamp(theme::SIDEBAR_MIN.0, theme::SIDEBAR_MAX.0).min(width * 0.85);
             let over = div().absolute().inset_0().occlude()
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| { this.sidebar_over = false; cx.notify() }))
-                .child(div().absolute().inset_0().bg(theme::scrim()).opacity(over_shown))
-                .child(div().absolute().top_0().bottom_0().left(rems((over_shown - 1.) * over_w)).w(rems(over_w)).flex().shadow(theme::shadow())
+                .child(dimmed(over_shown, corners(window, cx)))
+                .child(div().absolute().top_0().bottom_0().left(rems((over_shown - 1.) * over_w)).w(rems(over_w)).flex().when(!self.flat_panels(window), |d| d.shadow(theme::shadow()))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(self.sidebar(rems(over_w), window, cx)));
+                    .child(self.sidebar(rems(over_w), theme::sidebar(), window, cx)));
             if self.sidebar_over { over.into_any_element() } else { motion::inert(over).into_any_element() }
         });
         // Out of sight, its cards move at once.
@@ -131,13 +135,15 @@ impl Render for Waddle {
                     .when(dragging_sidebar, |d| d.bg(theme::primary()))
                     .when(!dragging_sidebar, |d| d.group_hover("sidebar-border", |s| s.bg(theme::faint()))),
             );
-        div().relative().size_full().pt(top_inset).pb(bottom_inset).pl(left_inset).pr(right_inset).flex().flex_col().bg(theme::window()).text_color(theme::text())
+        let buttons = (frame == Frame::Own).then(|| self.window_buttons(window, cx));
+        let strip = (frame != Frame::System).then(|| self.strip(frame, beside, cx));
+        round_corners(div(), corners(window, cx)).relative().size_full().pt(top_inset).pb(bottom_inset).pl(left_inset).pr(right_inset).flex().flex_col().bg(theme::backdrop()).text_color(theme::text())
             .font_family(theme::font_ui()).text_size(theme::TEXT)
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::command_key))
             .on_drag_move(cx.listener(|this, e: &DragMoveEvent<SidebarBorder>, window, cx| {
                 let visible = window.fully_visible_bounds();
-                let viewport_w = visible.size.width / window.rem_size();
+                let viewport_w = visible.size.width.min(crate::platform::viewport(window).width) / window.rem_size();
                 let target = (e.event.position.x - e.bounds.left() - visible.left().max(px(0.))) / window.rem_size();
                 let clamped = clamp_sidebar(target, viewport_w);
                 let started = this.sidebar_drag.is_none();
@@ -164,8 +170,8 @@ impl Render for Waddle {
             }))
             .child(div().relative().flex_1().min_h_0().flex()
                 .children(side)
-                .child(div().flex_1().when(beside, |d| d.ml(rems(sidebar_w))).min_w_0().min_h_0().flex().p(theme::PANE_GAP).when(drop_bottom_gap, |d| d.pb_0())
-                    .child(panes))
+                .child(div().flex_1().when(beside, |d| d.ml(rems(sidebar_w))).min_w_0().min_h_0().flex().flex_col().children(strip)
+                    .child(div().flex_1().min_h_0().flex().p(theme::PANE_GAP).when(drop_bottom_gap, |d| d.pb_0()).when(strip_h > 0., |d| d.pt_0()).child(panes)))
                 .when(beside, |d| d.child(sidebar_handle))
                 .children(alert)
                 .children(over))
@@ -193,6 +199,7 @@ impl Render for Waddle {
                 )
             })
             .children(layers)
+            .children(buttons)
     }
 }
 
@@ -229,9 +236,10 @@ impl Waddle {
     /// the prefix sheet, then a dialog fading out and the open one. The modal comes first since the
     /// automation editor opens over it.
     fn layers(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let r = corners(window, cx);
         let layer = |id: ElementId, open: bool, shown: f32, scrim: bool, child: AnyElement| {
             let layer = div().id(id).absolute().inset_0()
-                .when(scrim, |d| d.child(div().absolute().inset_0().bg(theme::scrim()).opacity(shown)))
+                .when(scrim, |d| d.child(dimmed(shown, r)))
                 .child(motion::risen(shown, child));
             if open { layer.into_any_element() } else { motion::inert(layer).into_any_element() }
         };
@@ -282,7 +290,7 @@ impl Waddle {
     }
 
     pub(super) fn toggle_sidebar(&mut self, window: &Window, cx: &App) {
-        let width = window.fully_visible_bounds().size.width / window.rem_size();
+        let width = window.fully_visible_bounds().size.width.min(crate::platform::viewport(window).width) / window.rem_size();
         if roomy(width) {
             self.sidebar = !self.sidebar;
             if !cx.reduce_motion() { self.folds.slide(self.sidebar, clamp_sidebar(self.sidebar_width, width)) }
@@ -533,10 +541,11 @@ impl Waddle {
             }
         });
         let radius = if open { theme::panel_radius() } else { theme::RADIUS_XL };
+        let fill = if open { theme::pane_fill() } else { theme::clear(theme::folded(), theme::window()) };
         let frame = div().id((if open { "pane" } else { "folded-pane" }, id as usize)).absolute()
             .left(rems(pose.rect.x)).top(rems(pose.rect.y)).w(rems(pose.rect.w)).h(rems(pose.rect.h))
             .rounded(radius).border_1().border_color(if focused { theme::edge().opacity(2.) } else { theme::edge() })
-            .shadow(theme::panel_shadow()).overflow_hidden()
+            .bg(fill).when(!self.flat_panels(window), |d| d.shadow(theme::panel_shadow(fill))).overflow_hidden()
             .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<PaneDrag>, _, cx| {
                 let at = if e.bounds.contains(&e.event.position) && e.drag(cx).0 != id {
                     let b = e.bounds;
@@ -602,7 +611,7 @@ impl Waddle {
                     .child(div().min_w_0().truncate().children(term.filter(|_| roomy).map(|t| t.read(cx).last_line()))))
         };
         let (items, app) = (self.pane_menu(id, content), cx.entity().downgrade());
-        frame.bg(theme::folded()).cursor_pointer().child(motion::light(false, true, theme::card(), theme::panel_radius()))
+        frame.cursor_pointer().child(motion::light(false, true, theme::clear(theme::card(), theme::folded()), theme::panel_radius()))
             .on_click(cx.listener(move |this, _, window, cx| this.focus_on(id, window, cx)))
             .child(div().id(("folded-label", id as usize)).size_full().child(label)
                 .context_menu(move |menu, _, _| super::commands::fill_menu(menu, &app, &items)))
@@ -733,7 +742,7 @@ impl Waddle {
             _ => 0.,
         };
         let shift = rems(margin(pose.rect.w) - margin(placed.rect.w));
-        frame.flex().flex_col().bg(theme::pane())
+        frame.flex().flex_col()
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
                 if this.layout.tab().focus != id { this.focus_on(id, window, cx) }
             }))

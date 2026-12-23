@@ -9,7 +9,7 @@ use waddle_ui::AppAssets;
 use waddle_ui::app::Waddle;
 use waddle_ui::platform::HostHooks;
 
-use crate::{forge, http, notify, placement, server, store, transport};
+use crate::{blur, forge, http, notify, placement, server, store, transport};
 
 actions!(waddle, [Quit]);
 
@@ -25,6 +25,9 @@ pub fn run(explicit_url: Option<&str>) {
     let ws = server::ws_url(&base_url);
     let client = transport::connect(ws);
     let base_for_memory = base_url.clone();
+
+    let see_through = blur::available();
+    if see_through { waddle_ui::theme::see_through() }
 
     let hooks = HostHooks {
         notify: Arc::new(|title, body, clicked| {
@@ -64,6 +67,7 @@ pub fn run(explicit_url: Option<&str>) {
         save_window_bounds: Some(Arc::new(placement::save)),
         local_server: is_local,
         open_dir: is_local.then(crate::open_with::open_dir),
+        own_frame: true,
         server_url: base_url.trim_end_matches('/').to_string(),
         ..Default::default()
     };
@@ -83,12 +87,24 @@ pub fn run(explicit_url: Option<&str>) {
         }
         let options = WindowOptions {
             window_bounds: Some(placement::initial(cx)),
-            titlebar: Some(TitlebarOptions { title: Some("Waddle".into()), ..Default::default() }),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Waddle".into()),
+                appears_transparent: true,
+                traffic_light_position: Some(point(px(20.), px(16.))),
+            }),
+            window_decorations: Some(WindowDecorations::Client),
             app_id: Some("waddle".into()),
+            window_background: if see_through { WindowBackgroundAppearance::Blurred } else { Default::default() },
             ..Default::default()
         };
         let (client, hooks) = (client.clone(), hooks.clone());
         gpui_kit::open_window(options, cx, move |window, cx| {
+            if see_through {
+                // The root view fills the window with the theme's background, under everything.
+                window.defer(cx, |window, cx| base::Root::update(window, cx, |root, _, _| {
+                    root.style().background = Some(transparent_black().into());
+                }));
+            }
             cx.new(|cx| Waddle::new(client, hooks, window, cx))
         })
         .detach();

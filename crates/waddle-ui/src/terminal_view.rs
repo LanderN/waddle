@@ -783,7 +783,7 @@ impl Render for TerminalView {
         let current = self.size;
         let (menu_app, menu_address) = (self.app.clone(), self.address.clone());
 
-        div().id("terminal").key_context(KEY_CONTEXT).relative().size_full().flex().flex_col().bg(theme::pane()).track_focus(&self.focus)
+        div().id("terminal").key_context(KEY_CONTEXT).relative().size_full().flex().flex_col().track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
             .on_drop(cx.listener(Self::drop_paths))
             .on_modifiers_changed(cx.listener(|this, ev: &ModifiersChangedEvent, _, cx| this.update_link(&ev.modifiers, cx)))

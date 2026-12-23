@@ -211,6 +211,18 @@ terminal has already finished when Waddle starts.
 A terminal row, like its pane header, shows the title its program last set (fish sets the running
 command, e.g. `htop`), known while a pane shows the terminal, else its hc name or command.
 
+## Window
+
+The desktop window draws its own frame: a strip over the panes names the active tab's task with its
+first repo and branch, or its bot, and holds the minimize, maximize and close buttons. Dragging the
+strip moves the window, a double click maximizes or restores it, and a right click opens the window's
+menu. macOS keeps its traffic lights, at the top left. Where the compositor doesn't leave the frame
+to the window, its own title bar stays and there is no strip.
+
+The blurred desktop shows through the window where the system can blur it (KDE on Wayland, macOS
+unless Reduce transparency is on), read when the window starts. Elsewhere, and in the browser, the
+window is solid.
+
 ## Sidebar
 
 `ctrl+b` `b` or the button at the start of the top left pane's header shows or hides it. In a

@@ -281,7 +281,7 @@ impl Waddle {
                 ]);
                 let font_names = cx.text_system().all_font_names();
                 // The window's width until the probe measures the column.
-                let width = std::rc::Rc::new(std::cell::Cell::new(window.viewport_size().width / window.rem_size()));
+                let width = std::rc::Rc::new(std::cell::Cell::new(platform::viewport(window).width / window.rem_size()));
                 self.settings_form = Some(Form { timer, folder, fonts, font_names, width, adding_folder: false, _subs: subs });
                 self.refresh_settings_form(window, cx);
             }

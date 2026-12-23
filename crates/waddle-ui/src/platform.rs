@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use gpui_kit::{App, OperatingSystem, Window};
+use gpui_kit::{App, OperatingSystem, Pixels, Size, Window, px, size};
 
 pub type NotifyHook = Arc<dyn Fn(String, String, Box<dyn FnOnce() + Send>) + Send + Sync>;
 /// A program that opens a folder: the file browser (id `files`, always first), `vscode` or `zed`.
@@ -84,6 +84,8 @@ pub struct HostHooks {
     pub server_url: String,
     /// None where the fonts are drawn by name from the system's own.
     pub fonts: Option<FontHooks>,
+    /// Waddle draws the window's frame itself (see `app::frame`).
+    pub own_frame: bool,
     /// Where a dropped file has no path the server can read (the browser): sends it to the server.
     pub upload: Option<UploadHook>,
 }
@@ -103,9 +105,18 @@ impl Default for HostHooks {
             open_dir: None,
             server_url: String::new(),
             fonts: None,
+            own_frame: false,
             upload: None,
         }
     }
+}
+
+/// The size of the part of the window the app fills: without the shadow and the rim of a frame that
+/// Waddle draws.
+pub fn viewport(window: &Window) -> Size<Pixels> {
+    let (all, shadow) = (window.viewport_size(), gpui_kit::component::window_paddings(window));
+    let rim = |side: Pixels| if side > px(0.) { side + px(1.) } else { side };
+    size(all.width - rim(shadow.left) - rim(shadow.right), all.height - rim(shadow.top) - rim(shadow.bottom))
 }
 
 /// GPUI keeps keyboard input mode through a file drag, and in it no hitbox counts as hovered, so a

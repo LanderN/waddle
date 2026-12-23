@@ -816,7 +816,7 @@ impl ChatView {
             div().id(("option", ix * 1000 + cur * 100 + oi)).min_w_0().flex().gap(theme::ICON_GAP).items_start()
                 .px(theme::ICON_GAP).py(if touch { theme::ROW_PAD_Y } else { theme::TIGHT_GAP }).when(touch, |d| d.min_h(theme::TOUCH))
                 .rounded(theme::RADIUS_SM).cursor_pointer()
-                .child(motion::light(on, true, theme::selected(), theme::RADIUS_SM))
+                .child(motion::light(on, true, theme::in_pane(theme::selected()), theme::RADIUS_SM))
                 .on_click(move |_, _, cx| { e.update(cx, |this, cx| {
                     let p = this.picked.entry((ix, cur)).or_default();
                     if let Some(at) = p.iter().position(|x| *x == l) { p.remove(at); }
@@ -1488,7 +1488,7 @@ impl ChatView {
                     .flex().flex_col().gap(theme::ICON_GAP)
                     .child(div().text_sm().text_color(theme::warning()).child(format!("{tool} wants permission")))
                     .child(div().text_xs().text_color(theme::faint()).child(tool_summary(tool, input, &home)))
-                    .child(div().p(theme::ICON_GAP).rounded(theme::RADIUS_SM).bg(theme::sidebar())
+                    .child(div().p(theme::ICON_GAP).rounded(theme::RADIUS_SM).bg(theme::in_pane(theme::sidebar()))
                         .child(div().max_h(theme::LIST).overflow_y_scrollbar().id(("permission-input", ix))
                             .child(tool_input(("permission-text", ix), tool, input, &tool_view::input_hunks(tool, input), cx))))
                     .child(div().flex().flex_col().children(motion::each(self.key("answer", ix), [(pending.to_string().into(), pending)], window, cx).into_iter()
@@ -1745,7 +1745,7 @@ impl ChatView {
                     .with_animation(("subagent-shimmer", i), Animation::new(Duration::from_secs(3)).repeat().with_easing(ease_in_out),
                         move |d, t| d.child(shimmer_text(&description, t))))
                 .when(!narrow && run.kind != "general-purpose", |d| d.child(div().flex_none().h(theme::LINE).flex().items_center()
-                    .child(div().px(theme::ICON_GAP).rounded_full().bg(theme::selected()).text_xs().text_color(theme::secondary()).child(run.kind.clone()))))
+                    .child(div().px(theme::ICON_GAP).rounded_full().bg(theme::in_pane(theme::selected())).text_xs().text_color(theme::secondary()).child(run.kind.clone()))))
                 .when(!narrow, |d| d.child(div().flex_1()))
                 .children(run.started.map(|s| div().flex_none().h(theme::LINE).flex().items_center().text_xs().text_color(theme::faint()).child(elapsed(now - s))));
             let below = (!narrow).then(|| div().flex().gap(theme::ICON_GAP).text_xs().text_color(theme::faint())
@@ -1753,7 +1753,7 @@ impl ChatView {
                 .when(run.tokens > 0, |d| d.child(div().flex_none().child(format!("↓ {}", tokens(run.tokens))))));
             let row = div().id(("subagent", i)).flex().items_start().gap(theme::ICON_GAP).px(theme::TIGHT_GAP).py(theme::TIGHT_GAP).text_sm()
                 .when(touch, |d| d.min_h(theme::TOUCH_SM)).cursor_pointer().rounded(theme::RADIUS_SM)
-                .child(motion::light(false, true, theme::surface(), theme::RADIUS_SM))
+                .child(motion::light(false, true, theme::in_pane(theme::surface()), theme::RADIUS_SM))
                 .child(div().flex_none().w(theme::ICON).h(theme::LINE).flex().items_center().justify_center().child(orbit(Rems(14. / theme::REM))))
                 .on_click(move |_, window, cx| { app.update(cx, |app, cx| app.open_subagent(&session, &id, window, cx)).ok(); })
                 .child(div().flex_1().min_w_0().flex().flex_col().child(line).children(below));
@@ -1784,9 +1784,9 @@ impl ChatView {
         let pill = div().id("todos-pill").min_w_0().max_w_full()
             .h(if touch { theme::TOUCH_SM } else { theme::LINE }).px(theme::ROW_PAD_X)
             .flex().items_center().gap(theme::ICON_GAP).rounded_full().border_1().border_color(theme::divider())
-            .bg(theme::surface())
+            .bg(theme::in_pane(theme::surface()))
             .when(touch, |d| d.text_sm()).when(!touch, |d| d.text_xs()).text_color(theme::secondary()).cursor_pointer()
-            .child(motion::light(self.todos_open, true, theme::selected(), theme::CAPSULE))
+            .child(motion::light(self.todos_open, true, theme::in_pane(theme::selected()), theme::CAPSULE))
             .child(Icon::new(IconName::ListTodo).size(if touch { theme::ICON } else { theme::ICON_SM }).text_color(icon_color))
             .child(div().min_w_0().truncate().child(summary))
             .on_click(cx.listener(|this, _, _, cx| {
@@ -1813,9 +1813,9 @@ impl ChatView {
         let lines: Vec<String> = shells.iter().map(|c| c.description.clone()).collect();
         let pill = div().id("background").min_w_0().h(if touch { theme::TOUCH_SM } else { theme::LINE }).px(theme::ROW_PAD_X).flex().items_center()
             .gap(theme::ICON_GAP).rounded_full().border_1().border_color(theme::divider())
-            .bg(theme::surface())
+            .bg(theme::in_pane(theme::surface()))
             .when(touch, |d| d.text_sm()).when(!touch, |d| d.text_xs()).text_color(theme::secondary()).cursor_pointer()
-            .child(motion::light(self.background_open, true, theme::selected(), theme::CAPSULE))
+            .child(motion::light(self.background_open, true, theme::in_pane(theme::selected()), theme::CAPSULE))
             .child(div().flex_none().size(theme::DOT).rounded_full().bg(theme::info()))
             .child(div().min_w_0().truncate().child(label))
             .on_click(cx.listener(|this, _, _, cx| {
@@ -1849,7 +1849,7 @@ impl ChatView {
                 .child(div().id(("background-command", i)).min_w_0().truncate().font_family(theme::font_mono()).text_xs().text_color(theme::faint())
                     .child(c.command.lines().next().unwrap_or("").to_string())
                     .tooltip(move |window, cx| Tooltip::new(command.clone()).build(window, cx)))
-                .child(div().p(theme::ICON_GAP).rounded(theme::RADIUS_SM).bg(theme::sidebar())
+                .child(div().p(theme::ICON_GAP).rounded(theme::RADIUS_SM).bg(theme::in_pane(theme::sidebar()))
                     .child(div().max_h(theme::LIST_SM).overflow_y_scrollbar().id(("background-output", i))
                         .child(mono(output.0, output.1)))))
         }).collect();

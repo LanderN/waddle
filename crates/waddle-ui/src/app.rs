@@ -32,6 +32,7 @@ use crate::theme;
 mod automations;
 mod commands;
 mod folds;
+mod frame;
 mod history;
 mod names;
 mod new_task;
@@ -199,6 +200,8 @@ pub struct Waddle {
     #[cfg(target_family = "wasm")]
     accepts_paste_images: std::rc::Rc<std::cell::Cell<bool>>,
     placing: Task<()>,
+    /// The button went down on the strip, so the next move drags the window.
+    moving_window: bool,
     _tasks: Vec<Task<()>>,
     _subs: Vec<Subscription>,
 }
@@ -473,6 +476,7 @@ impl Waddle {
             #[cfg(target_family = "wasm")]
             accepts_paste_images,
             placing: Task::ready(()),
+            moving_window: false,
             _tasks: tasks,
             _subs: subs,
         };

@@ -177,7 +177,7 @@ impl Waddle {
                 _ => {}
             }),
         ];
-        let initial_width = (window.viewport_size().width / window.rem_size()).min(theme::MODAL.0);
+        let initial_width = (crate::platform::viewport(window).width / window.rem_size()).min(theme::MODAL.0);
         self.new_task = Some(NewTask {
             text: field,
             images,

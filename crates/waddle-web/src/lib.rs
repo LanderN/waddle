@@ -256,6 +256,7 @@ fn web_hooks(
         open_dir: None,
         server_url,
         fonts,
+        own_frame: false,
         upload: Some(Arc::new(move |session, name, bytes| Box::pin(upload(upload_base.clone(), session.to_string(), name, bytes)))),
     }
 }

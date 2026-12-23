@@ -1,12 +1,12 @@
 //! Waddle's look: its colour roles, font families, and the gpui-component theme made from them.
 
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{LazyLock, RwLock};
+use std::sync::{LazyLock, OnceLock, RwLock};
 
 use gpui_kit::component::scroll::ScrollbarMode;
 use gpui_kit::component::{Theme as ComponentTheme, ThemeMode};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, BoxShadow, EntityId, Hsla, IntoElement, Pixels, Rems, canvas, point, px, rgb};
+use gpui_kit::{App, BoxShadow, EntityId, Hsla, IntoElement, Pixels, Rems, Rgba, canvas, point, px, rgb};
 use waddle_protocol::model::Status;
 
 use crate::motion::Colours;
@@ -61,10 +61,7 @@ roles! {
     code = 0x303033: "Code and inline code.",
     folded = 0x323235: "A folded pane's background.",
     selected = 0x4b4b4e: "A selected or hovered row.",
-    divider = 0x434346: "Borders and dividers.",
     text = 0xf2f2f4: "Primary text.",
-    secondary = 0xc4c4cc: "Labels and project names.",
-    faint = 0x8e8e98: "Times and hints.",
     success = 0x6fe0a8: "Passed, an idle agent.",
     warning = 0xffc47a: "Running pipelines, a working agent.",
     info = 0x8fb4ff: "Running tool calls, a finished turn not yet opened.",
@@ -79,6 +76,74 @@ roles! {
     card = 0x3f3f42: "A task card's background.",
     card_hover = 0x454548: "A task card under the pointer.",
     card_on = 0x494d59: "The active tab's task card or bot tile.",
+}
+
+/// How strongly the window is tinted, from 0 (clear) to 1 (solid), while the blurred desktop shows
+/// through it.
+const TINT: f32 = 0.75;
+/// How strongly the panes are tinted in all, the window's tint under them included.
+const PANES_TINT: f32 = 0.85;
+
+static SEE_THROUGH: OnceLock<()> = OnceLock::new();
+
+/// Lets the desktop show through the window and its panes, for a window that really is blurred. Call
+/// it before `install`.
+pub fn see_through() {
+    SEE_THROUGH.set(()).ok();
+}
+
+fn is_see_through() -> bool {
+    SEE_THROUGH.get().is_some()
+}
+
+/// An open pane's fill. It lies over `backdrop`, so it adds only what that lacks, and at least
+/// enough to stand out from it.
+pub fn pane_fill() -> Hsla {
+    if !is_see_through() { return pane() }
+    let more = 1. - (1. - PANES_TINT) / (1. - TINT);
+    let least = clear(pane(), window());
+    if more > least.a { pane().opacity(more) } else { least }
+}
+
+/// The fill of something in a pane (see `clear`).
+pub fn in_pane(fill: Hsla) -> Hsla {
+    clear(fill, pane())
+}
+
+fn solid_or(solid: Hsla, see_through: Hsla) -> Hsla {
+    if is_see_through() { see_through } else { solid }
+}
+
+/// What the window is filled with. The tint is darker than `window`: over a white desktop that
+/// leaves text its contrast at a clearer tint.
+pub fn backdrop() -> Hsla {
+    solid_or(window(), c(0x111113).opacity(TINT))
+}
+
+/// The fill of something the desktop shows through: `fill`, or in a see-through window the clear
+/// colour that makes `fill` over `under`. The roles themselves stay solid, for what has to hide
+/// something behind it.
+pub fn clear(fill: Hsla, under: Hsla) -> Hsla {
+    let (f, u) = (Rgba::from(fill), Rgba::from(under));
+    let part = |(f, u): (f32, f32)| if f < u { (u - f) / u } else { (f - u) / (1. - u) };
+    let a = [(f.r, u.r), (f.g, u.g), (f.b, u.b)].into_iter().map(part).fold(0.01, f32::max);
+    let full = |f: f32, u: f32| (u + (f - u) / a).clamp(0., 1.);
+    solid_or(fill, Rgba { r: full(f.r, u.r), g: full(f.g, u.g), b: full(f.b, u.b), a }.into())
+}
+
+/// Borders and dividers.
+pub fn divider() -> Hsla {
+    solid_or(c(0x434346), rgba(0xffffff12))
+}
+
+/// Labels and project names.
+pub fn secondary() -> Hsla {
+    solid_or(c(0xc4c4cc), c(0xdadae2))
+}
+
+/// Times and hints.
+pub fn faint() -> Hsla {
+    solid_or(c(0x8e8e98), c(0xb6b6c0))
 }
 
 /// `#rrggbbaa`.
@@ -103,7 +168,7 @@ pub fn glass() -> Hsla {
 
 /// A glass control under the pointer.
 pub fn glass_hover() -> Hsla {
-    rgba(0xffffff1f)
+    solid_or(rgba(0xffffff1f), rgba(0xffffff14))
 }
 
 /// A glass control held down: it dims.
@@ -157,8 +222,9 @@ pub fn highlight(r: Rems) -> gpui_kit::Div {
     gpui_kit::div().absolute().inset_0().rounded(r).border_t_1().border_color(highlight_colour())
 }
 
-/// A panel's drop shadow.
-pub fn panel_shadow() -> Vec<BoxShadow> {
+/// The drop shadow of a panel filled with `fill`; a clear one has none, as it would show through.
+pub fn panel_shadow(fill: Hsla) -> Vec<BoxShadow> {
+    if !fill.is_opaque() { return vec![] }
     vec![BoxShadow { color: gpui_kit::hsla(0., 0., 0., 0.35), offset: point(px(0.), px(12.)), blur_radius: px(40.), spread_radius: px(0.), inset: false }]
 }
 
@@ -167,9 +233,11 @@ pub fn panel_shadow() -> Vec<BoxShadow> {
 const EDGE_FADE: f32 = 18.;
 
 /// Gradients over the top and bottom `EDGE_FADE` px of a scrolling area whose background is `bg`,
-/// so its content fades out at the edges (GPUI has no mask).
+/// so its content fades out at the edges (GPUI has no mask). See-through panes have no colour to
+/// fade to: there the content is cut off.
 pub fn edge_fade(bg: Hsla) -> [gpui_kit::Div; 2] {
     use gpui_kit::{linear_color_stop, linear_gradient};
+    let bg = if is_see_through() { gpui_kit::transparent_black() } else { bg };
     let fade = |angle| gpui_kit::div().absolute().left_0().right_0().h(px(EDGE_FADE))
         .bg(linear_gradient(angle, linear_color_stop(bg, 0.), linear_color_stop(bg.opacity(0.), 1.)));
     [fade(180.).top_0(), fade(0.).bottom_0()]
@@ -251,6 +319,8 @@ fn apply(cx: &mut App) {
         t.mono_font_size = px(code_size().0 * REM * scale());
         t.radius = px(7.);
         t.radius_lg = px(9.);
+        // Where Waddle draws the window's frame.
+        t.window_radius = px(panel_radius().0 * REM * scale());
         // A scrollbar shows while its area scrolls or the pointer is on it, then fades out.
         t.scrollbar_mode = ScrollbarMode::Hover;
         let k = &mut t.colors;
@@ -259,6 +329,8 @@ fn apply(cx: &mut App) {
         k.muted = surface();
         k.muted_foreground = secondary();
         k.border = divider();
+        // Solid: nothing of the window lies under the rim.
+        k.window_border = window().blend(edge());
         k.input = divider();
         k.ring = primary();
         k.primary = primary();
@@ -303,7 +375,7 @@ pub fn shadow() -> Vec<BoxShadow> {
 }
 
 pub fn meter(fraction: f32, colour: Hsla) -> gpui_kit::Div {
-    gpui_kit::div().flex_none().w(METER).h(METER_H).rounded_full().bg(selected()).flex()
+    gpui_kit::div().flex_none().w(METER).h(METER_H).rounded_full().bg(clear(selected(), sidebar())).flex()
         .child(gpui_kit::div().h_full().rounded_full().bg(colour).w(gpui_kit::relative(fraction.clamp(0., 1.))))
 }
 
@@ -393,6 +465,10 @@ pub const META_LINE: Rems = r(20.);
 pub const PILL: Rems = r(16.);
 pub const SMALL_ROW: Rems = r(30.);
 pub const CHIP: Rems = r(27.);
+/// The strip over the panes where Waddle draws the window's frame, and its round buttons.
+pub const STRIP: Rems = r(28.);
+/// The width macOS' traffic lights take, from the window's left edge.
+pub const LIGHTS: Rems = r(84.);
 pub const BAR: Rems = r(32.);
 pub const ROW: Rems = r(36.);
 pub const TOUCH_SM: Rems = r(38.);

@@ -987,9 +987,9 @@ impl ReviewView {
                     .flex()
                     .items_center()
                     .gap(theme::ICON_GAP)
-                    .bg(theme::surface())
+                    .bg(theme::in_pane(theme::surface()))
                     .cursor_pointer()
-                    .child(motion::light(false, true, theme::card_hover(), Rems::default()))
+                    .child(motion::light(false, true, theme::in_pane(theme::card_hover()), Rems::default()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !this.collapsed_files.remove(&path_toggle) {
                             this.collapsed_files.insert(path_toggle.clone());
@@ -1553,7 +1553,7 @@ impl ReviewView {
                 .py(px(2.))
                 .border_b_1()
                 .border_color(theme::divider())
-                .bg(theme::surface())
+                .bg(theme::in_pane(theme::surface()))
                 .flex()
                 .items_center()
                 .gap(theme::ROW_GAP)
@@ -1636,7 +1636,7 @@ impl ReviewView {
                 .py(theme::ROW_PAD_Y)
                 .border_t_1()
                 .border_color(theme::divider())
-                .bg(theme::surface())
+                .bg(theme::in_pane(theme::surface()))
                 .flex()
                 .items_center()
                 .gap(theme::ICON_GAP)
@@ -1750,7 +1750,7 @@ impl Render for ReviewView {
                 .relative()
                 .flex_1()
                 .min_h_0()
-                .bg(theme::code())
+                .bg(theme::in_pane(theme::code()))
                 .child(
                     list(self.list_state.clone(), move |ix, window, cx| {
                         let row = entity.update(cx, |this, cx| this.render_row(ix, touch, window, cx)).ok();

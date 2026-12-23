@@ -32,7 +32,7 @@ pub fn surface<E: Styled + ParentElement>(e: E, r: Rems, fill: Hsla) -> E {
 
 /// A floating `surface` with the panel radius and shadow: dialogs, the palette, the New task form.
 pub fn panel<E: Styled + ParentElement>(e: E, fill: Hsla) -> E {
-    surface(e.shadow(theme::panel_shadow()), theme::panel_radius(), fill)
+    surface(e.shadow(theme::panel_shadow(fill)), theme::panel_radius(), fill)
 }
 
 /// A glass `surface`: capsules, controls, inset panels.
@@ -42,7 +42,7 @@ pub fn glass<E: Styled + ParentElement>(e: E, r: Rems) -> E {
 
 /// A card `surface`: code blocks, images, a selected todo, the details panel.
 pub fn card<E: Styled + ParentElement>(e: E, r: Rems) -> E {
-    surface(e, r, theme::card())
+    surface(e, r, theme::in_pane(theme::card()))
 }
 
 /// A glass capsule button, brightening under the pointer. It has the rim without the top highlight:
@@ -51,6 +51,15 @@ pub fn glass_button(b: Button, cx: &App) -> Button {
     b.custom(ButtonCustomVariant::new(cx).color(theme::glass()).foreground(theme::text())
         .hover(theme::glass_hover()).hover_foreground(theme::text()).active(theme::glass_active()))
         .rounded(px(theme::CAPSULE.0 * theme::REM)).bg(theme::glass()).border_1().border_color(theme::edge())
+}
+
+/// A round `glass_button` `size` across with an icon, on which `lit` fades in under the pointer: the
+/// sidebar's top row and the window buttons.
+pub fn round_icon_button(id: impl Into<ElementId>, icon: Icon, size: Rems, lit: Hsla, cx: &App) -> Button {
+    let still = ButtonCustomVariant::new(cx).color(theme::glass()).foreground(theme::text())
+        .hover(theme::glass()).hover_foreground(theme::text()).active(theme::glass_active());
+    glass_button(Button::new(id), cx).custom(still).flex_none().size(size).p_0().icon(icon)
+        .child(motion::light(false, true, lit, theme::CAPSULE))
 }
 
 /// A small `glass_button` with an icon and a label.
@@ -258,7 +267,7 @@ pub fn item_row(icon: Icon, label: impl Into<SharedString>, key: Option<String>,
 
 /// A clickable list row, filled while `on` or under the pointer.
 pub fn list_row(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
-    lit_row(id, on, theme::selected())
+    lit_row(id, on, theme::clear(theme::selected(), theme::sidebar()))
 }
 
 /// A `list_row` lit with `lit`.

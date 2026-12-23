@@ -19,6 +19,7 @@ use waddle_protocol::layout::Content;
 use waddle_protocol::model::{BotInfo, Pipeline, Review, ReviewState as State, SessionView, Status, TerminalInfo};
 use waddle_protocol::time;
 
+use super::frame::Frame;
 use super::commands::{MenuItems, fill_menu};
 use crate::ui::{self, hint, item_row, list_row, lit_row};
 use super::{Waddle, Target, names};
@@ -29,7 +30,7 @@ use crate::{motion, platform, theme};
 const REST: &str = "rest";
 
 impl Waddle {
-    pub(super) fn sidebar(&mut self, width: Rems, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn sidebar(&mut self, width: Rems, fill: Hsla, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let selected = self.selected();
         let shown = match self.layout.focused().1 {
             Content::Terminal { address, .. } => Some(address),
@@ -40,10 +41,13 @@ impl Waddle {
         let keys = tasks.iter().map(|t| on(t).into()).chain((!tasks.is_empty()).then(|| REST.into())).collect();
         if self.card_order.set(keys, cx.reduce_motion()) { window.request_animation_frame() }
         let this = &*self;
-        this.sidebar_panel(width, tasks, selected, shown, window, cx)
+        let panel = this.sidebar_panel(width, tasks, selected, shown, window, cx);
+        // Floats inset from the window edges; the pane area's own padding spaces its right side.
+        div().w(width).max_w_full().flex_none().flex().pl(theme::PANE_GAP).py(theme::PANE_GAP)
+            .child(ui::surface(panel.flex_1().min_w_0().when(!self.flat_panels(window), |d| d.shadow(theme::panel_shadow(fill))), theme::panel_radius(), fill))
     }
 
-    fn sidebar_panel(&self, width: Rems, tasks: Vec<PathBuf>, selected: Option<String>, shown: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn sidebar_panel(&self, width: Rems, tasks: Vec<PathBuf>, selected: Option<String>, shown: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let order = &self.card_order;
         let now_ms = platform::now_ms();
         let active_task = self.layout.tab().task.clone();
@@ -56,7 +60,7 @@ impl Waddle {
             .flex_col()
             .gap(theme::ROW_GAP)
             .p(theme::LIST_PAD)
-            .child(order.start(theme::card(), theme::card_radius()))
+            .child(order.start(theme::clear(theme::card(), theme::sidebar()), theme::card_radius()))
             .child(self.bots_heading(cx));
         let tiles: Vec<AnyElement> = self
             .bots
@@ -92,8 +96,8 @@ impl Waddle {
             let repos = self.task_repos(task);
             let on = active_task.as_ref() == Some(task);
             let colours = match on {
-                true => motion::Colours { fill: theme::card_on(), rim: theme::card_on_edge() },
-                false => motion::Colours { fill: theme::card(), rim: theme::edge() },
+                true => motion::Colours { fill: theme::clear(theme::card_on(), theme::sidebar()), rim: theme::card_on_edge() },
+                false => motion::Colours { fill: theme::clear(theme::card(), theme::sidebar()), rim: theme::edge() },
             };
             let colours = motion::card_colours(format!("card-{}", task.display()), colours, window, cx);
             let mut card = div()
@@ -104,7 +108,7 @@ impl Waddle {
                 .mx(theme::LIST_PAD)
                 .mt(theme::LIST_PAD)
                 .mb(theme::CARD_GAP)
-                .child(motion::light(false, !on, theme::card_hover(), theme::card_radius()))
+                .child(motion::light(false, !on, theme::clear(theme::card_hover(), theme::card()), theme::card_radius()))
                 .child(self.task_heading(task, &repos, status, if on { theme::card_on() } else { theme::card_hover() }, window, cx));
             let mut lines = self.review_lines(task, &repos, platform::is_touch(cx), width.0 < theme::SIDEBAR_NARROW.0);
             if let Some(target) = self.task_target(task).filter(|_| self.timer.is_some()) {
@@ -255,18 +259,14 @@ impl Waddle {
             .mb(theme::LIST_PAD)
             .child(self.sidebar_footer(cx))
             .child(icons);
-        let panel = div()
+        div()
             .flex()
             .flex_col()
+            .when(self.frame(window) == Frame::Lights, |d| d.child(Self::title_bar(div().id("lights"), cx).flex_none().h(theme::STRIP)))
             .children(self.timer_strip(cx))
             .child(top)
             .child(list)
-            .child(ui::glass(bottom, theme::card_radius()));
-        let outer = div().w(width).max_w_full().flex_none().flex();
-        // Floats inset from the window edges; the pane area's own padding spaces its right side.
-        outer.pl(theme::PANE_GAP).py(theme::PANE_GAP).child(
-            ui::panel(panel.flex_1().min_w_0(), theme::sidebar()),
-        )
+            .child(ui::glass(bottom, theme::card_radius()))
     }
 
     fn in_bot_folder(&self, t: &TerminalInfo, bot: &BotInfo) -> bool {
@@ -740,7 +740,7 @@ impl Waddle {
                 .child(self.start_button(format!("{group}-timer-start"), t, cx))
         });
         let level = if on { 1. } else { 0. };
-        let colours = motion::Colours { fill: theme::card_on().opacity(level), rim: theme::card_on_edge().opacity(level) };
+        let colours = motion::Colours { fill: theme::clear(theme::card_on(), theme::sidebar()).opacity(level), rim: theme::card_on_edge().opacity(level) };
         // Lit like the active tab's task card.
         let colours = motion::card_colours(group.clone(), colours, window, cx);
         div()
@@ -759,7 +759,7 @@ impl Waddle {
             .border_1()
             .border_color(colours.rim)
             .bg(colours.fill)
-            .child(motion::light(false, !on, theme::selected(), theme::CAPSULE))
+            .child(motion::light(false, !on, theme::clear(theme::selected(), theme::sidebar()), theme::CAPSULE))
             .when(on, |d| d.child(theme::highlight(theme::CAPSULE)))
             .on_click(cx.listener(move |this, _, window, cx| this.open_bot(&n, window, cx)))
             .child(avatar.flex_none())
@@ -1102,11 +1102,8 @@ fn title(repo: Option<&str>, rest: String) -> StyledText {
 
 /// A round icon button in the sidebar's top row. It hovers like the Search field next to it.
 fn top_button(id: &'static str, icon: IconName, tooltip: &'static str, cx: &App) -> Button {
-    ui::glass_button(Button::new(id), cx)
-        .flex_none()
-        .icon(Icon::new(icon).size(theme::ICON))
-        .size(if platform::is_touch(cx) { theme::TOUCH } else { theme::ROW })
-        .tooltip(tooltip)
+    let size = if platform::is_touch(cx) { theme::TOUCH } else { theme::ROW };
+    ui::round_icon_button(id, Icon::new(icon).size(theme::ICON), size, theme::glass_hover(), cx).tooltip(tooltip)
 }
 
 fn section(title: &'static str) -> impl IntoElement {

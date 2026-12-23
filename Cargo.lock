@@ -8471,6 +8471,7 @@ dependencies = [
  "hyper-util",
  "libc",
  "memchr",
+ "objc2-app-kit 0.3.2",
  "png",
  "rustls",
  "serde",
@@ -8482,6 +8483,8 @@ dependencies = [
  "tower-http 0.7.1",
  "waddle-protocol",
  "waddle-ui",
+ "wayland-client",
+ "wayland-protocols",
  "web-push-native",
 ]
 
