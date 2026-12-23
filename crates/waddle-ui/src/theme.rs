@@ -377,6 +377,8 @@ fn apply(cx: &mut App) {
         k.warning = warning();
         k.success = success();
     });
+    // The base layer paints it over a table's corners to round them, which shows on a see-through pane.
+    gpui_kit::base::Theme::global_mut(cx).tokens.colors.background = solid_or(pane(), gpui_kit::transparent_black());
 }
 
 pub fn scrim() -> Hsla {
