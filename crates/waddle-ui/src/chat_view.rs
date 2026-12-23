@@ -1301,15 +1301,18 @@ impl ChatView {
                 let items = self.transcript.view(self.agent.as_deref());
                 let tools: Vec<&Tool> = items[ix..end].iter().filter_map(|i| match i { Item::Tool(t) => Some(t), _ => None }).collect();
                 let running = tools.iter().any(|t| t.result.is_none());
+                let waiting = tools.iter().find(|t| t.result.is_none()).is_some_and(|t| t.waiting);
                 let head = rail_head(("group", ix), entity, ix, touch);
                 let (icon, head) = match group {
                     Group::Explore => (IconName::Search, head
-                        .child(live_verb(if running { "Exploring" } else { "Explored" }, live.is_some(), theme::text()))
+                        .child(if waiting { up_next() } else { live_verb(if running { "Exploring" } else { "Explored" }, live.is_some(), theme::text()) })
                         .child(arg_el(timeline::explore_label(tools.iter().copied()), false))),
                     Group::Edit => {
                         let (files, added, removed) = timeline::edit_totals(tools.iter().copied());
-                        let verb = format!("{} {files} file{}", if running { "Editing" } else { "Edited" }, if files == 1 { "" } else { "s" });
-                        (IconName::FilePen, head.child(live_verb(verb, live.is_some(), theme::text())).child(ui::line_counts(added, removed)))
+                        let count = format!("{files} file{}", if files == 1 { "" } else { "s" });
+                        let head = if waiting { head.child(up_next()).child(arg_el(count, false)) }
+                            else { head.child(live_verb(format!("{} {count}", if running { "Editing" } else { "Edited" }), live.is_some(), theme::text())) };
+                        (IconName::FilePen, head.child(ui::line_counts(added, removed)))
                     }
                 };
                 let time = motion::maybe(self.key("time", ix), live.flatten(), window, cx).and_then(|(s, fold)| fold.show_across(|| run_time(s)));
@@ -1420,7 +1423,7 @@ impl ChatView {
                 let fold = motion::fold(("body", ix), self.open.contains(&ix), window, cx);
                 // A Bash call claude waits on can move to the background, as with ctrl+b in Claude Code.
                 let foreground = working && self.agent.is_none() && tool.name == "Bash" && tool.id != BASH_MODE && tool.result.is_none()
-                    && tool.background.is_none() && self.session_agent(cx) == Agent::Claude;
+                    && !tool.waiting && tool.background.is_none() && self.session_agent(cx) == Agent::Claude;
                 let (app, session, tool_id) = (self.app.clone(), self.session.clone(), tool.id.clone());
                 let look = tool_view::look(&tool.name);
                 let command = timeline::is_command(tool);
@@ -2566,6 +2569,11 @@ fn rail_head(id: (&'static str, usize), entity: WeakEntity<ChatView>, ix: usize,
         .on_click(move |_, _, cx| { entity.update(cx, |this, cx| this.toggle(ix, cx)).ok(); })
 }
 
+/// The verb of calls that wait for an earlier one.
+fn up_next() -> AnyElement {
+    verb_el(tool_view::UP_NEXT, theme::faint()).into_any_element()
+}
+
 fn verb_el(text: impl Into<SharedString>, colour: Hsla) -> Div {
     div().flex_none().text_color(colour).font_weight(FontWeight::MEDIUM).child(text.into())
 }
@@ -2602,7 +2610,7 @@ fn tool_head(tool: &Tool, background: Option<Background>, ix: usize, entity: Wea
     };
     let failed = tool.failed();
     rail_head(("tool", ix), entity, ix, touch)
-        .child(live_verb(tool_view::verb(tool, background), live, if failed { theme::error() } else { theme::text() }))
+        .child(if tool.waiting { up_next() } else { live_verb(tool_view::verb(tool, background), live, if failed { theme::error() } else { theme::text() }) })
         .when_some(subject, |d, s| d.child(div().flex_none().text_color(theme::secondary()).child(s)))
         .when_some(argument.filter(|a| !a.is_empty()), |d, a| d.child(arg_el(a, is_mono(&tool.name))))
 }
@@ -2645,7 +2653,7 @@ fn call_line(tool: &Tool, background: Option<Background>, cwd: Option<&Path>, ho
 /// A subagent's call in its row's open list: a small dot, then the call's line.
 fn step_line(tool: &Tool, background: Option<Background>, cwd: Option<&Path>, home: &Path) -> Div {
     let running = background.map_or(tool.result.is_none(), |b| b == Background::Running);
-    let colour = if running { theme::info() } else if tool.failed() { theme::error() } else { theme::faint().opacity(0.6) };
+    let colour = if running && !tool.waiting { theme::info() } else if tool.failed() { theme::error() } else { theme::faint().opacity(0.6) };
     div().flex().items_center().gap(theme::ICON_GAP)
         .child(div().flex_none().size(Rems(6. / theme::REM)).rounded_full().bg(colour))
         .child(call_line(tool, background, cwd, home).flex_1())
@@ -2934,7 +2942,7 @@ mod tests {
         use serde_json::{Value, json};
         use waddle_protocol::chat::{Item, Run, Tool};
         let tool = |name: &str, input: Value, children: Vec<Item>| Tool { id: String::new(), name: name.into(), input, result: None, stderr: String::new(),
-            is_error: false, images: vec![], children, run: None, denied: None, patch: Value::Null, duration_ms: None, started: None, background: None, carried: false };
+            is_error: false, images: vec![], children, run: None, denied: None, patch: Value::Null, duration_ms: None, started: None, background: None, carried: false, waiting: false };
         let run = Run { kind: "general-purpose".into(), activity: Some("Running Check the branch".into()), tokens: 0, started: None };
         assert_eq!(super::subagent_activity(&tool("Agent", json!({}), vec![]), &run).as_deref(), Some("Check the branch"));
         let calls = |c: Tool| tool("Agent", json!({}), vec![Item::Tool(tool("Read", json!({"file_path": "/w/a.rs"}), vec![])), Item::Tool(c)]);

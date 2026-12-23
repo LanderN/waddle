@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::agent::Agent;
 use crate::review::{RepoSnapshot, SnapshotFile, TurnSnapshot};
-use crate::time;
+use crate::{time, timeline};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImageKind {
@@ -148,13 +148,16 @@ pub struct Tool {
     pub patch: Value,
     /// How long a subagent's call took, from its result or its task's last usage.
     pub duration_ms: Option<u64>,
-    /// When claude made the call: its message's `timestamp`, else the line's `written_at`.
+    /// When claude made the call: its message's `timestamp`, else the line's `written_at`. For a
+    /// call that waited, when the one before it finished.
     pub started: Option<i64>,
     /// For a Bash call whose command runs, or ran, in the background: `result` is then claude's
     /// answer that it does, given while the command still runs.
     pub background: Option<Background>,
     /// Whether this is the server's stand-in for a call before the loaded lines.
     pub carried: bool,
+    /// Whether claude has yet to start this unanswered call (see `timeline::mark_waiting`).
+    pub waiting: bool,
 }
 
 /// How a command in the background is doing.
@@ -347,9 +350,18 @@ impl Transcript {
         for line in complete.split(|&b| b == b'\n') {
             if let Ok(v) = serde_json::from_slice::<Value>(line) {
                 self.add(&v);
+                if self.agent == Agent::Claude && matches!(v["type"].as_str(), Some("assistant" | "user")) { self.mark_waiting(line_time(&v)) }
             }
         }
         true
+    }
+
+    fn mark_waiting(&mut self, at: Option<i64>) {
+        let subagents: Vec<usize> = self.tasks.values().filter_map(|id| self.tools.get(id)).map(|&(i, _)| i).collect();
+        for i in subagents {
+            if let Item::Tool(t) = &mut self.items[i] && timeline::mark_waiting(&mut t.children, at).is_some() { self.touch(i) }
+        }
+        if let Some(i) = timeline::mark_waiting(&mut self.items, at) { self.touch(i) }
     }
 
     pub fn add(&mut self, v: &Value) {
@@ -860,7 +872,7 @@ impl Transcript {
                         name: block["name"].as_str().unwrap_or("?").into(),
                         input: block["input"].clone(),
                         result: None, stderr: String::new(), is_error: false, images: vec![], children: vec![], run: None, denied: None,
-                        patch: Value::Null, duration_ms: None, background: None, carried: v["carried"] == true,
+                        patch: Value::Null, duration_ms: None, background: None, carried: v["carried"] == true, waiting: false,
                         started: line_time(v),
                     };
                     if is_agent_name(&t.name) && let Some(prompt) = t.input["prompt"].as_str() {
@@ -1234,7 +1246,7 @@ impl Transcript {
             self.items.push(Item::Tool(Tool {
                 id: BASH_MODE.into(), name: "Bash".into(), input: serde_json::json!({"command": unescape(command.trim())}),
                 result: None, stderr: String::new(), is_error: false, images: vec![], children: vec![], run: None, denied: None,
-                patch: Value::Null, duration_ms: None, started: None, background: None, carried: false,
+                patch: Value::Null, duration_ms: None, started: None, background: None, carried: false, waiting: false,
             }));
         }
         if !text.contains("<bash-stdout>") && !text.contains("<bash-stderr>") { return }

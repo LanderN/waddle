@@ -431,8 +431,8 @@ block, "Compacting" while it compacts the context (a `/compact` between turns co
 "Writing" under the text it streams, the call it is still writing ("Running cargo test", "Reading
 main.rs"), else one of Waddle's penguin verbs ("Waddling"), one per turn, with claude's
 `spinnerVerbs` setting applied. Once a call runs, its own row carries the shimmer instead: its verb
-shimmers and the call's own time (since claude made it) sits at the row's right end, before its
-Background button. Subagents left running after the turn don't show it.
+shimmers and the call's own time sits at the row's right end, before its Background button. Calls
+claude sent along with it that wait for it to finish read "Up next". Subagents left running after the turn don't show it.
 
 ### Subagents and background commands
 

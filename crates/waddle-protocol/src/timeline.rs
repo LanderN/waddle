@@ -3,7 +3,7 @@
 //! result a command's row shows ("7 passed", a commit's hash, a failing line). UI-only: the
 //! transcript's items stay as they are.
 
-use crate::chat::{Answer, Item, Tool, file_path, is_agent_name};
+use crate::chat::{Answer, BASH_MODE, Item, Tool, file_path, is_agent_name};
 
 /// What a run of calls folds into.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -61,12 +61,42 @@ pub fn row_start(slots: &[Slot], ix: usize) -> usize {
     match slots.get(ix) { Some(Slot::Member { head }) => *head, _ => ix }
 }
 
-/// The call claude's turn waits on: the latest unanswered call since its last message. A
-/// subagent's call is left out; its row and the subagent panel show it.
+/// The call claude's turn waits on: the latest unanswered call since its last message that has
+/// started. A subagent's call is left out; its row and the subagent panel show it.
 pub fn running_call(items: &[Item]) -> Option<usize> {
-    items.iter().enumerate().rev()
-        .take_while(|(_, i)| !matches!(i, Item::User { .. } | Item::Assistant { .. }))
-        .find_map(|(ix, i)| matches!(i, Item::Tool(t) if t.result.is_none() && !is_agent_name(&t.name)).then_some(ix))
+    let start = calls_start(items);
+    items[start..].iter()
+        .rposition(|i| matches!(i, Item::Tool(t) if t.result.is_none() && !t.waiting && !is_agent_name(&t.name)))
+        .map(|ix| start + ix)
+}
+
+/// Where the items after claude's or the user's last message start.
+fn calls_start(items: &[Item]) -> usize {
+    items.iter().rposition(|i| matches!(i, Item::User { .. } | Item::Assistant { .. })).map_or(0, |i| i + 1)
+}
+
+/// Sets `Tool::waiting` on the calls since the last message, and gives the first one it changed;
+/// one that stops waiting starts `at`.
+/// Claude sends several calls at once but starts none behind a command, an edit or an MCP call
+/// before that one is done. Its stream doesn't tell when a call starts.
+pub fn mark_waiting(items: &mut [Item], at: Option<i64>) -> Option<usize> {
+    let start = calls_start(items);
+    let (mut blocked, mut changed) = (false, None);
+    for (ix, item) in items.iter_mut().enumerate().skip(start) {
+        let Item::Tool(t) = item else { continue };
+        let waiting = blocked && t.result.is_none();
+        if t.waiting != waiting {
+            t.waiting = waiting;
+            if !waiting { t.started = at.or(t.started) }
+            changed = changed.or(Some(ix));
+        }
+        blocked |= t.result.is_none() && t.id != BASH_MODE && runs_alone(&t.name);
+    }
+    changed
+}
+
+fn runs_alone(name: &str) -> bool {
+    matches!(name, "Bash" | "Edit" | "MultiEdit" | "Write" | "NotebookEdit") || name.starts_with("mcp__")
 }
 
 /// Whether an item sits on the activity rail. Messages, claude's prose and the dividers across
@@ -234,7 +264,7 @@ mod tests {
 
     fn tool(name: &str, input: Value, result: Option<&str>) -> Item {
         Item::Tool(Tool { id: String::new(), name: name.into(), input, result: result.map(String::from), stderr: String::new(), is_error: false,
-            images: vec![], children: vec![], run: None, denied: None, patch: Value::Null, duration_ms: None, started: None, background: None, carried: false })
+            images: vec![], children: vec![], run: None, denied: None, patch: Value::Null, duration_ms: None, started: None, background: None, carried: false, waiting: false })
     }
 
     fn read(path: &str) -> Item { tool("Read", json!({"file_path": path}), Some("…")) }
@@ -302,6 +332,23 @@ mod tests {
         assert_eq!(running_call(&items), Some(3), "a subagent's call is not it, nor one before claude's message");
         items[3] = bash("sleep 9", Some(""));
         assert_eq!(running_call(&items), None);
+    }
+
+    #[test]
+    fn calls_wait_behind_an_unanswered_command() {
+        let bash = |result| tool("Bash", json!({"command": "make"}), result);
+        let waiting = |items: &[Item]| items.iter().map(|i| matches!(i, Item::Tool(t) if t.waiting)).collect::<Vec<_>>();
+        let mut items = vec![read("a"), bash(None), tool("Read", json!({}), None), bash(None)];
+        assert_eq!(mark_waiting(&mut items, Some(1)), Some(2));
+        assert_eq!((waiting(&items), running_call(&items)), (vec![false, false, true, true], Some(1)));
+
+        items[1] = bash(Some(""));
+        assert_eq!(mark_waiting(&mut items, Some(9)), Some(2));
+        assert_eq!(waiting(&items), [false; 4]);
+        assert!(matches!(&items[2], Item::Tool(t) if t.started == Some(9)));
+
+        let mut items = vec![tool("Read", json!({}), None), tool("Grep", json!({}), None), tool("Agent", json!({}), None), bash(None)];
+        assert_eq!(mark_waiting(&mut items, None), None, "reads and subagents run beside other calls");
     }
 
     #[test]

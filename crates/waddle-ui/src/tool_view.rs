@@ -39,6 +39,9 @@ pub fn background(tool: &Tool, ended: bool) -> Option<Background> {
     tool.background.map(|b| if b == Background::Running && ended { Background::Stopped } else { b })
 }
 
+/// The verb of a call that waits for an earlier one.
+pub const UP_NEXT: &str = "Up next";
+
 /// A call's verb, with its `background` state.
 pub fn verb(tool: &Tool, background: Option<Background>) -> &'static str {
     let look = look(&tool.name);
@@ -46,6 +49,7 @@ pub fn verb(tool: &Tool, background: Option<Background>) -> &'static str {
         Some(Background::Running) => "Running in background",
         Some(Background::Stopped) => "Stopped",
         Some(_) => look.done,
+        None if tool.waiting => UP_NEXT,
         None if tool.result.is_none() => look.running,
         None => look.done,
     }
