@@ -728,6 +728,8 @@ mod tests {
             f.git(&["init", "-q"]);
             f.git(&["config", "user.email", "test@example.com"]);
             f.git(&["config", "user.name", "Test"]);
+            // Git's own maintenance after a commit writes to `.git` in the background.
+            f.git(&["config", "maintenance.auto", "false"]);
             f.write("a.txt", "line1\nline2\nline3\nline4\nline5\n");
             f.write("pre_untracked.txt", "already here\n");
             f.git(&["add", "a.txt"]);
