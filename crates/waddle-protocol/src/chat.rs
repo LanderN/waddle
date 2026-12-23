@@ -655,8 +655,14 @@ impl Transcript {
                 }
                 let noticed = matches!(self.items.last(), Some(Item::Notice(_))) || self.limit.is_some() && v["is_error"] == true;
                 if (v["is_error"] == true || v["subtype"] != "success") && !noticed {
-                    let why = v["result"].as_str().or(v["subtype"].as_str()).unwrap_or("error");
-                    self.items.push(Item::Notice(why.to_string()));
+                    // A turn that ran to its end has its reply as `result`, shown already; what went
+                    // wrong is in `errors`, each ending in a `[code]`.
+                    let errors: Vec<&str> = v["errors"].as_array().into_iter().flatten().filter_map(|e| e.as_str())
+                        .map(|e| e.rsplit_once(" [").map_or(e, |(text, _)| text)).collect();
+                    let why = if v["terminal_reason"] == "completed" && !errors.is_empty() { errors.join("\n") } else {
+                        v["result"].as_str().or(v["subtype"].as_str()).unwrap_or("error").to_string()
+                    };
+                    self.items.push(Item::Notice(why));
                 }
             }
             Some("waddle") if v["event"] == "sent" || v["event"] == "queued" => {
@@ -1760,6 +1766,14 @@ mod tests {
         t.add(&json!({"type": "assistant", "parent_tool_use_id": null, "error": null,
             "message": {"model": "<synthetic>", "content": [{"type": "text", "text": "/design-login isn't available in this environment."}]}}));
         assert_eq!(t.model.as_deref(), Some("claude-opus-5-5"));
+    }
+
+    #[test]
+    fn a_finished_turns_errors_show_instead_of_its_reply_again() {
+        let mut t = Transcript::default();
+        t.add(&json!({"type": "result", "subtype": "success", "is_error": true, "terminal_reason": "completed", "result": "All done.",
+            "errors": ["Auto mode could not check some actions, so they did not run: Bash (4 calls). [auto_mode_unchecked]"]}));
+        assert!(matches!(&t.items[..], [Item::Notice(n)] if n == "Auto mode could not check some actions, so they did not run: Bash (4 calls)."));
     }
 
     #[test]
