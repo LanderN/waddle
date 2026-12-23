@@ -221,7 +221,7 @@ to the window, its own title bar stays and there is no strip.
 
 The blurred desktop shows through the window where the system can blur it (KDE on Wayland, macOS
 unless Reduce transparency is on), read when the window starts. Elsewhere, and in the browser, the
-window is solid.
+window is solid. The *Opacity* setting says how much shows through.
 
 ## Sidebar
 
@@ -825,11 +825,11 @@ them off.
 
 The gear button at the bottom of the sidebar, or *Settings* in the palette, opens Settings as a
 modal over the window (filling the screen on touch; Esc, the close button or a click outside closes
-it): zoom, chat width, fonts, default agent and permission mode, agent CLI, auto-resume, project
+it): zoom, opacity, chat width, fonts, default agent and permission mode, agent CLI, auto-resume, project
 folders (`project_roots`; *+ Add folder* opens the system's folder picker when the server runs on
 the same machine, else a field), the timer command (`timer_command`, split on spaces; empty turns
 time tracking off) and, in the browser, push notifications. In a narrow column each control sits
-under its label. A change applies at once and is kept in `settings.json` (zoom per window).
+under its label. A change applies at once and is kept in `settings.json` (zoom and opacity per machine).
 
 - **Look**: Waddle has one look, built in: grey glass panels on a darker window, a floating
   sidebar, capsule controls and a glass chat view.
@@ -841,6 +841,9 @@ under its label. A change applies at once and is kept in `settings.json` (zoom p
 - **Size**: Zoom in (`ctrl+=`), Zoom out (`ctrl+-`) and Reset zoom (`ctrl+0`), in Settings and the
   palette, scale the whole window, terminals included, in steps of 0.1. The scale is kept as
   `ui_scale` (1.0 by default).
+- **Opacity**: where the desktop shows through the window (see [Window](#window)), 50% to 100% in
+  steps of 5 (90% by default, kept as `opacity`); at 100% the window is solid. Other open
+  windows follow when they start again.
 - **Fonts**: the terminal font and size, the code font and size (code in chats and diffs, and the
   other monospaced labels) and the interface font, set in Settings with a preview below them, are
   kept as `terminal_font`, `terminal_font_size`, `code_font`, `code_font_size` and `ui_font`

@@ -124,7 +124,7 @@ last agent session id in its transcript.
 | `notify.rs` | Desktop notifications on a session's status changes, through `notify-send`. |
 | `push.rs` | Web Push (VAPID + `aes128gcm` + Declarative Web Push payloads) persisted in `web-push.json`, pruning expired `404`/`410` endpoints. |
 | `theme.rs` | Waddle's look: its colour roles, terminal colours, radii, highlight and shadow, and the gpui-component theme made from them; the UI scale and every size, in rems of the scaled base: one spacing scale (2–24 px) and the roles every view uses (row padding, gaps, panel and card padding). |
-| `blur.rs` | Whether the system blurs what is behind the window. Only then the desktop shows through the window and its panes (`theme::see_through`); fills it shows through go through `theme::clear`, those in a pane through `theme::in_pane`. |
+| `blur.rs` | Whether the system blurs what is behind the window. Only then the desktop shows through the window and its panes (`theme::blurred`, as far as the Opacity setting says); fills it shows through go through `theme::clear`, those in a pane through `theme::in_pane`. |
 | `placement.rs` | Where the window opens, and saving where it is. |
 
 ## Feature internals

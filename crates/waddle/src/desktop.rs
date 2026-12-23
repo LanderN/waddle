@@ -26,8 +26,8 @@ pub fn run(explicit_url: Option<&str>) {
     let client = transport::connect(ws);
     let base_for_memory = base_url.clone();
 
-    let see_through = blur::available();
-    if see_through { waddle_ui::theme::see_through() }
+    let blurred = blur::available();
+    if blurred { waddle_ui::theme::blurred() }
 
     let hooks = HostHooks {
         notify: Arc::new(|title, body, clicked| {
@@ -56,7 +56,7 @@ pub fn run(explicit_url: Option<&str>) {
                     .parse::<f64>()
                     .map(|n| serde_json::json!(n.round() as i64))
                     .unwrap_or(serde_json::json!(310)),
-                "ui_scale" => value
+                "ui_scale" | "opacity" => value
                     .parse::<f64>()
                     .map(|n| serde_json::json!((n * 100.).round() / 100.))
                     .unwrap_or(serde_json::json!(1.0)),
@@ -94,18 +94,20 @@ pub fn run(explicit_url: Option<&str>) {
             }),
             window_decorations: Some(WindowDecorations::Client),
             app_id: Some("waddle".into()),
-            window_background: if see_through { WindowBackgroundAppearance::Blurred } else { Default::default() },
             ..Default::default()
         };
         let (client, hooks) = (client.clone(), hooks.clone());
         gpui_kit::open_window(options, cx, move |window, cx| {
-            if see_through {
+            if blurred {
                 // The root view fills the window with the theme's background, under everything.
                 window.defer(cx, |window, cx| base::Root::update(window, cx, |root, _, _| {
                     root.style().background = Some(transparent_black().into());
                 }));
             }
-            cx.new(|cx| Waddle::new(client, hooks, window, cx))
+            let waddle = cx.new(|cx| Waddle::new(client, hooks, window, cx));
+            // The opacity is known only now.
+            window.set_background_appearance(waddle_ui::theme::window_background());
+            waddle
         })
         .detach();
     });

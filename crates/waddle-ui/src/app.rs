@@ -211,6 +211,7 @@ impl Waddle {
         let initial_scale = (hooks.load_pref)("ui_scale")
             .and_then(|s| s.parse::<f32>().ok())
             .unwrap_or(1.0);
+        if let Some(opacity) = (hooks.load_pref)("opacity").and_then(|s| s.parse().ok()) { theme::set_opacity(opacity); }
         theme::install(initial_scale, cx);
         #[cfg(target_family = "wasm")]
         cx.set_reduce_motion(crate::platform::prefers_reduced_motion());

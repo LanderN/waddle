@@ -6,7 +6,7 @@ use std::sync::{LazyLock, OnceLock, RwLock};
 use gpui_kit::component::scroll::ScrollbarMode;
 use gpui_kit::component::{Theme as ComponentTheme, ThemeMode};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, BoxShadow, EntityId, Hsla, IntoElement, Pixels, Rems, Rgba, canvas, point, px, rgb};
+use gpui_kit::{App, BoxShadow, EntityId, Hsla, IntoElement, Pixels, Rems, Rgba, WindowBackgroundAppearance, canvas, point, px, rgb};
 use waddle_protocol::model::Status;
 
 use crate::motion::Colours;
@@ -78,31 +78,44 @@ roles! {
     card_on = 0x494d59: "The active tab's task card or bot tile.",
 }
 
-/// How strongly the window is tinted, from 0 (clear) to 1 (solid), while the blurred desktop shows
-/// through it.
-const TINT: f32 = 0.75;
-/// How strongly the panes are tinted in all, the window's tint under them included.
-const PANES_TINT: f32 = 0.85;
+/// The system blurs what is behind the window.
+static BLURRED: OnceLock<()> = OnceLock::new();
+/// How strongly the window is tinted where it is blurred, up to 1 for a solid one.
+static OPACITY: AtomicU32 = AtomicU32::new(0.9_f32.to_bits());
 
-static SEE_THROUGH: OnceLock<()> = OnceLock::new();
+/// Lets the desktop show through the window and its panes as far as `opacity` says, for a window
+/// that the system blurs. Call it before `install`.
+pub fn blurred() {
+    BLURRED.set(()).ok();
+}
 
-/// Lets the desktop show through the window and its panes, for a window that really is blurred. Call
-/// it before `install`.
-pub fn see_through() {
-    SEE_THROUGH.set(()).ok();
+pub fn is_blurred() -> bool {
+    BLURRED.get().is_some()
+}
+
+pub fn opacity() -> f32 {
+    f32::from_bits(OPACITY.load(Ordering::Relaxed))
+}
+
+/// Sets the opacity, in steps of 5% from 50%, and gives what it became; `reapply` shows it.
+pub fn set_opacity(opacity: f32) -> f32 {
+    let o = (opacity.clamp(0.5, 1.) * 20.).round() / 20.;
+    OPACITY.store(o.to_bits(), Ordering::Relaxed);
+    o
 }
 
 fn is_see_through() -> bool {
-    SEE_THROUGH.get().is_some()
+    is_blurred() && opacity() < 1.
 }
 
-/// An open pane's fill. It lies over `backdrop`, so it adds only what that lacks, and at least
-/// enough to stand out from it.
+/// Blur costs GPU time, so a solid window goes without.
+pub fn window_background() -> WindowBackgroundAppearance {
+    if is_see_through() { WindowBackgroundAppearance::Blurred } else { WindowBackgroundAppearance::Opaque }
+}
+
+/// An open pane's fill, as see-through as the sidebar.
 pub fn pane_fill() -> Hsla {
-    if !is_see_through() { return pane() }
-    let more = 1. - (1. - PANES_TINT) / (1. - TINT);
-    let least = clear(pane(), window());
-    if more > least.a { pane().opacity(more) } else { least }
+    clear(pane(), window())
 }
 
 /// The fill of something in a pane (see `clear`).
@@ -117,7 +130,7 @@ fn solid_or(solid: Hsla, see_through: Hsla) -> Hsla {
 /// What the window is filled with. The tint is darker than `window`: over a white desktop that
 /// leaves text its contrast at a clearer tint.
 pub fn backdrop() -> Hsla {
-    solid_or(window(), c(0x111113).opacity(TINT))
+    solid_or(window(), c(0x111113).opacity(opacity()))
 }
 
 /// The fill of something the desktop shows through: `fill`, or in a see-through window the clear

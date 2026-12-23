@@ -1,4 +1,4 @@
-//! The Settings modal: the server's shared settings and this window's zoom, each applied as soon
+//! The Settings modal: the server's shared settings and this window's zoom and opacity, each applied as soon
 //! as it changes.
 
 use gpui_kit::assets::IconName;
@@ -68,6 +68,11 @@ impl Waddle {
                 .child(ui::glass_button(Button::new("zoom-reset"), cx).h(CONTROL).label("Reset")
                     .on_click(cx.listener(|this, _, window, cx| this.run(Act::ZoomReset, Target::Focused, window, cx)))),
         ));
+        if theme::is_blurred() {
+            column = column.child(row(narrow, "Opacity", Some("Lower shows more of the desktop."), ui::stepper("opacity", format!("{:.0}%", theme::opacity() * 100.),
+                cx.listener(|this, _, window, cx| this.set_opacity(theme::opacity() - 0.05, window, cx)),
+                cx.listener(|this, _, window, cx| this.set_opacity(theme::opacity() + 0.05, window, cx)))));
+        }
         let width = self.settings.chat_width;
         column = column.child(row(narrow, "Chat width", None, ui::segmented(
             "chat-width",
@@ -121,6 +126,15 @@ impl Waddle {
 
         ui::modal("Settings", None, ui::column_pane("settings", column), platform::is_touch(cx),
             cx.listener(|this, _: &(), window, cx| this.close_modal(window, cx)))
+    }
+
+    fn set_opacity(&mut self, opacity: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let applied = theme::set_opacity(opacity);
+        window.set_background_appearance(theme::window_background());
+        theme::reapply(cx);
+        if let Err(e) = (self.hooks.save_pref)("opacity", &format!("{applied:.2}")) {
+            self.error = Some(format!("settings: {e}"));
+        }
     }
 
     /// A font family field with a list of the system's families matching what it holds.
