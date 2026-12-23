@@ -121,8 +121,11 @@ pub struct ServerState {
     auto_tasks: HashMap<PathBuf, (String, i64)>,
     /// Run tasks being made, which have no chat yet.
     auto_making: HashSet<PathBuf>,
-    /// None while `timer_command` is not set (see `timer`).
+    /// Locked before the state, never while holding it.
+    tracker: Arc<Mutex<timer::Tracker>>,
+    /// None while not paired (see `timer`).
     timer: Option<TimerState>,
+    timer_pairing: bool,
     _dirty: Arc<AtomicBool>,
     transcripts: TranscriptHub,
     term_hub: TerminalHub,
@@ -149,7 +152,6 @@ impl ServerState {
             auto_resume: raw_settings["auto_resume"].as_bool() != Some(false),
             terminal_right_click_to_pane: raw_settings["terminal_right_click_to_pane"].as_bool() == Some(true),
             project_roots: strings(&raw_settings["project_roots"]),
-            timer_command: strings(&raw_settings["timer_command"]),
             fonts: store::fonts(&raw_settings),
             chat_width: store::chat_width(&raw_settings),
         };
@@ -209,7 +211,9 @@ impl ServerState {
             automations_saved: Arc::default(),
             auto_tasks: HashMap::new(),
             auto_making: HashSet::new(),
+            tracker: Arc::new(Mutex::new(timer::Tracker::local())),
             timer: None,
+            timer_pairing: false,
             _dirty: dirty.clone(),
             transcripts: TranscriptHub::new(),
             term_hub,
@@ -291,6 +295,7 @@ impl ServerState {
             linear_url_key: self.linear_url_key.clone(),
             automations: self.all_automations(),
             timer: self.timer.clone(),
+            timer_pairing: self.timer_pairing,
         }
     }
 
@@ -1414,8 +1419,8 @@ impl ServerState {
                     st.reload_todos();
                 });
             }
-            ClientMsg::StartTimer { target } => self.run_timer(shared, client, vec!["start".into(), target]),
-            ClientMsg::StopTimer => self.run_timer(shared, client, vec!["stop".into()]),
+            ClientMsg::StartTimer { target } => self.run_timer(shared, client, Some(target)),
+            ClientMsg::StopTimer => self.run_timer(shared, client, None),
             ClientMsg::SetAgentCli { on } => {
                 if self.settings.agent_cli != on {
                     self.settings.agent_cli = on;
@@ -1453,16 +1458,16 @@ impl ServerState {
                     self.broadcast(ServerMsg::SettingsChanged { settings });
                 }
             }
-            ClientMsg::SetTimerCommand { argv } => {
-                if self.settings.timer_command != argv {
-                    let value = if argv.is_empty() { Value::Null } else { argv.clone().into() };
-                    let _ = store::save_setting("timer_command", value);
-                    self.settings.timer_command = argv;
-                    let settings = self.settings.clone();
-                    self.broadcast(ServerMsg::SettingsChanged { settings });
-                    let shared = shared.clone();
-                    self.rt.spawn(async move { refresh_timer(&shared).await });
-                }
+            ClientMsg::PairTimer => self.pair_timer(shared, client),
+            ClientMsg::UnpairTimer => {
+                let (shared, tracker) = (shared.clone(), self.tracker.clone());
+                self.rt.spawn(async move {
+                    let res = tracker.lock().await.unpair();
+                    if let Err(e) = res {
+                        shared.lock().await.send_to(client, ServerMsg::Error { message: format!("Timer: {e}") });
+                    }
+                    refresh_timer(&shared).await;
+                });
             }
             ClientMsg::SetFonts { fonts } => {
                 let fonts = fonts.clean();
@@ -1631,21 +1636,47 @@ impl ServerState {
         self.folders.iter().filter(local).filter(|f| dir.starts_with(f)).max_by_key(|f| f.components().count()).cloned()
     }
 
-    /// Runs `timer_command` with `args` off the state lock, then asks the tracker for its timer.
-    fn run_timer(&self, shared: &SharedState, client: ClientId, args: Vec<String>) {
-        let shared = shared.clone();
+    /// Starts the timer on `target`, or stops it without one, off the state lock.
+    fn run_timer(&self, shared: &SharedState, client: ClientId, target: Option<String>) {
+        let (shared, tracker) = (shared.clone(), self.tracker.clone());
         self.rt.spawn(async move {
-            let res = tokio::task::spawn_blocking(move || {
-                let argv = timer::command().ok_or("timer_command is not set")?;
-                timer::run(&argv, &args.iter().map(String::as_str).collect::<Vec<_>>())
-            })
-            .await
-            .unwrap_or_else(|e| Err(e.to_string()));
+            let res = {
+                let tracker = tracker.lock().await;
+                match &target {
+                    Some(target) => tracker.start(target).await,
+                    None => tracker.stop().await,
+                }
+            };
             if let Err(e) = res {
                 shared.lock().await.send_to(client, ServerMsg::Error { message: format!("Timer: {e}") });
             }
             refresh_timer(&shared).await;
         });
+    }
+
+    /// Asks for MetroGnome's token, off the state lock, unless there is one or the question is out.
+    fn pair_timer(&mut self, shared: &SharedState, client: ClientId) {
+        if self.timer_pairing || self.timer.is_some() { return }
+        self.set_timer(None, true);
+        let (shared, tracker) = (shared.clone(), self.tracker.clone());
+        self.rt.spawn(async move {
+            let res = tracker.lock().await.pair().await;
+            refresh_timer(&shared).await;
+            let mut st = shared.lock().await;
+            let timer = st.timer.clone();
+            st.set_timer(timer, false);
+            if let Err(error) = res {
+                st.send_to(client, ServerMsg::PairTimerFailed { error });
+            }
+        });
+    }
+
+    fn set_timer(&mut self, timer: Option<TimerState>, pairing: bool) {
+        if self.timer != timer || self.timer_pairing != pairing {
+            self.timer = timer.clone();
+            self.timer_pairing = pairing;
+            self.broadcast(ServerMsg::TimerChanged { timer, pairing });
+        }
     }
 
     pub fn fonts(&self) -> waddle_protocol::model::Fonts {
@@ -3201,7 +3232,7 @@ fn spawn_background_loops(
     rt.spawn(async move {
         loop {
             refresh_timer(&st_tc).await;
-            tokio::time::sleep(Duration::from_secs(60)).await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
         }
     });
 
@@ -3245,34 +3276,19 @@ fn spawn_background_loops(
     });
 }
 
-/// Merges fresh local git status with previously fetched forge `Review` info so 4-second git
-/// refreshes keep MR/pipeline badges intact unless a repo switched branches.
-/// Asks the tracker for its timer (`timer_command current`) off the state lock and sends a change
-/// to every client. A failed reading keeps the last one, logged; it still shows the timer once
-/// `timer_command` is set.
+/// Asks MetroGnome for its timer off the state lock and sends a change to every client.
 async fn refresh_timer(shared: &SharedState) {
-    let read = tokio::task::spawn_blocking(|| {
-        let argv = timer::command()?;
-        Some(timer::run(&argv, &["current"]).and_then(|out| timer::parse_current(&out)))
-    })
-    .await
-    .ok()
-    .flatten();
+    let tracker = shared.lock().await.tracker.clone();
+    // Held until the state is set, so an older reading never replaces a newer one.
+    let mut tracker = tracker.lock().await;
+    let timer = tracker.refresh().await;
     let mut st = shared.lock().await;
-    let next = match read {
-        None => None,
-        Some(Ok(running)) => Some(TimerState { running }),
-        Some(Err(e)) => {
-            eprintln!("waddle serve: timer: {e}");
-            Some(st.timer.clone().unwrap_or_default())
-        }
-    };
-    if st.timer != next {
-        st.timer = next.clone();
-        st.broadcast(ServerMsg::TimerChanged { timer: next });
-    }
+    let pairing = st.timer_pairing;
+    st.set_timer(timer, pairing);
 }
 
+/// Merges fresh local git status with previously fetched forge `Review` info so 4-second git
+/// refreshes keep MR/pipeline badges intact unless a repo switched branches.
 fn merge_git_statuses(existing: Option<&[RepoStatus]>, fresh: Vec<RepoStatus>) -> Vec<RepoStatus> {
     let Some(prev) = existing else { return fresh };
     fresh

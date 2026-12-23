@@ -178,52 +178,36 @@ pub struct TaskInfo {
     pub automation: Option<(String, i64)>,
 }
 
-/// The external time tracker's state, from `timer_command` in `settings.json` (see `timer` in the
-/// server).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TimerState {
-    /// None when the tracker runs no timer.
-    pub running: Option<RunningTimer>,
+/// What the MetroGnome desktop app says about the owner's timer (see `timer` in the server).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TimerState {
+    AppNotRunning,
+    NotSignedIn,
+    /// No timer runs.
+    Idle,
+    Running(RunningTimer),
 }
 
-/// The timer the tracker runs: an opaque target label (`COR-1631`, `Support`), its start and what
-/// the tracker tells about the target.
+/// The timer MetroGnome runs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunningTimer {
+    /// The issue's key (`COR-1631`), or the name of a project or fixed task (`Support`).
     pub target: String,
     /// Seconds since the epoch.
     pub since: i64,
-    #[serde(default)]
-    pub details: TimerDetails,
-}
-
-/// The optional fields of the tracker's `current`, under the same names.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct TimerDetails {
+    /// The issue's title.
     pub title: Option<String>,
-    pub project: Option<String>,
-    pub labels: Vec<TimerLabel>,
-    pub links: Vec<TimerLink>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TimerLabel {
-    pub name: String,
-    /// `#rrggbb`.
-    pub color: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TimerLink {
-    pub text: String,
-    pub url: String,
+    /// The issue or project in Linear.
+    pub url: Option<String>,
 }
 
 impl TimerState {
     /// The running timer when its target is `target`, ignoring case.
     pub fn running_on(&self, target: &str) -> Option<&RunningTimer> {
-        self.running.as_ref().filter(|r| r.target.eq_ignore_ascii_case(target))
+        match self {
+            TimerState::Running(r) if r.target.eq_ignore_ascii_case(target) => Some(r),
+            _ => None,
+        }
     }
 }
 
@@ -623,10 +607,6 @@ pub struct SharedSettings {
     /// The folders whose subfolders New task lists as projects (`project_roots` in `settings.json`).
     #[serde(default)]
     pub project_roots: Vec<String>,
-    /// The time tracker's argv prefix (`timer_command` in `settings.json`, see `TimerState`); empty
-    /// when there is no tracker.
-    #[serde(default)]
-    pub timer_command: Vec<String>,
     #[serde(default)]
     pub fonts: Fonts,
     /// The widest a chat view's content gets, in px at 100% zoom, centred in a wider pane; none
@@ -691,7 +671,7 @@ impl Default for SharedSettings {
     fn default() -> Self {
         Self { agent: Agent::Claude, mode: None, notifications: true, last_projects: BTreeMap::new(),
             recent_projects: BTreeMap::new(), agent_cli: false, auto_resume: true,
-            terminal_right_click_to_pane: false, project_roots: vec![], timer_command: vec![],
+            terminal_right_click_to_pane: false, project_roots: vec![],
             fonts: Fonts::default(), chat_width: default_chat_width() }
     }
 }

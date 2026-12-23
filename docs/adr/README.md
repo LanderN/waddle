@@ -8,5 +8,5 @@
 | [ADR-0004](ADR-0004-client-server-and-web-ui.md) | Client-server split and web UI |
 | [ADR-0005](ADR-0005-todos-and-scheduled-prompts.md) | The owner's todo list and bots' scheduled prompts |
 | [ADR-0006](ADR-0006-chats-in-the-agents-own-cli.md) | Chats in the agent's own CLI |
-| [ADR-0007](ADR-0007-time-tracking-through-an-external-command.md) | Time tracking through an external command |
+| [ADR-0007](ADR-0007-time-tracking-through-metrognome-desktop.md) | Time tracking through the MetroGnome desktop app |
 | [ADR-0008](ADR-0008-task-automations.md) | Task automations: a new task each run |

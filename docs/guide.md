@@ -784,12 +784,12 @@ it, Linear links show no state), refreshed every 2 minutes.
 
 ## Time tracking
 
-With `timer_command` (Timer command in Settings; an argv prefix, e.g. `["~/bin/tracker"]`; see
-ADR-0007 for the `start <target>`, `stop` and `current` contract), a strip on top of the sidebar
-shows the running timer's target and title, its elapsed time and a stop button, or "Not tracking".
-A click on the target opens a popover with the title, project, coloured labels, elapsed time, start
-time and the tracker's links, as far as `current` prints them. The server asks `current` every 60 s
-and after each start or stop. Without `timer_command` none of this shows.
+Waddle shows and switches the timer of the MetroGnome desktop app on the server's machine. *Pair* in
+Settings makes the MetroGnome character ask whether Waddle may use it; after a yes, a strip on top of
+the sidebar shows the running timer's target and title, its elapsed time and a stop button, or "Not
+tracking", "MetroGnome isn't running" or "Not signed in to MetroGnome". A click on the target opens a
+popover with the title, elapsed time, start time and a link to Linear. The server asks the app every
+5 s and after each start or stop. While not paired none of this shows.
 
 A task's target is its hand-set issue, else the key its name starts with, else the issue key one of
 its branches starts with after the type prefix (`feature/abc-123-…` → `ABC-123`). Such a key counts
@@ -798,6 +798,7 @@ the API key in `~/.config/waddle/linear-api-key` (so `mr-3434-…` gives none); 
 `<letters>-<digits>` counts. The same rule takes the key out of the task's name, where a click on it
 opens the issue in Linear once the same query has given the workspace's URL key. A hand-set issue
 is kept whatever its team. A bot's target is the first line of a `timer` file in its folder.
+An issue key starts the timer on that issue; any other target is the name of a MetroGnome fixed task.
 
 A task with a target shows a faint outlined pill with the target under its heading; a click (or
 tap) starts the timer on it. While it runs, the pill turns green and adds the elapsed time, and a
@@ -826,11 +827,12 @@ them off.
 
 The gear button at the bottom of the sidebar, or *Settings* in the palette, opens Settings as a
 modal over the window (filling the screen on touch; Esc, the close button or a click outside closes
-it): zoom, opacity, chat width, fonts, default agent and permission mode, agent CLI, auto-resume, project
-folders (`project_roots`; *+ Add folder* opens the system's folder picker when the server runs on
-the same machine, else a field), the timer command (`timer_command`, split on spaces; empty turns
-time tracking off) and, in the browser, push notifications. In a narrow column each control sits
-under its label. A change applies at once and is kept in `settings.json` (zoom and opacity per machine).
+it): zoom, opacity, chat width, fonts, default agent and permission mode, agent CLI, auto-resume,
+project folders (`project_roots`; *+ Add folder* opens the system's folder picker when the server
+runs on the same machine, else a field), *Pair* or *Unpair* for MetroGnome (see [Time
+tracking](#time-tracking)) and, in the browser, push notifications. In a narrow column each control
+sits under its label. A change applies at once and is kept in `settings.json` (zoom and opacity per
+machine).
 
 - **Look**: Waddle has one look, built in: grey glass panels on a darker window, a floating
   sidebar, capsule controls and a glass chat view.

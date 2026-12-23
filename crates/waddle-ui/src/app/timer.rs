@@ -1,4 +1,4 @@
-//! The time tracker in the sidebar (see `timer` in the server): the strip on top, the pill on a
+//! MetroGnome's timer in the sidebar (see `timer` in the server): the strip on top, the pill on a
 //! task card or bot tile, the hover button that starts a bot's timer, and the popup that sets a
 //! task's issue by hand.
 
@@ -11,7 +11,7 @@ use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use waddle_protocol::model::RunningTimer;
+use waddle_protocol::model::{RunningTimer, TimerState};
 use waddle_protocol::time;
 use waddle_protocol::wire::ClientMsg;
 
@@ -76,12 +76,17 @@ impl Waddle {
     }
 
     /// The strip pinned on top of the sidebar: the running target and title, its elapsed time and
-    /// a stop button, or "Not tracking". A click on the target opens `timer_details`. None without
-    /// a `timer_command`.
+    /// a stop button, or why there is none. A click on the target opens `timer_details`. None while
+    /// not paired with MetroGnome.
     pub(super) fn timer_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let timer = self.timer.as_ref()?;
         let touch = platform::is_touch(cx);
-        let running = timer.running.is_some();
+        let (running, note) = match timer {
+            TimerState::Running(r) => (Some(r), ""),
+            TimerState::Idle => (None, "Not tracking"),
+            TimerState::AppNotRunning => (None, "MetroGnome isn't running"),
+            TimerState::NotSignedIn => (None, "Not signed in to MetroGnome"),
+        };
         let h = if touch { theme::TOUCH } else { theme::ROW };
         let strip = div()
             .flex_none()
@@ -95,15 +100,15 @@ impl Waddle {
             .text_size(theme::TEXT_NOTE)
             .font_weight(FontWeight::MEDIUM)
             .whitespace_nowrap();
-        let strip = ui::surface(strip, theme::CAPSULE, if running { transparent_black() } else { theme::glass() })
-            .when(running, |d| d.border_color(run().opacity(0.25)));
-        let Some(r) = &timer.running else {
+        let strip = ui::surface(strip, theme::CAPSULE, if running.is_some() { transparent_black() } else { theme::glass() })
+            .when(running.is_some(), |d| d.border_color(run().opacity(0.25)));
+        let Some(r) = running else {
             let dim = theme::faint().opacity(0.6);
             return Some(
                 strip
                     .pl(theme::ROW_PAD_X)
                     .child(Icon::new(IconName::Timer).size(theme::ICON_SM).text_color(dim))
-                    .child(div().text_color(theme::faint()).child("Not tracking"))
+                    .child(div().min_w_0().truncate().text_color(theme::faint()).child(note))
                     .into_any_element(),
             );
         };
@@ -126,7 +131,7 @@ impl Waddle {
                     .overflow_hidden()
                     .child(Icon::new(IconName::Timer).size(theme::ICON_SM).text_color(run()))
                     .child(div().flex_none().text_color(if key { run() } else { theme::text() }).child(r.target.clone()))
-                    .children(r.details.title.clone().map(|t| {
+                    .children(r.title.clone().map(|t| {
                         div().flex_1().min_w_0().truncate().text_color(theme::secondary()).child(format!("· {t}"))
                     }))
                     .child(div().flex_none().ml_auto().text_color(theme::text()).child(elapsed(r))),
@@ -273,13 +278,11 @@ impl Waddle {
     }
 }
 
-/// The strip's popover: the running timer's title, project, labels, elapsed time and start, and
-/// the tracker's links.
+/// The strip's popover: the running timer's target and title, elapsed time, start and Linear link.
 fn timer_details(r: &RunningTimer, touch: bool) -> impl IntoElement + use<> {
-    let d = &r.details;
-    let heading = match &d.title {
-        Some(t) if t != &r.target => format!("{} {t}", r.target),
-        _ => r.target.clone(),
+    let heading = match &r.title {
+        Some(t) => format!("{} {t}", r.target),
+        None => r.target.clone(),
     };
     let (_, hour, min) = platform::local(r.since);
     div()
@@ -291,29 +294,15 @@ fn timer_details(r: &RunningTimer, touch: bool) -> impl IntoElement + use<> {
         // The popover inherits the strip's nowrap; a long title wraps.
         .whitespace_normal()
         .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(heading))
-        .children(d.project.clone().map(|p| div().truncate().text_color(theme::faint()).child(p)))
-        .when(!d.labels.is_empty(), |el| {
-            el.child(div().flex().flex_wrap().gap(theme::TIGHT_GAP).children(d.labels.iter().map(|l| {
-                let colour = u32::from_str_radix(l.color.trim_start_matches('#'), 16).map_or_else(|_| theme::secondary(), theme::c);
-                div()
-                    .px(theme::ICON_GAP)
-                    .rounded_full()
-                    .text_size(theme::TEXT_TINY)
-                    .text_color(colour)
-                    .bg(colour.opacity(0.15))
-                    .child(l.name.clone())
-            })))
-        })
         .child(div().text_color(theme::secondary()).child(format!("{} · since {hour:02}:{min:02}", elapsed(r))))
-        .children(d.links.iter().enumerate().map(|(i, l)| {
-            let url = l.url.clone();
+        .children(r.url.clone().map(|url| {
             div()
-                .id(("timer-link", i))
+                .id("timer-link")
                 .cursor_pointer()
                 .text_color(theme::primary())
                 .hover(|s| s.underline())
                 .when(touch, |el| el.h(theme::TOUCH_SM).flex().items_center())
                 .on_click(move |_, _, cx| cx.open_url(&url))
-                .child(format!("{} ↗", l.text))
+                .child("Open in Linear ↗")
         }))
 }

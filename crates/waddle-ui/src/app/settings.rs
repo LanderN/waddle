@@ -38,7 +38,6 @@ const FONT_LIST_H: f32 = 320.;
 
 /// The Settings modal's text fields, kept while it is open.
 pub(super) struct Form {
-    timer: Entity<InputState>,
     folder: Entity<InputState>,
     fonts: [Entity<InputState>; 3],
     /// The font families the system has, for the font fields' lists.
@@ -47,6 +46,8 @@ pub(super) struct Form {
     width: std::rc::Rc<std::cell::Cell<f32>>,
     /// The folder field shows in place of "+ Add folder".
     adding_folder: bool,
+    /// Why the last Pair failed.
+    pair_error: Option<String>,
     _subs: Vec<Subscription>,
 }
 
@@ -114,8 +115,7 @@ impl Waddle {
             column = column.child(section("Projects"))
                 .child(row(narrow, "Project folders", Some("Where New task looks for repos."), self.folder_chips(form, narrow, cx)))
                 .child(section("Time tracking"))
-                .child(row(narrow, "Timer command", Some("Runs with start, stop and current."),
-                    field_width(div(), narrow).font_family(theme::font_mono()).child(ui::field(Input::new(&form.timer).h(CONTROL), form.timer.read(cx).text_input_configuration(), theme::CAPSULE))));
+                .child(row(narrow, "MetroGnome", None, self.timer_pairing_control(form, cx)));
         }
 
         if let Some(push) = &self.hooks.push {
@@ -126,6 +126,34 @@ impl Waddle {
 
         ui::modal("Settings", None, ui::column_pane("settings", column), platform::is_touch(cx),
             cx.listener(|this, _: &(), window, cx| this.close_modal(window, cx)))
+    }
+
+    /// Pair, the wait for the answer, or Paired with Unpair.
+    fn timer_pairing_control(&self, form: &Form, cx: &mut Context<Self>) -> Div {
+        let note = |colour: Hsla, text: String| div().min_w_0().text_xs().text_color(colour).child(text);
+        let button = |id: &'static str, label: &'static str, msg: ClientMsg, cx: &mut Context<Self>| ui::glass_button(Button::new(id), cx)
+            .flex_none().h(CONTROL).label(label).on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(form) = &mut this.settings_form { form.pair_error = None }
+                this.client.send(msg.clone());
+                cx.notify();
+            }));
+        let d = div().min_w_0().flex().items_center().gap(theme::ICON_GAP);
+        if self.timer.is_some() {
+            d.child(note(theme::success(), "Paired".into())).child(button("timer-unpair", "Unpair", ClientMsg::UnpairTimer, cx))
+        } else if self.timer_pairing {
+            d.child(note(theme::secondary(), "Say yes on the MetroGnome character".into()))
+        } else {
+            d.children(form.pair_error.clone().map(|e| note(theme::error(), e))).child(button("timer-pair", "Pair", ClientMsg::PairTimer, cx))
+        }
+    }
+
+    /// Shows why pairing failed in its row while Settings is open, which covers the window's error
+    /// line, else in that line.
+    pub(super) fn pairing_failed(&mut self, error: String) {
+        match &mut self.settings_form {
+            Some(form) if self.modal == Some(Modal::Settings) => form.pair_error = Some(error),
+            _ => self.error = Some(format!("Timer: {error}")),
+        }
     }
 
     fn set_opacity(&mut self, opacity: f32, window: &mut Window, cx: &mut Context<Self>) {
@@ -258,7 +286,6 @@ impl Waddle {
             // Drawn until the modal has faded out, but it saves nothing more.
             (false, true) => if let Some(form) = &mut self.settings_form { form._subs.clear() },
             (true, false) => {
-                let timer = cx.new(|cx| InputState::new(window, cx).placeholder("~/bin/tracker"));
                 let fonts = [FontField::Terminal, FontField::Code, FontField::Ui]
                     .map(|_| cx.new(|cx| InputState::new(window, cx).placeholder("Font family")));
                 let folder = cx.new(|cx| InputState::new(window, cx).placeholder("~/dev"));
@@ -274,29 +301,19 @@ impl Waddle {
                         InputEvent::Focus => {}
                     })
                 }).collect();
-                subs.extend([
-                    cx.subscribe_in(&timer, window, |this: &mut Self, field, ev: &InputEvent, _, cx| {
-                        if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                            let argv: Vec<String> = field.read(cx).value().split_whitespace().map(String::from).collect();
-                            if argv != this.settings.timer_command {
-                                this.client.send(ClientMsg::SetTimerCommand { argv });
-                            }
-                        }
-                    }),
-                    cx.subscribe_in(&folder, window, |this: &mut Self, field, ev: &InputEvent, _, cx| {
-                        match ev {
-                            InputEvent::PressEnter { .. } => this.add_folders([field.read(cx).value().trim().to_string()]),
-                            InputEvent::Blur => {}
-                            _ => return,
-                        }
-                        if let Some(form) = &mut this.settings_form { form.adding_folder = false }
-                        cx.notify();
-                    }),
-                ]);
+                subs.push(cx.subscribe_in(&folder, window, |this: &mut Self, field, ev: &InputEvent, _, cx| {
+                    match ev {
+                        InputEvent::PressEnter { .. } => this.add_folders([field.read(cx).value().trim().to_string()]),
+                        InputEvent::Blur => {}
+                        _ => return,
+                    }
+                    if let Some(form) = &mut this.settings_form { form.adding_folder = false }
+                    cx.notify();
+                }));
                 let font_names = cx.text_system().all_font_names();
                 // The window's width until the probe measures the column.
                 let width = std::rc::Rc::new(std::cell::Cell::new(platform::viewport(window).width / window.rem_size()));
-                self.settings_form = Some(Form { timer, folder, fonts, font_names, width, adding_folder: false, _subs: subs });
+                self.settings_form = Some(Form { folder, fonts, font_names, width, adding_folder: false, pair_error: None, _subs: subs });
                 self.refresh_settings_form(window, cx);
             }
             _ => {}
@@ -308,7 +325,6 @@ impl Waddle {
         let Some(form) = &self.settings_form else { return };
         let fonts = &self.settings.fonts;
         let values = [
-            (&form.timer, self.settings.timer_command.join(" ")),
             (&form.fonts[FontField::Terminal as usize], fonts.terminal.clone()),
             (&form.fonts[FontField::Code as usize], fonts.code.clone()),
             (&form.fonts[FontField::Ui as usize], fonts.ui.clone()),

@@ -126,8 +126,9 @@ pub struct Waddle {
     link_states: HashMap<String, LinkState>,
     todo_view: todos::TodoView,
     automations: Vec<Automation>,
-    /// The time tracker's state; none when the server has no `timer_command`.
+    /// MetroGnome's timer; none while the server is not paired with it.
     timer: Option<TimerState>,
+    timer_pairing: bool,
     /// Linear's team keys, which issue keys in task names and branches must start with (see
     /// `names`); empty when the server doesn't know them.
     issue_teams: Vec<String>,
@@ -442,6 +443,7 @@ impl Waddle {
             link_states: HashMap::new(),
             automations: vec![],
             timer: None,
+            timer_pairing: false,
             claude_models: vec![],
             issue_teams: Vec::new(),
             linear_url_key: None,
@@ -642,8 +644,13 @@ impl Waddle {
                 self.automations = automations;
                 cx.notify();
             }
-            ServerMsg::TimerChanged { timer } => {
+            ServerMsg::TimerChanged { timer, pairing } => {
                 self.timer = timer;
+                self.timer_pairing = pairing;
+                cx.notify();
+            }
+            ServerMsg::PairTimerFailed { error } => {
+                self.pairing_failed(error);
                 cx.notify();
             }
             ServerMsg::IssueTeamsChanged { teams, url_key } => {
@@ -767,6 +774,7 @@ impl Waddle {
         self.link_states = snap.link_states;
         self.automations = snap.automations;
         self.timer = snap.timer;
+        self.timer_pairing = snap.timer_pairing;
         self.issue_teams = snap.issue_teams;
         self.linear_url_key = snap.linear_url_key;
         self.apply_fonts(cx);

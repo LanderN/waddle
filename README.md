@@ -64,7 +64,7 @@ the same sidebar, marked with the machine's name.
 
 Plan usage and machine load in the sidebar footer; a prompt-cache countdown and context meter per
 chat; a git popover with changed files and an Open button for your editor; time tracking through
-your own tracker command; a command palette for every action.
+the MetroGnome desktop app; a command palette for every action.
 
 ## Install
 

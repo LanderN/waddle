@@ -53,9 +53,12 @@ pub struct Snapshot {
     /// Every bot's scheduled prompts, soonest first.
     #[serde(default)]
     pub automations: Vec<Automation>,
-    /// The time tracker's state; none when `timer_command` is not set.
+    /// MetroGnome's timer; none while Waddle is not paired with it.
     #[serde(default)]
     pub timer: Option<TimerState>,
+    /// MetroGnome is asking the owner whether Waddle may use it.
+    #[serde(default)]
+    pub timer_pairing: bool,
     /// Linear's team keys (see `time::known_team`); empty when unknown.
     #[serde(default)]
     pub issue_teams: Vec<String>,
@@ -116,6 +119,11 @@ pub enum ServerMsg {
     },
     TimerChanged {
         timer: Option<TimerState>,
+        pairing: bool,
+    },
+    /// Why this client's `PairTimer` failed.
+    PairTimerFailed {
+        error: String,
     },
     IssueTeamsChanged {
         teams: Vec<String>,
@@ -412,10 +420,10 @@ pub enum ClientMsg {
     SetProjectRoots {
         roots: Vec<String>,
     },
-    /// Sets `SharedSettings::timer_command`; empty turns time tracking off.
-    SetTimerCommand {
-        argv: Vec<String>,
-    },
+    /// Has MetroGnome ask the owner whether Waddle may use it.
+    PairTimer,
+    /// Forgets MetroGnome's token, which turns time tracking off.
+    UnpairTimer,
     /// Sets `SharedSettings::fonts`.
     SetFonts {
         fonts: Fonts,
@@ -424,11 +432,11 @@ pub enum ClientMsg {
     SetChatWidth {
         width: Option<u32>,
     },
-    /// Starts the time tracker's timer on `target`, through `timer_command`.
+    /// Starts MetroGnome's timer on `target`, an issue key or a fixed task's name.
     StartTimer {
         target: String,
     },
-    /// Stops the time tracker's timer, through `timer_command`.
+    /// Stops MetroGnome's timer.
     StopTimer,
     /// Moves a todo to another column, or closes it as done.
     SetTodoStatus {
