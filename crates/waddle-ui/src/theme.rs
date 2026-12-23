@@ -179,6 +179,11 @@ pub fn glass() -> Hsla {
     rgba(0xffffff0d)
 }
 
+/// The solid colour `glass` has on the sidebar, for what lies over other things there.
+pub fn solid_glass() -> Hsla {
+    backdrop().alpha(1.).blend(clear(sidebar(), window())).blend(glass())
+}
+
 /// A glass control under the pointer.
 pub fn glass_hover() -> Hsla {
     solid_or(rgba(0xffffff1f), rgba(0xffffff14))

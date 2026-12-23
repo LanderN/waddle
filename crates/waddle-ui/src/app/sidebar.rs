@@ -60,6 +60,7 @@ impl Waddle {
             .flex_col()
             .gap(theme::ROW_GAP)
             .p(theme::LIST_PAD)
+            .pb(theme::LIST_PAD + theme::card_radius())
             .child(order.start(theme::clear(theme::card(), theme::sidebar()), theme::card_radius()))
             .child(self.bots_heading(cx));
         let tiles: Vec<AnyElement> = self
@@ -255,8 +256,9 @@ impl Waddle {
             .px(theme::LIST_PAD)
             .pt(theme::ICON_GAP)
             .pb(theme::LIST_PAD)
-            // Above it as well, so a card cut off by the list's end doesn't touch it.
-            .m(theme::LIST_PAD)
+            .mx(theme::LIST_PAD)
+            .mb(theme::LIST_PAD)
+            .occlude()
             .child(self.sidebar_footer(cx))
             .child(icons);
         div()
@@ -265,8 +267,9 @@ impl Waddle {
             .when(self.frame(window) == Frame::Lights, |d| d.child(Self::title_bar(div().id("lights"), cx).flex_none().h(theme::STRIP)))
             .children(self.timer_strip(cx))
             .child(top)
-            .child(list)
-            .child(ui::glass(bottom, theme::card_radius()))
+            // It ends under the footer, whose rounded edge then cuts off what scrolls there.
+            .child(div().flex_1().min_h_0().mb(-theme::card_radius()).flex().flex_col().child(list))
+            .child(ui::surface(bottom, theme::card_radius(), theme::solid_glass()))
     }
 
     fn in_bot_folder(&self, t: &TerminalInfo, bot: &BotInfo) -> bool {
