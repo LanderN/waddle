@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use gpui_kit::*;
-use waddle_protocol::fold::{self, Form, Placement, Rules};
+use waddle_protocol::fold::{self, Divider, Form, Placement, Rules};
 use waddle_protocol::layout::{Layout, Node, Rect};
 use waddle_protocol::wire::LayoutOp;
 
@@ -160,10 +160,10 @@ impl Waddle {
     }
 
     /// The ratio for the split at `path` that brings its divider to `at` rems.
-    pub(super) fn divider_ratio(&self, placement: &Placement, path: &[bool], area: (f32, f32), at: f32, cx: &App) -> f32 {
+    pub(super) fn divider_ratio(&self, placement: &Placement, divider: &Divider, area: (f32, f32), at: f32, cx: &App) -> f32 {
         let tab = self.layout.tab();
         let rules = Rules { area, gap: theme::PANE_GAP.0, bar: bar(crate::platform::is_touch(cx)), used: &self.folds.used, pinned: &tab.pinned };
-        fold::ratio_at(&tab.root, rules, placement, path, at)
+        fold::ratio_at(&tab.root, rules, placement, divider, at)
     }
 
     /// Whether `pane` can fold: not in tab view, zoomed, or as its tab's only pane.

@@ -19,7 +19,7 @@ use crate::actions::Act;
 use crate::{motion, theme, ui};
 
 #[derive(Clone)]
-struct Border(Vec<bool>);
+struct Border { path: Vec<bool>, past: usize }
 
 #[derive(Clone)]
 struct SidebarBorder;
@@ -454,22 +454,22 @@ impl Waddle {
         }).collect();
         let dividers: Vec<_> = placement.dividers.iter().map(|d| {
             let key = d.path.iter().map(|&s| if s { '1' } else { '0' }).collect::<String>();
-            div().id(SharedString::from(format!("border-{key}"))).absolute()
+            div().id(SharedString::from(format!("border-{key}-{}", d.past))).absolute()
                 .left(rems(d.rect.x)).top(rems(d.rect.y)).w(rems(d.rect.w)).h(rems(d.rect.h))
                 .map(|e| match d.dir { Dir::Right => e.cursor_col_resize(), Dir::Down => e.cursor_row_resize() })
-                .on_drag(Border(d.path.clone()), |_, _, _, cx| cx.new(|_| Nothing))
+                .on_drag(Border { path: d.path.clone(), past: d.past }, |_, _, _, cx| cx.new(|_| Nothing))
         }).collect();
         div().id("panes").relative().size_full()
             .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<Border>, window, cx| {
-                let path = e.drag(cx).0.clone();
-                let Some(d) = placement.dividers.iter().find(|d| d.path == path) else { return };
+                let Border { path, past } = e.drag(cx);
+                let Some(d) = placement.dividers.iter().find(|d| (&d.path, &d.past) == (path, past)) else { return };
                 let at = match d.dir {
                     Dir::Right => (e.event.position.x - e.bounds.left()) / window.rem_size(),
                     Dir::Down => (e.event.position.y - e.bounds.top()) / window.rem_size(),
                 } - theme::PANE_GAP.0 / 2.;
-                let ratio = this.divider_ratio(&placement, &path, area, at, cx);
-                this.layout.set_ratio(&path, ratio);
-                this.dragged = Some((path, ratio));
+                let ratio = this.divider_ratio(&placement, d, area, at, cx);
+                this.layout.set_ratio(&d.path, ratio);
+                this.dragged = Some((d.path.clone(), ratio));
                 cx.notify();
             }))
             .children(panes)

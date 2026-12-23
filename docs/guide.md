@@ -157,8 +157,8 @@ every window; panes that folded by themselves are each window's own.
 
 A folded pane doesn't count as seen, so a turn that ends there still marks its chat. Its dot has the
 usual status colours, blue also for a terminal's output since it folded and red also for a terminal
-that exited with an error. New output opens nothing. A folded terminal keeps its size. Only the
-border between two open panes drags. Tab view and zoom show panes as if none were folded.
+that exited with an error. New output opens nothing. A folded terminal keeps its size. Dragging
+the border on either side of a folded pane resizes the open panes around it. Tab view and zoom show panes as if none were folded.
 
 ### Tab view
 

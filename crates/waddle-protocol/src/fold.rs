@@ -28,10 +28,13 @@ pub struct Placed {
     pub form: Form,
 }
 
-/// The gap between two open neighbours, which drags the ratio of the split at `path`.
+/// A gap between two open neighbours, or beside a folded pane between them, which drags the ratio of
+/// the split at `path`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Divider {
     pub path: Vec<bool>,
+    /// How many folded children lie between the open one before it and this gap.
+    pub past: usize,
     pub dir: Dir,
     pub rect: Rect,
 }
@@ -80,18 +83,18 @@ pub fn settle(root: &Node, rules: Rules, folded: &BTreeSet<u64>, auto: &mut Hash
     placed
 }
 
-/// The ratio that puts the divider at `path` at `at` along its direction, with the same panes open
+/// The ratio that puts `divider` at `at` along its direction, with the same panes open
 /// as in `placement`.
-pub fn ratio_at(root: &Node, rules: Rules, placement: &Placement, path: &[bool], at: f32) -> f32 {
+pub fn ratio_at(root: &Node, rules: Rules, placement: &Placement, divider: &Divider, at: f32) -> f32 {
     let open: HashSet<u64> = placement.panes.iter().filter(|p| matches!(p.form, Form::Open { .. })).map(|p| p.pane).collect();
     let mut root = root.clone();
     let (mut low, mut high) = (0., 1.);
     // Halving finds the ratio to a fraction of a pixel, whatever is folded or at its minimum.
     for _ in 0..14 {
         let ratio = (low + high) / 2.;
-        root.set_ratio(path, ratio);
+        root.set_ratio(&divider.path, ratio);
         let (placed, _) = solve(&root, rules, open.clone());
-        let Some(d) = placed.dividers.iter().find(|d| d.path == path) else { break };
+        let Some(d) = placed.dividers.iter().find(|d| (&d.path, d.past) == (&divider.path, divider.past)) else { break };
         let now = match d.dir { Dir::Right => d.rect.x, Dir::Down => d.rect.y };
         if now < at { low = ratio } else { high = ratio }
     }
@@ -234,12 +237,17 @@ impl Solver<'_> {
             Dir::Down => Rect { y: r.y + at, h: size, ..r },
         };
         let mut at = 0.;
+        // The open child the next gap comes after.
+        let mut before: Option<usize> = None;
         for (i, c) in children.iter().enumerate() {
             let size = sizes[i].unwrap_or(bar);
             let rect = along(r, at, size);
-            if i > 0 && sizes[i].is_some() && sizes[i - 1].is_some() {
-                self.out.dividers.push(Divider { path: c.border.clone(), dir, rect: along(r, at - gap, gap) });
+            if let Some(b) = before && let Some(next) = (i..children.len()).find(|&n| sizes[n].is_some()) {
+                // The outermost split between the two open children shares out both.
+                let path = children[b + 1..=next].iter().map(|c| &c.border).min_by_key(|p| p.len()).unwrap().clone();
+                self.out.dividers.push(Divider { path, past: i - b - 1, dir, rect: along(r, at - gap, gap) });
             }
+            if sizes[i].is_some() { before = Some(i) }
             match sizes[i] {
                 Some(_) => self.place(&c.group, rect, dir == Dir::Right),
                 None => self.place_folded(&c.group, rect, dir),
@@ -353,7 +361,7 @@ mod tests {
         let p = rig.settle(false);
         let (a, b) = (at(&p, 3), at(&p, 4));
         assert_eq!((a.form, a.rect.h, a.rect.y, a.rect.w), (Form::Bar, BAR, b.rect.y, b.rect.w));
-        assert!(b.rect.x > a.rect.x && p.dividers.len() == 1, "no divider next to a bar");
+        assert!(b.rect.x > a.rect.x && p.dividers.len() == 1, "no divider next to a bar with nothing open past it");
         rig.folded.insert(2);
         let p = rig.settle(false);
         for (pane, i) in [(2, 0.), (3, 1.), (4, 2.)] {
@@ -391,9 +399,22 @@ mod tests {
         let rules = Rules { area: rig.area, gap: GAP, bar: BAR, used: &rig.used, pinned: &rig.pinned };
         for to in [30., 45.] {
             let mut root = rig.root.clone();
-            root.set_ratio(&[true], ratio_at(&rig.root, rules, &p, &[true], to));
+            root.set_ratio(&[true], ratio_at(&rig.root, rules, &p, &p.dividers[0], to));
             let moved = settle(&root, rules, &rig.folded, &mut HashSet::new(), false);
             assert!((moved.dividers[0].rect.x - to).abs() < 0.05, "{:?}", moved.dividers[0]);
+        }
+        // Both gaps beside a folded pane resize the open ones around it, whichever way the splits nest.
+        let nested = |a, b, c| Node::Split { dir: Dir::Right, ratio: 0.5, first: Box::new(even(Dir::Right, vec![a, b])), second: Box::new(c) };
+        for root in [nested(term(1), term(2), term(3)), even(Dir::Right, vec![term(1), term(2), term(3)])] {
+            let folded = BTreeSet::from([2]);
+            let p = settle(&root, rules, &folded, &mut HashSet::new(), false);
+            assert_eq!(p.dividers.iter().map(|d| (d.path.as_slice(), d.past)).collect::<Vec<_>>(), [(&[][..], 0), (&[][..], 1)]);
+            for (i, to) in [(0, 25.), (1, 25.), (0, 70.), (1, 70.)] {
+                let mut root = root.clone();
+                root.set_ratio(&[], ratio_at(&root, rules, &p, &p.dividers[i], to));
+                let moved = settle(&root, rules, &folded, &mut HashSet::new(), false);
+                assert!((moved.dividers[i].rect.x - to).abs() < 0.05, "{:?}", moved.dividers[i]);
+            }
         }
     }
 }
