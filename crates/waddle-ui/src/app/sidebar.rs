@@ -255,8 +255,8 @@ impl Waddle {
             .px(theme::LIST_PAD)
             .pt(theme::ICON_GAP)
             .pb(theme::LIST_PAD)
-            .mx(theme::LIST_PAD)
-            .mb(theme::LIST_PAD)
+            // Above it as well, so a card cut off by the list's end doesn't touch it.
+            .m(theme::LIST_PAD)
             .child(self.sidebar_footer(cx))
             .child(icons);
         div()
