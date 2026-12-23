@@ -237,6 +237,21 @@ pub fn earlier_notice(repos: &[RepoSnapshot]) -> Option<String> {
     repo_notice("May include earlier changes", repos.iter().filter(|r| r.earlier).map(|r| r.repo.as_str()))
 }
 
+/// `files` by the folder of the repo they are in, in the order the repos come up; those outside
+/// `repos` last.
+pub fn by_repo<'a>(files: &'a [SnapshotFile], repos: &'a [RepoSnapshot]) -> Vec<(Option<&'a str>, Vec<&'a SnapshotFile>)> {
+    let mut groups: Vec<(Option<&str>, Vec<&SnapshotFile>)> = vec![];
+    for f in files {
+        let repo = repos.iter().map(|r| r.repo.as_str()).filter(|r| Path::new(&f.path).starts_with(r)).max_by_key(|r| r.len());
+        match groups.iter_mut().find(|g| g.0 == repo) {
+            Some(g) => g.1.push(f),
+            None => groups.push((repo, vec![f])),
+        }
+    }
+    groups.sort_by_key(|g| g.0.is_none());
+    groups
+}
+
 /// `text` with the folder names of `repos`, if any.
 pub fn repo_notice<'a>(text: &str, repos: impl Iterator<Item = &'a str>) -> Option<String> {
     let names: Vec<&str> = repos.map(|r| r.rsplit('/').next().unwrap_or(r)).collect();
@@ -897,6 +912,21 @@ fn snap_forward_word(old: &str, old_suf_start: usize, new: &str) -> usize {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn files_group_by_the_innermost_repo_they_are_in() {
+        let file = |path: &str| SnapshotFile { path: path.into(), added: 1, removed: 0, status: FileStatus::Modified, binary: false, old_path: None };
+        let repo = |path: &str| RepoSnapshot { repo: path.into(), before: "a".into(), after: "b".into(), earlier: false, git_dir: None, moved: vec![] };
+        let files = ["/tmp/x", "/w/b/1", "/w/a/1", "/w/b/sub/1", "/w/b2/1", "/w/b/2"].map(file);
+        let repos = ["/w/a", "/w/b", "/w/b/sub"].map(repo);
+        let groups: Vec<_> = by_repo(&files, &repos).into_iter().map(|(r, f)| (r, f.iter().map(|f| f.path.as_str()).collect::<Vec<_>>())).collect();
+        assert_eq!(groups, [
+            (Some("/w/b"), vec!["/w/b/1", "/w/b/2"]),
+            (Some("/w/a"), vec!["/w/a/1"]),
+            (Some("/w/b/sub"), vec!["/w/b/sub/1"]),
+            (None, vec!["/tmp/x", "/w/b2/1"]),
+        ]);
+    }
 
     #[test]
     fn parses_git_diff_with_modifications_additions_deletions_and_renames() {

@@ -395,7 +395,8 @@ track for a running subagent or the call claude's turn waits on, else the tool's
 - **Turn change summary and Review pane**: at the end of any turn that changed files, a card shows
   the changed-file and line counts (`1 file changed +2 -2`) with a **Review** button. Clicking the
   left side expands the file list inline (the first 50 files, then a row with how many more there
-  are); clicking **Review**, a file or that row opens a Review pane beside the chat filtered to that
+  are), under a heading with the folder and line counts of each repo or worktree unless they are all
+  in the chat's own; clicking **Review**, a file or that row opens a Review pane beside the chat filtered to that
   turn (`For Turn` chip). Clear the chip (or, except in a bot's chat, run *Review changes* or click the
   Review icon in the chat header) to view the full session's net diff, which updates live as new
   turns finish. The pane opens file-by-file with previous/next arrows and a file picker, or toggles

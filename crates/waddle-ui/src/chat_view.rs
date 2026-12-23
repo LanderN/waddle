@@ -1219,10 +1219,30 @@ impl ChatView {
                         app.update(cx, |app, cx| app.open_review(&session, Some(turn_id.clone()), path.clone(), window, cx)).ok();
                     })
             };
-            let rows = turn.files.iter().take(TURN_FILES).enumerate().map(|(i, f)| {
-                let short = tool_view::short_path(&f.path, cwd, &home);
-                row(i, Some(f.path.clone())).child(ui::file_label(&short, f.status, (!f.binary).then_some((f.added, f.removed)), 0))
-            });
+            let groups = review::by_repo(&turn.files, &turn.repos);
+            // The chat's own repo alone needs no heading.
+            let headed = groups.len() > 1 || groups.iter().any(|(repo, _)| repo.is_some_and(|r| !cwd.is_some_and(|c| c.starts_with(r))));
+            let mut rows: Vec<AnyElement> = vec![];
+            let mut listed = 0;
+            for (repo, files) in groups {
+                if listed == TURN_FILES { break }
+                if headed {
+                    let (added, removed) = files.iter().fold((0, 0), |(a, r), f| (a + f.added, r + f.removed));
+                    rows.push(div().flex().items_center().gap(theme::ICON_GAP)
+                        .min_h(if touch { theme::TOUCH_SM } else { theme::LINE })
+                        .px(Rems(theme::PANEL_PAD.0 - theme::TIGHT_GAP.0))
+                        .when(listed > 0, |d| d.mt(theme::ICON_GAP))
+                        .child(div().flex_1().min_w_0().truncate().text_xs().font_weight(FontWeight::MEDIUM).text_color(theme::secondary())
+                            .child(repo.map_or("Other files".into(), |r| time::tilde(Path::new(r), &home))))
+                        .child(ui::line_counts(added, removed))
+                        .into_any_element());
+                }
+                for f in files.into_iter().take(TURN_FILES - listed) {
+                    let short = tool_view::short_path(&f.path, repo.filter(|_| headed).map(Path::new).or(cwd), &home);
+                    rows.push(row(listed, Some(f.path.clone())).child(ui::file_label(&short, f.status, (!f.binary).then_some((f.added, f.removed)), 0)).into_any_element());
+                    listed += 1;
+                }
+            }
             let more = turn.files.len().saturating_sub(TURN_FILES);
             let more = (more > 0).then(|| row(TURN_FILES, None).text_sm().text_color(theme::secondary())
                 .child(format!("{more} more file{}", if more == 1 { "" } else { "s" })));
