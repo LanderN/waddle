@@ -416,6 +416,42 @@ impl TerminalView {
         self.client.send(ClientMsg::TermPaste { address: self.address.clone(), text });
     }
 
+    /// Reads text from the clipboard and pastes it into the terminal. On the web, must be called
+    /// synchronously inside a user activation so `navigator.clipboard.read()` is permitted.
+    pub(crate) fn paste_from_clipboard(&mut self, cx: &mut Context<Self>) {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()).filter(|t| !t.is_empty()) {
+                self.send_paste(text);
+                self.restart_blink(cx);
+                cx.notify();
+            }
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let read = cx.read_from_clipboard_async();
+            let app = self.app.clone();
+            cx.spawn(async move |this, cx| match read.await {
+                Ok(Some(clipboard)) => {
+                    if let Some(text) = clipboard.text().filter(|t| !t.is_empty()) {
+                        this.update(cx, |this, cx| {
+                            this.send_paste(text);
+                            this.restart_blink(cx);
+                            cx.notify();
+                        })
+                        .ok();
+                    }
+                }
+                Ok(None) => {}
+                Err(ClipboardReadError::Unavailable) => {
+                    app.update(cx, |a, cx| a.show_error(crate::composer::HTTPS_PASTE.into(), cx)).ok();
+                }
+                Err(_) => {}
+            })
+            .detach();
+        }
+    }
+
     /// Types the dropped paths like ghostty does: quoted, space-separated, with a trailing space
     /// and no Enter. Sent as a paste so the claude CLI attaches image paths.
     fn drop_paths(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
@@ -478,8 +514,8 @@ impl TerminalView {
 }
 
 /// The touch key bar: one per window, docked above the on-screen keyboard and acting on `term`,
-/// the focused terminal. Ctrl and Alt stick until the next key; the last button opens or closes
-/// the keyboard.
+/// the focused terminal. Ctrl and Alt stick until the next key; the right buttons paste from the
+/// clipboard and open or close the keyboard.
 pub(crate) fn key_bar(term: Entity<TerminalView>, keyboard_open: bool, cx: &App) -> impl IntoElement {
     let key_h = theme::TOUCH_SM;
     let key_min_w = rems(2.35);
@@ -546,6 +582,31 @@ pub(crate) fn key_bar(term: Entity<TerminalView>, keyboard_open: bool, cx: &App)
             })
             .child(label)
     };
+    let paste_term = term.clone();
+    let paste_btn = div()
+        .id("term-paste")
+        .h(key_h)
+        .w(key_h)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(theme::RADIUS)
+        .border_1()
+        .border_color(theme::divider())
+        .bg(theme::surface())
+        .text_color(theme::secondary())
+        .cursor_pointer()
+        .active(|s| s.bg(theme::selected()))
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            paste_term.update(cx, |this, cx| {
+                window.focus(&this.focus, cx);
+                this.paste_from_clipboard(cx);
+            });
+            window.prevent_default();
+            cx.stop_propagation();
+        })
+        .child(Icon::new(IconName::ClipboardPaste).size(theme::ICON));
     let kbd_term = term.clone();
     let kbd_btn = div()
         .id("term-kbd-toggle")
@@ -613,7 +674,12 @@ pub(crate) fn key_bar(term: Entity<TerminalView>, keyboard_open: bool, cx: &App)
                 .child(key_btn("tk-pgup", "PgUp", "pageup", None))
                 .child(key_btn("tk-pgdn", "PgDn", "pagedown", None)),
         )
+        .child(paste_btn)
         .child(kbd_btn)
+}
+
+fn is_multiline_paste(text: &str) -> bool {
+    text.contains(['\n', '\r']) && !matches!(text, "\n" | "\r" | "\r\n")
 }
 
 fn char_to_key_event(ch: char, chars: &mut std::iter::Peekable<std::str::Chars<'_>>, mods: TermMods) -> TermKeyEvent {
@@ -694,6 +760,8 @@ impl EntityInputHandler for TerminalView {
                     },
                 });
             }
+        } else if !self.sticky_ctrl && !self.sticky_alt && is_multiline_paste(text) {
+            self.send_paste(text.to_string());
         } else {
             self.send_text_input(text);
         }
@@ -1015,7 +1083,17 @@ mod tests {
     use gpui_kit::{KeyBinding, KeyContext, Keymap, Keystroke};
     use waddle_protocol::terminal::TermMods;
 
-    use super::{KEY_CONTEXT, char_to_key_event, quote_paths, terminal_key_bindings};
+    use super::{KEY_CONTEXT, char_to_key_event, is_multiline_paste, quote_paths, terminal_key_bindings};
+
+    #[test]
+    fn multiline_ime_inserts_use_paste_while_single_enter_stays_a_key() {
+        assert!(!is_multiline_paste("hello"));
+        assert!(!is_multiline_paste("\n"));
+        assert!(!is_multiline_paste("\r"));
+        assert!(!is_multiline_paste("\r\n"));
+        assert!(is_multiline_paste("echo a\necho b"));
+        assert!(is_multiline_paste("echo a\r\n"));
+    }
 
     #[test]
     fn dropped_paths_are_shell_quoted() {

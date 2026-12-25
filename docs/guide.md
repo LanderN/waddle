@@ -194,7 +194,7 @@ terminal has already finished when Waddle starts.
   followed by a space (desktop only; the browser does not expose file paths).
 - **Links**: ctrl+click (cmd+click on macOS) opens a URL or an OSC 8 link; holding ctrl underlines
   the one under the pointer.
-- **Menu**: a right-click (a long press on touch) opens the pane's menu: Split right, Split down,
+- **Menu**: a right-click (a long press on touch) opens the pane's menu: Paste, Split right, Split down,
   Zoom pane, Fold pane, Keep open, Send right-clicks to pane, and Close pane, each with its key. Send right-clicks to pane
   (`terminal_right_click_to_pane`, off by default) gives right-clicks to the program instead, and
   shift+right-click opens the menu.
@@ -205,8 +205,8 @@ terminal has already finished when Waddle starts.
   Claude Code draws them), from inline RGB, RGBA or PNG data.
 - **Touch**: while a terminal (or a chat showing its CLI) has focus, one key bar spans the bottom
   of the window above the on-screen keyboard: Esc, Tab, Ctrl and Alt (each held for the next key),
-  arrows, `|` `/` `-` `~`, Home, End, PgUp and PgDn, scrolling sideways, and a button that opens or
-  closes the keyboard.
+  arrows, `|` `/` `-` `~`, Home, End, PgUp and PgDn, scrolling sideways, and buttons that paste
+  from the clipboard and open or close the keyboard.
 
 A terminal row, like its pane header, shows the title its program last set (fish sets the running
 command, e.g. `htop`), known while a pane shows the terminal, else its hc name or command.

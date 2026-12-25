@@ -64,6 +64,28 @@ pub(crate) fn terminal_menu(mut menu: PopupMenu, app: &WeakEntity<Waddle>, addre
         let a = a.read(cx);
         Some((a.pane_showing(address)?, a.settings.terminal_right_click_to_pane))
     }) else { return menu };
+    let (paste_app, paste_address) = (app.clone(), address.to_string());
+    let paste_key = if cfg!(target_os = "macos") { "⌘V" } else { "⌃⇧V" };
+    menu = menu
+        .item(
+            PopupMenuItem::element(move |_, cx| {
+                let touch = crate::platform::is_touch(cx);
+                item_row(Icon::new(IconName::ClipboardPaste), "Paste", (!touch).then(|| paste_key.to_string()), touch)
+            })
+            .on_click(move |_, window, cx| {
+                paste_app
+                    .update(cx, |this, cx| {
+                        if let Some(term) = this.terms.get(&paste_address).cloned() {
+                            term.update(cx, |t, cx| {
+                                window.focus(&t.focus, cx);
+                                t.paste_from_clipboard(cx);
+                            });
+                        }
+                    })
+                    .ok();
+            }),
+        )
+        .separator();
     let t = Target::Pane(pane);
     let item = |act| Some((act, t.clone()));
     let mut items = vec![item(Act::SplitRight), item(Act::SplitDown), item(Act::ZoomPane)];

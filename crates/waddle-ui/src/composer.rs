@@ -294,7 +294,7 @@ pub fn card(
     composer_box
 }
 
-const HTTPS_PASTE: &str = "Clipboard paste requires HTTPS";
+pub(crate) const HTTPS_PASTE: &str = "Clipboard paste requires HTTPS";
 
 /// Attaches dropped images and types the other dropped files' paths at the cursor, quoted as the
 /// terminal pastes them (see `terminal_view::quote_paths`).
