@@ -1863,16 +1863,7 @@ impl ServerState {
                     return None;
                 };
                 let agent = bot.map(|b| b.agent).unwrap_or_else(|| bots::agent(name));
-                let session = Session {
-                    id: bridge::new_uuid(),
-                    title: name.into(),
-                    cwd,
-                    task: None,
-                    bot: Some(name.into()),
-                    agent,
-                    created_ms: store::now_ms(),
-                    ..Default::default()
-                };
+                let session = new_bot_session(name, cwd, agent, self.settings.mode.as_deref());
                 let id = session.id.clone();
                 let created = session.clone();
                 self.sessions.push(session);
@@ -3469,6 +3460,21 @@ fn settle_starting(starting: &mut HashMap<String, Instant>, terms: &HashMap<Stri
     starting.len() != before
 }
 
+/// A new session for bot `name`, starting in `default_mode` normalized to `agent`.
+fn new_bot_session(name: &str, cwd: PathBuf, agent: Agent, default_mode: Option<&str>) -> Session {
+    Session {
+        id: bridge::new_uuid(),
+        title: name.into(),
+        cwd,
+        task: None,
+        bot: Some(name.into()),
+        agent,
+        mode: agent.normalize_mode(default_mode),
+        created_ms: store::now_ms(),
+        ..Default::default()
+    }
+}
+
 /// The windows viewing `session`, or all of them when none is.
 fn image_windows(clients: &[ClientId], viewing: &HashMap<ClientId, Option<String>>, session: Option<&str>) -> Vec<ClientId> {
     let viewers: Vec<ClientId> = clients
@@ -3623,5 +3629,21 @@ mod tests {
         terms.insert("a".into(), term("live"));
         assert!(settle_starting(&mut starting, &terms));
         assert!(starting.is_empty());
+    }
+
+    #[test]
+    fn new_bot_session_uses_normalized_default_mode() {
+        let claude = new_bot_session("wally", PathBuf::from("/bots/wally"), Agent::Claude, Some("bypassPermissions"));
+        assert_eq!(claude.bot.as_deref(), Some("wally"));
+        assert_eq!(claude.mode.as_deref(), Some("bypassPermissions"));
+
+        let agy = new_bot_session("wally", PathBuf::from("/bots/wally"), Agent::Antigravity, Some("bypassPermissions"));
+        assert_eq!(agy.mode.as_deref(), Some("bypass-permissions"));
+
+        let codex = new_bot_session("wally", PathBuf::from("/bots/wally"), Agent::Codex, Some("acceptEdits"));
+        assert_eq!(codex.mode.as_deref(), Some("auto"));
+
+        let unset = new_bot_session("wally", PathBuf::from("/bots/wally"), Agent::Claude, None);
+        assert_eq!(unset.mode, None);
     }
 }

@@ -666,7 +666,8 @@ same terminal; a bot in its agent's CLI (see [Agent CLI](#agent-cli)) relies on 
 compaction instead.
 
 The "+" beside *Bots* (or *New bot…* in the palette) picks the machine (when remote machines
-support bots) and agent, asks for a name and creates one from the template. *Remove bot…* in a
+support bots) and agent, asks for a name and creates one from the template, starting in the default
+permission mode. *Remove bot…* in a
 bot's menu asks first, then ends its agent, moves the folder on its machine to the trash (`gio
 trash`, else `trash`) and archives its chats. If the trash fails the folder stays.
 
