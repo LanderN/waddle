@@ -12,8 +12,8 @@ use waddle_protocol::agent::Agent;
 use waddle_protocol::chat::{ImageBytes, ImageKind, Transcript, image_message, user_message};
 use waddle_protocol::layout::{Content, Dir, Layout};
 use waddle_protocol::model::{
-    Automation, BotInfo, Closing, MachineStatus, PendingTask, ProbesSnapshot, ProjectInfo, RepoStatus, Session,
-    SessionOption, SessionView, SharedSettings, Status, TaskInfo, TerminalInfo, TimerState,
+    AgentUpdateInfo, Automation, BotInfo, Closing, MachineStatus, PendingTask, ProbesSnapshot, ProjectInfo, RepoStatus,
+    Session, SessionOption, SessionView, SharedSettings, Status, TaskInfo, TerminalInfo, TimerState,
 };
 use waddle_protocol::review::{self, ReviewComment};
 use waddle_protocol::terminal::{TermKeyEvent, TermMods};
@@ -121,6 +121,7 @@ pub struct Waddle {
     pending: Vec<PendingTask>,
     pub(crate) settings: SharedSettings,
     pub(crate) available_agents: Vec<Agent>,
+    pub(crate) agent_updates: Vec<AgentUpdateInfo>,
     pub(crate) probes: ProbesSnapshot,
     todos: Vec<Todo>,
     link_states: HashMap<String, LinkState>,
@@ -421,6 +422,7 @@ impl Waddle {
             pending: vec![],
             settings: SharedSettings::default(),
             available_agents: vec![],
+            agent_updates: vec![],
             probes: ProbesSnapshot::default(),
             context_windows: HashMap::new(),
             removing: None,
@@ -653,6 +655,10 @@ impl Waddle {
                 self.pairing_failed(error);
                 cx.notify();
             }
+            ServerMsg::AgentUpdatesChanged { agents } => {
+                self.agent_updates = agents;
+                cx.notify();
+            }
             ServerMsg::IssueTeamsChanged { teams, url_key } => {
                 self.issue_teams = teams;
                 self.linear_url_key = url_key;
@@ -770,6 +776,7 @@ impl Waddle {
         self.probes = snap.probes;
         self.settings = snap.settings;
         self.available_agents = snap.available_agents;
+        self.agent_updates = snap.agent_updates;
         self.todos = snap.todos;
         self.link_states = snap.link_states;
         self.automations = snap.automations;
@@ -896,6 +903,9 @@ impl Waddle {
         if self.modal.is_none() { self.settings_form = None }
         self.modal = Some(modal);
         self.sync_settings_form(window, cx);
+        if modal == Modal::Settings {
+            self.client.send(ClientMsg::RefreshAgentVersions);
+        }
         // Off the pane behind, so typing never reaches its terminal or composer.
         window.focus(&self.focus, cx);
         cx.notify();

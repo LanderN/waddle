@@ -10,7 +10,7 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use waddle_protocol::agent::Agent;
-use waddle_protocol::model::Fonts;
+use waddle_protocol::model::{AgentUpdateInfo, AgentUpdateState, Fonts};
 use waddle_protocol::wire::ClientMsg;
 
 use super::{Modal, Target, Waddle};
@@ -111,6 +111,22 @@ impl Waddle {
                 Switch::new("auto-resume").checked(self.settings.auto_resume)
                     .on_click(cx.listener(|this, on: &bool, _, _| this.client.send(ClientMsg::SetAutoResume { on: *on })))));
 
+        let updates: Vec<AgentUpdateInfo> = if !self.agent_updates.is_empty() {
+            self.agent_updates.clone()
+        } else {
+            self.available_agents
+                .iter()
+                .map(|&agent| AgentUpdateInfo { agent, version: None, state: AgentUpdateState::Idle })
+                .collect()
+        };
+        if updates.len() > 1 {
+            let all_updating = updates.iter().all(|u| u.state == AgentUpdateState::Updating);
+            column = column.child(row(narrow, "Updates", None, self.update_all_control(all_updating, cx)));
+        }
+        for info in &updates {
+            column = column.child(row(narrow, info.agent.label(), info.version.as_deref(), self.agent_update_control(info, narrow, cx)));
+        }
+
         if let Some(form) = &self.settings_form {
             column = column.child(section("Projects"))
                 .child(row(narrow, "Project folders", Some("Where New task looks for repos."), self.folder_chips(form, narrow, cx)))
@@ -126,6 +142,40 @@ impl Waddle {
 
         ui::modal("Settings", None, ui::column_pane("settings", column), platform::is_touch(cx),
             cx.listener(|this, _: &(), window, cx| this.close_modal(window, cx)))
+    }
+
+    fn update_all_control(&self, all_updating: bool, cx: &mut Context<Self>) -> Div {
+        let d = div().min_w_0().flex().items_center().gap(theme::ICON_GAP);
+        if all_updating {
+            d.child(updating_spinner("update-all-spin"))
+                .child(div().text_xs().text_color(theme::secondary()).child("Updating…"))
+        } else {
+            d.child(ui::glass_button(Button::new("update-all-agents"), cx)
+                .flex_none().h(CONTROL).label("Update all")
+                .on_click(cx.listener(|this, _, _, _| this.client.send(ClientMsg::UpdateAgent { agent: None }))))
+        }
+    }
+
+    fn agent_update_control(&self, info: &AgentUpdateInfo, narrow: bool, cx: &mut Context<Self>) -> Div {
+        let agent = info.agent;
+        let id = agent as usize;
+        let note = |colour: Hsla, text: String| div().min_w_0().text_xs().text_color(colour).child(text);
+        let button = |label: &'static str, cx: &mut Context<Self>| ui::glass_button(Button::new(("update-agent", id)), cx)
+            .flex_none().h(CONTROL).label(label)
+            .on_click(cx.listener(move |this, _, _, _| this.client.send(ClientMsg::UpdateAgent { agent: Some(agent) })));
+        let d = div().min_w_0().flex().flex_wrap().when(!narrow, |d| d.justify_end()).items_center().gap(theme::ICON_GAP);
+        match &info.state {
+            AgentUpdateState::Idle => d.child(button("Update", cx)),
+            AgentUpdateState::Updating => d
+                .child(updating_spinner(("update-spin", id)))
+                .child(note(theme::secondary(), "Updating…".into())),
+            AgentUpdateState::Done { message } => d
+                .child(note(theme::success(), message.clone()))
+                .child(button("Update", cx)),
+            AgentUpdateState::Failed { error } => d
+                .child(note(theme::error(), error.clone()))
+                .child(button("Retry", cx)),
+        }
     }
 
     /// Pair, the wait for the answer, or Paired with Unpair.
@@ -403,6 +453,15 @@ fn font_preview() -> Div {
     div().my(theme::PANEL_PAD).flex().flex_col().overflow_hidden().rounded(theme::RADIUS).border_1().border_color(theme::divider())
         .child(terminal)
         .child(chat)
+}
+
+fn updating_spinner(id: impl Into<ElementId>) -> impl IntoElement {
+    Icon::new(IconName::LoaderCircle)
+        .size(theme::ICON_SM)
+        .text_color(theme::secondary())
+        .with_animation(id, Animation::new(std::time::Duration::from_secs(1)).repeat(), |icon, t| {
+            icon.rotate(percentage(t))
+        })
 }
 
 /// A section's heading: faint, small capitals.

@@ -830,6 +830,8 @@ them off.
 The gear button at the bottom of the sidebar, or *Settings* in the palette, opens Settings as a
 modal over the window (filling the screen on touch; Esc, the close button or a click outside closes
 it): zoom, opacity, chat width, fonts, default agent and permission mode, agent CLI, auto-resume,
+local agent CLI versions and updates (running each CLI's own `update` command, also via *Update
+agents* in the palette),
 project folders (`project_roots`; *+ Add folder* opens the system's folder picker when the server
 runs on the same machine, else a field), *Pair* or *Unpair* for MetroGnome (see [Time
 tracking](#time-tracking)) and, in the browser, push notifications. In a narrow column each control

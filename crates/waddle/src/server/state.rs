@@ -11,9 +11,9 @@ use waddle_protocol::agent::Agent;
 use waddle_protocol::chat::image_message;
 use waddle_protocol::layout::{Content, Dir, Layout};
 use waddle_protocol::model::{
-    Automation, BotInfo, Closing, MachineStatus, PendingTask, ProbesSnapshot, ProjectInfo, RepoStatus, Session,
-    SessionOption, SessionView, SharedSettings, Split, Status, TaskInfo, TerminalInfo, TimerState,
-    notify_event,
+    AgentUpdateInfo, AgentUpdateState, Automation, BotInfo, Closing, MachineStatus, PendingTask, ProbesSnapshot,
+    ProjectInfo, RepoStatus, Session, SessionOption, SessionView, SharedSettings, Split, Status, TaskInfo,
+    TerminalInfo, TimerState, notify_event,
 };
 use waddle_protocol::wire::{ClientMsg, LayoutOp, ServerMsg, Snapshot};
 use serde_json::Value;
@@ -126,6 +126,8 @@ pub struct ServerState {
     /// None while not paired (see `timer`).
     timer: Option<TimerState>,
     timer_pairing: bool,
+    /// Installed local agent CLI versions and latest update runs.
+    agent_updates: Vec<AgentUpdateInfo>,
     _dirty: Arc<AtomicBool>,
     transcripts: TranscriptHub,
     term_hub: TerminalHub,
@@ -214,6 +216,10 @@ impl ServerState {
             tracker: Arc::new(Mutex::new(timer::Tracker::local())),
             timer: None,
             timer_pairing: false,
+            agent_updates: crate::agent::installed()
+                .into_iter()
+                .map(|agent| AgentUpdateInfo { agent, version: None, state: AgentUpdateState::Idle })
+                .collect(),
             _dirty: dirty.clone(),
             transcripts: TranscriptHub::new(),
             term_hub,
@@ -224,7 +230,12 @@ impl ServerState {
             st.apply_terminals(list);
         }
         let shared = Arc::new(Mutex::new(st));
-        spawn_background_loops(shared.clone(), dirty, remote_patch_rx, rt);
+        spawn_background_loops(shared.clone(), dirty, remote_patch_rx, rt.clone());
+        let st_ver = shared.clone();
+        rt.spawn(async move {
+            let mut st = st_ver.lock().await;
+            st.refresh_agent_versions(&st_ver);
+        });
         shared
     }
 
@@ -288,6 +299,7 @@ impl ServerState {
             probes: self.probes.clone(),
             settings: self.settings.clone(),
             available_agents: crate::agent::installed(),
+            agent_updates: self.agent_updates.clone(),
             listed: self.listed,
             todos: self.todos.clone(),
             link_states: self.link_states.clone(),
@@ -1450,6 +1462,8 @@ impl ServerState {
                 self.set_preferred_mode(self.settings.agent.normalize_mode(self.settings.mode.as_deref()));
             }
             ClientMsg::SetMode { mode } => self.set_preferred_mode(self.settings.agent.normalize_mode(mode.as_deref())),
+            ClientMsg::RefreshAgentVersions => self.refresh_agent_versions(shared),
+            ClientMsg::UpdateAgent { agent } => self.update_agents(shared, agent),
             ClientMsg::SetProjectRoots { roots } => {
                 if self.settings.project_roots != roots {
                     let _ = store::save_setting("project_roots", roots.clone().into());
@@ -1676,6 +1690,102 @@ impl ServerState {
             self.timer = timer.clone();
             self.timer_pairing = pairing;
             self.broadcast(ServerMsg::TimerChanged { timer, pairing });
+        }
+    }
+
+    fn emit_agent_updates(&mut self) {
+        let agents = self.agent_updates.clone();
+        self.broadcast(ServerMsg::AgentUpdatesChanged { agents });
+    }
+
+    /// Re-reads `<binary> --version` for each installed local agent not currently updating.
+    fn refresh_agent_versions(&mut self, shared: &SharedState) {
+        let installed = crate::agent::installed();
+        if sync_agent_updates(&mut self.agent_updates, &installed) {
+            self.emit_agent_updates();
+        }
+        let targets: Vec<Agent> = self
+            .agent_updates
+            .iter()
+            .filter(|u| u.state != AgentUpdateState::Updating)
+            .map(|u| u.agent)
+            .collect();
+        if targets.is_empty() {
+            return;
+        }
+        let shared = shared.clone();
+        self.rt.spawn(async move {
+            let versions: Vec<(Agent, Option<String>)> = tokio::task::spawn_blocking(move || {
+                targets.into_iter().map(|a| (a, crate::agent::version(a))).collect()
+            })
+            .await
+            .unwrap_or_default();
+            let mut st = shared.lock().await;
+            let mut changed = false;
+            for (agent, version) in versions {
+                if let Some(entry) = st.agent_updates.iter_mut().find(|u| u.agent == agent)
+                    && entry.state != AgentUpdateState::Updating
+                    && entry.version != version
+                {
+                    entry.version = version;
+                    changed = true;
+                }
+            }
+            if changed {
+                st.emit_agent_updates();
+            }
+        });
+    }
+
+    /// Runs `<binary> update` for `agent` (or every installed local agent when `None`).
+    fn update_agents(&mut self, shared: &SharedState, agent: Option<Agent>) {
+        let installed = crate::agent::installed();
+        let mut changed = sync_agent_updates(&mut self.agent_updates, &installed);
+        let targets: Vec<Agent> = match agent {
+            Some(a) => self
+                .agent_updates
+                .iter()
+                .filter(|u| u.agent == a && u.state != AgentUpdateState::Updating)
+                .map(|u| u.agent)
+                .collect(),
+            None => self
+                .agent_updates
+                .iter()
+                .filter(|u| u.state != AgentUpdateState::Updating)
+                .map(|u| u.agent)
+                .collect(),
+        };
+        for target in &targets {
+            if let Some(entry) = self.agent_updates.iter_mut().find(|u| u.agent == *target) {
+                entry.state = AgentUpdateState::Updating;
+                changed = true;
+            }
+        }
+        if changed {
+            self.emit_agent_updates();
+        }
+        for target in targets {
+            let shared = shared.clone();
+            self.rt.spawn(async move {
+                let res = tokio::task::spawn_blocking(move || crate::agent::update(target))
+                    .await
+                    .unwrap_or_else(|e| Err(e.to_string()));
+                let mut st = shared.lock().await;
+                if let Some(entry) = st.agent_updates.iter_mut().find(|u| u.agent == target) {
+                    match res {
+                        Ok((version, message)) => {
+                            if version.is_some() {
+                                entry.version = version;
+                            }
+                            entry.state = AgentUpdateState::Done { message };
+                        }
+                        Err(error) => {
+                            entry.state = AgentUpdateState::Failed { error };
+                        }
+                    }
+                    st.emit_agent_updates();
+                }
+            });
         }
     }
 
@@ -3460,6 +3570,25 @@ fn settle_starting(starting: &mut HashMap<String, Instant>, terms: &HashMap<Stri
     starting.len() != before
 }
 
+/// Reconciles `current` with `installed`, preserving existing versions and update states.
+fn sync_agent_updates(current: &mut Vec<AgentUpdateInfo>, installed: &[Agent]) -> bool {
+    let next: Vec<AgentUpdateInfo> = installed
+        .iter()
+        .map(|&agent| {
+            current
+                .iter()
+                .find(|u| u.agent == agent)
+                .cloned()
+                .unwrap_or(AgentUpdateInfo { agent, version: None, state: AgentUpdateState::Idle })
+        })
+        .collect();
+    if *current == next {
+        return false;
+    }
+    *current = next;
+    true
+}
+
 /// A new session for bot `name`, starting in `default_mode` normalized to `agent`.
 fn new_bot_session(name: &str, cwd: PathBuf, agent: Agent, default_mode: Option<&str>) -> Session {
     Session {
@@ -3645,5 +3774,22 @@ mod tests {
 
         let unset = new_bot_session("wally", PathBuf::from("/bots/wally"), Agent::Claude, None);
         assert_eq!(unset.mode, None);
+    }
+
+    #[test]
+    fn sync_agent_updates_preserves_existing_state_and_tracks_installed_changes() {
+        let mut updates = vec![
+            AgentUpdateInfo { agent: Agent::Antigravity, version: Some("1.6.7".into()), state: AgentUpdateState::Updating },
+            AgentUpdateInfo { agent: Agent::Codex, version: Some("0.180.0".into()), state: AgentUpdateState::Done { message: "Up to date".into() } },
+        ];
+        assert!(!sync_agent_updates(&mut updates, &[Agent::Antigravity, Agent::Codex]));
+        assert!(sync_agent_updates(&mut updates, &[Agent::Claude, Agent::Antigravity]));
+        assert_eq!(
+            updates,
+            vec![
+                AgentUpdateInfo { agent: Agent::Claude, version: None, state: AgentUpdateState::Idle },
+                AgentUpdateInfo { agent: Agent::Antigravity, version: Some("1.6.7".into()), state: AgentUpdateState::Updating },
+            ]
+        );
     }
 }

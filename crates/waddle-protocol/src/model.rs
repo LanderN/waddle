@@ -744,6 +744,26 @@ pub fn notify_event(old: Status, new: Status, looking: bool) -> Option<&'static 
     }
 }
 
+/// An installed local agent harness, its CLI version, and the status of its latest update run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentUpdateInfo {
+    pub agent: Agent,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub state: AgentUpdateState,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AgentUpdateState {
+    #[default]
+    Idle,
+    Updating,
+    Done { message: String },
+    Failed { error: String },
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Fonts, TerminalInfo};

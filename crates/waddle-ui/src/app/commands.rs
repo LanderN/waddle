@@ -252,6 +252,10 @@ impl Waddle {
             Act::Review => if let Some(id) = session { self.open_review(&id, None, None, window, cx) },
             Act::Automations => self.open_modal(Modal::Automations, window, cx),
             Act::Settings => self.open_modal(Modal::Settings, window, cx),
+            Act::UpdateAgents => {
+                self.client.send(ClientMsg::UpdateAgent { agent: None });
+                self.open_modal(Modal::Settings, window, cx);
+            }
             Act::SplitDown => self.split(Dir::Down, window, cx),
             Act::ChooseChat | Act::ChooseAntigravity | Act::ChooseCodex | Act::ChooseTerminal => {
                 if let (pane, Content::Empty) = self.layout.focused() {
@@ -418,6 +422,9 @@ impl Waddle {
             acts.push(Act::TogglePush);
         }
         acts.extend([Act::ToggleAgentCli, Act::ToggleAutoResume]);
+        if !self.available_agents.is_empty() {
+            acts.push(Act::UpdateAgents);
+        }
         acts.extend([
             Act::Settings, Act::Todos, Act::Automations, Act::ZoomIn, Act::ZoomOut, Act::ZoomReset,
             Act::ShellTab, Act::SplitRight, Act::SplitDown, Act::ClosePane, Act::ZoomPane,

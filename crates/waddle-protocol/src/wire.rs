@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::agent::Agent;
 use crate::layout::{Content, Dir, Drop, Layout};
 use crate::model::{
-    Automation, BotInfo, Closing, Fonts, TaskAutomation, MachineStatus, PendingTask, ProbesSnapshot, ProjectInfo, RepoStatus,
+    AgentUpdateInfo, Automation, BotInfo, Closing, Fonts, TaskAutomation, MachineStatus, PendingTask, ProbesSnapshot, ProjectInfo, RepoStatus,
     SessionOption, SessionView, SharedSettings, TaskInfo, TerminalInfo, TimerState,
 };
 use crate::review::{RepoSnapshot, ReviewDiff};
@@ -43,6 +43,9 @@ pub struct Snapshot {
     pub settings: SharedSettings,
     #[serde(default)]
     pub available_agents: Vec<Agent>,
+    /// Installed local agent versions and latest update status.
+    #[serde(default)]
+    pub agent_updates: Vec<AgentUpdateInfo>,
     pub listed: bool,
     /// Open todos and those closed in the last week.
     #[serde(default)]
@@ -124,6 +127,9 @@ pub enum ServerMsg {
     /// Why this client's `PairTimer` failed.
     PairTimerFailed {
         error: String,
+    },
+    AgentUpdatesChanged {
+        agents: Vec<AgentUpdateInfo>,
     },
     IssueTeamsChanged {
         teams: Vec<String>,
@@ -415,6 +421,13 @@ pub enum ClientMsg {
     /// Picks the permission mode new chats start in; none for the agent's default.
     SetMode {
         mode: Option<String>,
+    },
+    /// Queries installed local agent versions.
+    RefreshAgentVersions,
+    /// Runs the CLI's own `update` command for `agent`, or every installed local agent when none.
+    UpdateAgent {
+        #[serde(default)]
+        agent: Option<Agent>,
     },
     /// Sets `SharedSettings::project_roots`.
     SetProjectRoots {
