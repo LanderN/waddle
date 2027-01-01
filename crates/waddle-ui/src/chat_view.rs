@@ -2327,7 +2327,10 @@ fn tool_input(id: (&'static str, usize), name: &str, input: &Value, hunks: &[Hun
     let body = div().flex().flex_col().gap(theme::TIGHT_GAP);
     if !hunks.is_empty() {
         let path = waddle_protocol::chat::file_path(input).unwrap_or("");
-        return body.child(diff_view::diff(id, path, hunks, 1000, cx));
+        let (diff, more) = diff_view::diff(id, path, hunks, review::MAX_FILE_LINES, cx);
+        return body.child(diff.when(more > 0, |d| {
+            d.child(div().pt(theme::TIGHT_GAP).text_color(theme::faint()).child(format!("… {more} more lines")))
+        }));
     }
     let todos = parse_todos(name, input);
     if !todos.is_empty() {
@@ -2621,14 +2624,35 @@ fn tool_head(tool: &Tool, background: Option<Background>, ix: usize, entity: Wea
 fn call_block(tool: &Tool, ix: usize, open: bool, entity: WeakEntity<ChatView>, cwd: Option<&Path>, home: &Path, touch: bool, window: &mut Window, cx: &mut App) -> Div {
     let body = motion::fold(("call-body", ix), open, window, cx);
     let preview = motion::fold(("call-preview", ix), !open, window, cx);
+    let toggle = |id: (&'static str, usize), entity: WeakEntity<ChatView>| {
+        div().id(id).when(touch, |d| d.min_h(theme::TOUCH_SM).flex().items_center()).cursor_pointer()
+            .on_click(move |_, _, cx| { entity.update(cx, |this, cx| this.toggle_call(ix, cx)).ok(); })
+    };
+    let head_entity = entity.clone();
     let line = call_line(tool, tool.background, cwd, home).id(("call", ix)).when(touch, |d| d.min_h(theme::TOUCH_SM)).cursor_pointer()
-        .on_click(move |_, _, cx| { entity.update(cx, |this, cx| this.toggle_call(ix, cx)).ok(); });
+        .on_click(move |_, _, cx| { head_entity.update(cx, |this, cx| this.toggle_call(ix, cx)).ok(); });
     let hunks = if timeline::group_of(tool) == Some(Group::Edit) { tool_view::hunks(tool) } else { vec![] };
     let path = waddle_protocol::chat::file_path(&tool.input).unwrap_or("");
+    let has_more = diff_view::line_count(&hunks) > DIFF_PREVIEW;
+    let expand_entity = entity.clone();
     div().flex().flex_col().child(line)
-        .children(body.show(|| tool_body(tool, ix, cx)))
-        .children((!hunks.is_empty()).then(|| preview.show(|| card().mt(theme::TIGHT_GAP).mb(theme::TIGHT_GAP)
-            .child(diff_view::diff(("diff-preview", ix), path, &hunks, DIFF_PREVIEW, cx)))).flatten())
+        .children(body.show(|| {
+            tool_body(tool, ix, cx).when(!hunks.is_empty() && has_more, |d| {
+                d.child(toggle(("diff-less", ix), entity)
+                    .pt(theme::TIGHT_GAP).text_xs().text_color(theme::faint())
+                    .hover(|s| s.text_color(theme::text()))
+                    .child("Show less"))
+            })
+        }))
+        .children((!hunks.is_empty()).then(|| preview.show(|| {
+            let (diff, more) = diff_view::diff(("diff-preview", ix), path, &hunks, DIFF_PREVIEW, cx);
+            card().mt(theme::TIGHT_GAP).mb(theme::TIGHT_GAP).child(diff.when(more > 0, |d| {
+                d.child(toggle(("diff-more", ix), expand_entity)
+                    .pt(theme::TIGHT_GAP).text_color(theme::primary())
+                    .hover(|s| s.opacity(0.8))
+                    .child(format!("… {more} more lines")))
+            }))
+        })).flatten())
 }
 
 /// A call as a line in a list: verb, argument, an edit's line counts, and on the right a
@@ -2678,9 +2702,14 @@ fn card() -> Div {
 /// An expanded tool call: its input and its output. A subagent's steps show in its row (see
 /// `ChatView::item_row`).
 fn tool_body(tool: &Tool, ix: usize, cx: &App) -> Div {
-    let mut body = card().mt(theme::TIGHT_GAP).flex().flex_col().gap(theme::TIGHT_GAP)
-        .child(div().max_h(theme::LIST_SM).overflow_y_scrollbar().id(("tool-input", ix))
-            .child(tool_input(("tool-text", ix), &tool.name, &tool.input, &tool_view::hunks(tool), cx)));
+    let hunks = tool_view::hunks(tool);
+    let input = tool_input(("tool-text", ix), &tool.name, &tool.input, &hunks, cx);
+    let input = if hunks.is_empty() {
+        div().max_h(theme::LIST_SM).overflow_y_scrollbar().id(("tool-input", ix)).child(input).into_any_element()
+    } else {
+        input.into_any_element()
+    };
+    let mut body = card().mt(theme::TIGHT_GAP).flex().flex_col().gap(theme::TIGHT_GAP).child(input);
     let is_todo = !parse_todos(&tool.name, &tool.input).is_empty();
     if let Some(out) = tool.result.as_ref().filter(|o| !o.is_empty() && (!is_todo || tool.is_error)) {
         body = body.child(div().h(px(1.)).bg(rail_colour()))

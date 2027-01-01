@@ -32,7 +32,13 @@ thread_local! {
     static STYLES: RefCell<HashMap<u64, Styles>> = RefCell::default();
 }
 
-pub fn diff(id: (&'static str, usize), path: &str, hunks: &[Hunk], max_lines: usize, cx: &App) -> Div {
+/// Total rows `diff` produces for `hunks`, including the separator between consecutive hunks.
+pub fn line_count(hunks: &[Hunk]) -> usize {
+    hunks.iter().map(|h| h.lines.len()).sum::<usize>() + hunks.len().saturating_sub(1)
+}
+
+/// Renders `hunks` up to `max_lines`, returning the diff and how many lines were left out.
+pub fn diff(id: (&'static str, usize), path: &str, hunks: &[Hunk], max_lines: usize, cx: &App) -> (Div, usize) {
     let language = language(path);
     let highlight = cx.theme().highlight_theme.clone();
     let lines: Vec<Line> = hunks.iter().enumerate().flat_map(|(i, h)| {
@@ -42,9 +48,9 @@ pub fn diff(id: (&'static str, usize), path: &str, hunks: &[Hunk], max_lines: us
     }).collect();
     let width = lines.iter().flat_map(|l| [l.old, l.new]).flatten().max().map(|m| m.to_string().len());
     let more = lines.len().saturating_sub(max_lines);
-    div().flex().flex_col().font_family(theme::font_mono()).text_size(theme::code_size())
-        .children(lines.into_iter().take(max_lines).enumerate().map(|(i, l)| line((id.0, id.1 * 4096 + i), l, width)))
-        .when(more > 0, |d| d.child(div().pt(theme::TIGHT_GAP).text_color(theme::faint()).child(format!("… {more} more lines"))))
+    let view = div().flex().flex_col().font_family(theme::font_mono()).text_size(theme::code_size())
+        .children(lines.into_iter().take(max_lines).enumerate().map(|(i, l)| line((id.0, id.1.wrapping_mul(65536).wrapping_add(i)), l, width)));
+    (view, more)
 }
 
 /// One line of a diff.
@@ -452,5 +458,13 @@ mod tests {
 
         let whole = hunk_lines(Some(0), Some(1), &["+a".into(), "+b".into()], None, &HighlightTheme::default_dark());
         assert_eq!(whole.iter().map(|l| (l.old, l.new)).collect::<Vec<_>>(), [(None, Some(1)), (None, Some(2))]);
+    }
+
+    #[test]
+    fn line_count_includes_hunk_separators() {
+        let hunk = |n| Hunk { start: None, lines: vec!["+a".into(); n] };
+        assert_eq!(line_count(&[]), 0);
+        assert_eq!(line_count(&[hunk(3)]), 3);
+        assert_eq!(line_count(&[hunk(3), hunk(2), hunk(4)]), 11);
     }
 }

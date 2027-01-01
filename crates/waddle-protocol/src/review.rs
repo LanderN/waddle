@@ -16,7 +16,7 @@ use crate::timeline;
 pub const MAX_FILES: usize = 2000;
 
 /// How much of a file's diff is listed, and of all the diffs of a repo together.
-const MAX_FILE_LINES: usize = 5000;
+pub const MAX_FILE_LINES: usize = 5000;
 const MAX_FILE_BYTES: usize = 512 << 10;
 const MAX_DIFF_BYTES: usize = 4 << 20;
 

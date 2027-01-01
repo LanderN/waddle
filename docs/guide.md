@@ -379,7 +379,8 @@ track for a running subagent or the call claude's turn waits on, else the tool's
 
 - **Folded runs**: consecutive reads, searches and globs fold into one row ("Explored 3 files, 1
   search, 1 glob"), consecutive edits into another ("Edited 4 files +121 −9"); a click opens it to a
-  row per call, with the first lines of each edit's diff, and a click on a call opens it whole.
+  row per call, with the first lines of each edit's diff, and a click on a call or `… N more lines`
+  expands the full diff inline.
   Anything else between two calls ends the run.
 - **Commands**: a command's row shows its test count ("7 passed", "1 failed", from cargo, pytest or
   jest) or the hash `git commit` made, and a failed command the line of its output that says what
