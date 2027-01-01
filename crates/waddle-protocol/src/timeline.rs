@@ -70,6 +70,18 @@ pub fn running_call(items: &[Item]) -> Option<usize> {
         .map(|ix| start + ix)
 }
 
+/// The latest unanswered call in the current turn that has started, scanning back to the last
+/// user/peer message or conversation break (so a backgrounded call started before an interim
+/// assistant reply is still found).
+pub fn turn_running_call(items: &[Item]) -> Option<usize> {
+    let start = items.iter()
+        .rposition(|i| matches!(i, Item::User { .. } | Item::Message { .. } | Item::Restarted | Item::Cleared))
+        .map_or(0, |i| i + 1);
+    items[start..].iter()
+        .rposition(|i| matches!(i, Item::Tool(t) if t.result.is_none() && !t.waiting && !is_agent_name(&t.name)))
+        .map(|ix| start + ix)
+}
+
 /// Where the items after claude's or the user's last message start.
 fn calls_start(items: &[Item]) -> usize {
     items.iter().rposition(|i| matches!(i, Item::User { .. } | Item::Assistant { .. })).map_or(0, |i| i + 1)
@@ -332,6 +344,9 @@ mod tests {
         assert_eq!(running_call(&items), Some(3), "a subagent's call is not it, nor one before claude's message");
         items[3] = bash("sleep 9", Some(""));
         assert_eq!(running_call(&items), None);
+        assert_eq!(turn_running_call(&items), Some(0), "turn_running_call still finds an earlier unanswered call in the same turn");
+        items.insert(1, Item::User { text: "next turn".into(), images: vec![] });
+        assert_eq!(turn_running_call(&items), None, "a new user message ends the previous turn's scope");
     }
 
     #[test]

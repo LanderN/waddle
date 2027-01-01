@@ -541,6 +541,7 @@ impl State {
     fn handle_session_update(&mut self, u: &Value) {
         match u["sessionUpdate"].as_str() {
             Some("agent_thought_chunk") => {
+                self.flush_text();
                 if let Some(t) = u["content"]["text"].as_str() {
                     self.thought_buf.push_str(t);
                 }
@@ -582,6 +583,7 @@ impl State {
                 }
             }
             Some("usage_update") => {
+                self.flush_buffers();
                 let used = u["used"].as_u64().unwrap_or(0);
                 let size = u["size"].as_u64().unwrap_or(0);
                 if used > 0 {
@@ -643,6 +645,7 @@ impl State {
         }
 
         if matches!(st, "completed" | "failed") {
+            self.flush_buffers();
             let is_error = st == "failed";
             let (out, patch) = extract_tool_output(u);
             let mut line = json!({

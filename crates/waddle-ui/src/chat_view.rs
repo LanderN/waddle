@@ -1017,7 +1017,7 @@ impl ChatView {
             }
         }
         let items = self.transcript.view(self.agent.as_deref());
-        match timeline::running_call(items).map(|ix| &items[ix]) {
+        match timeline::turn_running_call(items).map(|ix| &items[ix]) {
             Some(Item::Tool(t)) => tool_phase(&t.name, &tool_target(&t.name, &t.input)),
             _ => spinner::verb(&self.transcript.spinner_verbs, self.turn_started().unwrap_or_default()),
         }
