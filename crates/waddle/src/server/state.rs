@@ -198,7 +198,11 @@ impl ServerState {
         let mut peers = PeerHub::new(peer_ev_tx, rt.clone());
         peers.sync(&peer_urls);
         // Only local sessions belong in this machine's `sessions.json`; peers stream theirs live.
-        let sessions: Vec<Session> = store::load().into_iter().filter(|s| s.machine().is_none()).collect();
+        let loaded_sessions = store::load();
+        let sessions: Vec<Session> = loaded_sessions.iter().filter(|s| s.machine().is_none()).cloned().collect();
+        if sessions.len() != loaded_sessions.len() {
+            store::save(&sessions);
+        }
         let mut st = ServerState {
             next_client: 1,
             clients: HashMap::new(),
@@ -261,6 +265,7 @@ impl ServerState {
             term_hub,
             rt: rt.clone(),
         };
+        st.prune_unconfigured_peer_layout();
         st.load_folders();
         if let Ok(list) = hc::list() {
             st.apply_local_terminals(list);
@@ -273,6 +278,51 @@ impl ServerState {
             st.refresh_agent_versions(&st_ver);
         });
         shared
+    }
+
+    /// Drops layout tabs, terminal panes, and metadata belonging to machines that are not in
+    /// `settings.peers`, saving `layout.json` when anything changed.
+    fn prune_unconfigured_peer_layout(&mut self) -> bool {
+        let configured = |m: &str| self.settings.peers.contains_key(m);
+        let mut changed = self.layout.retain_tabs(|t| {
+            t.task.as_deref().and_then(|p| machine::split(p).0).is_none_or(configured)
+        });
+        let stale_terms: Vec<String> = self
+            .layout
+            .all()
+            .into_iter()
+            .filter_map(|(_, _, c)| match c {
+                Content::Terminal { address, .. }
+                    if machine::split_address(&address).0.is_some_and(|m| !configured(m)) =>
+                {
+                    Some(address)
+                }
+                _ => None,
+            })
+            .collect();
+        for addr in stale_terms {
+            if self.layout.close_terminal(&addr, false) {
+                changed = true;
+            }
+        }
+        let seen_before = self.layout.seen.len();
+        self.layout.seen.retain(|addr, _| machine::split_address(addr).0.is_none_or(configured));
+        if self.layout.seen.len() != seen_before {
+            changed = true;
+        }
+        let splits_before = self.layout.split_tasks.len();
+        self.layout.split_tasks.retain(|addr, task| {
+            machine::split_address(addr).0.is_none_or(configured)
+                && machine::split(task).0.is_none_or(configured)
+        });
+        if self.layout.split_tasks.len() != splits_before {
+            changed = true;
+        }
+        if changed {
+            self.layout.drop_blank_tabs();
+            layout::save(&self.layout);
+        }
+        changed
     }
 
     pub fn connect(&mut self, sink: ClientSink, peer: bool) -> ClientId {
@@ -1701,6 +1751,7 @@ impl ServerState {
                     let settings = self.settings.clone();
                     self.broadcast(ServerMsg::SettingsChanged { settings });
                     if self.peers.sync(&normalized) {
+                        let layout_changed = self.prune_unconfigured_peer_layout();
                         self.rebuild_terminals();
                         self.emit_terminals();
                         self.emit_sessions();
@@ -1708,6 +1759,9 @@ impl ServerState {
                         self.emit_bots();
                         self.emit_sudo_requests();
                         self.emit_automations();
+                        if layout_changed {
+                            self.emit_layout();
+                        }
                     }
                 }
             }
@@ -3023,7 +3077,8 @@ impl ServerState {
                 .unwrap_or_else(|e| Err(e.to_string()));
             let closed = {
                 let mut st = shared.lock().await;
-                st.load_folders();
+                st.prune_unconfigured_peer_layout();
+        st.load_folders();
                 st.emit_tasks();
                 match (res, remover) {
                     (Err(e), remover) => return remover.fail(&mut st, format!("Remove task: {e}")),
@@ -3487,7 +3542,8 @@ fn spawn_background_loops(
                 let mut st = st_hc.lock().await;
                 let prev_folders = st.folders.clone();
                 let prev_links = st.links.clone();
-                st.load_folders();
+                st.prune_unconfigured_peer_layout();
+        st.load_folders();
                 if st.folders != prev_folders || st.links != prev_links {
                     st.emit_tasks();
                 }

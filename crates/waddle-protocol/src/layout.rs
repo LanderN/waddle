@@ -538,6 +538,31 @@ impl Layout {
         self.active = self.active.min(self.tabs.len() - 1);
     }
 
+    /// Drops tabs for which `keep` returns false (leaving one empty tab if none remain),
+    /// keeping `active` aligned. Returns true if any tab was removed.
+    pub fn retain_tabs(&mut self, mut keep: impl FnMut(&Tab) -> bool) -> bool {
+        let before = self.tabs.len();
+        let mut active = self.active;
+        let mut i = 0;
+        self.tabs.retain(|t| {
+            let ok = keep(t);
+            if !ok && i < active {
+                active = active.saturating_sub(1);
+            }
+            i += 1;
+            ok
+        });
+        if self.tabs.is_empty() {
+            let id = self.next_id;
+            self.next_id += 1;
+            self.tabs.push(Tab::empty(id));
+            self.active = 0;
+            return before > 0;
+        }
+        self.active = active.min(self.tabs.len() - 1);
+        self.tabs.len() != before
+    }
+
     /// Drops blank tabs when at least one non-blank tab exists, keeping `active` aligned.
     pub fn drop_blank_tabs(&mut self) {
         if self.tabs.len() <= 1 || !self.tabs.iter().any(|t| !t.blank()) {
@@ -743,5 +768,25 @@ mod tests {
         assert_eq!(l.tabs.len(), 1);
         assert_eq!(l.active, 0);
         assert_eq!(l.tab().task.as_deref(), Some(Path::new("/tasks/one")));
+    }
+
+    #[test]
+    fn retain_tabs_drops_matching_tabs_and_keeps_active_aligned() {
+        let mut l = Layout::default();
+        l.show_task(Path::new("peer:/tasks/a"));
+        l.place(Content::Chat("a".into()));
+        l.show_task(Path::new("/tasks/local"));
+        l.place(Content::Chat("b".into()));
+        assert_eq!(l.tabs.len(), 2);
+        assert_eq!(l.active, 1);
+
+        assert!(l.retain_tabs(|t| t.task.as_deref() != Some(Path::new("peer:/tasks/a"))));
+        assert_eq!(l.tabs.len(), 1);
+        assert_eq!(l.active, 0);
+        assert_eq!(l.tab().task.as_deref(), Some(Path::new("/tasks/local")));
+
+        assert!(l.retain_tabs(|_| false));
+        assert_eq!(l.tabs.len(), 1);
+        assert!(l.tab().blank());
     }
 }
