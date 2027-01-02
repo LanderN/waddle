@@ -40,6 +40,9 @@ act on. Waddle read its tasks, transcripts and first messages from this machine'
   `hc file write`.
 - `waddle split` on another machine adds the split to the hc document `waddle-splits` there.
   Waddle hears the document change as an hc event, places the splits and clears the document.
+- Pending remote `sudo` approval prompts mirror to the hc document `waddle-sudo` on the server that
+  received them; peer `waddle serve` instances hear the `doc` event via `hc events`, show the
+  Allow/Deny prompt locally, and route answers back via `waddle remote sudo-answer` over `hc exec`.
 
 ## Consequences
 

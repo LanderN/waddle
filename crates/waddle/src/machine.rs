@@ -304,6 +304,12 @@ pub fn patch_session(machine: &str, patch: &SessionPatch) -> Result<(), String> 
     remote(machine, &["session", &json], 30).map(|_| ())
 }
 
+/// Routes a `sudo` approval decision to `machine`'s running `waddle serve`.
+pub fn answer_sudo(machine: &str, id: &str, allow: bool) -> Result<(), String> {
+    let decision = if allow { "allow" } else { "deny" };
+    remote(machine, &["sudo-answer", id, decision], 15).map(|_| ())
+}
+
 /// Request handled by `waddle remote transcript <json>`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -482,7 +488,7 @@ pub fn review_lines(machine: Option<&str>, req: &ReviewLinesReq) -> Vec<String> 
     }
 }
 
-const USAGE: &str = "usage: waddle remote tasks | new-task <slug> [project...] | remove-task <folder> | reviews <folder> | new-bot <name> [agent] | remove-bot <name> | session <json> | transcript <json> | diff <json> | review-lines <json>";
+const USAGE: &str = "usage: waddle remote tasks | new-task <slug> [project...] | remove-task <folder> | reviews <folder> | new-bot <name> [agent] | remove-bot <name> | session <json> | sudo-answer <id> allow|deny | transcript <json> | diff <json> | review-lines <json>";
 
 /// `waddle remote …`, run by another machine's Waddle through `hc exec`: prints JSON (a path for
 /// `new-task` / `new-bot`) and exits 0, or prints why to stderr and exits 1.
@@ -544,6 +550,13 @@ pub fn serve(args: &[String]) -> i32 {
                 }
                 String::new()
             }),
+        (Some("sudo-answer"), Some(id), Some(decision @ ("allow" | "deny"))) if args.len() == 3 => {
+            if control::send_sudo_answer(id, decision == "allow") {
+                Ok(String::new())
+            } else {
+                Err("no running waddle serve answered".into())
+            }
+        }
         (Some("transcript"), Some(raw), None) => serde_json::from_str::<TranscriptReq>(raw)
             .map_err(|e| format!("invalid transcript request: {e}"))
             .and_then(|req| match req {
@@ -584,6 +597,7 @@ mod tests {
         assert_eq!(super::serve(&args(&["-h"])), 0);
         assert_eq!(super::serve(&args(&["new-task", "--force"])), 2);
         assert_eq!(super::serve(&args(&["remove-bot", "-x"])), 2);
+        assert_eq!(super::serve(&args(&["sudo-answer", "id1", "maybe"])), 1);
     }
 
     #[test]

@@ -977,5 +977,6 @@ an image.
 - `waddle todo list|add|update|close` keeps the [todo list](#todos).
 - `waddle sudo token <host> | list | revoke <host>` manages per-host bearer tokens for remote SSH
   `sudo` approval (`POST /api/sudo/request`, paired with `scripts/waddle-sudo-pam.py` via
-  `pam_exec.so`): pending requests show an Allow/Deny prompt across connected Waddle windows and
-  send desktop/Web Push notifications.
+  `pam_exec.so`): pending requests show an Allow/Deny prompt across connected Waddle windows (and
+  across peer `waddle serve` instances linked over `hc machine`) and send desktop/Web Push
+  notifications.

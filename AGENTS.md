@@ -63,9 +63,9 @@ herdr-app (Apache-2.0) and `diff_view.rs` from gpui-component (Apache-2.0); see
 - `waddle todo list|add|update|close` reads and changes the owner's todo list.
 - `waddle sudo token <host> | list | revoke <host>` manages per-host bearer tokens for remote `sudo` approval (`POST /api/sudo/request`).
 - `waddle remote tasks | new-task <slug> [project...] | remove-task <folder> | reviews <folder> |
-  new-bot <name> [agent] | remove-bot <name> | session <json> | transcript <json> | diff <json> |
-  review-lines <json>` reads and mutates another machine's tasks, bots, sessions, transcript pages,
-  and git review diffs through `hc exec`.
+  new-bot <name> [agent] | remove-bot <name> | session <json> | sudo-answer <id> allow|deny |
+  transcript <json> | diff <json> | review-lines <json>` reads and mutates another machine's tasks,
+  bots, sessions, remote `sudo` prompts, transcript pages, and git review diffs through `hc exec`.
 
 Bare `waddle` (or `waddle --url <url>`) launches the desktop GUI. In headless/agent shells, always
 pass an explicit subcommand (`waddle --help`, `waddle ls`, `waddle split`, `waddle show`,
@@ -125,7 +125,7 @@ last agent session id in its transcript.
 | `bots.rs` | Bot folders, their avatars (sent in `BotInfo` as base64), and the template in `templates/bot/`. |
 | `notify.rs` | Desktop notifications on a session's status changes, through `notify-send`. |
 | `push.rs` | Web Push (VAPID + `aes128gcm` + Declarative Web Push payloads) persisted in `web-push.json`, pruning expired `404`/`410` endpoints. |
-| `sudo.rs` | Per-host bearer tokens (`sudo-tokens.json`, mode `0600`) for `POST /api/sudo/request` and the `waddle sudo token\|list\|revoke` CLI. |
+| `sudo.rs` | Per-host bearer tokens (`sudo-tokens.json`, mode `0600`) for `POST /api/sudo/request` and the `waddle sudo token\|list\|revoke` CLI. Pending prompts mirror across connected `hc` machines via the `waddle-sudo` hc document, with answers routed back via `waddle remote sudo-answer`. |
 | `theme.rs` | Waddle's look: its colour roles, terminal colours, radii, highlight and shadow, and the gpui-component theme made from them; the UI scale and every size, in rems of the scaled base: one spacing scale (2–24 px) and the roles every view uses (row padding, gaps, panel and card padding). |
 | `blur.rs` | Whether the system blurs what is behind the window. Only then the desktop shows through the window and its panes (`theme::blurred`, as far as the Opacity setting says); fills it shows through go through `theme::clear`, those in a pane through `theme::in_pane`. |
 | `placement.rs` | Where the window opens, and saving where it is. |

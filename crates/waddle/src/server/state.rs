@@ -133,8 +133,12 @@ pub struct ServerState {
     timer_pairing: bool,
     /// Installed local agent CLI versions and latest update runs.
     agent_updates: Vec<AgentUpdateInfo>,
-    /// In-flight remote `sudo` approval requests (in memory only; server restart fails closed).
+    /// In-flight local `sudo` approval requests (in memory only; server restart fails closed).
     pending_sudo: Vec<PendingSudo>,
+    /// In-flight `sudo` approval requests mirrored from peer machines via `waddle-sudo` hc docs.
+    remote_sudo: HashMap<String, Vec<SudoRequest>>,
+    /// Serializes publishes of local `pending_sudo` to this machine's `waddle-sudo` hc doc.
+    sudo_pub_tx: mpsc::UnboundedSender<Vec<SudoRequest>>,
     _dirty: Arc<AtomicBool>,
     transcripts: TranscriptHub,
     term_hub: TerminalHub,
@@ -170,6 +174,8 @@ impl ServerState {
             rt.clone(),
         );
         let (remote_patch_tx, remote_patch_rx) = mpsc::unbounded_channel();
+        let (sudo_pub_tx, sudo_pub_rx) = mpsc::unbounded_channel();
+        let _ = sudo_pub_tx.send(Vec::new());
         let mut st = ServerState {
             next_client: 1,
             clients: HashMap::new(),
@@ -228,6 +234,8 @@ impl ServerState {
                 .map(|agent| AgentUpdateInfo { agent, version: None, state: AgentUpdateState::Idle })
                 .collect(),
             pending_sudo: Vec::new(),
+            remote_sudo: HashMap::new(),
+            sudo_pub_tx,
             _dirty: dirty.clone(),
             transcripts: TranscriptHub::new(),
             term_hub,
@@ -238,7 +246,7 @@ impl ServerState {
             st.apply_terminals(list);
         }
         let shared = Arc::new(Mutex::new(st));
-        spawn_background_loops(shared.clone(), dirty, remote_patch_rx, rt.clone());
+        spawn_background_loops(shared.clone(), dirty, remote_patch_rx, sudo_pub_rx, rt.clone());
         let st_ver = shared.clone();
         rt.spawn(async move {
             let mut st = st_ver.lock().await;
@@ -308,7 +316,7 @@ impl ServerState {
             settings: self.settings.clone(),
             available_agents: crate::agent::installed(),
             agent_updates: self.agent_updates.clone(),
-            sudo_requests: self.pending_sudo.iter().map(|p| p.info.clone()).collect(),
+            sudo_requests: self.all_sudo_requests(),
             listed: self.listed,
             todos: self.todos.clone(),
             link_states: self.link_states.clone(),
@@ -1192,7 +1200,7 @@ impl ServerState {
                 matches!(status, Status::Blocked | Status::Done)
             })
             .count() as u32
-            + self.pending_sudo.len() as u32
+            + self.all_sudo_requests().len() as u32
     }
 
     fn notify_changes(&mut self) {
@@ -1474,7 +1482,7 @@ impl ServerState {
             ClientMsg::SetMode { mode } => self.set_preferred_mode(self.settings.agent.normalize_mode(mode.as_deref())),
             ClientMsg::RefreshAgentVersions => self.refresh_agent_versions(shared),
             ClientMsg::UpdateAgent { agent } => self.update_agents(shared, agent),
-            ClientMsg::AnswerSudo { id, allow } => self.answer_sudo(&id, allow),
+            ClientMsg::AnswerSudo { id, allow } => self.answer_sudo(shared, &id, allow),
             ClientMsg::SetProjectRoots { roots } => {
                 if self.settings.project_roots != roots {
                     let _ = store::save_setting("project_roots", roots.clone().into());
@@ -1709,8 +1717,20 @@ impl ServerState {
         self.broadcast(ServerMsg::AgentUpdatesChanged { agents });
     }
 
+    fn local_sudo_infos(&self) -> Vec<SudoRequest> {
+        self.pending_sudo.iter().map(|p| p.info.clone()).collect()
+    }
+
+    fn all_sudo_requests(&self) -> Vec<SudoRequest> {
+        merge_sudo_requests(&self.local_sudo_infos(), &self.remote_sudo, store::now_ms())
+    }
+
+    fn publish_local_sudo(&self) {
+        let _ = self.sudo_pub_tx.send(self.local_sudo_infos());
+    }
+
     fn emit_sudo_requests(&mut self) {
-        let requests = self.pending_sudo.iter().map(|p| p.info.clone()).collect();
+        let requests = self.all_sudo_requests();
         self.broadcast(ServerMsg::SudoRequestsChanged { requests });
     }
 
@@ -1731,25 +1751,48 @@ impl ServerState {
         let (tx, rx) = oneshot::channel();
         self.pending_sudo.push(PendingSudo { info, reply: tx });
         self.emit_sudo_requests();
+        self.publish_local_sudo();
         if self.settings.notifications {
-            let title = format!("sudo on {host}");
-            let mut body = format!("{user}: {command}");
-            if body.chars().count() > 160 {
-                body = format!("{}…", body.chars().take(160).collect::<String>());
-            }
+            let (title, body) = sudo_notification(&host, &user, &command);
             self.push.send_all(&self.rt, String::new(), title.clone(), body.clone(), self.badge_count());
             self.broadcast(ServerMsg::Notify { session: String::new(), title, body });
         }
         Ok((id, rx))
     }
 
-    /// Delivers the owner's `allow`/`deny` decision to the waiting HTTP handler and clears the prompt.
-    pub fn answer_sudo(&mut self, id: &str, allow: bool) {
+    /// Delivers the owner's `allow`/`deny` decision to a local waiting HTTP handler or routes it
+    /// to the peer machine that published the prompt.
+    pub fn answer_sudo(&mut self, shared: &SharedState, id: &str, allow: bool) {
         if let Some(pos) = self.pending_sudo.iter().position(|p| p.info.id == id) {
             let pending = self.pending_sudo.remove(pos);
             let _ = pending.reply.send(allow);
             self.emit_sudo_requests();
+            self.publish_local_sudo();
+            return;
         }
+        let target = self.remote_sudo.iter().find_map(|(m, list)| {
+            list.iter().any(|r| r.id == id).then(|| m.clone())
+        });
+        let Some(machine) = target else { return };
+        if let Some(list) = self.remote_sudo.get_mut(&machine) {
+            list.retain(|r| r.id != id);
+            if list.is_empty() {
+                self.remote_sudo.remove(&machine);
+            }
+        }
+        self.emit_sudo_requests();
+        let shared = shared.clone();
+        let id = id.to_string();
+        self.rt.spawn(async move {
+            let m_bg = machine.clone();
+            let id_bg = id.clone();
+            let res = tokio::task::spawn_blocking(move || machine::answer_sudo(&m_bg, &id_bg, allow))
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+            if let Err(e) = res {
+                shared.lock().await.broadcast(ServerMsg::Error { message: format!("sudo on {machine}: {e}") });
+            }
+        });
     }
 
     /// Withdraws a timed-out or disconnected `sudo` request from every connected client.
@@ -1757,6 +1800,46 @@ impl ServerState {
         let before = self.pending_sudo.len();
         self.pending_sudo.retain(|p| p.info.id != id);
         if self.pending_sudo.len() != before {
+            self.emit_sudo_requests();
+            self.publish_local_sudo();
+        }
+    }
+
+    /// Replaces the mirrored `sudo` requests for `machine` and notifies local windows of new ones.
+    fn apply_remote_sudo(&mut self, machine: String, requests: Vec<SudoRequest>) {
+        let prev = self.remote_sudo.get(&machine).cloned().unwrap_or_default();
+        if prev == requests {
+            return;
+        }
+        let newly_arrived: Vec<SudoRequest> = requests
+            .iter()
+            .filter(|r| !prev.iter().any(|p| p.id == r.id) && !self.pending_sudo.iter().any(|p| p.info.id == r.id))
+            .cloned()
+            .collect();
+        if requests.is_empty() {
+            self.remote_sudo.remove(&machine);
+        } else {
+            self.remote_sudo.insert(machine, requests);
+        }
+        self.emit_sudo_requests();
+        if self.settings.notifications {
+            for r in newly_arrived {
+                let (title, body) = sudo_notification(&r.host, &r.user, &r.command);
+                self.broadcast(ServerMsg::Notify { session: String::new(), title, body });
+            }
+        }
+    }
+
+    fn prune_expired_remote_sudo(&mut self) {
+        let now = store::now_ms();
+        let mut changed = false;
+        self.remote_sudo.retain(|_, list| {
+            let before = list.len();
+            list.retain(|r| r.expires_ms > now);
+            changed |= list.len() != before;
+            !list.is_empty()
+        });
+        if changed {
             self.emit_sudo_requests();
         }
     }
@@ -2894,11 +2977,14 @@ fn spawn_background_loops(
     shared: SharedState,
     dirty: Arc<AtomicBool>,
     mut remote_patch_rx: mpsc::UnboundedReceiver<(String, String, machine::SessionPatch)>,
+    mut sudo_pub_rx: mpsc::UnboundedReceiver<Vec<SudoRequest>>,
     rt: tokio::runtime::Handle,
 ) {
-    // 1. hc::watch + control::listen (waddle.sock & relayed remote splits)
+    // 1. hc::watch + control::listen (waddle.sock & relayed remote splits / sudo docs)
     let (ctrl_tx, ctrl_rx) = async_channel::unbounded();
+    let (sudo_sync_tx, mut sudo_sync_rx) = mpsc::unbounded_channel::<String>();
     let relayed = ctrl_tx.clone();
+    let sudo_watch = sudo_sync_tx.clone();
     let flag = dirty.clone();
     hc::watch(move |event| {
         flag.store(true, Ordering::Relaxed);
@@ -2906,6 +2992,9 @@ fn spawn_background_loops(
             for split in control::take(&m).unwrap_or_default() {
                 relayed.send_blocking(control::Request::Split(split)).ok();
             }
+        }
+        if let Some(m) = control::relayed_sudo(event) {
+            let _ = sudo_watch.send(m);
         }
         true
     });
@@ -2971,6 +3060,31 @@ fn spawn_background_loops(
                 control::Request::Show { session, images, reply } => {
                     let _ = reply.send(st_ctrl.lock().await.show_images(session.as_deref(), &images));
                 }
+                control::Request::SudoAnswer { id, allow, reply } => {
+                    st_ctrl.lock().await.answer_sudo(&st_ctrl, &id, allow);
+                    let _ = reply.send(());
+                }
+            }
+        }
+    });
+
+    // 1a. Publish local `pending_sudo` to `waddle-sudo` hc doc (strictly ordered, coalesced).
+    rt.spawn(async move {
+        while let Some(mut latest) = sudo_pub_rx.recv().await {
+            while let Ok(newer) = sudo_pub_rx.try_recv() {
+                latest = newer;
+            }
+            let _ = tokio::task::spawn_blocking(move || control::publish_sudo(&latest)).await;
+        }
+    });
+
+    // 1a-2. Pull updated `waddle-sudo` docs from peer machines on hc doc events or reconnect.
+    let st_sudo = shared.clone();
+    rt.spawn(async move {
+        while let Some(machine) = sudo_sync_rx.recv().await {
+            let m_bg = machine.clone();
+            if let Ok(Ok(reqs)) = tokio::task::spawn_blocking(move || control::read_sudo(&m_bg)).await {
+                st_sudo.lock().await.apply_remote_sudo(machine, reqs);
             }
         }
     });
@@ -3032,6 +3146,7 @@ fn spawn_background_loops(
                     let (terminals, listed) = (st.all_terminals.clone(), st.listed);
                     st.broadcast(ServerMsg::TerminalsChanged { terminals, listed });
                 }
+                st.prune_expired_remote_sudo();
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
@@ -3039,6 +3154,7 @@ fn spawn_background_loops(
 
     // 3. Connected machines listing (every 10 s)
     let st_mach = shared.clone();
+    let sudo_mach = sudo_sync_tx.clone();
     rt.spawn(async move {
         loop {
             let poll_started = Instant::now();
@@ -3070,13 +3186,25 @@ fn spawn_background_loops(
                         (Err(e), Some(Err(before))) if e == before => {}
                         (Err(e), _) => st.broadcast(ServerMsg::Error { message: e.clone() }),
                         (Ok(_), None) => {
-                            let m = m.clone();
-                            spawn_hc_bg(&st_mach, &st.rt, move || control::take(&m).map(|_| ()));
+                            let m_split = m.clone();
+                            spawn_hc_bg(&st_mach, &st.rt, move || control::take(&m_split).map(|_| ()));
+                            let _ = sudo_mach.send(m.clone());
                         }
                         _ => {}
                     }
                 }
                 st.listings = listings.into_iter().collect();
+                let connected: HashSet<String> = st
+                    .listings
+                    .iter()
+                    .filter(|(_, res)| res.is_ok())
+                    .map(|(m, _)| m.clone())
+                    .collect();
+                let had_remote_sudo = st.remote_sudo.len();
+                st.remote_sudo.retain(|m, _| connected.contains(m));
+                if st.remote_sudo.len() != had_remote_sudo {
+                    st.emit_sudo_requests();
+                }
                 st.transcripts.clear_legacy_machines();
                 st.load_folders();
                 if had_listings || has_listings || st.projects != prev_projects || st.claude_models != prev_models {
@@ -3653,6 +3781,30 @@ fn sync_agent_updates(current: &mut Vec<AgentUpdateInfo>, installed: &[Agent]) -
 }
 
 /// A new session for bot `name`, starting in `default_mode` normalized to `agent`.
+fn sudo_notification(host: &str, user: &str, command: &str) -> (String, String) {
+    let title = format!("sudo on {host}");
+    let mut body = format!("{user}: {command}");
+    if body.chars().count() > 160 {
+        body = format!("{}…", body.chars().take(160).collect::<String>());
+    }
+    (title, body)
+}
+
+fn merge_sudo_requests(
+    local: &[SudoRequest],
+    remote: &HashMap<String, Vec<SudoRequest>>,
+    now_ms: u64,
+) -> Vec<SudoRequest> {
+    let mut merged: Vec<SudoRequest> = local.to_vec();
+    for req in remote.values().flatten() {
+        if req.expires_ms > now_ms && !merged.iter().any(|existing| existing.id == req.id) {
+            merged.push(req.clone());
+        }
+    }
+    merged.sort_by(|a, b| a.created_ms.cmp(&b.created_ms).then_with(|| a.id.cmp(&b.id)));
+    merged
+}
+
 fn new_bot_session(name: &str, cwd: PathBuf, agent: Agent, default_mode: Option<&str>) -> Session {
     Session {
         id: bridge::new_uuid(),
@@ -3854,5 +4006,26 @@ mod tests {
                 AgentUpdateInfo { agent: Agent::Antigravity, version: Some("1.6.7".into()), state: AgentUpdateState::Updating },
             ]
         );
+    }
+
+    #[test]
+    fn merge_sudo_requests_dedups_filters_expired_and_orders_by_time() {
+        let req = |id: &str, created_ms: u64, expires_ms: u64| SudoRequest {
+            id: id.into(),
+            host: "cachy-desktop".into(),
+            user: "lander".into(),
+            rhost: None,
+            command: "id".into(),
+            created_ms,
+            expires_ms,
+        };
+        let local = vec![req("a", 200, 1000)];
+        let remote = HashMap::from([(
+            "eevee".into(),
+            vec![req("a", 200, 1000), req("b", 100, 1000), req("old", 50, 400)],
+        )]);
+        let merged = merge_sudo_requests(&local, &remote, 500);
+        let ids: Vec<&str> = merged.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, vec!["b", "a"]);
     }
 }

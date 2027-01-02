@@ -49,6 +49,7 @@ use std::time::Duration;
 
 use waddle_protocol::chat::ImageKind;
 pub use waddle_protocol::model::Split;
+use waddle_protocol::model::SudoRequest;
 use serde::{Deserialize, Serialize};
 
 use crate::agent::Agent;
@@ -58,6 +59,8 @@ use crate::machine::SessionPatch;
 pub const RELAY: &str = "WADDLE_RELAY";
 /// The hc document holding a machine's splits until Waddle places them: a list of `Split`s.
 pub const SPLITS: &str = "waddle-splits";
+/// The hc document holding a machine's in-flight `sudo` approval requests: a list of `SudoRequest`s.
+pub const SUDO: &str = "waddle-sudo";
 
 /// One Waddle session returned by `waddle ls`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -237,6 +240,12 @@ pub enum Request {
         images: Vec<Vec<u8>>,
         reply: mpsc::SyncSender<usize>,
     },
+    /// Delivers a remote peer's Allow/Deny decision for a local `sudo` approval request.
+    SudoAnswer {
+        id: String,
+        allow: bool,
+        reply: mpsc::SyncSender<()>,
+    },
 }
 
 pub fn socket() -> PathBuf {
@@ -282,8 +291,21 @@ pub fn send_session_patch(patch: &SessionPatch) -> bool {
 }
 
 fn send_session_patch_to(paths: &[PathBuf], patch: &SessionPatch) -> bool {
-    let payload = serde_json::json!({ "session_patch": patch });
-    let Ok(line) = serde_json::to_string(&payload) else { return false };
+    send_ok_to(paths, &serde_json::json!({ "session_patch": patch }))
+}
+
+/// Sends a remote peer's `sudo` approval decision to the running local `waddle serve` over
+/// `waddle.sock`; returns `false` when no server answers.
+pub fn send_sudo_answer(id: &str, allow: bool) -> bool {
+    send_sudo_answer_to(&candidate_sockets(), id, allow)
+}
+
+fn send_sudo_answer_to(paths: &[PathBuf], id: &str, allow: bool) -> bool {
+    send_ok_to(paths, &serde_json::json!({ "op": "sudo_answer", "id": id, "allow": allow }))
+}
+
+fn send_ok_to(paths: &[PathBuf], payload: &serde_json::Value) -> bool {
+    let Ok(line) = serde_json::to_string(payload) else { return false };
     let write_timeout = Some(Duration::from_secs(2));
     // Longer than the server's reply wait (3 s) so we do not fall back to disk mid-apply.
     let read_timeout = Some(Duration::from_secs(6));
@@ -456,6 +478,16 @@ fn handle_client(mut stream: UnixStream, tx: &async_channel::Sender<Request>) {
         };
         let _ = writeln!(stream, "{reply}");
         let _ = stream.flush();
+    } else if v["op"].as_str() == Some("sudo_answer") {
+        if let (Some(id), Some(allow)) = (v["id"].as_str(), v["allow"].as_bool()) {
+            let (reply, rx) = mpsc::sync_channel(1);
+            if tx.send_blocking(Request::SudoAnswer { id: id.to_string(), allow, reply }).is_ok()
+                && rx.recv_timeout(Duration::from_secs(3)).is_ok()
+            {
+                let _ = writeln!(stream, "ok");
+                let _ = stream.flush();
+            }
+        }
     } else if let Some(raw_patch) = v.get("session_patch") {
         if let Ok(patch) = serde_json::from_value::<SessionPatch>(raw_patch.clone()) {
             let (reply, rx) = mpsc::sync_channel(1);
@@ -1211,11 +1243,50 @@ fn relay(split: &Split) -> Result<(), String> {
     Err(last)
 }
 
-/// The machine whose `SPLITS` document an `hc events` line says changed.
-pub fn relayed(event: &str) -> Option<String> {
+fn relayed_doc(event: &str, name: &str) -> Option<String> {
     let v: serde_json::Value = serde_json::from_str(event).ok()?;
     let p = &v["params"];
-    (p["type"] == "doc" && p["data"]["name"] == SPLITS).then(|| p["machine"].as_str().map(String::from))?
+    (p["type"] == "doc" && p["data"]["name"] == name).then(|| p["machine"].as_str().map(String::from))?
+}
+
+/// The machine whose `SPLITS` document an `hc events` line says changed.
+pub fn relayed(event: &str) -> Option<String> {
+    relayed_doc(event, SPLITS)
+}
+
+/// The machine whose `SUDO` document an `hc events` line says changed.
+pub fn relayed_sudo(event: &str) -> Option<String> {
+    relayed_doc(event, SUDO)
+}
+
+/// Publishes this machine's in-flight `sudo` requests to its `SUDO` hc document (or clears it when
+/// empty) so peer `waddle serve` instances see them live.
+pub fn publish_sudo(requests: &[SudoRequest]) -> Result<(), String> {
+    let mut last = String::new();
+    for _ in 0..3 {
+        let doc = crate::hc::call("doc.get", serde_json::json!({"name": SUDO}))?;
+        if requests.is_empty() && doc["value"].is_null() {
+            return Ok(());
+        }
+        let value = if requests.is_empty() {
+            serde_json::Value::Null
+        } else {
+            serde_json::to_value(requests).map_err(|e| e.to_string())?
+        };
+        match crate::hc::call("doc.set", serde_json::json!({"name": SUDO, "value": value, "version": doc["version"]})) {
+            Ok(_) => return Ok(()),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
+/// Reads the unexpired `sudo` approval requests published in `machine`'s `SUDO` hc document.
+pub fn read_sudo(machine: &str) -> Result<Vec<SudoRequest>, String> {
+    let doc = crate::hc::call("doc.get", serde_json::json!({"name": SUDO, "on": machine}))?;
+    let requests: Vec<SudoRequest> = serde_json::from_value(doc["value"].clone()).unwrap_or_default();
+    let now = crate::store::now_ms();
+    Ok(requests.into_iter().filter(|r| r.expires_ms > now).collect())
 }
 
 /// Takes the splits waiting in `machine`'s `SPLITS` document, their addresses as this machine's hc
@@ -1246,6 +1317,9 @@ mod tests {
     fn a_machines_splits_document_event_names_the_machine() {
         let doc = |name: &str| format!(r#"{{"jsonrpc":"2.0","method":"event","params":{{"data":{{"name":"{name}","version":4}},"machine":"eevee","seq":181,"type":"doc"}}}}"#);
         assert_eq!(relayed(&doc(SPLITS)).as_deref(), Some("eevee"));
+        assert_eq!(relayed_sudo(&doc(SUDO)).as_deref(), Some("eevee"));
+        assert_eq!(relayed(&doc(SUDO)), None);
+        assert_eq!(relayed_sudo(&doc(SPLITS)), None);
         assert_eq!(relayed(&doc("other")), None);
         assert_eq!(relayed(r#"{"jsonrpc":"2.0","method":"event","params":{"terminal":"t1","type":"status"}}"#), None);
     }
@@ -1325,7 +1399,8 @@ mod tests {
         let (tx, rx) = async_channel::unbounded();
         super::listen_at(sock.clone(), tx).unwrap();
         let expected = patch.clone();
-        let worker = std::thread::spawn(move || match rx.recv_blocking().unwrap() {
+        let rx_patch = rx.clone();
+        let worker = std::thread::spawn(move || match rx_patch.recv_blocking().unwrap() {
             super::Request::Session { patch, reply } => {
                 assert_eq!(patch, expected);
                 reply.send(()).unwrap();
@@ -1335,6 +1410,16 @@ mod tests {
 
         assert!(super::send_session_patch_to(std::slice::from_ref(&sock), &patch));
         worker.join().unwrap();
+
+        let sudo_worker = std::thread::spawn(move || match rx.recv_blocking().unwrap() {
+            super::Request::SudoAnswer { id, allow, reply } => {
+                assert_eq!((id.as_str(), allow), ("req-42", true));
+                reply.send(()).unwrap();
+            }
+            _ => panic!("expected sudo answer"),
+        });
+        assert!(super::send_sudo_answer_to(std::slice::from_ref(&sock), "req-42", true));
+        sudo_worker.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
