@@ -41,6 +41,27 @@ impl Spot {
     }
 }
 
+/// Image dimensions in pixels after applying EXIF orientation (matching GPUI's decoder).
+pub(crate) fn image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    use image::ImageDecoder as _;
+    use image::metadata::Orientation;
+
+    let mut decoder = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
+        .into_decoder()
+        .ok()?;
+    let (w, h) = decoder.dimensions();
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let swapped = matches!(
+        decoder.orientation().unwrap_or(Orientation::NoTransforms),
+        Orientation::Rotate90 | Orientation::Rotate270 | Orientation::Rotate90FlipH | Orientation::Rotate270FlipH
+    );
+    Some(if swapped { (h, w) } else { (w, h) })
+}
+
 #[derive(Clone, Default)]
 pub struct ImageView {
     /// The image that is open, or on its way out.
@@ -69,10 +90,7 @@ impl ImageView {
     pub fn show(&mut self, image: Arc<Image>, spot: Arc<Spot>) {
         if self.image.as_ref() == Some(&image) { return }
         self.clear();
-        let size = image::ImageReader::new(std::io::Cursor::new(&image.bytes)).with_guessed_format().ok()
-            .and_then(|r| r.into_dimensions().ok())
-            .filter(|&(w, h)| w > 0 && h > 0)
-            .map(|(w, h)| size(w as f32, h as f32));
+        let size = image_dimensions(&image.bytes).map(|(w, h)| size(w as f32, h as f32));
         spot.out.store(true, Relaxed);
         *self = Self { image: Some(image), spot, size, view: self.view.clone(), ..Self::default() };
     }
@@ -348,5 +366,32 @@ mod tests {
         assert_eq!(small.image_bounds().unwrap().origin, point(px(300.), px(250.)));
         assert!(!small.pannable());
         assert!(v.pannable());
+    }
+
+    #[test]
+    fn image_dimensions_applies_exif_orientation() {
+        // Minimal 4x2 JPEG with an APP1 EXIF orientation tag injected after SOI.
+        let mut base = Vec::new();
+        image::DynamicImage::new_rgb8(4, 2)
+            .write_to(&mut std::io::Cursor::new(&mut base), image::ImageFormat::Jpeg)
+            .unwrap();
+        assert_eq!(super::image_dimensions(&base), Some((4, 2)));
+
+        let with_orient = |orient: u16| {
+            let mut exif = b"Exif\0\0MM\x00\x2a\x00\x00\x00\x08\x00\x01\x01\x12\x00\x03\x00\x00\x00\x01".to_vec();
+            exif.extend_from_slice(&orient.to_be_bytes());
+            exif.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+            let mut out = Vec::new();
+            out.extend_from_slice(&base[..2]);
+            out.extend_from_slice(&[0xff, 0xe1]);
+            out.extend_from_slice(&((exif.len() + 2) as u16).to_be_bytes());
+            out.extend_from_slice(&exif);
+            out.extend_from_slice(&base[2..]);
+            out
+        };
+        assert_eq!(super::image_dimensions(&with_orient(1)), Some((4, 2)));
+        assert_eq!(super::image_dimensions(&with_orient(3)), Some((4, 2)));
+        assert_eq!(super::image_dimensions(&with_orient(6)), Some((2, 4)));
+        assert_eq!(super::image_dimensions(&with_orient(8)), Some((2, 4)));
     }
 }

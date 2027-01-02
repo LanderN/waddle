@@ -2892,8 +2892,7 @@ pub(crate) fn cached_image(cache: &mut HashMap<usize, CachedImage>, img_bytes: &
         return hit.clone();
     }
     let image = to_gpui_image(img_bytes);
-    let size = image::ImageReader::new(std::io::Cursor::new(&image.bytes)).with_guessed_format().ok()
-        .and_then(|r| r.into_dimensions().ok()).filter(|&(w, h)| w > 0 && h > 0);
+    let size = crate::image_viewer::image_dimensions(&image.bytes);
     let new = CachedImage { src: img_bytes.bytes.clone(), image, size, spot: Arc::default() };
     cache.insert(key, new.clone());
     new
