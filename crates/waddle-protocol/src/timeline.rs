@@ -61,24 +61,24 @@ pub fn row_start(slots: &[Slot], ix: usize) -> usize {
     match slots.get(ix) { Some(Slot::Member { head }) => *head, _ => ix }
 }
 
-/// The call claude's turn waits on: the latest unanswered call since its last message that has
-/// started. A subagent's call is left out; its row and the subagent panel show it.
+/// The call claude's turn waits on: the latest unanswered foreground call since its last message
+/// that has started. Subagents and backgrounded commands are left out; their panels show them.
 pub fn running_call(items: &[Item]) -> Option<usize> {
     let start = calls_start(items);
     items[start..].iter()
-        .rposition(|i| matches!(i, Item::Tool(t) if t.result.is_none() && !t.waiting && !is_agent_name(&t.name)))
+        .rposition(|i| matches!(i, Item::Tool(t) if t.result.is_none() && !t.waiting && t.background.is_none() && !is_agent_name(&t.name)))
         .map(|ix| start + ix)
 }
 
-/// The latest unanswered call in the current turn that has started, scanning back to the last
-/// user/peer message or conversation break (so a backgrounded call started before an interim
-/// assistant reply is still found).
+/// The latest unanswered foreground call in the current turn that has started, scanning back to
+/// the last user/peer message or conversation break (so a call started before an interim
+/// assistant reply is still found, unless it moved to the background).
 pub fn turn_running_call(items: &[Item]) -> Option<usize> {
     let start = items.iter()
         .rposition(|i| matches!(i, Item::User { .. } | Item::Message { .. } | Item::Restarted | Item::Cleared))
         .map_or(0, |i| i + 1);
     items[start..].iter()
-        .rposition(|i| matches!(i, Item::Tool(t) if t.result.is_none() && !t.waiting && !is_agent_name(&t.name)))
+        .rposition(|i| matches!(i, Item::Tool(t) if t.result.is_none() && !t.waiting && t.background.is_none() && !is_agent_name(&t.name)))
         .map(|ix| start + ix)
 }
 
@@ -345,6 +345,13 @@ mod tests {
         items[3] = bash("sleep 9", Some(""));
         assert_eq!(running_call(&items), None);
         assert_eq!(turn_running_call(&items), Some(0), "turn_running_call still finds an earlier unanswered call in the same turn");
+        if let Item::Tool(t) = &mut items[0] {
+            t.background = Some(crate::chat::Background::Running);
+        }
+        assert_eq!(turn_running_call(&items), None, "a backgrounded call moves to the background pill instead of the spinner");
+        if let Item::Tool(t) = &mut items[0] {
+            t.background = None;
+        }
         items.insert(1, Item::User { text: "next turn".into(), images: vec![] });
         assert_eq!(turn_running_call(&items), None, "a new user message ends the previous turn's scope");
     }

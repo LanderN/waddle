@@ -6,7 +6,9 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
+use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::bridge::{
@@ -21,6 +23,77 @@ enum Event {
     Exited,
     Submit(String),
     Interrupt,
+}
+
+/// Delay after a `usage_update` with only backgrounded `run_command`s open before marking the
+/// session idle (`done`). Long enough that an immediate follow-up `tool_call` cancels it cleanly.
+const BG_IDLE_DEBOUNCE: Duration = Duration::from_millis(150);
+
+struct OpenCommand {
+    description: String,
+    command: String,
+    backgrounded: bool,
+}
+
+impl OpenCommand {
+    fn from_input(input: &Value) -> Self {
+        let command = input["CommandLine"].as_str().or(input["command"].as_str()).unwrap_or("").to_string();
+        let summary = input["toolSummary"].as_str().map(str::trim).filter(|s| !s.is_empty());
+        let description = summary.unwrap_or_else(|| command.lines().next().unwrap_or("")).to_string();
+        Self { description, command, backgrounded: false }
+    }
+}
+
+#[derive(Serialize)]
+struct TaskStarted<'a> {
+    r#type: &'static str,
+    subtype: &'static str,
+    task_id: &'a str,
+    tool_use_id: &'a str,
+    task_type: &'static str,
+    description: &'a str,
+    command: &'a str,
+    is_backgrounded: bool,
+    written_at: &'a str,
+}
+
+#[derive(Serialize)]
+struct TaskNotification<'a> {
+    r#type: &'static str,
+    subtype: &'static str,
+    task_id: &'a str,
+    tool_use_id: &'a str,
+    status: &'a str,
+    written_at: &'a str,
+}
+
+/// Serializes a synthetic `task_started` line with `"type":"system"` first (so `carry.rs` picks it up).
+fn task_started_json(id: &str, description: &str, command: &str, written_at: &str) -> String {
+    serde_json::to_string(&TaskStarted {
+        r#type: "system",
+        subtype: "task_started",
+        task_id: id,
+        tool_use_id: id,
+        task_type: "local_bash",
+        description,
+        command,
+        is_backgrounded: true,
+        written_at,
+    })
+    .unwrap()
+}
+
+/// Serializes a synthetic `task_notification` line with `"type":"system"` first (so `carry.rs` picks it up).
+fn task_notification_json(id: &str, status: &str, written_at: &str) -> String {
+    serde_json::to_string(&TaskNotification {
+        r#type: "system",
+        subtype: "task_notification",
+        task_id: id,
+        tool_use_id: id,
+        status,
+        written_at,
+    })
+    .unwrap()
 }
 
 struct PendingPerm {
@@ -126,6 +199,17 @@ struct State {
     saving_memory: bool,
     turn_running: bool,
     active_prompt: Option<u64>,
+    /// Earlier `session/prompt` request ids superseded by a concurrent prompt; their `end_turn`
+    /// responses are ignored so they do not end the new turn.
+    superseded_prompts: HashSet<u64>,
+    /// True when `session/prompt` is still open only to wait on backgrounded `run_command`s.
+    waiting_bg: bool,
+    /// Pending transition to `waiting_bg` after a `usage_update` (cancelled by any new ACP step).
+    bg_idle_deadline: Option<Instant>,
+    /// Open `run_command` calls (promoted to background once the model moves on to another step).
+    open_commands: Vec<(String, OpenCommand)>,
+    /// Open non-command tool calls (foreground tools/subagents that keep the session working).
+    open_other_tools: HashSet<String>,
     /// Current model, effort and mode from `args` (applied on each new/resumed session).
     model: Option<String>,
     effort: Option<String>,
@@ -154,6 +238,60 @@ struct State {
 impl State {
     fn write_log(&mut self, v: &Value) {
         writeln!(self.log, "{v}").ok();
+    }
+
+    fn can_prompt_now(&self) -> bool {
+        self.session_id.is_some() && (!self.turn_running || self.waiting_bg)
+    }
+
+    fn wake_from_bg(&mut self) {
+        self.bg_idle_deadline = None;
+        if self.waiting_bg {
+            self.waiting_bg = false;
+            if self.turn_running && self.pending_perms.is_empty() && self.awaiting_question.is_none() {
+                status("working");
+            }
+        }
+    }
+
+    fn promote_background_commands(&mut self) {
+        let now_utc = crate::probes::format_utc(crate::probes::now());
+        for (id, cmd) in &mut self.open_commands {
+            if !cmd.backgrounded {
+                cmd.backgrounded = true;
+                writeln!(self.log, "{}", task_started_json(id, &cmd.description, &cmd.command, &now_utc)).ok();
+            }
+        }
+    }
+
+    fn stop_background_commands(&mut self) {
+        let now_utc = crate::probes::format_utc(crate::probes::now());
+        for (id, cmd) in self.open_commands.drain(..) {
+            if cmd.backgrounded {
+                writeln!(self.log, "{}", task_notification_json(&id, "stopped", &now_utc)).ok();
+            }
+        }
+        self.open_other_tools.clear();
+        self.waiting_bg = false;
+        self.bg_idle_deadline = None;
+    }
+
+    fn set_waiting_bg(&mut self) {
+        self.bg_idle_deadline = None;
+        if !self.turn_running
+            || !self.pending_perms.is_empty()
+            || self.awaiting_question.is_some()
+            || self.open_commands.is_empty()
+            || !self.open_other_tools.is_empty()
+        {
+            return;
+        }
+        if let Some((message, ids)) = release(&mut self.urgent).or_else(|| release(&mut self.queue)) {
+            self.send_user_message(&message, &ids, false);
+            return;
+        }
+        self.waiting_bg = true;
+        status("done");
     }
 
     fn flush_thought(&mut self) {
@@ -249,13 +387,14 @@ impl State {
         // Question card answer for Antigravity's `ask_question`: mark answered and send as prompt.
         if self.question_tools.contains(rid) {
             self.write_log(v);
-            if self.awaiting_question.as_deref() == Some(rid) {
+            let was_awaiting = self.awaiting_question.as_deref() == Some(rid);
+            if was_awaiting {
                 self.awaiting_question = None;
             }
             let text = format_question_answer(&r["response"]);
             let mut msg = json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": text}]}});
             stamp(&mut msg);
-            if self.session_id.is_none() || self.turn_running {
+            if !self.can_prompt_now() && !(self.session_id.is_some() && was_awaiting) {
                 self.queue.push(msg);
             } else {
                 self.send_user_message(&msg, &[], true);
@@ -277,11 +416,17 @@ impl State {
 
     fn send_user_message(&mut self, message: &Value, joined: &[String], skip_log: bool) {
         let Some(sid) = self.session_id.clone() else { return };
-        self.awaiting_question = None;
-        self.suppress_question_text = false;
         let prompt = to_acp_prompt(&message["message"]["content"]);
         if prompt.is_empty() {
             return;
+        }
+        self.flush_buffers();
+        self.awaiting_question = None;
+        self.suppress_question_text = false;
+        self.waiting_bg = false;
+        self.bg_idle_deadline = None;
+        if let Some(prev) = self.active_prompt.take() {
+            self.superseded_prompts.insert(prev);
         }
         if !joined.is_empty() {
             self.write_log(&sent_line(message, joined));
@@ -292,8 +437,6 @@ impl State {
             std::io::stdout().flush().ok();
         }
         self.turn_text.clear();
-        self.thought_buf.clear();
-        self.text_buf.clear();
         self.snapshots.begin();
         let req_id = self.acp.request("session/prompt", json!({"sessionId": sid, "prompt": prompt}));
         self.active_prompt = Some(req_id);
@@ -331,7 +474,7 @@ impl State {
             {
                 if self.session_id.is_none() {
                     self.urgent.push(message);
-                } else if self.turn_running {
+                } else if !self.pending_perms.is_empty() {
                     self.urgent.push(message);
                     self.handle_interrupt();
                 } else {
@@ -355,7 +498,7 @@ impl State {
             return;
         }
         if v["type"] == "user" {
-            if self.session_id.is_none() || self.turn_running {
+            if !self.can_prompt_now() {
                 let uuid = stamp(&mut v);
                 self.write_log(&json!({"type": "waddle", "event": "queued", "uuid": uuid, "message": v["message"]}));
                 print!("{}", summary(&v).replacen("> ", "(queued) > ", 1));
@@ -384,6 +527,8 @@ impl State {
             }
             self.acp.notify("session/close", json!({"sessionId": old_sid}));
         }
+        self.stop_background_commands();
+        self.superseded_prompts.clear();
         self.clearing = is_clear;
         self.restarting = !is_clear;
         self.context_used = 0;
@@ -484,6 +629,9 @@ impl State {
             }
             return;
         }
+        if self.superseded_prompts.remove(&id) {
+            return;
+        }
         if self.active_prompt == Some(id) {
             self.active_prompt = None;
             self.finish_turn(&msg);
@@ -517,6 +665,8 @@ impl State {
             self.acp.reply(acp_id, json!({"outcome": outcome}));
             return;
         }
+        self.bg_idle_deadline = None;
+        self.waiting_bg = false;
         self.flush_buffers();
         let tc = &params["toolCall"];
         let name = tc["name"].as_str().or(tc["title"].as_str()).unwrap_or("tool").to_string();
@@ -541,6 +691,7 @@ impl State {
     fn handle_session_update(&mut self, u: &Value) {
         match u["sessionUpdate"].as_str() {
             Some("agent_thought_chunk") => {
+                self.wake_from_bg();
                 self.flush_text();
                 if let Some(t) = u["content"]["text"].as_str() {
                     self.thought_buf.push_str(t);
@@ -550,6 +701,7 @@ impl State {
                 if self.suppress_question_text {
                     return;
                 }
+                self.wake_from_bg();
                 self.flush_thought();
                 if let Some(t) = u["content"]["text"].as_str() {
                     self.text_buf.push_str(t);
@@ -601,6 +753,16 @@ impl State {
                         "written_at": crate::probes::format_utc(crate::probes::now()),
                     }));
                 }
+                if used > 0 && !self.open_commands.is_empty() {
+                    self.promote_background_commands();
+                    if self.turn_running
+                        && self.pending_perms.is_empty()
+                        && self.awaiting_question.is_none()
+                        && self.open_other_tools.is_empty()
+                    {
+                        self.bg_idle_deadline = Some(Instant::now() + BG_IDLE_DEBOUNCE);
+                    }
+                }
             }
             _ => {}
         }
@@ -614,6 +776,8 @@ impl State {
 
         // `ask_question` renders as an interactive Question card instead of a raw tool call.
         if name == "ask_question" {
+            self.bg_idle_deadline = None;
+            self.waiting_bg = false;
             if st == "pending" && self.question_tools.insert(tool_id.to_string()) {
                 self.flush_buffers();
                 let converted = convert_ask_question(&input);
@@ -634,12 +798,20 @@ impl State {
             return;
         }
 
+        self.wake_from_bg();
+
         if self.seen_tools.insert(tool_id.to_string()) {
             self.flush_buffers();
             self.write_log(&json!({
                 "type": "assistant",
+                "written_at": crate::probes::format_utc(crate::probes::now()),
                 "message": {"content": [{"type": "tool_use", "id": tool_id, "name": name, "input": input}]}
             }));
+            if name == "run_command" {
+                self.open_commands.push((tool_id.to_string(), OpenCommand::from_input(&input)));
+            } else {
+                self.open_other_tools.insert(tool_id.to_string());
+            }
             print!("· {name} {}\r\n", crate::chat::tool_summary(name, &input));
             std::io::stdout().flush().ok();
         }
@@ -656,11 +828,20 @@ impl State {
                 line["tool_use_result"] = json!({"structuredPatch": patch});
             }
             self.write_log(&line);
+            self.open_other_tools.remove(tool_id);
+            if let Some(pos) = self.open_commands.iter().position(|(id, _)| id == tool_id) {
+                let (_, cmd) = self.open_commands.remove(pos);
+                if cmd.backgrounded {
+                    let now_utc = crate::probes::format_utc(crate::probes::now());
+                    writeln!(self.log, "{}", task_notification_json(tool_id, st, &now_utc)).ok();
+                }
+            }
         }
     }
 
     fn finish_turn(&mut self, msg: &Value) {
         self.flush_buffers();
+        self.stop_background_commands();
         self.turn_running = false;
         self.suppress_question_text = false;
         // Any permission requests still open after a turn ends are withdrawn.
@@ -784,6 +965,11 @@ pub fn run(args: Args) -> ! {
         saving_memory: false,
         turn_running: false,
         active_prompt: None,
+        superseded_prompts: HashSet::new(),
+        waiting_bg: false,
+        bg_idle_deadline: None,
+        open_commands: vec![],
+        open_other_tools: HashSet::new(),
         model,
         effort,
         mode,
@@ -803,7 +989,21 @@ pub fn run(args: Args) -> ! {
         snapshots,
     };
 
-    for event in rx {
+    loop {
+        let event = match state.bg_idle_deadline {
+            Some(at) => match rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
+                Ok(ev) => ev,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    state.set_waiting_bg();
+                    continue;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            },
+            None => match rx.recv() {
+                Ok(ev) => ev,
+                Err(_) => break,
+            },
+        };
         match event {
             Event::Submit(text) => state.handle_submit(text),
             Event::Interrupt => state.handle_interrupt(),
@@ -1196,5 +1396,23 @@ mod tests {
         assert_eq!(acp_mode(Some("plan")), "plan");
         assert_eq!(acp_mode(Some("bypass-permissions")), "auto");
         assert_eq!(acp_mode(Some("yolo")), "auto");
+    }
+
+    #[test]
+    fn serializes_background_task_events_for_carry_and_transcript() {
+        let cmd = OpenCommand::from_input(&json!({
+            "CommandLine": "ssh box 'sleep 60'\necho done",
+            "toolSummary": "Remote backup",
+        }));
+        assert_eq!(cmd.description, "Remote backup");
+        assert_eq!(cmd.command, "ssh box 'sleep 60'\necho done");
+
+        let fallback = OpenCommand::from_input(&json!({"CommandLine": "sleep 10\necho hi"}));
+        assert_eq!(fallback.description, "sleep 10");
+
+        let started = task_started_json("call_1", &cmd.description, &cmd.command, "2027-01-02T10:00:00Z");
+        assert!(started[..32].contains(r#""type":"system""#), "carry.rs scans the first 32 bytes for type:system");
+        let ended = task_notification_json("call_1", "completed", "2027-01-02T10:01:00Z");
+        assert!(ended[..32].contains(r#""type":"system""#));
     }
 }

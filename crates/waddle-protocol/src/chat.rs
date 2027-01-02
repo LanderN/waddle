@@ -603,7 +603,9 @@ impl Transcript {
                                 // holding it loaded, it arrives twice.
                                 if v["task_type"] == "local_bash" && let Some(task) = v["task_id"].as_str()
                                     && !self.shells.iter().any(|c| c.task == task) {
-                                    let command = self.tool_mut(tool).and_then(|t| t.input["command"].as_str().map(String::from));
+                                    let command = self.tool_mut(tool)
+                                        .and_then(|t| t.input["command"].as_str().or(t.input["CommandLine"].as_str()).map(String::from))
+                                        .or_else(|| v["command"].as_str().map(String::from));
                                     self.shells.push(Shell {
                                         task: task.into(),
                                         description: v["description"].as_str().unwrap_or("").lines().next().unwrap_or("").into(),
@@ -959,9 +961,11 @@ impl Transcript {
         }
     }
 
-    /// Only for Bash: claude runs a Monitor as a `local_bash` task too.
+    /// Only for shell commands: claude runs a Monitor as a `local_bash` task too.
     fn set_background(&mut self, tool: &str, state: Background) {
-        if let Some(t) = self.tool_mut(tool) && t.name == "Bash" { t.background = Some(state) }
+        if let Some(t) = self.tool_mut(tool) && matches!(t.name.as_str(), "Bash" | "run_command") {
+            t.background = Some(state);
+        }
     }
 
     /// The task of line `v` ended with `status`; a command that ran in the foreground shows its
@@ -1975,6 +1979,21 @@ mod tests {
         assert_eq!(tool_target("read_file", &json!({"Path": "/w/src/a.rs"})), "/w/src/a.rs");
         let deep = format!("/w/{}/recipe.bb", "d/".repeat(60));
         assert!(tool_target("Write", &json!({"file_path": deep})).ends_with("/recipe.bb"));
+
+        // Backgrounded `run_command` shows in `background()` with its `CommandLine` and updates `Tool.background`.
+        t.add(&json!({"type": "assistant", "written_at": "2027-01-02T10:00:00Z", "message": {"content": [
+            {"type": "tool_use", "id": "rc1", "name": "run_command", "input": {"CommandLine": "sleep 60", "toolSummary": "Wait"}}
+        ]}}));
+        t.add(&json!({"type": "system", "subtype": "task_started", "task_id": "rc1", "tool_use_id": "rc1",
+            "task_type": "local_bash", "description": "Wait", "command": "sleep 60", "is_backgrounded": true,
+            "written_at": "2027-01-02T10:00:01Z"}));
+        let [bg] = t.background()[..] else { panic!("one background command") };
+        assert_eq!((bg.description.as_str(), bg.command.as_str()), ("Wait", "sleep 60"));
+        assert!(matches!(t.items.last(), Some(Item::Tool(call)) if call.background == Some(Background::Running)));
+        t.add(&json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "rc1", "content": "ok"}]}}));
+        t.add(&json!({"type": "system", "subtype": "task_notification", "task_id": "rc1", "tool_use_id": "rc1", "status": "completed"}));
+        assert!(t.background().is_empty());
+        assert!(matches!(t.items.last(), Some(Item::Tool(call)) if call.background == Some(Background::Completed)));
     }
 
     #[test]

@@ -1851,12 +1851,13 @@ impl ChatView {
                 Tooltip::element(move |_, _| div().flex().flex_col().children(lines.iter().cloned())).build(window, cx)
             }));
         let now = platform::now_secs();
+        let is_claude = self.session_agent(cx) == Agent::Claude;
         let entries = motion::each(self.key("commands", 0), shells.into_iter().map(|c| (c.task.clone().into(), c)), window, cx);
         let entries: Vec<_> = entries.into_iter().enumerate().filter_map(|(i, (c, fold))| {
-            let output = match self.outputs.get(&c.task) {
+            let output = (is_claude || c.output.is_some()).then(|| match self.outputs.get(&c.task) {
                 Some(text) if !text.is_empty() => (text.clone(), theme::secondary()),
                 _ => ("No output yet".to_string(), theme::faint()),
-            };
+            });
             let command = c.command.clone();
             let task = c.task.clone();
             fold.show(|| div().when(i > 0, |d| d.pt(theme::SECTION_GAP)).flex().flex_col().gap(theme::TIGHT_GAP)
@@ -1864,17 +1865,17 @@ impl ChatView {
                     .child(div().flex_1().min_w_0().truncate().text_sm().font_weight(FontWeight::MEDIUM).text_color(theme::text())
                         .child(c.description.clone()))
                     .children(c.started.map(|s| div().flex_none().text_xs().text_color(theme::faint()).child(elapsed(now - s))))
-                    .child(ui::ghost_button(Button::new(("stop-background", i)))
+                    .when(is_claude, |d| d.child(ui::ghost_button(Button::new(("stop-background", i)))
                         .when(!touch, |b| b.xsmall())
                         .when(touch, |b| b.h(theme::TOUCH_SM).px(theme::ROW_PAD_X))
                         .label("Stop")
-                        .on_click(cx.listener(move |this, _, _, cx| this.stop_background(&task, cx)))))
+                        .on_click(cx.listener(move |this, _, _, cx| this.stop_background(&task, cx))))))
                 .child(div().id(("background-command", i)).min_w_0().truncate().font_family(theme::font_mono()).text_xs().text_color(theme::faint())
                     .child(c.command.lines().next().unwrap_or("").to_string())
                     .tooltip(move |window, cx| Tooltip::new(command.clone()).build(window, cx)))
-                .child(div().p(theme::ICON_GAP).rounded(theme::RADIUS_SM).bg(theme::in_pane(theme::sidebar()))
+                .children(output.map(|(text, colour)| div().p(theme::ICON_GAP).rounded(theme::RADIUS_SM).bg(theme::in_pane(theme::sidebar()))
                     .child(div().max_h(theme::LIST_SM).overflow_y_scrollbar().id(("background-output", i))
-                        .child(mono(output.0, output.1)))))
+                        .child(mono(text, colour))))))
         }).collect();
         let panel = motion::fold(self.key("background-panel", 0), self.background_open, window, cx).show(|| div().pt(theme::TIGHT_GAP)
             .child(ui::card(div().p(theme::PANEL_PAD).child(div().max_h(theme::LIST).overflow_y_scrollbar().id("background-panel")

@@ -452,11 +452,14 @@ under a header with its description. It has no composer; close it like any pane.
 
 A Bash call claude waits on has a Background button, and `ctrl+b` `ctrl+b` in the chat moves every
 command and subagent the turn waits on to the background, as Claude Code's ctrl+b does. While shell
-commands run in the background (started so, or moved there), a pill above the composer counts them
-("1 background task"); its tooltip lists what each does. Clicking the pill opens a panel under it
-with each command: what it does, how long it has run, its command (whole in a tooltip), the last 10
-lines of its output file (reread each second while open; "Output unavailable" for a chat on another
-machine) and a Stop button, which asks claude to stop it. Clicking the pill again closes it.
+commands run in the background (started so or moved there in Claude, or backgrounded `run_command`
+calls in Antigravity), a pill above the composer counts them ("1 background task"); its tooltip
+lists what each does. Clicking the pill opens a panel under it with each command: what it does, how
+long it has run, its command (whole in a tooltip), and in Claude chats the last 10 lines of its
+output file (reread each second while open; "Output unavailable" for a chat on another machine) and
+a Stop button, which asks claude to stop it. Clicking the pill again closes it. In Antigravity,
+messages sent while only background commands are running go straight through without cancelling
+them.
 
 The command's own row reads "Running in background" with the circling dot and its time until it
 ends: then "Ran" with a green check, "Ran" in red when it failed, or "Stopped" when it was stopped
