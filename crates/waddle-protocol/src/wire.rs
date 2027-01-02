@@ -9,7 +9,7 @@ use crate::agent::Agent;
 use crate::layout::{Content, Dir, Drop, Layout};
 use crate::model::{
     AgentUpdateInfo, Automation, BotInfo, Closing, Fonts, TaskAutomation, MachineStatus, PendingTask, ProbesSnapshot, ProjectInfo, RepoStatus,
-    SessionOption, SessionView, SharedSettings, TaskInfo, TerminalInfo, TimerState,
+    SessionOption, SessionView, SharedSettings, SudoRequest, TaskInfo, TerminalInfo, TimerState,
 };
 use crate::review::{RepoSnapshot, ReviewDiff};
 use crate::terminal::{
@@ -46,6 +46,9 @@ pub struct Snapshot {
     /// Installed local agent versions and latest update status.
     #[serde(default)]
     pub agent_updates: Vec<AgentUpdateInfo>,
+    /// Pending remote `sudo` approval requests.
+    #[serde(default)]
+    pub sudo_requests: Vec<SudoRequest>,
     pub listed: bool,
     /// Open todos and those closed in the last week.
     #[serde(default)]
@@ -130,6 +133,9 @@ pub enum ServerMsg {
     },
     AgentUpdatesChanged {
         agents: Vec<AgentUpdateInfo>,
+    },
+    SudoRequestsChanged {
+        requests: Vec<SudoRequest>,
     },
     IssueTeamsChanged {
         teams: Vec<String>,
@@ -428,6 +434,11 @@ pub enum ClientMsg {
     UpdateAgent {
         #[serde(default)]
         agent: Option<Agent>,
+    },
+    /// Approves or denies a pending remote `sudo` request.
+    AnswerSudo {
+        id: String,
+        allow: bool,
     },
     /// Sets `SharedSettings::project_roots`.
     SetProjectRoots {

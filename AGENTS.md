@@ -61,6 +61,7 @@ herdr-app (Apache-2.0) and `diff_view.rs` from gpui-component (Apache-2.0); see
   or title of the caller's task over `waddle.sock`.
 - `waddle show <file>…` opens images in the windows' image viewer over `waddle.sock`.
 - `waddle todo list|add|update|close` reads and changes the owner's todo list.
+- `waddle sudo token <host> | list | revoke <host>` manages per-host bearer tokens for remote `sudo` approval (`POST /api/sudo/request`).
 - `waddle remote tasks | new-task <slug> [project...] | remove-task <folder> | reviews <folder> |
   new-bot <name> [agent] | remove-bot <name> | session <json> | transcript <json> | diff <json> |
   review-lines <json>` reads and mutates another machine's tasks, bots, sessions, transcript pages,
@@ -124,6 +125,7 @@ last agent session id in its transcript.
 | `bots.rs` | Bot folders, their avatars (sent in `BotInfo` as base64), and the template in `templates/bot/`. |
 | `notify.rs` | Desktop notifications on a session's status changes, through `notify-send`. |
 | `push.rs` | Web Push (VAPID + `aes128gcm` + Declarative Web Push payloads) persisted in `web-push.json`, pruning expired `404`/`410` endpoints. |
+| `sudo.rs` | Per-host bearer tokens (`sudo-tokens.json`, mode `0600`) for `POST /api/sudo/request` and the `waddle sudo token\|list\|revoke` CLI. |
 | `theme.rs` | Waddle's look: its colour roles, terminal colours, radii, highlight and shadow, and the gpui-component theme made from them; the UI scale and every size, in rems of the scaled base: one spacing scale (2–24 px) and the roles every view uses (row padding, gaps, panel and card padding). |
 | `blur.rs` | Whether the system blurs what is behind the window. Only then the desktop shows through the window and its panes (`theme::blurred`, as far as the Opacity setting says); fills it shows through go through `theme::clear`, those in a pane through `theme::in_pane`. |
 | `placement.rs` | Where the window opens, and saving where it is. |
@@ -202,7 +204,8 @@ doesn't say it.
 ## State on disk and task cleanup
 
 - `store.rs` lists the files under `$XDG_STATE_HOME/waddle/`. Beside them: `todos.json` (see
-  `todos.rs`), `web-push.json` (VAPID keys and push subscriptions), `metrognome-token` (see `timer.rs`), and
+  `todos.rs`), `web-push.json` (VAPID keys and push subscriptions), `sudo-tokens.json` (per-host
+  bearer tokens for remote `sudo` approval, mode `0600`), `metrognome-token` (see `timer.rs`), and
   `automations/<name>/runs.jsonl` (task automation runs).
 - `waddle serve` keeps authoritative state in memory and writes `$XDG_STATE_HOME/waddle/sessions.json` and `layout.json` on updates. Do not edit those files on disk while `waddle serve` is running — it will overwrite your changes.
 - To archive/remove a task against a running server, run `waddle task remove [--trash-leftovers] <folder>` or send `ClientMsg::RemoveTask` (`{"type":"remove_task","task":"<path>"}`; add `"trash_leftovers":true` to move other files in the task folder to the trash, else a folder holding any gets `ServerMsg::TaskLeftovers` back and nothing is removed) over `/ws` (or stop the service before editing state files).

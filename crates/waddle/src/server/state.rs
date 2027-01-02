@@ -12,12 +12,12 @@ use waddle_protocol::chat::image_message;
 use waddle_protocol::layout::{Content, Dir, Layout};
 use waddle_protocol::model::{
     AgentUpdateInfo, AgentUpdateState, Automation, BotInfo, Closing, MachineStatus, PendingTask, ProbesSnapshot,
-    ProjectInfo, RepoStatus, Session, SessionOption, SessionView, SharedSettings, Split, Status, TaskInfo,
-    TerminalInfo, TimerState, notify_event,
+    ProjectInfo, RepoStatus, Session, SessionOption, SessionView, SharedSettings, Split, Status, SudoRequest,
+    TaskInfo, TerminalInfo, TimerState, notify_event,
 };
 use waddle_protocol::wire::{ClientMsg, LayoutOp, ServerMsg, Snapshot};
 use serde_json::Value;
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::{Mutex, mpsc, oneshot};
 
 use crate::push::PushHub;
 use crate::server::terminals::{ClientId, ClientSink, TerminalHub};
@@ -48,6 +48,11 @@ impl Remover {
             Remover::Automation { name, at } => st.note_run(&name, at, message),
         }
     }
+}
+
+struct PendingSudo {
+    info: SudoRequest,
+    reply: oneshot::Sender<bool>,
 }
 
 pub struct ServerState {
@@ -128,6 +133,8 @@ pub struct ServerState {
     timer_pairing: bool,
     /// Installed local agent CLI versions and latest update runs.
     agent_updates: Vec<AgentUpdateInfo>,
+    /// In-flight remote `sudo` approval requests (in memory only; server restart fails closed).
+    pending_sudo: Vec<PendingSudo>,
     _dirty: Arc<AtomicBool>,
     transcripts: TranscriptHub,
     term_hub: TerminalHub,
@@ -220,6 +227,7 @@ impl ServerState {
                 .into_iter()
                 .map(|agent| AgentUpdateInfo { agent, version: None, state: AgentUpdateState::Idle })
                 .collect(),
+            pending_sudo: Vec::new(),
             _dirty: dirty.clone(),
             transcripts: TranscriptHub::new(),
             term_hub,
@@ -300,6 +308,7 @@ impl ServerState {
             settings: self.settings.clone(),
             available_agents: crate::agent::installed(),
             agent_updates: self.agent_updates.clone(),
+            sudo_requests: self.pending_sudo.iter().map(|p| p.info.clone()).collect(),
             listed: self.listed,
             todos: self.todos.clone(),
             link_states: self.link_states.clone(),
@@ -1183,6 +1192,7 @@ impl ServerState {
                 matches!(status, Status::Blocked | Status::Done)
             })
             .count() as u32
+            + self.pending_sudo.len() as u32
     }
 
     fn notify_changes(&mut self) {
@@ -1464,6 +1474,7 @@ impl ServerState {
             ClientMsg::SetMode { mode } => self.set_preferred_mode(self.settings.agent.normalize_mode(mode.as_deref())),
             ClientMsg::RefreshAgentVersions => self.refresh_agent_versions(shared),
             ClientMsg::UpdateAgent { agent } => self.update_agents(shared, agent),
+            ClientMsg::AnswerSudo { id, allow } => self.answer_sudo(&id, allow),
             ClientMsg::SetProjectRoots { roots } => {
                 if self.settings.project_roots != roots {
                     let _ = store::save_setting("project_roots", roots.clone().into());
@@ -1696,6 +1707,58 @@ impl ServerState {
     fn emit_agent_updates(&mut self) {
         let agents = self.agent_updates.clone();
         self.broadcast(ServerMsg::AgentUpdatesChanged { agents });
+    }
+
+    fn emit_sudo_requests(&mut self) {
+        let requests = self.pending_sudo.iter().map(|p| p.info.clone()).collect();
+        self.broadcast(ServerMsg::SudoRequestsChanged { requests });
+    }
+
+    /// Registers a pending remote `sudo` approval request, notifies connected windows and Web Push
+    /// subscribers, and returns `(id, decision_rx)`.
+    pub fn begin_sudo(
+        &mut self,
+        host: String,
+        user: String,
+        rhost: Option<String>,
+        command: String,
+        timeout_s: u64,
+    ) -> Result<(String, oneshot::Receiver<bool>), String> {
+        let id = crate::sudo::random_hex(16)?;
+        let created_ms = store::now_ms();
+        let expires_ms = created_ms.saturating_add(timeout_s.saturating_mul(1000));
+        let info = SudoRequest { id: id.clone(), host: host.clone(), user: user.clone(), rhost, command: command.clone(), created_ms, expires_ms };
+        let (tx, rx) = oneshot::channel();
+        self.pending_sudo.push(PendingSudo { info, reply: tx });
+        self.emit_sudo_requests();
+        if self.settings.notifications {
+            let title = format!("sudo on {host}");
+            let mut body = format!("{user}: {command}");
+            if body.chars().count() > 160 {
+                body = format!("{}…", body.chars().take(160).collect::<String>());
+            }
+            self.push.send_all(&self.rt, String::new(), title.clone(), body.clone(), self.badge_count());
+            self.broadcast(ServerMsg::Notify { session: String::new(), title, body });
+        }
+        Ok((id, rx))
+    }
+
+    /// Delivers the owner's `allow`/`deny` decision to the waiting HTTP handler and clears the prompt.
+    pub fn answer_sudo(&mut self, id: &str, allow: bool) {
+        if let Some(pos) = self.pending_sudo.iter().position(|p| p.info.id == id) {
+            let pending = self.pending_sudo.remove(pos);
+            let _ = pending.reply.send(allow);
+            self.emit_sudo_requests();
+        }
+    }
+
+    /// Withdraws a timed-out or disconnected `sudo` request from every connected client.
+    pub fn cancel_sudo(&mut self, id: &str) {
+        let before = self.pending_sudo.len();
+        self.pending_sudo.retain(|p| p.info.id != id);
+        if self.pending_sudo.len() != before {
+            self.emit_sudo_requests();
+        }
     }
 
     /// Re-reads `<binary> --version` for each installed local agent not currently updating.

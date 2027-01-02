@@ -31,6 +31,7 @@ mod schedules;
 mod server;
 mod snapshot;
 mod store;
+mod sudo;
 mod timer;
 mod titles;
 mod todos;
@@ -55,6 +56,8 @@ Commands:
   task title <text>|clear           set or clear the title of this chat's task
   show <file>…                      open images in Waddle's image viewer
   todo list|add|update|close […]    read and change the owner's todo list
+  sudo token <host> | list | revoke <host>
+                                    manage tokens for remote sudo approval
   serve [--bind <ip>] [--port <port>] [--web-dir <dir>]
                                     run the Waddle server
   bridge --session <id> […]         run a session bridge inside an hc terminal
@@ -94,6 +97,7 @@ fn main() {
         Some("chat") => std::process::exit(control::chat(&rest[1..])),
         Some("show") => std::process::exit(control::show(&rest[1..])),
         Some("todo") => std::process::exit(todos::cli(&rest[1..])),
+        Some("sudo") => std::process::exit(sudo::cli(&rest[1..])),
         Some("serve") => std::process::exit(server::run(&rest[1..])),
         Some("remote") => std::process::exit(machine::serve(&rest[1..])),
         Some("bridge") => {

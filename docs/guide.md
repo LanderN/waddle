@@ -972,3 +972,7 @@ an image.
 
 - `waddle ls [--all] [--json]` lists active (or all) tasks and sessions; `done` there means idle.
 - `waddle todo list|add|update|close` keeps the [todo list](#todos).
+- `waddle sudo token <host> | list | revoke <host>` manages per-host bearer tokens for remote SSH
+  `sudo` approval (`POST /api/sudo/request`, paired with `scripts/waddle-sudo-pam.py` via
+  `pam_exec.so`): pending requests show an Allow/Deny prompt across connected Waddle windows and
+  send desktop/Web Push notifications.

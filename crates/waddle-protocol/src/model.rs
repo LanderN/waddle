@@ -764,6 +764,19 @@ pub enum AgentUpdateState {
     Failed { error: String },
 }
 
+/// A pending remote `sudo` approval request waiting on the owner.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SudoRequest {
+    pub id: String,
+    pub host: String,
+    pub user: String,
+    #[serde(default)]
+    pub rhost: Option<String>,
+    pub command: String,
+    pub created_ms: u64,
+    pub expires_ms: u64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Fonts, TerminalInfo};

@@ -4,6 +4,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu};
 use gpui_kit::component::popover::{Popover, PopoverState};
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -275,7 +276,106 @@ impl Waddle {
 
         let shown = self.overlays.dialog.sample(dialog.is_some(), motion::OPEN, motion::CLOSE, window, cx);
         layers.extend(dialog.map(|d| layer(("dialog-layer", nth + 1).into(), true, shown, true, d)));
+
+        let sudo_open = !self.sudo_requests.is_empty();
+        let sudo_shown = self.overlays.sudo.sample(sudo_open, motion::OPEN, motion::CLOSE, window, cx);
+        self.overlays.last_sudo = self.sudo_requests.first().cloned().or_else(|| self.overlays.last_sudo.clone().filter(|_| sudo_shown > 0.));
+        if let Some(req) = self.overlays.last_sudo.clone() {
+            let extra = self.sudo_requests.len().saturating_sub(1);
+            layers.push(layer("sudo-layer".into(), sudo_open, sudo_shown, true, self.sudo_overlay(&req, extra, cx)));
+        }
         layers
+    }
+
+    /// Approval prompt for a pending remote `sudo` request.
+    fn sudo_overlay(&self, req: &waddle_protocol::model::SudoRequest, extra: usize, cx: &mut Context<Self>) -> AnyElement {
+        let touch = crate::platform::is_touch(cx);
+        let now_s = crate::platform::now_secs().max(0) as u64;
+        let remaining = (req.expires_ms / 1000).saturating_sub(now_s);
+        let who = match &req.rhost {
+            Some(r) => format!("{} from {r}", req.user),
+            None => req.user.clone(),
+        };
+        let (id_allow, id_deny) = (req.id.clone(), req.id.clone());
+        let header = div()
+            .flex()
+            .items_center()
+            .gap(theme::ICON_GAP)
+            .child(Icon::new(IconName::ShieldAlert).size(theme::ICON_LG).text_color(theme::warning()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_base()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme::text())
+                    .child(format!("sudo on {}", req.host)),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .font_family(theme::font_mono())
+                    .text_xs()
+                    .text_color(if remaining <= 10 { theme::warning() } else { theme::faint() })
+                    .child(format!("{remaining}s")),
+            );
+        let cmd_box = div()
+            .p(theme::ICON_GAP)
+            .rounded(theme::RADIUS_SM)
+            .bg(theme::in_pane(theme::sidebar()))
+            .border_1()
+            .border_color(theme::divider())
+            .child(
+                div()
+                    .id("sudo-command")
+                    .max_h(theme::LIST_SM)
+                    .overflow_y_scrollbar()
+                    .font_family(theme::font_mono())
+                    .text_size(theme::code_size())
+                    .text_color(theme::text())
+                    .child(req.command.clone()),
+            );
+        let card = div()
+            .id("sudo-dialog")
+            .w_full()
+            .max_w(theme::DIALOG)
+            .p(if touch { theme::CONTENT_PAD } else { theme::CARD_PAD })
+            .flex()
+            .flex_col()
+            .gap(theme::ICON_GAP)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(header)
+            .child(div().text_xs().text_color(theme::faint()).child(who))
+            .child(cmd_box)
+            .child(
+                div()
+                    .pt(theme::ICON_GAP)
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(theme::ICON_GAP)
+                    .when(extra > 0, |d| {
+                        d.child(div().text_xs().text_color(theme::faint()).child(format!("+{extra} more")))
+                            .child(div().flex_1())
+                    })
+                    .child(ui::text_button("sudo-deny", "Deny", None, touch).on_click(cx.listener(move |this, _, _, cx| {
+                        this.answer_sudo(id_deny.clone(), false, cx);
+                    })))
+                    .child(ui::text_button("sudo-allow", "Allow", Some(theme::primary()), touch).on_click(cx.listener(move |this, _, _, cx| {
+                        this.answer_sudo(id_allow.clone(), true, cx);
+                    }))),
+            );
+        div()
+            .id("sudo-scrim")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .p(if touch { theme::PANEL_PAD } else { theme::CONTENT_PAD })
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(ui::panel(card, theme::surface()))
+            .into_any_element()
     }
 
     /// The open dialog.

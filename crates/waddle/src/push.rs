@@ -214,14 +214,19 @@ fn build_push_request(
 /// Declarative Web Push (RFC 8030 / WebKit 18.4+) JSON payload; also parsed by `sw.js` on browsers
 /// that route pushes through a Service Worker.
 fn declarative_payload(sub: &Subscription, session: &str, title: &str, body: &str, badge: u32) -> String {
-    let navigate = format!("{}/?session={session}", sub.base_url.trim_end_matches('/'));
+    let base = sub.base_url.trim_end_matches('/');
+    let (navigate, tag) = if session.is_empty() {
+        (format!("{base}/"), "waddle-sudo".to_string())
+    } else {
+        (format!("{base}/?session={session}"), format!("waddle-{session}"))
+    };
     serde_json::json!({
         "web_push": 8030,
         "notification": {
             "title": title,
             "body": body,
             "navigate": navigate,
-            "tag": format!("waddle-{session}"),
+            "tag": tag,
             "silent": false,
         },
         "app_badge": badge,

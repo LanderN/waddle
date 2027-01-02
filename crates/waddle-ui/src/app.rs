@@ -13,7 +13,7 @@ use waddle_protocol::chat::{ImageBytes, ImageKind, Transcript, image_message, us
 use waddle_protocol::layout::{Content, Dir, Layout};
 use waddle_protocol::model::{
     AgentUpdateInfo, Automation, BotInfo, Closing, MachineStatus, PendingTask, ProbesSnapshot, ProjectInfo, RepoStatus,
-    Session, SessionOption, SessionView, SharedSettings, Status, TaskInfo, TerminalInfo, TimerState,
+    Session, SessionOption, SessionView, SharedSettings, Status, SudoRequest, TaskInfo, TerminalInfo, TimerState,
 };
 use waddle_protocol::review::{self, ReviewComment};
 use waddle_protocol::terminal::{TermKeyEvent, TermMods};
@@ -80,6 +80,9 @@ struct Overlays {
     alert: Shown,
     /// The key mode and error the alert showed last.
     last_alert: (Option<&'static str>, Option<String>),
+    sudo: Shown,
+    /// The sudo prompt fading out once answered or expired.
+    last_sudo: Option<SudoRequest>,
 }
 
 pub struct Waddle {
@@ -122,6 +125,7 @@ pub struct Waddle {
     pub(crate) settings: SharedSettings,
     pub(crate) available_agents: Vec<Agent>,
     pub(crate) agent_updates: Vec<AgentUpdateInfo>,
+    pub(crate) sudo_requests: Vec<SudoRequest>,
     pub(crate) probes: ProbesSnapshot,
     todos: Vec<Todo>,
     link_states: HashMap<String, LinkState>,
@@ -333,6 +337,16 @@ impl Waddle {
 
         #[cfg(target_family = "wasm")]
         let accepts_paste_images = std::rc::Rc::new(std::cell::Cell::new(false));
+
+        tasks.push(cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+            let alive = this.update(cx, |this, cx| {
+                if !this.sudo_requests.is_empty() {
+                    cx.notify();
+                }
+            });
+            if alive.is_err() { break }
+        }));
         #[cfg(target_family = "wasm")]
         {
             let (paste_tx, paste_rx) = async_channel::unbounded::<Vec<(String, Vec<u8>)>>();
@@ -423,6 +437,7 @@ impl Waddle {
             settings: SharedSettings::default(),
             available_agents: vec![],
             agent_updates: vec![],
+            sudo_requests: vec![],
             probes: ProbesSnapshot::default(),
             context_windows: HashMap::new(),
             removing: None,
@@ -507,6 +522,7 @@ impl Waddle {
             && self.issue_task.is_none()
             && self.renaming.is_none()
             && self.automation_edit.is_none()
+            && self.sudo_requests.is_empty()
             && self.images.is_empty()
             && self.selected().is_some()
     }
@@ -659,6 +675,10 @@ impl Waddle {
                 self.agent_updates = agents;
                 cx.notify();
             }
+            ServerMsg::SudoRequestsChanged { requests } => {
+                self.sudo_requests = requests;
+                cx.notify();
+            }
             ServerMsg::IssueTeamsChanged { teams, url_key } => {
                 self.issue_teams = teams;
                 self.linear_url_key = url_key;
@@ -777,6 +797,7 @@ impl Waddle {
         self.settings = snap.settings;
         self.available_agents = snap.available_agents;
         self.agent_updates = snap.agent_updates;
+        self.sudo_requests = snap.sudo_requests;
         self.todos = snap.todos;
         self.link_states = snap.link_states;
         self.automations = snap.automations;
@@ -874,6 +895,12 @@ impl Waddle {
             || self.renaming.is_some()
             || self.automation_edit.is_some()
             || self.modal.is_some()
+            || !self.sudo_requests.is_empty()
+    }
+
+    pub(super) fn answer_sudo(&mut self, id: String, allow: bool, cx: &mut Context<Self>) {
+        self.client.send(ClientMsg::AnswerSudo { id, allow });
+        cx.notify();
     }
 
     /// Fades out the dialog whose state was taken into `gone`. The keyboard leaves it at once.
@@ -1345,6 +1372,10 @@ impl Waddle {
     fn command_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
         let m = k.modifiers;
+        if !self.sudo_requests.is_empty() {
+            cx.stop_propagation();
+            return;
+        }
         if k.key == "escape" && cx.has_active_drag() {
             cx.stop_active_drag(window);
             self.drop_at = None;

@@ -17,7 +17,7 @@ use std::time::Duration;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -33,7 +33,7 @@ use tower_http::set_header::SetResponseHeader;
 
 use crate::push::{self, PushHub};
 use crate::server::state::{ServerState, SharedState};
-use crate::{bots, control, hc, machine, store};
+use crate::{bots, control, hc, machine, store, sudo};
 
 pub const DEFAULT_HOST: &str = "127.0.0.1";
 pub const DEFAULT_PORT: u16 = 7420;
@@ -64,6 +64,16 @@ struct UploadQuery {
 #[derive(Deserialize)]
 struct UnsubscribeReq {
     endpoint: String,
+}
+
+#[derive(Deserialize)]
+struct SudoReq {
+    user: String,
+    command: String,
+    #[serde(default)]
+    rhost: Option<String>,
+    #[serde(default)]
+    timeout_s: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -286,6 +296,7 @@ pub fn run(args: &[String]) -> i32 {
             .route("/api/push/key", get(push_key))
             .route("/api/push/subscribe", post(push_subscribe))
             .route("/api/push/unsubscribe", post(push_unsubscribe))
+            .route("/api/sudo/request", post(sudo_request))
             .route("/sw.js", get(service_worker))
             .route("/assets/{*path}", get(asset_file))
             .route("/favicon.ico", get(|| async { StatusCode::NO_CONTENT }))
@@ -477,6 +488,69 @@ async fn service_worker(State(st): State<AppState>) -> Response {
             res
         }
         Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn sudo_request(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<SudoReq>,
+) -> Response {
+    let bearer = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(str::trim)
+        .unwrap_or("");
+    let Some(host) = sudo::verify_token(bearer) else {
+        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "error": "unauthorized" }))).into_response();
+    };
+    let user = req.user.trim();
+    let command = req.command.trim();
+    if user.is_empty() || user.len() > 128 || command.is_empty() || command.len() > 8192 {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "invalid request" }))).into_response();
+    }
+    let rhost = req.rhost.map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && s.len() <= 128);
+    let timeout_s = req.timeout_s.unwrap_or(60).clamp(5, 120);
+
+    let (id, rx) = match st.hub.lock().await.begin_sudo(host, user.to_string(), rhost, command.to_string(), timeout_s) {
+        Ok(pair) => pair,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response(),
+    };
+
+    // If the PAM helper disconnects (SIGTERM/SIGHUP/timeout), Axum drops this future and the guard
+    // immediately removes the prompt from every connected client.
+    struct CancelGuard {
+        hub: SharedState,
+        id: String,
+        armed: bool,
+    }
+    impl Drop for CancelGuard {
+        fn drop(&mut self) {
+            if self.armed {
+                let (hub, id) = (self.hub.clone(), self.id.clone());
+                tokio::spawn(async move {
+                    hub.lock().await.cancel_sudo(&id);
+                });
+            }
+        }
+    }
+    let mut guard = CancelGuard { hub: st.hub.clone(), id: id.clone(), armed: true };
+
+    match tokio::time::timeout(Duration::from_secs(timeout_s), rx).await {
+        Ok(Ok(true)) => {
+            guard.armed = false;
+            (StatusCode::OK, Json(serde_json::json!({ "decision": "allow" }))).into_response()
+        }
+        Ok(Ok(false)) | Ok(Err(_)) => {
+            guard.armed = false;
+            (StatusCode::OK, Json(serde_json::json!({ "decision": "deny" }))).into_response()
+        }
+        Err(_) => {
+            guard.armed = false;
+            st.hub.lock().await.cancel_sudo(&id);
+            (StatusCode::REQUEST_TIMEOUT, Json(serde_json::json!({ "decision": "timeout" }))).into_response()
+        }
     }
 }
 
