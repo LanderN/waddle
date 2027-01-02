@@ -11,7 +11,7 @@ use waddle_protocol::agent::Agent;
 use waddle_protocol::chat::image_message;
 use waddle_protocol::layout::{Content, Dir, Layout};
 use waddle_protocol::model::{
-    AgentUpdateInfo, AgentUpdateState, Automation, BotInfo, Closing, MachineStatus, PendingTask, ProbesSnapshot,
+    AgentUpdateInfo, AgentUpdateState, Automation, BotInfo, Closing, PendingTask, ProbesSnapshot,
     ProjectInfo, RepoStatus, Session, SessionOption, SessionView, SharedSettings, Split, Status, SudoRequest,
     TaskInfo, TerminalInfo, TimerState, notify_event,
 };
@@ -20,10 +20,11 @@ use serde_json::Value;
 use tokio::sync::{Mutex, mpsc, oneshot};
 
 use crate::push::PushHub;
-use crate::server::terminals::{ClientId, ClientSink, TerminalHub};
+use crate::server::peers::{self, PeerEvent, PeerHub};
+use crate::server::terminals::{ClientId, ClientSink, StreamKey, TerminalHub};
 use crate::server::transcripts::{TranscriptHub, read_background_tail, transcript_path};
 use crate::control::TaskField;
-use crate::{automations, bots, bridge, control, forge, hc, layout, links, machine, planner, probes, projects, schedules, store, timer, titles, todos};
+use crate::{automations, bots, bridge, control, forge, hc, layout, links, machine, planner, probes, projects, schedules, snapshot, store, timer, titles, todos};
 use waddle_protocol::todo::{LinkState, Todo};
 
 mod auto_runs;
@@ -33,7 +34,7 @@ pub type SharedState = Arc<Mutex<ServerState>>;
 /// Who asked to remove a task: a window, `waddle task remove`, or the cleanup of task
 /// automation `name`'s run `at`.
 enum Remover {
-    Client(ClientId),
+    Client(StreamKey),
     Control(control::Removal),
     Automation { name: String, at: i64 },
 }
@@ -41,7 +42,13 @@ enum Remover {
 impl Remover {
     fn fail(self, st: &mut ServerState, message: String) {
         match self {
-            Remover::Client(_) => st.broadcast(ServerMsg::Error { message }),
+            Remover::Client(key) => {
+                if key.1 == 0 {
+                    st.broadcast(ServerMsg::Error { message });
+                } else {
+                    st.send_to(key, ServerMsg::Error { message });
+                }
+            }
             Remover::Control(r) => {
                 let _ = r.result.send(Err(message));
             }
@@ -55,26 +62,35 @@ struct PendingSudo {
     reply: oneshot::Sender<bool>,
 }
 
+struct ClientConn {
+    sink: ClientSink,
+    /// True for `/ws?peer=1` server-to-server subscribers (receive local-only state).
+    peer: bool,
+}
+
+/// Callback state for an in-flight `Peer*` request sent to a remote `waddle serve`.
+enum PendingPeerOp {
+    Shell { peer: String, pane: u64, split_task: Option<PathBuf> },
+    Chat { task: PathBuf, pane: Option<u64> },
+    Task { peer: String, pending_id: u64, area: Option<(f32, f32)> },
+    Bot { peer: String, name: String, client: StreamKey, area: (f32, f32) },
+}
+
 pub struct ServerState {
     next_client: ClientId,
-    clients: HashMap<ClientId, ClientSink>,
+    clients: HashMap<ClientId, ClientConn>,
     /// Active session currently viewed in each connected client's focused window.
     viewing: HashMap<ClientId, Option<String>>,
     push: PushHub,
+    /// Local sessions on this machine (persisted in `sessions.json`). Peer sessions live in `peers`.
     sessions: Vec<Session>,
-    /// Pending remote session patches sent in FIFO order by the background writer.
-    remote_patch_tx: mpsc::UnboundedSender<(String, String, machine::SessionPatch)>,
-    /// In-flight remote session patch counts per session id (guards against stale poll overwrites).
-    pending_remote_ops: HashMap<String, usize>,
-    /// Last start/completion time of a remote session patch per session id.
-    remote_dirty_at: HashMap<String, Instant>,
-    /// Remote sessions whose initial `Upsert` failed and should be retried on the next listing.
-    needs_upsert: HashSet<String>,
     /// Sessions currently running background auto-title generation.
     naming: HashSet<String>,
-    /// All terminals from the last `hc ls --all --json` (with linked cwds normalized).
+    /// Local terminals from the last `hc ls --all --json` (with linked cwds normalized).
+    local_terminals: Vec<TerminalInfo>,
+    /// Merged local + peer terminals.
     all_terminals: Vec<TerminalInfo>,
-    /// Matched session_id -> TerminalInfo (live wins over finished).
+    /// Matched session_id -> TerminalInfo across local and peer sessions (live wins over finished).
     session_terms: HashMap<String, TerminalInfo>,
     /// Live terminals that are not sessions.
     others: Vec<TerminalInfo>,
@@ -93,12 +109,15 @@ pub struct ServerState {
     /// A split's empty pane: the folder it starts in, and the transcript of the local Claude chat
     /// it was split from, whose folder now a shell there starts in (see `bridge::claude_cwd`).
     split_from: HashMap<u64, (PathBuf, Option<PathBuf>)>,
+    /// Local task folders on this machine.
     folders: Vec<PathBuf>,
+    /// Local repo symlink mappings.
     links: Vec<(PathBuf, PathBuf)>,
     projects: Vec<ProjectInfo>,
-    listings: HashMap<String, Result<machine::Listing, String>>,
+    /// Local task reviews (peer task reviews live in `peers`).
     reviews: HashMap<PathBuf, Vec<RepoStatus>>,
     looking: HashSet<PathBuf>,
+    /// Merged local + peer bots.
     bots: Vec<BotInfo>,
     bot_conflicts: HashSet<(String, String)>,
     creating_bots: HashSet<String>,
@@ -114,7 +133,7 @@ pub struct ServerState {
     /// See `links::teams`.
     issue_teams: Vec<String>,
     linear_url_key: Option<String>,
-    /// Bots' scheduled prompts.
+    /// Local bots' scheduled prompts.
     automations: Vec<Automation>,
     /// Wakes the schedules loop to read the files again now, after a save.
     schedules_saved: Arc<tokio::sync::Notify>,
@@ -135,10 +154,10 @@ pub struct ServerState {
     agent_updates: Vec<AgentUpdateInfo>,
     /// In-flight local `sudo` approval requests (in memory only; server restart fails closed).
     pending_sudo: Vec<PendingSudo>,
-    /// In-flight `sudo` approval requests mirrored from peer machines via `waddle-sudo` hc docs.
-    remote_sudo: HashMap<String, Vec<SudoRequest>>,
-    /// Serializes publishes of local `pending_sudo` to this machine's `waddle-sudo` hc doc.
-    sudo_pub_tx: mpsc::UnboundedSender<Vec<SudoRequest>>,
+    /// Connected peer `waddle serve` instances over `/ws?peer=1`.
+    peers: PeerHub,
+    next_peer_req: u64,
+    pending_peer_ops: HashMap<u64, PendingPeerOp>,
     _dirty: Arc<AtomicBool>,
     transcripts: TranscriptHub,
     term_hub: TerminalHub,
@@ -151,6 +170,7 @@ impl ServerState {
         let raw_settings = store::settings();
         let last_projects = projects_per_machine(&raw_settings["last_projects"]);
         let recent_projects = projects_per_machine(&raw_settings["recent_projects"]);
+        let peer_urls = peers_setting(&raw_settings["peers"]);
         let settings = SharedSettings {
             agent: crate::agent::preferred(),
             mode: raw_settings["mode"]
@@ -165,6 +185,7 @@ impl ServerState {
             auto_resume: raw_settings["auto_resume"].as_bool() != Some(false),
             terminal_right_click_to_pane: raw_settings["terminal_right_click_to_pane"].as_bool() == Some(true),
             project_roots: strings(&raw_settings["project_roots"]),
+            peers: peer_urls.clone(),
             fonts: store::fonts(&raw_settings),
             chat_width: store::chat_width(&raw_settings),
         };
@@ -173,20 +194,19 @@ impl ServerState {
             Arc::new(move || ended_flag.store(true, Ordering::Relaxed)),
             rt.clone(),
         );
-        let (remote_patch_tx, remote_patch_rx) = mpsc::unbounded_channel();
-        let (sudo_pub_tx, sudo_pub_rx) = mpsc::unbounded_channel();
-        let _ = sudo_pub_tx.send(Vec::new());
+        let (peer_ev_tx, peer_ev_rx) = mpsc::unbounded_channel();
+        let mut peers = PeerHub::new(peer_ev_tx, rt.clone());
+        peers.sync(&peer_urls);
+        // Only local sessions belong in this machine's `sessions.json`; peers stream theirs live.
+        let sessions: Vec<Session> = store::load().into_iter().filter(|s| s.machine().is_none()).collect();
         let mut st = ServerState {
             next_client: 1,
             clients: HashMap::new(),
             viewing: HashMap::new(),
             push,
-            sessions: store::load(),
-            remote_patch_tx,
-            pending_remote_ops: HashMap::new(),
-            remote_dirty_at: HashMap::new(),
-            needs_upsert: HashSet::new(),
+            sessions,
             naming: HashSet::new(),
+            local_terminals: vec![],
             all_terminals: vec![],
             session_terms: HashMap::new(),
             others: vec![],
@@ -202,7 +222,6 @@ impl ServerState {
             folders: vec![],
             links: vec![],
             projects: projects::scan_projects(),
-            listings: HashMap::new(),
             reviews: HashMap::new(),
             looking: HashSet::new(),
             bots: bots::list_info(),
@@ -234,8 +253,9 @@ impl ServerState {
                 .map(|agent| AgentUpdateInfo { agent, version: None, state: AgentUpdateState::Idle })
                 .collect(),
             pending_sudo: Vec::new(),
-            remote_sudo: HashMap::new(),
-            sudo_pub_tx,
+            peers,
+            next_peer_req: 0,
+            pending_peer_ops: HashMap::new(),
             _dirty: dirty.clone(),
             transcripts: TranscriptHub::new(),
             term_hub,
@@ -243,10 +263,10 @@ impl ServerState {
         };
         st.load_folders();
         if let Ok(list) = hc::list() {
-            st.apply_terminals(list);
+            st.apply_local_terminals(list);
         }
         let shared = Arc::new(Mutex::new(st));
-        spawn_background_loops(shared.clone(), dirty, remote_patch_rx, sudo_pub_rx, rt.clone());
+        spawn_background_loops(shared.clone(), dirty, peer_ev_rx, rt.clone());
         let st_ver = shared.clone();
         rt.spawn(async move {
             let mut st = st_ver.lock().await;
@@ -255,25 +275,32 @@ impl ServerState {
         shared
     }
 
-    pub fn connect(&mut self, sink: ClientSink) -> ClientId {
+    pub fn connect(&mut self, sink: ClientSink, peer: bool) -> ClientId {
         let id = self.next_client;
         self.next_client += 1;
-        let snap = self.snapshot();
+        let snap = self.snapshot(peer);
         let _ = sink.send(ServerMsg::Snapshot(Box::new(snap)));
-        self.clients.insert(id, sink);
+        self.clients.insert(id, ClientConn { sink, peer });
         id
     }
 
     pub fn disconnect(&mut self, client: ClientId) {
-        self.clients.remove(&client);
+        let was_peer = self.clients.remove(&client).is_some_and(|c| c.peer);
         self.viewing.remove(&client);
         self.transcripts.disconnect(client);
         self.term_hub.disconnect(client);
+        if !was_peer {
+            self.peers.disconnect_client(client);
+        }
         self.prune_terminals();
     }
 
     fn broadcast(&mut self, msg: ServerMsg) {
-        self.clients.retain(|_, tx| tx.send(msg.clone()).is_ok());
+        self.clients.retain(|_, conn| conn.peer || conn.sink.send(msg.clone()).is_ok());
+    }
+
+    fn broadcast_peers(&mut self, msg: ServerMsg) {
+        self.clients.retain(|_, conn| !conn.peer || conn.sink.send(msg.clone()).is_ok());
     }
 
     /// Opens `images` in the windows viewing `session`, else in every window; returns how many
@@ -282,34 +309,75 @@ impl ServerState {
         use base64::Engine as _;
         let images = images.iter().map(|b| base64::engine::general_purpose::STANDARD.encode(b)).collect();
         let msg = ServerMsg::ShowImages { images };
-        let clients: Vec<ClientId> = self.clients.keys().copied().collect();
+        let clients: Vec<ClientId> = self.clients.iter().filter(|(_, c)| !c.peer).map(|(id, _)| *id).collect();
         image_windows(&clients, &self.viewing, session)
             .into_iter()
-            .filter(|c| self.clients.get(c).is_some_and(|tx| tx.send(msg.clone()).is_ok()))
+            .filter(|c| self.clients.get(c).is_some_and(|conn| conn.sink.send(msg.clone()).is_ok()))
             .count()
     }
 
-    fn send_to(&self, client: ClientId, msg: ServerMsg) {
-        if let Some(tx) = self.clients.get(&client) {
-            let _ = tx.send(msg);
+    fn send_to(&self, key: StreamKey, msg: ServerMsg) {
+        if let Some(conn) = self.clients.get(&key.0) {
+            let _ = conn.sink.for_stream(key.1).send(msg);
         }
     }
 
-    fn snapshot(&self) -> Snapshot {
+    pub fn peer_url(&self, peer: &str) -> Option<String> {
+        self.peers.url_of(peer).map(String::from)
+    }
+
+    pub fn peer_url_for_session(&self, id: &str) -> Option<String> {
+        let peer = self.peers.owner_of_session(id)?;
+        self.peers.url_of(peer).map(String::from)
+    }
+
+    fn snapshot(&self, peer: bool) -> Snapshot {
+        if peer {
+            return Snapshot {
+                server_version: env!("CARGO_PKG_VERSION").to_string(),
+                home: store::home(),
+                bots_dir: bots::dir(),
+                layout: Layout::default(),
+                layout_rev: 0,
+                sessions: self.local_session_views(),
+                terminals: self.local_terminals.clone(),
+                tasks: self.local_task_infos(),
+                links: self.links.clone(),
+                machines: vec![],
+                projects: self.projects.clone(),
+                claude_models: self.claude_models.clone(),
+                reviews: self.reviews.clone(),
+                bots: bots::list_info(),
+                pending_tasks: vec![],
+                probes: ProbesSnapshot::default(),
+                settings: SharedSettings::default(),
+                available_agents: crate::agent::installed(),
+                agent_updates: vec![],
+                sudo_requests: self.local_sudo_infos(),
+                listed: self.listed,
+                todos: vec![],
+                link_states: HashMap::new(),
+                issue_teams: vec![],
+                linear_url_key: None,
+                automations: self.automations.clone(),
+                timer: None,
+                timer_pairing: false,
+            };
+        }
         Snapshot {
             server_version: env!("CARGO_PKG_VERSION").to_string(),
             home: store::home(),
             bots_dir: bots::dir(),
             layout: self.layout.clone(),
             layout_rev: self.layout_rev,
-            sessions: self.session_views(),
+            sessions: self.all_session_views(),
             terminals: self.all_terminals.clone(),
-            tasks: self.task_infos(),
-            links: self.links.clone(),
-            machines: self.machine_statuses(),
+            tasks: self.all_task_infos(),
+            links: self.all_links(),
+            machines: self.peers.machine_statuses(),
             projects: self.projects.clone(),
             claude_models: self.claude_models.clone(),
-            reviews: self.reviews.clone(),
+            reviews: self.all_reviews(),
             bots: self.bots.clone(),
             pending_tasks: self.pending.clone(),
             probes: self.probes.clone(),
@@ -328,80 +396,99 @@ impl ServerState {
         }
     }
 
-    fn session_views(&self) -> Vec<SessionView> {
+    fn local_session_views(&self) -> Vec<SessionView> {
         self.sessions
             .iter()
             .map(|s| SessionView {
                 session: s.clone(),
                 activity_ms: session_activity_ms(s),
-                has_transcript: self.has_transcript(s),
+                has_transcript: store::transcript_path(&s.id).exists(),
                 starting: self.starting.contains_key(&s.id),
             })
             .collect()
     }
 
-    fn task_infos(&self) -> Vec<TaskInfo> {
+    fn all_session_views(&self) -> Vec<SessionView> {
+        let mut out = self.local_session_views();
+        for (_, data) in self.peers.iter() {
+            for view in &data.sessions {
+                if let Some(bot_name) = view.session.bot.as_deref()
+                    && self.bots.iter().any(|b| b.name == bot_name && b.machine.as_deref() != view.session.machine())
+                {
+                    continue;
+                }
+                out.push(view.clone());
+            }
+        }
+        out
+    }
+
+    fn local_task_infos(&self) -> Vec<TaskInfo> {
         self.folders
             .iter()
-            .map(|path| {
-                let repos = self.repo_names(path).unwrap_or_default();
-                let local = machine::split(path).0.is_none();
-                TaskInfo {
-                    path: path.clone(),
-                    repos,
-                    worktrees: if local { projects::own_worktrees(path).len() } else { 0 },
-                    modified_ms: modified_ms(path),
-                    issue: if local { projects::task_issue(path) } else { None },
-                    title: if local { projects::task_title(path) } else { None },
-                    automation: self.auto_tasks.get(path).cloned(),
-                }
+            .map(|path| TaskInfo {
+                path: path.clone(),
+                repos: forge::repo_names(path),
+                worktrees: projects::own_worktrees(path).len(),
+                modified_ms: modified_ms(path),
+                issue: projects::task_issue(path),
+                title: projects::task_title(path),
+                automation: self.auto_tasks.get(path).cloned(),
             })
             .collect()
     }
 
+    fn all_task_infos(&self) -> Vec<TaskInfo> {
+        let mut out = self.local_task_infos();
+        for (_, data) in self.peers.iter() {
+            out.extend(data.tasks.iter().cloned());
+        }
+        out
+    }
+
+    fn all_links(&self) -> Vec<(PathBuf, PathBuf)> {
+        let mut out = self.links.clone();
+        for (_, data) in self.peers.iter() {
+            out.extend(data.links.iter().cloned());
+        }
+        out
+    }
+
+    fn all_reviews(&self) -> HashMap<PathBuf, Vec<RepoStatus>> {
+        let mut out = self.reviews.clone();
+        for (_, data) in self.peers.iter() {
+            for (k, v) in &data.reviews {
+                out.insert(k.clone(), v.clone());
+            }
+        }
+        out
+    }
+
     fn agents_on(&self, machine: Option<&str>) -> Vec<Agent> {
-        let local = crate::agent::installed();
         match machine {
-            None => local,
+            None => crate::agent::installed(),
             Some(name) => self
-                .listings
-                .get(name)
-                .and_then(|res| res.as_ref().ok())
-                .map(|l| l.agents.clone().unwrap_or(local))
+                .peers
+                .iter()
+                .find(|(m, _)| *m == name)
+                .filter(|(_, d)| d.connected)
+                .map(|(_, d)| d.agents.clone())
                 .unwrap_or_default(),
         }
     }
 
     fn default_agent_on(&self, machine: Option<&str>) -> Agent {
-        let avail = self.agents_on(machine);
-        if avail.contains(&self.settings.agent) {
-            self.settings.agent
-        } else {
-            avail.first().copied().unwrap_or(self.settings.agent)
+        match machine {
+            None => {
+                let avail = crate::agent::installed();
+                if avail.contains(&self.settings.agent) {
+                    self.settings.agent
+                } else {
+                    avail.first().copied().unwrap_or(self.settings.agent)
+                }
+            }
+            Some(m) => self.peers.default_agent_on(m, self.settings.agent),
         }
-    }
-
-    fn machine_statuses(&self) -> Vec<MachineStatus> {
-        let local = crate::agent::installed();
-        let mut out: Vec<MachineStatus> = self
-            .listings
-            .iter()
-            .map(|(name, res)| MachineStatus {
-                name: name.clone(),
-                error: res.as_ref().err().cloned(),
-                agents: res
-                    .as_ref()
-                    .ok()
-                    .map(|l| l.agents.clone().unwrap_or_else(|| local.clone()))
-                    .unwrap_or_default(),
-                home: res.as_ref().ok().and_then(|l| l.home.clone()),
-                bots_dir: res.as_ref().ok().and_then(|l| l.bots_dir.clone()),
-                projects: res.as_ref().ok().map(|l| l.projects.clone()).unwrap_or_default(),
-                claude_models: res.as_ref().ok().map(|l| l.claude_models.clone()).unwrap_or_default(),
-            })
-            .collect();
-        out.sort_by(|a, b| a.name.cmp(&b.name));
-        out
     }
 
     fn emit_layout(&mut self) {
@@ -430,118 +517,44 @@ impl ServerState {
     }
 
     fn emit_sessions(&mut self) {
-        let sessions = self.session_views();
-        self.broadcast(ServerMsg::SessionsChanged { sessions });
+        let all = self.all_session_views();
+        let local = self.local_session_views();
+        self.broadcast(ServerMsg::SessionsChanged { sessions: all });
+        self.broadcast_peers(ServerMsg::SessionsChanged { sessions: local });
+    }
+
+    fn emit_terminals(&mut self) {
+        let all = self.all_terminals.clone();
+        let local = self.local_terminals.clone();
+        let listed = self.listed;
+        self.broadcast(ServerMsg::TerminalsChanged { terminals: all, listed });
+        self.broadcast_peers(ServerMsg::TerminalsChanged { terminals: local, listed });
     }
 
     fn emit_tasks(&mut self) {
-        let tasks = self.task_infos();
-        let links = self.links.clone();
-        let machines = self.machine_statuses();
+        let tasks = self.all_task_infos();
+        let links = self.all_links();
+        let machines = self.peers.machine_statuses();
         let projects = self.projects.clone();
         let claude_models = self.claude_models.clone();
-        self.broadcast(ServerMsg::TasksChanged { tasks, links, machines, projects, claude_models });
-    }
-
-    fn remote_legacy_sessions(&self, machine: &str) -> bool {
-        self.listings
-            .get(machine)
-            .is_some_and(|r| r.as_ref().is_ok_and(|l| l.sessions.is_none()))
-    }
-
-    fn sync_remote_session(&mut self, session: &Session, patch: machine::SessionPatch) {
-        let Some(machine) = session.machine().map(str::to_string) else { return };
-        if self.remote_legacy_sessions(&machine) {
-            return;
-        }
-        if !matches!(patch, machine::SessionPatch::Upsert { .. })
-            && session.title.is_empty()
-            && session.bot.is_none()
-        {
-            return;
-        }
-        *self.pending_remote_ops.entry(session.id.clone()).or_default() += 1;
-        self.remote_dirty_at.insert(session.id.clone(), Instant::now());
-        let _ = self.remote_patch_tx.send((machine, session.id.clone(), patch));
-    }
-
-    fn finish_remote_session_op(&mut self, id: &str, was_upsert: bool, succeeded: bool) {
-        if let Some(count) = self.pending_remote_ops.get_mut(id) {
-            if *count <= 1 {
-                self.pending_remote_ops.remove(id);
-            } else {
-                *count -= 1;
-            }
-        }
-        if was_upsert {
-            if succeeded {
-                self.needs_upsert.remove(id);
-            } else {
-                self.needs_upsert.insert(id.to_string());
-            }
-        }
-        self.remote_dirty_at.insert(id.to_string(), Instant::now());
-    }
-
-    fn refresh_remote_sessions(&mut self, poll_started: Instant) -> bool {
-        // Clear `needs_upsert` if the remote already has it, or retry once the machine is back.
-        let mut retries: Vec<(String, Session)> = Vec::new();
-        for (machine, res) in &self.listings {
-            let Some(incoming) = res.as_ref().ok().and_then(|l| l.sessions.as_deref()) else { continue };
-            for s in &self.sessions {
-                if s.machine() == Some(machine.as_str())
-                    && self.needs_upsert.contains(&s.id)
-                    && !self.pending_remote_ops.contains_key(&s.id)
-                {
-                    if incoming.iter().any(|r| r.id == s.id) {
-                        retries.push((String::new(), s.clone()));
-                    } else {
-                        retries.push((machine.clone(), s.clone()));
-                    }
-                }
-            }
-        }
-        for (machine, session) in retries {
-            if machine.is_empty() {
-                self.needs_upsert.remove(&session.id);
-            } else {
-                self.sync_remote_session(&session, machine::SessionPatch::upsert(&machine, &session));
-            }
-        }
-        let remote: Vec<(&str, &[Session])> = self
-            .listings
-            .iter()
-            .filter_map(|(m, res)| Some((m.as_str(), res.as_ref().ok()?.sessions.as_deref()?)))
-            .collect();
-        let mut protected: HashSet<String> = self.pending_remote_ops.keys().cloned().collect();
-        protected.extend(self.needs_upsert.iter().cloned());
-        for (id, at) in &self.remote_dirty_at {
-            if *at >= poll_started {
-                protected.insert(id.clone());
-            }
-        }
-        self.remote_dirty_at
-            .retain(|id, at| self.pending_remote_ops.contains_key(id) || *at >= poll_started);
-        reconcile_remote_sessions(&mut self.sessions, remote, &self.bots, &protected)
-    }
-
-    fn apply_incoming_session_patch(&mut self, patch: machine::SessionPatch) {
-        if patch.apply(&mut self.sessions) {
-            store::save(&self.sessions);
-            self.emit_sessions();
-            if self.listed {
-                let terms = self.all_terminals.clone();
-                self.apply_terminals(terms);
-                self.notify_changes();
-            }
-        }
+        self.broadcast(ServerMsg::TasksChanged { tasks, links, machines, projects: projects.clone(), claude_models: claude_models.clone() });
+        let local_tasks = self.local_task_infos();
+        let local_links = self.links.clone();
+        self.broadcast_peers(ServerMsg::TasksChanged {
+            tasks: local_tasks,
+            links: local_links,
+            machines: vec![],
+            projects,
+            claude_models,
+        });
     }
 
     fn refresh_bots(&mut self) -> bool {
         let remote: Vec<(&str, &[BotInfo])> = self
-            .listings
+            .peers
             .iter()
-            .filter_map(|(m, res)| Some((m.as_str(), res.as_ref().ok()?.bots.as_slice())))
+            .filter(|(_, d)| d.connected)
+            .map(|(m, d)| (m, d.bots.as_slice()))
             .collect();
         let (bots, conflicts) = merge_bots(bots::list_info(), remote);
         let new_conflicts: HashSet<(String, String)> = conflicts.into_iter().collect();
@@ -564,32 +577,25 @@ impl ServerState {
         self.refresh_bots();
         let bots = self.bots.clone();
         self.broadcast(ServerMsg::BotsChanged { bots });
+        self.broadcast_peers(ServerMsg::BotsChanged { bots: bots::list_info() });
     }
 
-    /// Folder (`<machine>:<path>` on another machine) where files dropped on a chat's composer in
-    /// the browser are saved: `uploads/<id>/` in the state folder of the machine the chat runs on.
+    /// Folder where files dropped on a local chat's composer in the browser are saved.
     pub fn uploads_dir(&self, id: &str) -> Result<PathBuf, String> {
-        let session = self.session(id).ok_or("no such chat")?;
-        Ok(self.state_of(session)?.join("uploads").join(id))
+        let _ = self.sessions.iter().find(|s| s.id == id).ok_or("no such chat")?;
+        Ok(store::state_dir().join("uploads").join(id))
     }
 
-    /// Folder (`<machine>:<path>` on another machine) holding a bot's `SOUL.md` and `MEMORY.md`.
+    /// Folder (`<machine>:<path>` on a peer) holding a bot's `SOUL.md` and `MEMORY.md`.
     pub fn bot_folder(&self, name: &str) -> Option<PathBuf> {
         if let Some(bot) = self.bots.iter().find(|b| b.name == name) {
             return match &bot.machine {
                 None => Some(bots::dir().join(name)),
-                Some(m) => self
-                    .listings
-                    .get(m)?
-                    .as_ref()
-                    .ok()?
-                    .bots_dir
-                    .as_ref()
-                    .map(|d| d.join(name)),
+                Some(_) => self.peers.bot_folder(name),
             };
         }
-        self.sessions
-            .iter()
+        self.all_sessions()
+            .into_iter()
             .rev()
             .find(|s| s.bot.as_deref() == Some(name) && !s.archived)
             .map(|s| s.cwd.clone())
@@ -599,15 +605,10 @@ impl ServerState {
         if path.starts_with(bots::dir()) {
             return true;
         }
-        if self
-            .listings
-            .values()
-            .flatten()
-            .any(|l| l.bots_dir.as_deref().is_some_and(|d| path.starts_with(d)))
-        {
+        if self.peers.iter().any(|(_, d)| d.bots_dir.as_deref().is_some_and(|b| path.starts_with(b))) {
             return true;
         }
-        self.sessions.iter().any(|s| s.bot.is_some() && s.folder() == path)
+        self.all_sessions().into_iter().any(|s| s.bot.is_some() && s.folder() == path)
     }
 
     fn reload_todos(&mut self) {
@@ -631,7 +632,7 @@ impl ServerState {
             .all()
             .into_iter()
             .filter_map(|(_, _, c)| match c {
-                Content::Terminal { address, .. } => Some(address),
+                Content::Terminal { address, .. } if machine::split_address(&address).0.is_none() => Some(address),
                 _ => None,
             })
             .collect();
@@ -641,48 +642,32 @@ impl ServerState {
     fn load_folders(&mut self) {
         self.folders = projects::task_folders();
         self.links = projects::links(&self.folders);
-        for listing in self.listings.values().flatten() {
-            self.folders.extend(listing.tasks.iter().map(|t| t.0.clone()));
-            self.links.extend(listing.links.iter().cloned());
-        }
     }
 
     fn repo_names(&self, task: &Path) -> Option<Vec<String>> {
-        let Some(m) = machine::split(task).0 else {
-            return Some(forge::repo_names(task));
-        };
-        let listing = self.listings.get(m)?.as_ref().ok()?;
-        Some(
-            listing
-                .tasks
+        if let (Some(m), _) = machine::split(task) {
+            return self
+                .peers
                 .iter()
-                .find(|t| t.0 == task)
-                .map(|t| t.1.clone())
-                .unwrap_or_default(),
-        )
-    }
-
-    fn state_of(&self, s: &Session) -> Result<PathBuf, String> {
-        match s.machine() {
-            None => Ok(store::state_dir()),
-            Some(m) => match self.listings.get(m) {
-                Some(listing) => listing.as_ref().map(|l| l.state.clone()).map_err(Clone::clone),
-                None => Err(format!("{m} is not connected")),
-            },
+                .find(|(peer, _)| *peer == m)
+                .and_then(|(_, d)| d.tasks.iter().find(|t| t.path == task).map(|t| t.repos.clone()));
         }
+        Some(forge::repo_names(task))
     }
 
-    fn transcript_of(&self, id: &str) -> Option<PathBuf> {
-        let s = self.session(id)?;
-        Some(transcript_path(&self.state_of(s).ok()?, id))
-    }
-
-    fn has_transcript(&self, s: &Session) -> bool {
-        s.machine().is_some() || store::transcript_path(&s.id).exists()
+    fn local_transcript(&self, id: &str) -> Option<PathBuf> {
+        self.sessions.iter().any(|s| s.id == id).then(|| transcript_path(&store::state_dir(), id))
     }
 
     fn session(&self, id: &str) -> Option<&Session> {
-        self.sessions.iter().find(|s| s.id == id)
+        self.sessions.iter().find(|s| s.id == id).or_else(|| self.peers.session(id))
+    }
+
+    fn all_sessions(&self) -> Vec<&Session> {
+        self.sessions
+            .iter()
+            .chain(self.peers.iter().flat_map(|(_, d)| d.sessions.iter().map(|v| &v.session)))
+            .collect()
     }
 
     fn live_or_starting(&self, id: &str) -> bool {
@@ -700,8 +685,8 @@ impl ServerState {
 
     pub(crate) fn listed_sessions(&self, all: bool) -> Vec<control::ListedSession> {
         let mut items: Vec<(bool, control::ListedSession)> = self
-            .sessions
-            .iter()
+            .all_sessions()
+            .into_iter()
             .filter(|s| !s.archived)
             .filter_map(|s| {
                 let live = self.live_or_starting(&s.id);
@@ -710,7 +695,10 @@ impl ServerState {
                 }
                 let folder = s.folder();
                 let address = self.session_terms.get(&s.id).filter(|t| t.live()).map(|t| t.address.clone());
-                let repos = match self.reviews.get(folder) {
+                let reviews = self.reviews.get(folder).or_else(|| {
+                    self.peers.iter().find_map(|(_, d)| d.reviews.get(folder))
+                });
+                let repos = match reviews {
                     Some(list) if !list.is_empty() => list
                         .iter()
                         .map(|r| match &r.branch {
@@ -750,46 +738,58 @@ impl ServerState {
         items.into_iter().map(|(_, item)| item).collect()
     }
 
-    /// Fills in titles programs set since the last list; whether any changed.
+    /// Fills in titles local programs set since the last list; whether any changed.
     fn refill_titles(&mut self) -> bool {
         let mut changed = false;
-        for t in &mut self.all_terminals {
+        for t in &mut self.local_terminals {
             let title = self.term_hub.title(&t.address);
             if t.title != title {
                 t.title = title;
                 changed = true;
             }
         }
+        if changed {
+            self.rebuild_terminals();
+        }
         changed
     }
 
-    fn apply_terminals(&mut self, mut list: Vec<TerminalInfo>) {
+    fn apply_local_terminals(&mut self, mut list: Vec<TerminalInfo>) {
         name_splits(&mut list, &self.sessions);
         for t in &mut list {
             t.cwd = projects::through_links(&t.cwd, &self.links);
             t.title = self.term_hub.title(&t.address);
         }
-        self.all_terminals = list.clone();
-        self.session_terms.clear();
+        self.local_terminals = list;
         self.listed = true;
-        let names: Vec<(Option<&str>, String)> = self
-            .sessions
-            .iter()
-            .map(|s| (s.machine(), hc::terminal_name(s)))
+        self.rebuild_terminals();
+    }
+
+    fn rebuild_terminals(&mut self) {
+        let mut merged = self.local_terminals.clone();
+        for (_, data) in self.peers.iter() {
+            merged.extend(data.terminals.iter().cloned());
+        }
+        self.all_terminals = merged.clone();
+        self.session_terms.clear();
+        let all_sessions: Vec<(String, Option<String>, String)> = self
+            .all_sessions()
+            .into_iter()
+            .map(|s| (s.id.clone(), s.machine().map(String::from), hc::terminal_name(s)))
             .collect();
-        let is = |t: &TerminalInfo, (m, name): &(Option<&str>, String)| {
-            t.machine() == *m && t.name.as_deref() == Some(name.as_str())
+        let is = |t: &TerminalInfo, (_, m, name): &(String, Option<String>, String)| {
+            t.machine() == m.as_deref() && t.name.as_deref() == Some(name.as_str())
         };
-        for (s, name) in self.sessions.iter().zip(&names) {
-            let named: Vec<&TerminalInfo> = list.iter().filter(|t| is(t, name)).collect();
+        for entry in &all_sessions {
+            let named: Vec<&TerminalInfo> = merged.iter().filter(|t| is(t, entry)).collect();
             if let Some(t) = named.iter().find(|t| t.live()).or(named.first()) {
-                self.session_terms.insert(s.id.clone(), (*t).clone());
+                self.session_terms.insert(entry.0.clone(), (*t).clone());
             }
         }
-        self.finished = list.iter().filter(|t| !t.live()).cloned().collect();
-        self.others = list
+        self.finished = merged.iter().filter(|t| !t.live()).cloned().collect();
+        self.others = merged
             .into_iter()
-            .filter(|t| t.live() && !names.iter().any(|n| is(t, n)))
+            .filter(|t| t.live() && !all_sessions.iter().any(|n| is(t, n)))
             .collect();
         let others = &self.others;
         self.layout.seen.retain(|a, _| others.iter().any(|t| t.address == *a));
@@ -821,15 +821,16 @@ impl ServerState {
 
     fn tasks_ordered(&self) -> Vec<PathBuf> {
         let mut tasks: Vec<(u64, PathBuf)> = self
-            .folders
-            .iter()
-            .map(|f| (modified_ms(f), f.clone()))
+            .all_task_infos()
+            .into_iter()
+            .map(|t| (t.modified_ms, t.path))
             .collect();
-        for s in self.sessions.iter().filter(|s| !s.archived && s.bot.is_none()) {
-            let at = session_activity_ms(s);
-            match tasks.iter_mut().find(|t| t.1 == s.folder()) {
+        for view in self.all_session_views().into_iter().filter(|v| !v.session.archived && v.session.bot.is_none()) {
+            let at = view.activity_ms;
+            let folder = view.session.folder();
+            match tasks.iter_mut().find(|t| t.1 == folder) {
                 Some(t) => t.0 = t.0.max(at),
-                None => tasks.push((at, s.folder().to_path_buf())),
+                None => tasks.push((at, folder.to_path_buf())),
             }
         }
         for task in self.layout.tabs.iter().filter_map(|t| t.task.as_ref()) {
@@ -884,29 +885,27 @@ impl ServerState {
     }
 
     fn start_session(&mut self, shared: &SharedState, id: &str, first: Option<String>, mut resume: bool) -> Result<(), String> {
-        let Some(session) = self.session(id) else { return Ok(()) };
-        let state = self.state_of(session)?;
-        // A bot follows the setting each time it starts, afresh when that changes how it runs; one
-        // on another machine follows that machine's setting, so it runs as its own record says.
+        let Some(session) = self.sessions.iter().find(|s| s.id == id) else { return Ok(()) };
         let agent_cli = self.settings.agent_cli;
-        if let Some(s) = self
-            .sessions
-            .iter_mut()
-            .find(|s| s.id == id && s.bot.is_some() && s.machine().is_none() && s.cli != agent_cli)
+        if session.bot.is_some() && session.cli != agent_cli
+            && let Some(s) = self.sessions.iter_mut().find(|s| s.id == id)
         {
             s.cli = agent_cli;
             resume = false;
             store::save(&self.sessions);
         }
-        let session = self.session(id).expect("found above").clone();
-        let first = first.map(|text| (store::session_file(&state, id, "first"), text));
+        let session = self.sessions.iter().find(|s| s.id == id).expect("found above").clone();
+        let first = first.map(|text| (store::session_file(&store::state_dir(), id, "first"), text));
         self.starting.insert(id.to_string(), Instant::now());
         self.emit_sessions();
         let shared = shared.clone();
         self.rt.spawn(async move {
             let res = tokio::task::spawn_blocking(move || {
                 if let Some((path, text)) = first {
-                    machine::write(&path, text.as_bytes())?;
+                    if let Some(parent) = path.parent() {
+                        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+                    }
+                    std::fs::write(&path, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
                 }
                 hc::start(&session, resume).map(|_| ())
             })
@@ -920,18 +919,53 @@ impl ServerState {
         Ok(())
     }
 
+    fn alloc_peer_req(&mut self, op: PendingPeerOp) -> u64 {
+        self.next_peer_req += 1;
+        let id = self.next_peer_req;
+        self.pending_peer_ops.insert(id, op);
+        id
+    }
+
     fn start_shell(&mut self, shared: &SharedState, pane: u64, cwd: PathBuf) {
+        if let (Some(peer), remote_cwd) = machine::split(&cwd) {
+            let peer = peer.to_string();
+            let remote_cwd = remote_cwd.to_path_buf();
+            let request_id = self.alloc_peer_req(PendingPeerOp::Shell { peer: peer.clone(), pane, split_task: None });
+            if let Err(e) = self.peers.send(&peer, ClientMsg::PeerOpenShell { request_id, cwd: Some(remote_cwd), code: None }) {
+                self.pending_peer_ops.remove(&request_id);
+                self.broadcast(ServerMsg::Error { message: e });
+            }
+            return;
+        }
         self.start_shell_with(shared, pane, move || hc::shell(&cwd), |_, _, _| {});
     }
 
     fn start_shell_home(&mut self, shared: &SharedState, pane: u64, machine: Option<String>) {
-        self.start_shell_with(shared, pane, move || hc::shell_home(machine.as_deref()), |_, _, _| {});
+        if let Some(peer) = machine {
+            let request_id = self.alloc_peer_req(PendingPeerOp::Shell { peer: peer.clone(), pane, split_task: None });
+            if let Err(e) = self.peers.send(&peer, ClientMsg::PeerOpenShell { request_id, cwd: None, code: None }) {
+                self.pending_peer_ops.remove(&request_id);
+                self.broadcast(ServerMsg::Error { message: e });
+            }
+            return;
+        }
+        self.start_shell_with(shared, pane, hc::shell_home, |_, _, _| {});
     }
 
     /// Starts fish in `session`'s folder in `pane`, which joins the session's task, and types
     /// `code` into it (a code block's Run).
     fn run_code(&mut self, shared: &SharedState, pane: u64, session: &Session, code: String) {
         let (cwd, task) = (session.cwd.clone(), session.task.clone());
+        if let (Some(peer), remote_cwd) = machine::split(&cwd) {
+            let peer = peer.to_string();
+            let remote_cwd = remote_cwd.to_path_buf();
+            let request_id = self.alloc_peer_req(PendingPeerOp::Shell { peer: peer.clone(), pane, split_task: task });
+            if let Err(e) = self.peers.send(&peer, ClientMsg::PeerOpenShell { request_id, cwd: Some(remote_cwd), code: Some(code) }) {
+                self.pending_peer_ops.remove(&request_id);
+                self.broadcast(ServerMsg::Error { message: e });
+            }
+            return;
+        }
         self.start_shell_with(shared, pane, move || hc::fish(&cwd), move |st, shared, address| {
             if let Some(task) = task {
                 st.layout.split_tasks.insert(address.to_string(), task);
@@ -968,6 +1002,10 @@ impl ServerState {
     }
 
     fn end_session(&self, shared: &SharedState, id: &str) {
+        if let Some(peer) = self.peers.owner_of_session(id) {
+            let _ = self.peers.send(peer, ClientMsg::End { session: id.to_string() });
+            return;
+        }
         if let Some(t) = self.session_terms.get(id).filter(|t| t.live()) {
             let address = t.address.clone();
             spawn_hc_bg(shared, &self.rt, move || hc::kill(&address));
@@ -989,7 +1027,7 @@ impl ServerState {
             if let Err(message) = ended { return st.broadcast(ServerMsg::Error { message }) }
             if !set_cli(&mut st.sessions, &id, cli) { return }
             store::save(&st.sessions);
-            let resume = st.session(&id).is_some_and(|s| st.has_transcript(s));
+            let resume = store::transcript_path(&id).exists();
             if let Err(message) = st.start_session(&shared, &id, None, resume) {
                 st.broadcast(ServerMsg::Error { message });
             }
@@ -997,20 +1035,22 @@ impl ServerState {
     }
 
     fn retire_session(&mut self, shared: &SharedState, id: &str) {
+        if let Some(peer) = self.peers.owner_of_session(id) {
+            let _ = self.peers.send(peer, ClientMsg::Archive { session: id.to_string() });
+            return;
+        }
         self.end_session(shared, id);
         let archived = self
             .sessions
             .iter_mut()
             .find(|s| s.id == id && s.bot.is_none())
-            .and_then(|s| {
-                if s.archived { return None }
+            .is_some_and(|s| {
+                if s.archived { return false }
                 s.archived = true;
-                Some(s.clone())
+                true
             });
-        if let Some(session) = archived {
+        if archived {
             store::save(&self.sessions);
-            let id = session.id.clone();
-            self.sync_remote_session(&session, machine::SessionPatch::SetArchived { id, archived: true });
         }
     }
 
@@ -1024,8 +1064,12 @@ impl ServerState {
                         && matches!(&p.2, Content::Terminal { address: a, .. } if a == address)
                 })
             {
-                let address = address.clone();
-                spawn_hc_bg(shared, &self.rt, move || hc::kill(&address));
+                if let (Some(peer), local_addr) = machine::split_address(address) {
+                    let _ = self.peers.send(peer, ClientMsg::PeerKillTerminal { address: local_addr.to_string() });
+                } else {
+                    let address = address.clone();
+                    spawn_hc_bg(shared, &self.rt, move || hc::kill(&address));
+                }
             }
         }
     }
@@ -1075,7 +1119,10 @@ impl ServerState {
         }
     }
 
-    fn place_split(&mut self, split: Split) {
+    fn place_split(&mut self, split: Split, from_peer: bool) {
+        if !from_peer {
+            self.broadcast_peers(ServerMsg::PeerSplit { split: split.clone() });
+        }
         let session = split.session.as_deref().and_then(|id| self.session(id)).cloned();
         if let Some(task) = session.as_ref().and_then(|s| s.task.clone()) {
             self.layout.split_tasks.insert(split.address.clone(), task);
@@ -1098,11 +1145,11 @@ impl ServerState {
         for (_, _, content) in self.layout.all() {
             let Content::Terminal { address, .. } = content else { continue };
             if self.replacing.contains(&address) { continue }
-            let Some((true, attached)) = self.term_hub.status(&address) else { continue };
-            if self.others.iter().chain(self.session_terms.values()).any(|t| t.address == address && t.live()) {
+            if machine::split_address(&address).0.is_some() {
                 continue;
             }
-            if address.split_once('/').is_some_and(|(m, _)| !self.listings.contains_key(m)) {
+            let Some((true, attached)) = self.term_hub.status(&address) else { continue };
+            if self.others.iter().chain(self.session_terms.values()).any(|t| t.address == address && t.live()) {
                 continue;
             }
             let exited = self
@@ -1132,7 +1179,7 @@ impl ServerState {
             }
         }
         for id in ended {
-            let Some(path) = self.transcript_of(&id) else { continue };
+            let Some(path) = self.local_transcript(&id) else { continue };
             let s = self.sessions.iter().find(|s| s.id == id).expect("listed");
             let before_title = s.title.clone();
             let in_task = s.task.is_some();
@@ -1183,8 +1230,8 @@ impl ServerState {
     }
 
     fn badge_count(&self) -> u32 {
-        self.sessions
-            .iter()
+        self.all_sessions()
+            .into_iter()
             .filter(|s| !s.archived)
             .filter(|s| {
                 let raw = Status::of(self.word(&s.id));
@@ -1234,14 +1281,21 @@ impl ServerState {
         }
     }
 
+    fn emit_reviews(&mut self, task: PathBuf, repos: Vec<RepoStatus>) {
+        let local = machine::split(&task).0.is_none();
+        self.broadcast(ServerMsg::ReviewsChanged { task: task.clone(), repos: repos.clone() });
+        if local {
+            self.broadcast_peers(ServerMsg::ReviewsChanged { task, repos });
+        }
+    }
+
     fn review_new_repos(&mut self, shared: &SharedState) {
         let changed: Vec<PathBuf> = self
             .reviews
             .iter()
             .filter(|(t, _)| !self.looking.contains(*t))
             .filter(|(t, known)| {
-                self.repo_names(t)
-                    .is_some_and(|names| names != known.iter().map(|r| r.repo.clone()).collect::<Vec<_>>())
+                forge::repo_names(t) != known.iter().map(|r| r.repo.clone()).collect::<Vec<_>>()
             })
             .map(|(t, _)| t.clone())
             .collect();
@@ -1251,67 +1305,171 @@ impl ServerState {
     }
 
     fn spawn_reviews(&self, shared: &SharedState, tasks: Vec<PathBuf>) {
-        let pairs: Vec<(PathBuf, Vec<String>)> = tasks
-            .into_iter()
-            .map(|t| {
-                let names = self.repo_names(&t).unwrap_or_default();
-                (t, names)
-            })
-            .collect();
         let shared = shared.clone();
         self.rt.spawn(async move {
-            for (t, names) in pairs {
+            for t in tasks {
                 let t_bg = t.clone();
-                let repos = tokio::task::spawn_blocking(move || machine::reviews(&t_bg, &names))
+                let repos = tokio::task::spawn_blocking(move || forge::statuses(&t_bg))
                     .await
                     .unwrap_or_default();
                 let mut st = shared.lock().await;
                 st.looking.remove(&t);
                 st.reviews.insert(t.clone(), repos.clone());
-                st.broadcast(ServerMsg::ReviewsChanged { task: t, repos });
+                st.emit_reviews(t, repos);
             }
         });
     }
 
     pub fn handle_client(&mut self, shared: &SharedState, client: ClientId, msg: ClientMsg) {
+        self.handle_stream(shared, (client, 0), msg);
+    }
+
+    fn handle_stream(&mut self, shared: &SharedState, key: StreamKey, msg: ClientMsg) {
+        let client = key.0;
         match msg {
+            ClientMsg::PeerWrap { stream, msg } => {
+                self.handle_stream(shared, (client, stream), *msg);
+            }
+            ClientMsg::PeerClientDisconnected { stream } => {
+                self.transcripts.disconnect_stream((client, stream));
+                self.term_hub.disconnect_stream((client, stream));
+            }
+            ClientMsg::PeerOpenShell { request_id, cwd, code } => {
+                let shared = shared.clone();
+                self.rt.spawn(async move {
+                    let res = tokio::task::spawn_blocking(move || {
+                        let addr = match (&cwd, &code) {
+                            (Some(dir), Some(_)) => hc::fish(dir)?,
+                            (Some(dir), None) => hc::shell(dir)?,
+                            (None, _) => hc::shell_home()?,
+                        };
+                        if let Some(code) = code {
+                            hc::send(&addr, &code, false)?;
+                        }
+                        Ok(addr)
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(e.to_string()));
+                    shared.lock().await.send_to(key, ServerMsg::PeerShellOpened { request_id, result: res });
+                });
+            }
+            ClientMsg::PeerCreateChat { request_id, task, agent, model, effort, mode, prompt } => {
+                let mode = chosen(mode).or_else(|| self.settings.mode.clone());
+                let id = self.new_chat(task.clone(), Some(task), agent, chosen(model), chosen(effort), mode.as_deref());
+                let res = match prompt {
+                    Some(text) => self.send_message(shared, &id, text, false).map(|()| id),
+                    None if self.settings.agent_cli => self.start_session(shared, &id, None, false).map(|()| id),
+                    None => Ok(id),
+                };
+                self.send_to(key, ServerMsg::PeerChatCreated { request_id, result: res });
+            }
+            ClientMsg::PeerCreateTask { request_id, text, images, agent, model, effort, mode, projects } => {
+                self.create_local_task(shared, text, images, agent, model, effort, mode, projects, None, None, Some((key, request_id)));
+            }
+            ClientMsg::PeerCreateBot { request_id, name, agent, open_only } => {
+                if !open_only {
+                    if !bots::valid_name(&name) {
+                        self.send_to(key, ServerMsg::PeerBotCreated { request_id, result: Err("a bot name is a-z, 0-9 and -".into()) });
+                        return;
+                    }
+                    if bots::list_info().iter().any(|b| b.name == name) {
+                        self.send_to(key, ServerMsg::PeerBotCreated { request_id, result: Err(format!("{name} already exists")) });
+                        return;
+                    }
+                    if !crate::agent::installed().contains(&agent) {
+                        self.send_to(key, ServerMsg::PeerBotCreated { request_id, result: Err("Selected agent is not available on this machine".into()) });
+                        return;
+                    }
+                    if let Err(e) = bots::create(&name, agent) {
+                        self.send_to(key, ServerMsg::PeerBotCreated { request_id, result: Err(e) });
+                        return;
+                    }
+                    self.emit_bots();
+                }
+                match self.local_bot_session(&name) {
+                    Some((id, created)) => {
+                        if (created || self.listed) && !self.live_or_starting(&id) {
+                            let resume = store::transcript_path(&id).exists();
+                            let _ = self.start_session(shared, &id, None, resume);
+                        }
+                        self.send_to(key, ServerMsg::PeerBotCreated { request_id, result: Ok(id) });
+                    }
+                    None => {
+                        self.send_to(key, ServerMsg::PeerBotCreated { request_id, result: Err(format!("Bot {name}: not found")) });
+                    }
+                }
+            }
+            ClientMsg::PeerKillTerminal { address } => {
+                spawn_hc_bg(shared, &self.rt, move || hc::kill(&address));
+            }
             ClientMsg::Layout(op) => self.handle_layout(shared, op),
             ClientMsg::SendMessage { session: id, line, force } => {
+                if let Some(peer) = self.peers.owner_of_session(&id) {
+                    if let Err(e) = self.peers.send_wrapped(peer, client, ClientMsg::SendMessage { session: id, line, force }) {
+                        self.send_to(key, ServerMsg::Error { message: e });
+                    }
+                    return;
+                }
                 if let Err(e) = self.send_message(shared, &id, line, force) {
-                    self.send_to(client, ServerMsg::Error { message: e });
+                    self.send_to(key, ServerMsg::Error { message: e });
                 }
             }
             ClientMsg::SetSessionOption { session: id, option, value } => {
+                if let Some(peer) = self.peers.owner_of_session(&id) {
+                    let _ = self.peers.send(peer, ClientMsg::SetSessionOption { session: id, option, value });
+                    return;
+                }
                 self.set_option(shared, &id, option, value);
             }
             ClientMsg::SetAutoTitle { session: id, title } => {
+                if let Some(peer) = self.peers.owner_of_session(&id) {
+                    let _ = self.peers.send(peer, ClientMsg::SetAutoTitle { session: id, title });
+                    return;
+                }
                 if let Some(s) = self.sessions.iter_mut().find(|s| s.id == id && s.bot.is_none())
                     && !(s.titled && s.title == title)
                 {
-                    s.title = title.clone();
+                    s.title = title;
                     s.titled = true;
-                    let session = s.clone();
                     store::save(&self.sessions);
                     self.emit_sessions();
-                    self.sync_remote_session(
-                        &session,
-                        machine::SessionPatch::SetTitle { id, title, titled: true, only_if_untitled: false },
-                    );
                 }
             }
-            ClientMsg::Rename { session: id, title } => self.rename(shared, &id, title.trim()),
+            ClientMsg::Rename { session: id, title } => {
+                if let Some(peer) = self.peers.owner_of_session(&id) {
+                    let _ = self.peers.send(peer, ClientMsg::Rename { session: id, title });
+                    return;
+                }
+                self.rename(shared, &id, title.trim());
+            }
             ClientMsg::Interrupt { session: id } => {
+                if let Some(peer) = self.peers.owner_of_session(&id) {
+                    let _ = self.peers.send(peer, ClientMsg::Interrupt { session: id });
+                    return;
+                }
                 if let Some(t) = self.session_terms.get(&id).filter(|t| t.live()) {
                     let addr = t.address.clone();
                     spawn_hc_bg(shared, &self.rt, move || hc::interrupt(&addr));
                 }
             }
-            ClientMsg::DropUnsent { session: id, uuid } => self.drop_unsent(shared, &id, &uuid),
+            ClientMsg::DropUnsent { session: id, uuid } => {
+                if let Some(peer) = self.peers.owner_of_session(&id) {
+                    let _ = self.peers.send(peer, ClientMsg::DropUnsent { session: id, uuid });
+                    return;
+                }
+                self.drop_unsent(shared, &id, &uuid);
+            }
             ClientMsg::Resume { session: id } => {
+                if let Some(peer) = self.peers.owner_of_session(&id) {
+                    if let Err(e) = self.peers.send_wrapped(peer, client, ClientMsg::Resume { session: id }) {
+                        self.send_to(key, ServerMsg::Error { message: e });
+                    }
+                    return;
+                }
                 if !self.listed || self.live_or_starting(&id) { return }
-                let Some(resume) = self.session(&id).map(|s| self.has_transcript(s)) else { return };
+                let resume = store::transcript_path(&id).exists();
                 if let Err(e) = self.start_session(shared, &id, None, resume) {
-                    self.send_to(client, ServerMsg::Error { message: e });
+                    self.send_to(key, ServerMsg::Error { message: e });
                 }
             }
             ClientMsg::End { session: id } => self.end_session(shared, &id),
@@ -1328,24 +1486,29 @@ impl ServerState {
                 self.emit_layout();
             }
             ClientMsg::Unarchive { session: id } => {
-                let unarchived = self.sessions.iter_mut().find(|s| s.id == id).and_then(|s| {
-                    if !s.archived { return None }
+                if let Some(peer) = self.peers.owner_of_session(&id) {
+                    let task = self.session(&id).map(|s| s.folder().to_path_buf());
+                    let _ = self.peers.send(peer, ClientMsg::Unarchive { session: id.clone() });
+                    self.open_content(task.as_deref(), Content::Chat(id));
+                    return;
+                }
+                let unarchived = self.sessions.iter_mut().find(|s| s.id == id).is_some_and(|s| {
+                    if !s.archived { return false }
                     s.archived = false;
-                    Some(s.clone())
+                    true
                 });
-                if let Some(session) = unarchived {
+                if unarchived {
                     store::save(&self.sessions);
                     self.emit_sessions();
-                    let sid = session.id.clone();
-                    self.sync_remote_session(&session, machine::SessionPatch::SetArchived { id: sid, archived: false });
                 }
-                if self.listed && !self.live_or_starting(&id)
-                    && let Some(resume) = self.session(&id).map(|s| self.has_transcript(s))
-                {
+                if self.listed && !self.live_or_starting(&id) {
+                    let resume = store::transcript_path(&id).exists();
                     let _ = self.start_session(shared, &id, None, resume);
                 }
-                let task = self.session(&id).map(|s| s.folder().to_path_buf());
-                self.open_content(task.as_deref(), Content::Chat(id));
+                if !self.clients.get(&client).is_some_and(|c| c.peer) {
+                    let task = self.session(&id).map(|s| s.folder().to_path_buf());
+                    self.open_content(task.as_deref(), Content::Chat(id));
+                }
             }
             ClientMsg::CreateTask { text, images, agent, model, effort, mode, machine: on, projects, area } => {
                 // The dialog opens with its last choices; `waddle task new` leaves them alone.
@@ -1359,20 +1522,42 @@ impl ServerState {
                 self.emit_pending();
             }
             ClientMsg::RemoveTask { task, trash_leftovers } => {
-                self.remove_task(shared, Remover::Client(client), task, trash_leftovers);
+                if let (Some(peer), remote_task) = machine::split(&task) {
+                    let peer = peer.to_string();
+                    let remote_task = remote_task.to_path_buf();
+                    if let Err(e) = self.peers.send_wrapped(&peer, client, ClientMsg::RemoveTask { task: remote_task, trash_leftovers }) {
+                        self.send_to(key, ServerMsg::Error { message: e });
+                    }
+                    return;
+                }
+                self.remove_task(shared, Remover::Client(key), task, trash_leftovers);
             }
             ClientMsg::SetTaskIssue { task, issue } => {
+                if let (Some(peer), remote_task) = machine::split(&task) {
+                    let peer = peer.to_string();
+                    if let Err(message) = self.peers.send_wrapped(&peer, client, ClientMsg::SetTaskIssue { task: remote_task.to_path_buf(), issue }) {
+                        self.send_to(key, ServerMsg::Error { message });
+                    }
+                    return;
+                }
                 if let Err(message) = self.set_task_meta(TaskField::Issue, &task, issue.as_deref()) {
-                    self.send_to(client, ServerMsg::Error { message });
+                    self.send_to(key, ServerMsg::Error { message });
                 }
             }
             ClientMsg::SetTaskTitle { task, title } => {
+                if let (Some(peer), remote_task) = machine::split(&task) {
+                    let peer = peer.to_string();
+                    if let Err(message) = self.peers.send_wrapped(&peer, client, ClientMsg::SetTaskTitle { task: remote_task.to_path_buf(), title }) {
+                        self.send_to(key, ServerMsg::Error { message });
+                    }
+                    return;
+                }
                 if let Err(message) = self.set_task_meta(TaskField::Title, &task, title.as_deref()) {
-                    self.send_to(client, ServerMsg::Error { message });
+                    self.send_to(key, ServerMsg::Error { message });
                 }
             }
             ClientMsg::CreateBot { name, agent, machine, area } => {
-                self.create_bot(shared, client, name, agent, machine, area);
+                self.create_bot(shared, key, name, agent, machine, area);
             }
             ClientMsg::RemoveBot { name } => {
                 self.remove_bot(shared, name);
@@ -1382,39 +1567,54 @@ impl ServerState {
                     Ok(c) => (Some(schedules::describe(cron.trim())), c.next_after(store::now_ms() as i64 / 1000), None),
                     Err(e) => (None, None, Some(e)),
                 };
-                self.send_to(client, ServerMsg::CronChecked { cron, schedule, next_run, error });
+                self.send_to(key, ServerMsg::CronChecked { cron, schedule, next_run, error });
             }
             ClientMsg::SaveAutomation { bot, index, old_cron, old_prompt, cron, prompt } => {
+                if let Some(peer) = self.peers.owner_of_bot(&bot) {
+                    if let Err(e) = self.peers.send_wrapped(peer, client, ClientMsg::SaveAutomation { bot, index, old_cron, old_prompt, cron, prompt }) {
+                        self.send_to(key, ServerMsg::AutomationSaved { error: Some(e) });
+                    }
+                    return;
+                }
                 let folder = self.bot_folder(&bot);
                 let (shared, saved) = (shared.clone(), self.schedules_saved.clone());
                 self.rt.spawn(async move {
                     let res = tokio::task::spawn_blocking(move || {
                         let path = folder.ok_or(format!("no bot {bot}"))?.join(schedules::FILE);
-                        let text = machine::read(&path)?;
+                        let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
                         let text = schedules::rewrite(&text, index, (&old_cron, &old_prompt), &cron, &prompt)
                             .map_err(|e| format!("{}: {e}", path.display()))?;
-                        machine::write(&path, text.as_bytes())
+                        std::fs::write(&path, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
                     }).await.unwrap_or_else(|e| Err(e.to_string()));
                     if res.is_ok() { saved.notify_one() }
-                    shared.lock().await.send_to(client, ServerMsg::AutomationSaved { error: res.err() });
+                    shared.lock().await.send_to(key, ServerMsg::AutomationSaved { error: res.err() });
                 });
             }
             ClientMsg::AddBotAutomation { bot, cron, prompt } => {
+                if let Some(peer) = self.peers.owner_of_bot(&bot) {
+                    if let Err(e) = self.peers.send_wrapped(peer, client, ClientMsg::AddBotAutomation { bot, cron, prompt }) {
+                        self.send_to(key, ServerMsg::AutomationSaved { error: Some(e) });
+                    }
+                    return;
+                }
                 let folder = self.bot_folder(&bot);
                 let (shared, saved) = (shared.clone(), self.schedules_saved.clone());
                 self.rt.spawn(async move {
                     let res = tokio::task::spawn_blocking(move || {
                         let path = folder.ok_or(format!("no bot {bot}"))?.join(schedules::FILE);
-                        // A remote read can't tell a missing file from a failure, so only a local one may be missing.
-                        let text = match machine::read(&path) {
-                            Err(_) if machine::split(&path).0.is_none() && !path.exists() => String::new(),
-                            read => read?,
+                        let text = if path.exists() {
+                            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?
+                        } else {
+                            String::new()
                         };
                         let text = schedules::append(&text, &cron, &prompt).map_err(|e| format!("{}: {e}", path.display()))?;
-                        machine::write(&path, text.as_bytes())
+                        if let Some(parent) = path.parent() {
+                            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+                        }
+                        std::fs::write(&path, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
                     }).await.unwrap_or_else(|e| Err(e.to_string()));
                     if res.is_ok() { saved.notify_one() }
-                    shared.lock().await.send_to(client, ServerMsg::AutomationSaved { error: res.err() });
+                    shared.lock().await.send_to(key, ServerMsg::AutomationSaved { error: res.err() });
                 });
             }
             ClientMsg::SaveTaskAutomation { old, automation } => {
@@ -1423,7 +1623,7 @@ impl ServerState {
                     let res = tokio::task::spawn_blocking(move || automations::save(old.as_ref(), &automation))
                         .await.unwrap_or_else(|e| Err(e.to_string()));
                     if res.is_ok() { saved.notify_one() }
-                    shared.lock().await.send_to(client, ServerMsg::AutomationSaved { error: res.err() });
+                    shared.lock().await.send_to(key, ServerMsg::AutomationSaved { error: res.err() });
                 });
             }
             ClientMsg::RunAutomation { name } => match automations::read(&name) {
@@ -1431,7 +1631,7 @@ impl ServerState {
                     self.start_run(shared, &a, store::now_ms() as i64 / 1000);
                     self.automations_saved.notify_one();
                 }
-                Err(message) => self.send_to(client, ServerMsg::Error { message }),
+                Err(message) => self.send_to(key, ServerMsg::Error { message }),
             },
             ClientMsg::SetTodoStatus { id, status } => {
                 // Off the state lock: `mutate` waits for a CLI holding the file's lock.
@@ -1443,14 +1643,14 @@ impl ServerState {
                     }).await.unwrap_or_else(|e| Err(e.to_string()));
                     let mut st = shared.lock().await;
                     if let Err(e) = res {
-                        st.send_to(client, ServerMsg::Error { message: format!("todo: {e}") });
+                        st.send_to(key, ServerMsg::Error { message: format!("todo: {e}") });
                     }
                     // Also after a failure, so the window drops the card's move.
                     st.reload_todos();
                 });
             }
-            ClientMsg::StartTimer { target } => self.run_timer(shared, client, Some(target)),
-            ClientMsg::StopTimer => self.run_timer(shared, client, None),
+            ClientMsg::StartTimer { target } => self.run_timer(shared, key, Some(target)),
+            ClientMsg::StopTimer => self.run_timer(shared, key, None),
             ClientMsg::SetAgentCli { on } => {
                 if self.settings.agent_cli != on {
                     self.settings.agent_cli = on;
@@ -1482,7 +1682,7 @@ impl ServerState {
             ClientMsg::SetMode { mode } => self.set_preferred_mode(self.settings.agent.normalize_mode(mode.as_deref())),
             ClientMsg::RefreshAgentVersions => self.refresh_agent_versions(shared),
             ClientMsg::UpdateAgent { agent } => self.update_agents(shared, agent),
-            ClientMsg::AnswerSudo { id, allow } => self.answer_sudo(shared, &id, allow),
+            ClientMsg::AnswerSudo { id, allow } => self.answer_sudo(&id, allow),
             ClientMsg::SetProjectRoots { roots } => {
                 if self.settings.project_roots != roots {
                     let _ = store::save_setting("project_roots", roots.clone().into());
@@ -1491,13 +1691,33 @@ impl ServerState {
                     self.broadcast(ServerMsg::SettingsChanged { settings });
                 }
             }
-            ClientMsg::PairTimer => self.pair_timer(shared, client),
+            ClientMsg::SetPeers { peers } => {
+                let normalized = peers::normalize_peers(&peers);
+                if self.settings.peers != normalized {
+                    if let Ok(val) = serde_json::to_value(&normalized) {
+                        let _ = store::save_setting("peers", val);
+                    }
+                    self.settings.peers = normalized.clone();
+                    let settings = self.settings.clone();
+                    self.broadcast(ServerMsg::SettingsChanged { settings });
+                    if self.peers.sync(&normalized) {
+                        self.rebuild_terminals();
+                        self.emit_terminals();
+                        self.emit_sessions();
+                        self.emit_tasks();
+                        self.emit_bots();
+                        self.emit_sudo_requests();
+                        self.emit_automations();
+                    }
+                }
+            }
+            ClientMsg::PairTimer => self.pair_timer(shared, key),
             ClientMsg::UnpairTimer => {
                 let (shared, tracker) = (shared.clone(), self.tracker.clone());
                 self.rt.spawn(async move {
                     let res = tracker.lock().await.unpair();
                     if let Err(e) = res {
-                        shared.lock().await.send_to(client, ServerMsg::Error { message: format!("Timer: {e}") });
+                        shared.lock().await.send_to(key, ServerMsg::Error { message: format!("Timer: {e}") });
                     }
                     refresh_timer(&shared).await;
                 });
@@ -1506,7 +1726,7 @@ impl ServerState {
                 let fonts = fonts.clean();
                 if self.settings.fonts != fonts {
                     if let Err(e) = store::save_fonts(&fonts) {
-                        self.send_to(client, ServerMsg::Error { message: format!("settings: {e}") });
+                        self.send_to(key, ServerMsg::Error { message: format!("settings: {e}") });
                     }
                     self.settings.fonts = fonts;
                     let settings = self.settings.clone();
@@ -1516,7 +1736,7 @@ impl ServerState {
             ClientMsg::SetChatWidth { width } => {
                 if self.settings.chat_width != width {
                     if let Err(e) = store::save_chat_width(width) {
-                        self.send_to(client, ServerMsg::Error { message: format!("settings: {e}") });
+                        self.send_to(key, ServerMsg::Error { message: format!("settings: {e}") });
                     }
                     self.settings.chat_width = width;
                     let settings = self.settings.clone();
@@ -1524,127 +1744,159 @@ impl ServerState {
                 }
             }
             ClientMsg::SubscribeTranscript { session, from_offset, agent } => {
-                if let Some(sink) = self.clients.get(&client).cloned() {
-                    self.transcripts.subscribe(session.clone(), (client, agent), sink, from_offset);
-                    if let Some(path) = self.transcript_of(&session) {
-                        match machine::split(&path) {
-                            (None, _) => self.transcripts.poll_one(&session, &path),
-                            (Some(m), rp) => {
-                                if self.transcripts.try_begin_remote_poll(&session) {
-                                    let cursors = self.transcripts.remote_cursors(&session);
-                                    let legacy = self.transcripts.is_legacy_machine(m);
-                                    spawn_remote_transcript_poll(
-                                        shared.clone(),
-                                        &self.rt,
-                                        session,
-                                        m.to_string(),
-                                        rp.to_path_buf(),
-                                        cursors,
-                                        legacy,
-                                    );
-                                }
-                            }
-                        }
+                if let Some(peer) = self.peers.owner_of_session(&session) {
+                    let _ = self.peers.send_wrapped(peer, client, ClientMsg::SubscribeTranscript { session, from_offset, agent });
+                    return;
+                }
+                if let Some(conn) = self.clients.get(&key.0) {
+                    let sink = conn.sink.for_stream(key.1);
+                    self.transcripts.subscribe(session.clone(), (key, agent), sink, from_offset);
+                    if let Some(path) = self.local_transcript(&session) {
+                        self.transcripts.poll_one(&session, &path);
                     }
                 }
             }
             ClientMsg::UnsubscribeTranscript { session, agent } => {
-                self.transcripts.unsubscribe(&session, &(client, agent));
+                if let Some(peer) = self.peers.owner_of_session(&session) {
+                    let _ = self.peers.send_wrapped(peer, client, ClientMsg::UnsubscribeTranscript { session, agent });
+                    return;
+                }
+                self.transcripts.unsubscribe(&session, &(key, agent));
             }
             ClientMsg::LoadTranscriptHistory { session, before, agent } => {
-                if let Some(path) = self.transcript_of(&session) {
-                    match machine::split(&path) {
-                        (None, _) => {
-                            let (start, data) = crate::server::transcripts::history(&path, before).unwrap_or((before, String::new()));
-                            self.send_to(client, ServerMsg::TranscriptHistory { session, start, before, data, agent });
-                        }
-                        (Some(m), rp) => {
-                            let (m, rp) = (m.to_string(), rp.to_path_buf());
-                            let shared = shared.clone();
-                            self.rt.spawn(async move {
-                                let page = tokio::task::spawn_blocking(move || machine::transcript_history(&m, &rp, before))
-                                    .await
-                                    .ok()
-                                    .and_then(Result::ok)
-                                    .flatten();
-                                let (start, data) = page.unwrap_or((before, String::new()));
-                                let st = shared.lock().await;
-                                st.send_to(client, ServerMsg::TranscriptHistory { session, start, before, data, agent });
-                            });
-                        }
-                    }
+                if let Some(peer) = self.peers.owner_of_session(&session) {
+                    let _ = self.peers.send_wrapped(peer, client, ClientMsg::LoadTranscriptHistory { session, before, agent });
+                    return;
+                }
+                if let Some(path) = self.local_transcript(&session) {
+                    let (start, data) = crate::server::transcripts::history(&path, before).unwrap_or((before, String::new()));
+                    self.send_to(key, ServerMsg::TranscriptHistory { session, start, before, data, agent });
                 }
             }
             ClientMsg::ReadBackgroundOutput { session, task_id, path, lines } => {
-                let sess_machine = self.session(&session).and_then(|s| s.machine().map(String::from));
+                if let Some(peer) = self.peers.owner_of_session(&session) {
+                    let _ = self.peers.send_wrapped(peer, client, ClientMsg::ReadBackgroundOutput { session, task_id, path, lines });
+                    return;
+                }
                 let shared = shared.clone();
                 self.rt.spawn(async move {
-                    let text = tokio::task::spawn_blocking(move || {
-                        read_background_tail(sess_machine.as_deref(), &path, lines)
-                    })
-                    .await
-                    .ok()
-                    .flatten();
-                    let st = shared.lock().await;
-                    st.send_to(client, ServerMsg::BackgroundOutput { session, task_id, text });
+                    let text = tokio::task::spawn_blocking(move || read_background_tail(&path, lines))
+                        .await
+                        .ok()
+                        .flatten();
+                    shared.lock().await.send_to(key, ServerMsg::BackgroundOutput { session, task_id, text });
                 });
             }
             ClientMsg::LoadReviewDiff { session, request_id, repos } => {
-                let sess_machine = self.session(&session).and_then(|s| s.machine().map(String::from));
+                if let Some(peer) = self.peers.owner_of_session(&session) {
+                    let _ = self.peers.send_wrapped(peer, client, ClientMsg::LoadReviewDiff { session, request_id, repos });
+                    return;
+                }
                 let shared = shared.clone();
-                let req = machine::ReviewDiffReq { session: session.clone(), repos };
+                let store_dir = snapshot::store_dir(&session);
                 self.rt.spawn(async move {
-                    let load = tokio::task::spawn_blocking(move || machine::review_diff(sess_machine.as_deref(), &req));
-                    // A git stuck on a dead mount can outlive being killed.
-                    let diff = tokio::time::timeout(Duration::from_secs(40), load).await.ok()
-                        .and_then(Result::ok).and_then(Result::ok);
-                    let st = shared.lock().await;
-                    st.send_to(client, ServerMsg::ReviewDiff { session, request_id, diff });
+                    let load = tokio::task::spawn_blocking(move || snapshot::load_diff(&store_dir, &repos));
+                    let diff = tokio::time::timeout(Duration::from_secs(40), load).await.ok().and_then(Result::ok);
+                    shared.lock().await.send_to(key, ServerMsg::ReviewDiff { session, request_id, diff });
                 });
             }
             ClientMsg::ReadReviewLines { session, request_id, path, repo, after_tree, repo_rel, start_line, end_line } => {
-                let sess_machine = self.session(&session).and_then(|s| s.machine().map(String::from));
+                if let Some(peer) = self.peers.owner_of_session(&session) {
+                    let _ = self.peers.send_wrapped(peer, client, ClientMsg::ReadReviewLines { session, request_id, path, repo, after_tree, repo_rel, start_line, end_line });
+                    return;
+                }
                 let shared = shared.clone();
-                let req = machine::ReviewLinesReq { session: session.clone(), path, repo, after_tree, repo_rel, start_line, end_line };
+                let store_dir = snapshot::store_dir(&session);
                 self.rt.spawn(async move {
                     let lines = tokio::task::spawn_blocking(move || {
-                        machine::review_lines(sess_machine.as_deref(), &req)
+                        snapshot::read_lines(&store_dir, &path, repo.as_deref(), after_tree.as_deref(), repo_rel.as_deref(), start_line, end_line)
                     })
                     .await
                     .unwrap_or_default();
-                    let st = shared.lock().await;
-                    st.send_to(client, ServerMsg::ReviewLines { session, request_id, lines });
+                    shared.lock().await.send_to(key, ServerMsg::ReviewLines { session, request_id, lines });
                 });
             }
             ClientMsg::TermAttach { address, cols, rows } => {
-                if let Some(sink) = self.clients.get(&client).cloned() {
-                    self.term_hub.attach(address, client, sink, cols, rows);
+                if let (Some(peer), local_addr) = machine::split_address(&address) {
+                    let _ = self.peers.send_wrapped(peer, client, ClientMsg::TermAttach { address: local_addr.to_string(), cols, rows });
+                    return;
+                }
+                if let Some(conn) = self.clients.get(&key.0) {
+                    self.term_hub.attach(address, key, conn.sink.for_stream(key.1), cols, rows);
                 }
             }
-            ClientMsg::TermDetach { address } => self.term_hub.detach(&address, client),
-            ClientMsg::TermKey { address, event } => self.term_hub.key(&address, client, event),
-            ClientMsg::TermPaste { address, text } => self.term_hub.paste(&address, client, text),
-            ClientMsg::TermResize { address, cols, rows } => self.term_hub.resize(&address, client, cols, rows),
-            ClientMsg::TermScroll { address, delta } => self.term_hub.scroll(&address, client, delta),
-            ClientMsg::TermCopy { address, from, to } => self.term_hub.copy(&address, client, from.zip(to)),
-            ClientMsg::TermSelect { address, step, pointer } => self.term_hub.select(&address, client, step, pointer),
-            ClientMsg::TermSelectAll { address } => self.term_hub.select_all(&address),
+            ClientMsg::TermDetach { address } => {
+                if let (Some(peer), local_addr) = machine::split_address(&address) {
+                    let _ = self.peers.send_wrapped(peer, client, ClientMsg::TermDetach { address: local_addr.to_string() });
+                    return;
+                }
+                self.term_hub.detach(&address, key);
+            }
+            ClientMsg::TermKey { address, event } => {
+                if let (Some(peer), local_addr) = machine::split_address(&address) {
+                    let _ = self.peers.send_wrapped(peer, client, ClientMsg::TermKey { address: local_addr.to_string(), event });
+                    return;
+                }
+                self.term_hub.key(&address, key, event);
+            }
+            ClientMsg::TermPaste { address, text } => {
+                if let (Some(peer), local_addr) = machine::split_address(&address) {
+                    let _ = self.peers.send_wrapped(peer, client, ClientMsg::TermPaste { address: local_addr.to_string(), text });
+                    return;
+                }
+                self.term_hub.paste(&address, key, text);
+            }
+            ClientMsg::TermResize { address, cols, rows } => {
+                if let (Some(peer), local_addr) = machine::split_address(&address) {
+                    let _ = self.peers.send_wrapped(peer, client, ClientMsg::TermResize { address: local_addr.to_string(), cols, rows });
+                    return;
+                }
+                self.term_hub.resize(&address, key, cols, rows);
+            }
+            ClientMsg::TermScroll { address, delta } => {
+                if let (Some(peer), local_addr) = machine::split_address(&address) {
+                    let _ = self.peers.send_wrapped(peer, client, ClientMsg::TermScroll { address: local_addr.to_string(), delta });
+                    return;
+                }
+                self.term_hub.scroll(&address, key, delta);
+            }
+            ClientMsg::TermCopy { address, from, to } => {
+                if let (Some(peer), local_addr) = machine::split_address(&address) {
+                    let _ = self.peers.send_wrapped(peer, client, ClientMsg::TermCopy { address: local_addr.to_string(), from, to });
+                    return;
+                }
+                self.term_hub.copy(&address, key, from.zip(to));
+            }
+            ClientMsg::TermSelect { address, step, pointer } => {
+                if let (Some(peer), local_addr) = machine::split_address(&address) {
+                    let _ = self.peers.send_wrapped(peer, client, ClientMsg::TermSelect { address: local_addr.to_string(), step, pointer });
+                    return;
+                }
+                self.term_hub.select(&address, key, step, pointer);
+            }
+            ClientMsg::TermSelectAll { address } => {
+                if let (Some(peer), local_addr) = machine::split_address(&address) {
+                    let _ = self.peers.send_wrapped(peer, client, ClientMsg::TermSelectAll { address: local_addr.to_string() });
+                    return;
+                }
+                self.term_hub.select_all(&address);
+            }
             ClientMsg::TermMouse { address, action, button, mods, pointer } => {
-                self.term_hub.mouse(&address, client, action, button, mods, pointer)
+                if let (Some(peer), local_addr) = machine::split_address(&address) {
+                    let _ = self.peers.send_wrapped(peer, client, ClientMsg::TermMouse { address: local_addr.to_string(), action, button, mods, pointer });
+                    return;
+                }
+                self.term_hub.mouse(&address, key, action, button, mods, pointer);
             }
             ClientMsg::SetViewing { session } => {
                 self.viewing.insert(client, session);
             }
-            ClientMsg::Ping => self.send_to(client, ServerMsg::Pong),
+            ClientMsg::Ping => self.send_to(key, ServerMsg::Pong),
         }
     }
 
-    /// Sets or clears a task's timer target (see `projects::task_issue`) or title (see
-    /// `projects::task_title`); kept for this machine's tasks only.
+    /// Sets or clears a local task's timer target (`projects::task_issue`) or title (`projects::task_title`).
     fn set_task_meta(&mut self, field: TaskField, task: &Path, value: Option<&str>) -> Result<(), String> {
-        if machine::split(task).0.is_some() {
-            return Err(format!("A task's {} is kept for this machine's tasks only", field.name()));
-        }
         if !projects::is_task_folder(task) {
             return Err(format!("Not a task folder: {}", task.display()));
         }
@@ -1659,18 +1911,17 @@ impl ServerState {
     /// The local task of session `id` when it has one, else the deepest local task folder holding
     /// `dir`, seen through the task links.
     fn task_of(&self, session: Option<&str>, dir: &Path) -> Option<PathBuf> {
-        let local = |f: &&PathBuf| machine::split(f).0.is_none();
         if let Some(folder) = session.and_then(|id| self.session(id)).map(|s| s.folder().to_path_buf())
-            && self.folders.iter().filter(local).any(|f| *f == folder)
+            && self.folders.contains(&folder)
         {
             return Some(folder);
         }
         let dir = projects::through_links(dir, &self.links);
-        self.folders.iter().filter(local).filter(|f| dir.starts_with(f)).max_by_key(|f| f.components().count()).cloned()
+        self.folders.iter().filter(|f| dir.starts_with(f)).max_by_key(|f| f.components().count()).cloned()
     }
 
     /// Starts the timer on `target`, or stops it without one, off the state lock.
-    fn run_timer(&self, shared: &SharedState, client: ClientId, target: Option<String>) {
+    fn run_timer(&self, shared: &SharedState, client: StreamKey, target: Option<String>) {
         let (shared, tracker) = (shared.clone(), self.tracker.clone());
         self.rt.spawn(async move {
             let res = {
@@ -1688,7 +1939,7 @@ impl ServerState {
     }
 
     /// Asks for MetroGnome's token, off the state lock, unless there is one or the question is out.
-    fn pair_timer(&mut self, shared: &SharedState, client: ClientId) {
+    fn pair_timer(&mut self, shared: &SharedState, client: StreamKey) {
         if self.timer_pairing || self.timer.is_some() { return }
         self.set_timer(None, true);
         let (shared, tracker) = (shared.clone(), self.tracker.clone());
@@ -1722,16 +1973,15 @@ impl ServerState {
     }
 
     fn all_sudo_requests(&self) -> Vec<SudoRequest> {
-        merge_sudo_requests(&self.local_sudo_infos(), &self.remote_sudo, store::now_ms())
-    }
-
-    fn publish_local_sudo(&self) {
-        let _ = self.sudo_pub_tx.send(self.local_sudo_infos());
+        let remote: Vec<&SudoRequest> = self.peers.iter().flat_map(|(_, d)| d.sudo_requests.iter()).collect();
+        merge_sudo_requests(&self.local_sudo_infos(), &remote, store::now_ms())
     }
 
     fn emit_sudo_requests(&mut self) {
-        let requests = self.all_sudo_requests();
-        self.broadcast(ServerMsg::SudoRequestsChanged { requests });
+        let all = self.all_sudo_requests();
+        let local = self.local_sudo_infos();
+        self.broadcast(ServerMsg::SudoRequestsChanged { requests: all });
+        self.broadcast_peers(ServerMsg::SudoRequestsChanged { requests: local });
     }
 
     /// Registers a pending remote `sudo` approval request, notifies connected windows and Web Push
@@ -1751,7 +2001,6 @@ impl ServerState {
         let (tx, rx) = oneshot::channel();
         self.pending_sudo.push(PendingSudo { info, reply: tx });
         self.emit_sudo_requests();
-        self.publish_local_sudo();
         if self.settings.notifications {
             let (title, body) = sudo_notification(&host, &user, &command);
             self.push.send_all(&self.rt, String::new(), title.clone(), body.clone(), self.badge_count());
@@ -1760,39 +2009,21 @@ impl ServerState {
         Ok((id, rx))
     }
 
-    /// Delivers the owner's `allow`/`deny` decision to a local waiting HTTP handler or routes it
-    /// to the peer machine that published the prompt.
-    pub fn answer_sudo(&mut self, shared: &SharedState, id: &str, allow: bool) {
+    /// Delivers the owner's `allow`/`deny` decision to a local waiting HTTP handler or forwards it
+    /// to the peer server that owns the prompt.
+    pub fn answer_sudo(&mut self, id: &str, allow: bool) {
         if let Some(pos) = self.pending_sudo.iter().position(|p| p.info.id == id) {
             let pending = self.pending_sudo.remove(pos);
             let _ = pending.reply.send(allow);
             self.emit_sudo_requests();
-            self.publish_local_sudo();
             return;
         }
-        let target = self.remote_sudo.iter().find_map(|(m, list)| {
-            list.iter().any(|r| r.id == id).then(|| m.clone())
-        });
-        let Some(machine) = target else { return };
-        if let Some(list) = self.remote_sudo.get_mut(&machine) {
-            list.retain(|r| r.id != id);
-            if list.is_empty() {
-                self.remote_sudo.remove(&machine);
-            }
-        }
+        let Some(peer) = self.peers.owner_of_sudo(id).map(String::from) else { return };
+        self.peers.remove_sudo(&peer, id);
         self.emit_sudo_requests();
-        let shared = shared.clone();
-        let id = id.to_string();
-        self.rt.spawn(async move {
-            let m_bg = machine.clone();
-            let id_bg = id.clone();
-            let res = tokio::task::spawn_blocking(move || machine::answer_sudo(&m_bg, &id_bg, allow))
-                .await
-                .unwrap_or_else(|e| Err(e.to_string()));
-            if let Err(e) = res {
-                shared.lock().await.broadcast(ServerMsg::Error { message: format!("sudo on {machine}: {e}") });
-            }
-        });
+        if let Err(e) = self.peers.send(&peer, ClientMsg::AnswerSudo { id: id.to_string(), allow }) {
+            self.broadcast(ServerMsg::Error { message: format!("sudo on {peer}: {e}") });
+        }
     }
 
     /// Withdraws a timed-out or disconnected `sudo` request from every connected client.
@@ -1801,45 +2032,11 @@ impl ServerState {
         self.pending_sudo.retain(|p| p.info.id != id);
         if self.pending_sudo.len() != before {
             self.emit_sudo_requests();
-            self.publish_local_sudo();
-        }
-    }
-
-    /// Replaces the mirrored `sudo` requests for `machine` and notifies local windows of new ones.
-    fn apply_remote_sudo(&mut self, machine: String, requests: Vec<SudoRequest>) {
-        let prev = self.remote_sudo.get(&machine).cloned().unwrap_or_default();
-        if prev == requests {
-            return;
-        }
-        let newly_arrived: Vec<SudoRequest> = requests
-            .iter()
-            .filter(|r| !prev.iter().any(|p| p.id == r.id) && !self.pending_sudo.iter().any(|p| p.info.id == r.id))
-            .cloned()
-            .collect();
-        if requests.is_empty() {
-            self.remote_sudo.remove(&machine);
-        } else {
-            self.remote_sudo.insert(machine, requests);
-        }
-        self.emit_sudo_requests();
-        if self.settings.notifications {
-            for r in newly_arrived {
-                let (title, body) = sudo_notification(&r.host, &r.user, &r.command);
-                self.broadcast(ServerMsg::Notify { session: String::new(), title, body });
-            }
         }
     }
 
     fn prune_expired_remote_sudo(&mut self) {
-        let now = store::now_ms();
-        let mut changed = false;
-        self.remote_sudo.retain(|_, list| {
-            let before = list.len();
-            list.retain(|r| r.expires_ms > now);
-            changed |= list.len() != before;
-            !list.is_empty()
-        });
-        if changed {
+        if self.peers.prune_expired_sudo(store::now_ms()) {
             self.emit_sudo_requests();
         }
     }
@@ -2006,7 +2203,7 @@ impl ServerState {
     fn create_bot(
         &mut self,
         shared: &SharedState,
-        client: ClientId,
+        client: StreamKey,
         name: String,
         agent: Agent,
         on: Option<String>,
@@ -2029,29 +2226,12 @@ impl ServerState {
             self.send_to(client, ServerMsg::BotError { message });
             return;
         }
-        if let Some(m) = &on {
-            match self.listings.get(m) {
-                Some(Ok(l)) if l.bots_dir.is_some() => {}
-                Some(Ok(_)) => {
-                    self.send_to(client, ServerMsg::BotError { message: format!("{m}: update waddle to create remote bots") });
-                    return;
-                }
-                Some(Err(e)) => {
-                    self.send_to(client, ServerMsg::BotError { message: e.clone() });
-                    return;
-                }
-                None => {
-                    self.send_to(client, ServerMsg::BotError { message: format!("{m} is not connected") });
-                    return;
-                }
-            }
-        }
         if !self.agents_on(on.as_deref()).contains(&agent) {
             let target = on.as_deref().unwrap_or("this machine");
             self.send_to(client, ServerMsg::BotError { message: format!("Selected agent is not available on {target}") });
             return;
         }
-        let Some(m) = on else {
+        let Some(peer) = on else {
             match bots::create(&name, agent) {
                 Ok(_) => {
                     self.set_preferred_agent(agent);
@@ -2064,79 +2244,77 @@ impl ServerState {
             return;
         };
         self.creating_bots.insert(name.clone());
-        let shared = shared.clone();
-        self.rt.spawn(async move {
-            let (m_bg, name_bg) = (m.clone(), name.clone());
-            let res = tokio::task::spawn_blocking(move || machine::create_bot(&m_bg, &name_bg, agent))
-                .await
-                .unwrap_or_else(|e| Err(e.to_string()));
-            let mut st = shared.lock().await;
-            st.creating_bots.remove(&name);
-            match res {
-                Ok(_) => {
-                    if let Some(Ok(listing)) = st.listings.get_mut(&m)
-                        && !listing.bots.iter().any(|b| b.name == name)
-                    {
-                        listing.bots.push(BotInfo { name: name.clone(), agent, machine: Some(m.clone()), avatar: None, subtitle: None, timer: None });
-                    }
-                    st.emit_bots();
-                    st.layout.area = area;
-                    st.open_bot(&shared, &name);
-                }
-                Err(e) => st.send_to(client, ServerMsg::BotError { message: e }),
-            }
-        });
+        let request_id = self.alloc_peer_req(PendingPeerOp::Bot { peer: peer.clone(), name: name.clone(), client, area });
+        if let Err(e) = self.peers.send(&peer, ClientMsg::PeerCreateBot { request_id, name: name.clone(), agent, open_only: false }) {
+            self.pending_peer_ops.remove(&request_id);
+            self.creating_bots.remove(&name);
+            self.send_to(client, ServerMsg::BotError { message: e });
+        }
     }
 
     fn open_bot(&mut self, shared: &SharedState, name: &str) {
-        let Some((id, created)) = self.bot_session(name) else { return };
+        if let Some(peer) = self.peers.owner_of_bot(name).map(String::from) {
+            if let Some(s) = self.all_sessions().into_iter().rev().find(|s| s.bot.as_deref() == Some(name) && !s.archived && s.machine() == Some(peer.as_str())).cloned() {
+                if !self.live_or_starting(&s.id) {
+                    let _ = self.peers.send(&peer, ClientMsg::Resume { session: s.id.clone() });
+                }
+                let folder = s.folder().to_path_buf();
+                self.open_content(Some(&folder), Content::Chat(s.id));
+                return;
+            }
+            let agent = self.bots.iter().find(|b| b.name == name).map(|b| b.agent).unwrap_or(Agent::Claude);
+            let area = self.layout.area;
+            let request_id = self.alloc_peer_req(PendingPeerOp::Bot { peer: peer.clone(), name: name.to_string(), client: (0, 0), area });
+            if let Err(e) = self.peers.send(&peer, ClientMsg::PeerCreateBot { request_id, name: name.to_string(), agent, open_only: true }) {
+                self.pending_peer_ops.remove(&request_id);
+                self.broadcast(ServerMsg::Error { message: e });
+            }
+            return;
+        }
+        let Some((id, created)) = self.local_bot_session(name) else { return };
         if (created || self.listed) && !self.live_or_starting(&id) {
-            let resume = self.session(&id).is_some_and(|s| self.has_transcript(s));
+            let resume = store::transcript_path(&id).exists();
             let _ = self.start_session(shared, &id, None, resume);
         }
         let task = self.session(&id).map(|s| s.folder().to_path_buf());
         self.open_content(task.as_deref(), Content::Chat(id));
     }
 
-    /// The bot's chat, made when it has none (`true`), without starting it.
-    fn bot_session(&mut self, name: &str) -> Option<(String, bool)> {
-        let bot = self.bots.iter().find(|b| b.name == name).cloned();
+    /// A local bot's chat, made when it has none (`true`), without starting it.
+    fn local_bot_session(&mut self, name: &str) -> Option<(String, bool)> {
         let existing = self
             .sessions
             .iter()
             .rev()
-            .find(|s| {
-                s.bot.as_deref() == Some(name)
-                    && !s.archived
-                    && bot.as_ref().is_none_or(|b| s.machine() == b.machine.as_deref())
-            })
+            .find(|s| s.bot.as_deref() == Some(name) && !s.archived)
             .cloned();
         match existing {
             Some(s) => Some((s.id, false)),
             None => {
-                let Some(cwd) = self.bot_folder(name) else {
-                    self.broadcast(ServerMsg::Error { message: format!("Bot {name}: machine unavailable") });
+                let cwd = bots::dir().join(name);
+                if !cwd.is_dir() {
                     return None;
-                };
-                let agent = bot.map(|b| b.agent).unwrap_or_else(|| bots::agent(name));
+                }
+                let agent = self
+                    .bots
+                    .iter()
+                    .find(|b| b.name == name && b.machine.is_none())
+                    .map(|b| b.agent)
+                    .unwrap_or_else(|| bots::agent(name));
                 let session = new_bot_session(name, cwd, agent, self.settings.mode.as_deref());
                 let id = session.id.clone();
-                let created = session.clone();
                 self.sessions.push(session);
                 store::save(&self.sessions);
                 self.emit_sessions();
-                if let Some(m) = created.machine().map(str::to_string) {
-                    self.sync_remote_session(&created, machine::SessionPatch::upsert(&m, &created));
-                }
                 Some((id, true))
             }
         }
     }
 
-    /// Sends a bot its scheduled prompt (see `schedules`): a running bot gets it after its turn,
-    /// one that isn't running is started with it.
+    /// Sends a local bot its scheduled prompt (see `schedules`): a running bot gets it after its
+    /// turn, one that isn't running is started with it.
     fn run_scheduled(&mut self, shared: &SharedState, name: &str, prompt: &str) {
-        let Some((id, _)) = self.bot_session(name) else { return };
+        let Some((id, _)) = self.local_bot_session(name) else { return };
         let queue = self.live_or_starting(&id) && self.session(&id).is_some_and(|s| !s.cli);
         let line = if queue {
             serde_json::json!({"type": "waddle_queue", "message": waddle_protocol::chat::user_message(prompt, &[])}).to_string()
@@ -2160,7 +2338,7 @@ impl ServerState {
                     Content::Chat(id) => self
                         .session(&id)
                         .filter(|s| s.agent == Agent::Claude && s.machine().is_none())
-                        .and_then(|_| self.transcript_of(&id)),
+                        .and_then(|_| self.local_transcript(&id)),
                     _ => None,
                 };
                 let pane = self.layout.split(dir, Content::Empty);
@@ -2172,6 +2350,10 @@ impl ServerState {
                 let (from, claude) = self.split_from.remove(&pane).unzip();
                 let cwd = from.or(task.clone()).unwrap_or_else(store::home);
                 let Some(agent) = agent else {
+                    if machine::split(&cwd).0.is_some() {
+                        self.start_shell(shared, pane, cwd);
+                        return;
+                    }
                     // A Claude chat's `from` is its session's cwd, where its claude started.
                     let claude = claude.flatten();
                     self.start_shell_with(shared, pane, move || {
@@ -2180,11 +2362,28 @@ impl ServerState {
                     }, |_, _, _| {});
                     return;
                 };
-                if task.is_none() {
+                let Some(task) = task else { return };
+                self.set_preferred_agent(agent);
+                if let (Some(peer), remote_task) = machine::split(&task) {
+                    let peer = peer.to_string();
+                    let remote_task = remote_task.to_path_buf();
+                    let mode = self.settings.mode.clone();
+                    let request_id = self.alloc_peer_req(PendingPeerOp::Chat { task: task.clone(), pane: Some(pane) });
+                    if let Err(e) = self.peers.send(&peer, ClientMsg::PeerCreateChat {
+                        request_id,
+                        task: remote_task,
+                        agent,
+                        model: None,
+                        effort: None,
+                        mode,
+                        prompt: None,
+                    }) {
+                        self.pending_peer_ops.remove(&request_id);
+                        self.broadcast(ServerMsg::Error { message: e });
+                    }
                     return;
                 }
-                self.set_preferred_agent(agent);
-                let id = self.add_chat(shared, cwd, task, agent);
+                let id = self.add_chat(shared, cwd, Some(task), agent);
                 self.layout.set(pane, Content::Chat(id));
                 self.layout.focus(pane);
                 self.emit_layout();
@@ -2201,11 +2400,11 @@ impl ServerState {
                     return;
                 }
                 let latest = self
-                    .sessions
-                    .iter()
-                    .filter(|s| !s.archived && s.bot.is_none() && s.folder() == task)
-                    .max_by_key(|s| session_activity_ms(s))
-                    .map(|s| s.id.clone());
+                    .all_session_views()
+                    .into_iter()
+                    .filter(|v| !v.session.archived && v.session.bot.is_none() && v.session.folder() == task)
+                    .max_by_key(|v| v.activity_ms)
+                    .map(|v| v.session.id);
                 match latest {
                     Some(id) => self.open_content(Some(&task), Content::Chat(id)),
                     None => {
@@ -2213,8 +2412,26 @@ impl ServerState {
                         if self.agents_on(machine).is_empty() {
                             self.layout.show_task(&task);
                             self.emit_layout();
+                        } else if let (Some(peer), remote_task) = machine::split(&task) {
+                            let peer = peer.to_string();
+                            let remote_task = remote_task.to_path_buf();
+                            let agent = self.default_agent_on(Some(&peer));
+                            let mode = self.settings.mode.clone();
+                            let request_id = self.alloc_peer_req(PendingPeerOp::Chat { task: task.clone(), pane: None });
+                            if let Err(e) = self.peers.send(&peer, ClientMsg::PeerCreateChat {
+                                request_id,
+                                task: remote_task,
+                                agent,
+                                model: None,
+                                effort: None,
+                                mode,
+                                prompt: None,
+                            }) {
+                                self.pending_peer_ops.remove(&request_id);
+                                self.broadcast(ServerMsg::Error { message: e });
+                            }
                         } else {
-                            let agent = self.default_agent_on(machine);
+                            let agent = self.default_agent_on(None);
                             let id = self.add_chat(shared, self.cwd_in(&task), Some(task.clone()), agent);
                             self.layout.show_task(&task);
                             self.layout.place(Content::Chat(id));
@@ -2275,6 +2492,25 @@ impl ServerState {
                     }
                     None => self.default_agent_on(machine),
                 };
+                if let (Some(peer), remote_task) = machine::split(&task) {
+                    let peer = peer.to_string();
+                    let remote_task = remote_task.to_path_buf();
+                    let mode = self.settings.mode.clone();
+                    let request_id = self.alloc_peer_req(PendingPeerOp::Chat { task: task.clone(), pane: None });
+                    if let Err(e) = self.peers.send(&peer, ClientMsg::PeerCreateChat {
+                        request_id,
+                        task: remote_task,
+                        agent,
+                        model: None,
+                        effort: None,
+                        mode,
+                        prompt: None,
+                    }) {
+                        self.pending_peer_ops.remove(&request_id);
+                        self.broadcast(ServerMsg::Error { message: e });
+                    }
+                    return;
+                }
                 let id = self.add_chat(shared, self.cwd_in(&task), Some(task.clone()), agent);
                 self.layout.show_task(&task);
                 self.layout.place(Content::Chat(id));
@@ -2381,22 +2617,22 @@ impl ServerState {
             }
             LayoutOp::MarkSeen { content } => match content {
                 Content::Chat(id) => {
+                    if let Some(peer) = self.peers.owner_of_session(&id) {
+                        let _ = self.peers.send(peer, ClientMsg::Layout(LayoutOp::MarkSeen { content: Content::Chat(id) }));
+                        return;
+                    }
                     let Some(t) = self.session_terms.get(&id).filter(|t| t.word() == "done") else {
                         return;
                     };
                     let seen = Some((t.address.clone(), t.turn));
-                    let updated = self.sessions.iter_mut().find(|s| s.id == id).and_then(|s| {
-                        if s.seen == seen { return None }
+                    let updated = self.sessions.iter_mut().find(|s| s.id == id).is_some_and(|s| {
+                        if s.seen == seen { return false }
                         s.seen = seen.clone();
-                        Some(s.clone())
+                        true
                     });
-                    if let Some(session) = updated {
+                    if updated {
                         store::save(&self.sessions);
                         self.emit_sessions();
-                        if let (Some(m), Some(seen)) = (session.machine().map(str::to_string), seen) {
-                            let sid = session.id.clone();
-                            self.sync_remote_session(&session, machine::SessionPatch::set_seen(&m, sid, seen));
-                        }
                     }
                 }
                 Content::Terminal { address, .. } => {
@@ -2417,56 +2653,48 @@ impl ServerState {
     }
 
     fn send_message(&mut self, shared: &SharedState, id: &str, line: String, force: bool) -> Result<(), String> {
-        let Some(existing) = self.session(id).cloned() else {
+        if !self.sessions.iter().any(|s| s.id == id) {
             return Err("This chat is gone; its message was not sent".into());
-        };
+        }
         if !self.listed {
             return Err("hc has not listed its terminals yet; the message was not sent".into());
         }
-        // Validate remote machine reachability before mutating a draft session into a titled one.
-        if !self.live_or_starting(id) || line.len() > 64 * 1024 {
-            self.state_of(&existing)?;
-        }
-        let mut titled_session = None;
+        let mut titled = false;
         if let Some(s) = self.sessions.iter_mut().find(|s| s.id == id)
             && s.title.is_empty()
         {
             s.title = title_of(&line);
-            titled_session = Some(s.clone());
+            titled = true;
             store::save(&self.sessions);
         }
-        if let Some(session) = titled_session {
+        if titled {
             self.emit_sessions();
-            if let Some(m) = session.machine().map(str::to_string) {
-                self.sync_remote_session(&session, machine::SessionPatch::upsert(&m, &session));
-            }
         }
-        let session = self.session(id).expect("found above").clone();
+        let session = self.sessions.iter().find(|s| s.id == id).expect("found above").clone();
         if self.live_or_starting(id) {
-            let name = hc::session_address(&session);
+            let name = hc::terminal_name(&session);
             let line = if line.len() > 64 * 1024 {
                 // Only a bridge reads the spooled file back (see `bridge::to_input_line`).
                 if session.cli { return Err("Message too large to paste into the agent's CLI".into()) }
-                let state = self.state_of(&session)?;
-                let path = store::spool_path(&state, id);
-                machine::write(&path, line.as_bytes()).map_err(|e| format!("message not sent: {e}"))?;
-                serde_json::json!({"type": "waddle_file", "path": machine::split(&path).1}).to_string()
+                let path = store::spool_path(&store::state_dir(), id);
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| format!("message not sent: {e}"))?;
+                }
+                std::fs::write(&path, line.as_bytes()).map_err(|e| format!("message not sent: {e}"))?;
+                serde_json::json!({"type": "waddle_file", "path": path}).to_string()
             } else {
                 line
             };
             spawn_hc_bg(shared, &self.rt, move || hc::send(&name, &line, force));
             Ok(())
         } else {
-            let resume = self.has_transcript(&session);
+            let resume = store::transcript_path(id).exists();
             self.start_session(shared, id, Some(line), resume)
         }
     }
 
-    /// Gives a chat the owner's title and records it where the agent would otherwise bring back
-    /// its own: claude keeps a conversation's title in its transcript (see `follows_rename`), set
-    /// through `rename_session` while Waddle's chat runs claude, else written there on this
-    /// machine; a Codex or Antigravity chat's transcript holds the title its agent reported, which
-    /// an open chat view sends back (`SetAutoTitle`).
+    /// Gives a local chat the owner's title and records it where the agent would otherwise bring
+    /// back its own.
     fn rename(&mut self, shared: &SharedState, id: &str, title: &str) {
         let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) else { return };
         if title.is_empty() || (s.titled && s.title == title) { return }
@@ -2475,10 +2703,6 @@ impl ServerState {
         let session = s.clone();
         store::save(&self.sessions);
         self.emit_sessions();
-        self.sync_remote_session(
-            &session,
-            machine::SessionPatch::SetTitle { id: id.into(), title: title.into(), titled: true, only_if_untitled: false },
-        );
         let claude = session.agent == Agent::Claude;
         if claude && !session.cli && self.live_or_starting(id) {
             let line = serde_json::json!({
@@ -2489,8 +2713,8 @@ impl ServerState {
             let _ = self.send_message(shared, id, line.to_string(), true);
             return;
         }
-        if session.machine().is_some() || (!claude && session.cli) { return }
-        let Some(path) = self.transcript_of(id) else { return };
+        if !claude && session.cli { return }
+        let Some(path) = self.local_transcript(id) else { return };
         let (title, cwd) = (title.to_string(), session.cwd.clone());
         self.rt.spawn_blocking(move || {
             let written = match claude {
@@ -2510,16 +2734,15 @@ impl ServerState {
 
     /// Drops a message claude never took in: a running bridge logs it `dropped` (and lets go of
     /// it if it still holds it); for a chat that isn't running, or runs in the agent's CLI, the
-    /// server appends that line to the transcript itself, on this machine only.
+    /// server appends that line to the transcript itself.
     fn drop_unsent(&mut self, shared: &SharedState, id: &str, uuid: &str) {
-        let Some(session) = self.session(id).cloned() else { return };
+        let Some(session) = self.sessions.iter().find(|s| s.id == id).cloned() else { return };
         if self.live_or_starting(id) && !session.cli {
             let line = serde_json::json!({"type": "waddle_queue_drop", "uuid": uuid}).to_string();
             if let Err(e) = self.send_message(shared, id, line, true) { eprintln!("waddle serve: drop {uuid}: {e}") }
             return;
         }
-        if session.machine().is_some() { return }
-        let Some(path) = self.transcript_of(id) else { return };
+        let Some(path) = self.local_transcript(id) else { return };
         let line = format!("{}\n", serde_json::json!({"type": "waddle", "event": "dropped", "uuid": uuid}));
         self.rt.spawn_blocking(move || {
             let appended = std::fs::OpenOptions::new().append(true).open(&path)
@@ -2529,16 +2752,15 @@ impl ServerState {
     }
 
     fn set_option(&mut self, shared: &SharedState, id: &str, option: SessionOption, value: Option<String>) {
-        let (request, updated_value, preferred_mode, changed, session) = {
+        let (request, preferred_mode, changed) = {
             let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) else { return };
             let mut preferred_mode = None;
-            let (request, updated_value, changed) = match option {
+            let (request, changed) = match option {
                 SessionOption::Model => {
                     let changed = s.model != value;
                     s.model = value.clone();
                     (
                         serde_json::json!({"subtype": "set_model", "model": value.as_deref().unwrap_or("default")}),
-                        value,
                         changed,
                     )
                 }
@@ -2547,7 +2769,6 @@ impl ServerState {
                     s.effort = value.clone();
                     (
                         serde_json::json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": value}}),
-                        value,
                         changed,
                     )
                 }
@@ -2558,26 +2779,21 @@ impl ServerState {
                     preferred_mode = Some(normalized.clone());
                     (
                         serde_json::json!({"subtype": "set_permission_mode", "mode": normalized.as_deref().unwrap_or("default")}),
-                        normalized,
                         changed,
                     )
                 }
             };
-            (request, updated_value, preferred_mode, changed, s.clone())
+            (request, preferred_mode, changed)
         };
         if changed {
             store::save(&self.sessions);
             self.emit_sessions();
-            self.sync_remote_session(
-                &session,
-                machine::SessionPatch::SetOption { id: session.id.clone(), option, value: updated_value },
-            );
         }
         if let Some(mode) = preferred_mode {
             self.set_preferred_mode(mode);
         }
         // A CLI takes the change at its next start; the request is the bridge's protocol.
-        if changed && self.live_or_starting(id) && self.session(id).is_some_and(|s| !s.cli) {
+        if changed && self.live_or_starting(id) && self.sessions.iter().find(|s| s.id == id).is_some_and(|s| !s.cli) {
             let line = serde_json::json!({
                 "type": "control_request",
                 "request_id": bridge::new_uuid(),
@@ -2602,39 +2818,97 @@ impl ServerState {
         area: Option<(f32, f32)>,
         reply: Option<std::sync::mpsc::SyncSender<Result<control::Created, String>>>,
     ) {
+        if let Some(peer) = on {
+            let model = chosen(model);
+            let effort = chosen(effort);
+            let mode = agent.normalize_mode(mode.as_deref());
+            let projects = clean_projects(projects);
+            self.next_pending += 1;
+            let pending_id = self.next_pending;
+            let title = text.lines().next().unwrap_or_default().to_string();
+            self.pending.push(PendingTask {
+                id: pending_id,
+                text: text.clone(),
+                images: images.clone(),
+                title,
+                agent,
+                model: model.clone(),
+                effort: effort.clone(),
+                mode: mode.clone(),
+                machine: Some(peer.clone()),
+                projects: projects.clone(),
+                error: None,
+            });
+            self.emit_pending();
+            let request_id = self.alloc_peer_req(PendingPeerOp::Task { peer: peer.clone(), pending_id, area });
+            if let Err(e) = self.peers.send(&peer, ClientMsg::PeerCreateTask {
+                request_id,
+                text,
+                images,
+                agent,
+                model,
+                effort,
+                mode,
+                projects,
+            }) {
+                self.pending_peer_ops.remove(&request_id);
+                if let Some(p) = self.pending.iter_mut().find(|p| p.id == pending_id) {
+                    p.error = Some(e);
+                }
+                self.emit_pending();
+            }
+            return;
+        }
+        self.create_local_task(shared, text, images, agent, model, effort, mode, projects, area, reply, None);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_local_task(
+        &mut self,
+        shared: &SharedState,
+        text: String,
+        images: Vec<(String, Vec<u8>)>,
+        agent: Agent,
+        model: Option<String>,
+        effort: Option<String>,
+        mode: Option<String>,
+        projects: Vec<String>,
+        area: Option<(f32, f32)>,
+        reply: Option<std::sync::mpsc::SyncSender<Result<control::Created, String>>>,
+        peer_reply: Option<(StreamKey, u64)>,
+    ) {
         let model = chosen(model);
         let effort = chosen(effort);
         let mode = agent.normalize_mode(mode.as_deref());
         let projects = clean_projects(projects);
-        let taken: Vec<String> = on
-            .as_ref()
-            .and_then(|m| self.listings.get(m)?.as_ref().ok())
-            .map(|l| l.tasks.iter().map(|t| projects::name(&t.0)).collect())
-            .unwrap_or_default();
-        self.next_pending += 1;
-        let id = self.next_pending;
-        let title = text.lines().next().unwrap_or_default().to_string();
-        self.pending.push(PendingTask {
-            id,
-            text: text.clone(),
-            images: images.clone(),
-            title,
-            agent,
-            model: model.clone(),
-            effort: effort.clone(),
-            mode: mode.clone(),
-            machine: on.clone(),
-            projects: projects.clone(),
-            error: None,
-        });
-        self.emit_pending();
+        let pending_id = if peer_reply.is_none() {
+            self.next_pending += 1;
+            let id = self.next_pending;
+            let title = text.lines().next().unwrap_or_default().to_string();
+            self.pending.push(PendingTask {
+                id,
+                text: text.clone(),
+                images: images.clone(),
+                title,
+                agent,
+                model: model.clone(),
+                effort: effort.clone(),
+                mode: mode.clone(),
+                machine: None,
+                projects: projects.clone(),
+                error: None,
+            });
+            self.emit_pending();
+            Some(id)
+        } else {
+            None
+        };
         let shared = shared.clone();
         self.rt.spawn(async move {
             let asked = text.clone();
-            let on_bg = on.clone();
             let projects_bg = projects.clone();
-            let made = tokio::task::spawn_blocking(move || match &on_bg {
-                None => planner::plan(agent, &asked, &projects_bg, projects::taken)
+            let made = tokio::task::spawn_blocking(move || {
+                planner::plan(agent, &asked, &projects_bg, projects::taken)
                     .and_then(|slug| projects::create_task(&slug))
                     .and_then(|dir| {
                         if let Err(e) = projects::write_projects(&dir, &projects_bg) {
@@ -2642,17 +2916,17 @@ impl ServerState {
                             return Err(e);
                         }
                         Ok(dir)
-                    }),
-                Some(m) => planner::plan(agent, &asked, &projects_bg, |slug| taken.iter().any(|t| t == slug))
-                    .and_then(|slug| machine::create_task(m, &slug, &projects_bg)),
+                    })
             })
             .await
             .unwrap_or_else(|e| Err(e.to_string()));
             let mut st = shared.lock().await;
             match made {
                 Ok(dir) => {
-                    st.pending.retain(|p| p.id != id);
-                    st.emit_pending();
+                    if let Some(id) = pending_id {
+                        st.pending.retain(|p| p.id != id);
+                        st.emit_pending();
+                    }
                     st.add_task(&dir);
                     if let Some(area) = area {
                         st.layout.area = area;
@@ -2662,9 +2936,13 @@ impl ServerState {
                     if let Some(reply) = &reply {
                         let _ = reply.send(Ok(control::Created { task: dir.clone(), session: chat_id.clone() }));
                     }
-                    st.layout.show_task(&dir);
-                    st.layout.place(Content::Chat(chat_id.clone()));
-                    st.emit_layout();
+                    if let Some((pkey, req_id)) = peer_reply {
+                        st.send_to(pkey, ServerMsg::PeerTaskCreated { request_id: req_id, result: Ok((dir.clone(), chat_id.clone())) });
+                    } else {
+                        st.layout.show_task(&dir);
+                        st.layout.place(Content::Chat(chat_id.clone()));
+                        st.emit_layout();
+                    }
                     let line = if images.is_empty() { text } else { image_message(&text, &images) };
                     let _ = st.send_message(&shared, &chat_id, line, false);
                 }
@@ -2672,35 +2950,33 @@ impl ServerState {
                     if let Some(reply) = &reply {
                         let _ = reply.send(Err(e.clone()));
                     }
-                    if let Some(p) = st.pending.iter_mut().find(|p| p.id == id) {
-                        p.error = Some(e);
+                    if let Some((pkey, req_id)) = peer_reply {
+                        st.send_to(pkey, ServerMsg::PeerTaskCreated { request_id: req_id, result: Err(e) });
+                    } else if let Some(id) = pending_id {
+                        if let Some(p) = st.pending.iter_mut().find(|p| p.id == id) {
+                            p.error = Some(e);
+                        }
+                        st.emit_pending();
                     }
-                    st.emit_pending();
                 }
             }
         });
     }
 
-    /// Shows a task folder just made, before the next folder scan finds it.
+    /// Shows a local task folder just made, before the next folder scan finds it.
     fn add_task(&mut self, dir: &Path) {
-        if let (Some(m), _) = machine::split(dir)
-            && let Some(Ok(listing)) = self.listings.get_mut(m)
-        {
-            listing.tasks.push((dir.to_path_buf(), vec![]));
-        }
         self.load_folders();
         self.reviews.insert(dir.to_path_buf(), vec![]);
         self.emit_tasks();
-        self.broadcast(ServerMsg::ReviewsChanged { task: dir.to_path_buf(), repos: vec![] });
+        self.emit_reviews(dir.to_path_buf(), vec![]);
     }
 
-    /// Adds a chat to session `caller`'s task as "New pane" on a task card does, in the task folder,
-    /// and shows it beside the caller's pane as `place_split` does. With a prompt it starts with
-    /// that as its first message.
+    /// Adds a chat to local session `caller`'s task as "New pane" on a task card does, in the task
+    /// folder, and shows it beside the caller's pane as `place_split` does.
     fn open_chat(&mut self, shared: &SharedState, caller: &str, chat: control::NewChat) -> Result<control::Opened, String> {
-        let caller = self.session(caller).cloned().ok_or("this session is not one of Waddle's")?;
+        let caller = self.sessions.iter().find(|s| s.id == caller).cloned().ok_or("this session is not one of Waddle's")?;
         let task = caller.task.clone().ok_or("this chat is not in a task")?;
-        let agent = chat.agent.unwrap_or_else(|| self.default_agent_on(machine::split(&task).0));
+        let agent = chat.agent.unwrap_or_else(|| self.default_agent_on(None));
         let mode = chosen(chat.mode).or_else(|| self.settings.mode.clone());
         let id = self.new_chat(task.clone(), Some(task), agent, chosen(chat.model), chosen(chat.effort), mode.as_deref());
         let pane = self.pane_beside(Some(&caller));
@@ -2712,20 +2988,18 @@ impl ServerState {
             None if self.settings.agent_cli => self.start_session(shared, &id, None, false)?,
             None => {}
         }
-        let address = hc::session_address(self.session(&id).expect("made above"));
+        let address = hc::terminal_name(self.sessions.iter().find(|s| s.id == id).expect("made above"));
         Ok(control::Opened { session: id, address })
     }
 
-    /// Removes the task's folder and worktrees (`machine::remove_task`), then ends its sessions and
-    /// closes its tab. `waddle task remove` gets its answer before that and the sessions end once
-    /// it has hung up, so a caller in one of them still prints the result.
+    /// Removes a local task's folder and worktrees, then ends its sessions and closes its tab.
     fn remove_task(&mut self, shared: &SharedState, remover: Remover, task: PathBuf, trash_leftovers: bool) {
         if !projects::is_task_folder(&task) {
             remover.fail(self, format!("Not a task folder: {}", task.display()));
             return;
         }
         if !trash_leftovers {
-            let leftovers = machine::leftovers(&task);
+            let leftovers = projects::leftovers(&task);
             if !leftovers.is_empty() {
                 match remover {
                     Remover::Client(client) => self.send_to(client, ServerMsg::TaskLeftovers { task, leftovers }),
@@ -2744,16 +3018,11 @@ impl ServerState {
         let gone = task.clone();
         let shared = shared.clone();
         self.rt.spawn(async move {
-            let res = tokio::task::spawn_blocking(move || machine::remove_task(&gone, trash_leftovers))
+            let res = tokio::task::spawn_blocking(move || projects::remove_task(&gone, trash_leftovers))
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()));
             let closed = {
                 let mut st = shared.lock().await;
-                if res.is_ok() {
-                    for listing in st.listings.values_mut().flatten() {
-                        listing.tasks.retain(|t| t.0 != task);
-                    }
-                }
                 st.load_folders();
                 st.emit_tasks();
                 match (res, remover) {
@@ -2808,23 +3077,16 @@ impl ServerState {
             self.broadcast(ServerMsg::Error { message: format!("Remove bot {name}: invalid name") });
             return;
         }
-        let bot_machine = match self.bots.iter().find(|b| b.name == name) {
-            Some(b) => b.machine.clone(),
-            None => self
-                .sessions
-                .iter()
-                .rev()
-                .find(|s| s.bot.as_deref() == Some(&name) && !s.archived)
-                .and_then(|s| s.machine().map(String::from)),
-        };
+        if let Some(peer) = self.peers.owner_of_bot(&name).map(String::from) {
+            if let Err(e) = self.peers.send(&peer, ClientMsg::RemoveBot { name }) {
+                self.broadcast(ServerMsg::Error { message: e });
+            }
+            return;
+        }
         let ids: Vec<String> = self
             .sessions
             .iter()
-            .filter(|s| {
-                s.bot.as_deref() == Some(&name)
-                    && !s.archived
-                    && s.machine() == bot_machine.as_deref()
-            })
+            .filter(|s| s.bot.as_deref() == Some(&name) && !s.archived)
             .map(|s| s.id.clone())
             .collect();
         let live: Vec<String> = ids
@@ -2832,12 +3094,11 @@ impl ServerState {
             .filter_map(|id| self.session_terms.get(id).filter(|t| t.live()).map(|t| t.address.clone()))
             .collect();
         let gone = name.clone();
-        let on_bg = bot_machine.clone();
         let shared = shared.clone();
         self.rt.spawn(async move {
             let res = tokio::task::spawn_blocking(move || {
                 for address in live { hc::kill(&address).ok(); }
-                machine::remove_bot(on_bg.as_deref(), &gone)
+                bots::remove(&gone)
             })
             .await
             .unwrap_or_else(|e| Err(e.to_string()));
@@ -2845,23 +3106,10 @@ impl ServerState {
             match res {
                 Err(e) => st.broadcast(ServerMsg::Error { message: format!("Remove bot {name}: {e}") }),
                 Ok(()) => {
-                    if let Some(m) = &bot_machine
-                        && let Some(Ok(listing)) = st.listings.get_mut(m)
-                    {
-                        listing.bots.retain(|b| b.name != name);
-                    }
-                    let mut archived_sessions = Vec::new();
                     for s in st.sessions.iter_mut().filter(|s| ids.contains(&s.id)) {
-                        if !s.archived {
-                            s.archived = true;
-                            archived_sessions.push(s.clone());
-                        }
+                        s.archived = true;
                     }
                     store::save(&st.sessions);
-                    for session in archived_sessions {
-                        let sid = session.id.clone();
-                        st.sync_remote_session(&session, machine::SessionPatch::SetArchived { id: sid, archived: true });
-                    }
                     for (_, pane, content) in st.layout.all() {
                         if matches!(&content, Content::Chat(s) | Content::Subagent { session: s, .. } | Content::Review { session: s, .. } if ids.contains(s)) {
                             st.layout.set(pane, Content::Empty);
@@ -2873,6 +3121,248 @@ impl ServerState {
                 }
             }
         });
+    }
+
+    fn handle_peer_event(&mut self, ev: PeerEvent) {
+        match ev {
+            PeerEvent::Disconnected(peer, err) => {
+                let fail_ids: Vec<u64> = self
+                    .pending_peer_ops
+                    .iter()
+                    .filter(|(_, op)| match op {
+                        PendingPeerOp::Shell { peer: p, .. }
+                        | PendingPeerOp::Task { peer: p, .. }
+                        | PendingPeerOp::Bot { peer: p, .. } => p == &peer,
+                        PendingPeerOp::Chat { task, .. } => machine::split(task).0 == Some(peer.as_str()),
+                    })
+                    .map(|(id, _)| *id)
+                    .collect();
+                for id in fail_ids {
+                    if let Some(op) = self.pending_peer_ops.remove(&id) {
+                        self.fail_peer_op(op, format!("{peer}: {err}"));
+                    }
+                }
+                let had_data = self.peers.mark_disconnected(&peer, err);
+                self.emit_tasks();
+                if had_data {
+                    self.rebuild_terminals();
+                    self.emit_terminals();
+                    self.emit_sessions();
+                    self.emit_bots();
+                    self.emit_sudo_requests();
+                    self.emit_automations();
+                }
+            }
+            PeerEvent::Msg(peer, msg) => match *msg {
+                ServerMsg::Snapshot(snap) => {
+                    let prev_sudo: HashSet<String> = self
+                        .peers
+                        .entry_mut(&peer)
+                        .map(|d| d.sudo_requests.iter().map(|r| r.id.clone()).collect())
+                        .unwrap_or_default();
+                    let new_sudo: Vec<SudoRequest> = snap
+                        .sudo_requests
+                        .iter()
+                        .filter(|r| !prev_sudo.contains(&r.id) && !self.pending_sudo.iter().any(|p| p.info.id == r.id))
+                        .cloned()
+                        .collect();
+                    let reviews: Vec<(PathBuf, Vec<RepoStatus>)> = snap
+                        .reviews
+                        .iter()
+                        .map(|(task, repos)| (machine::place(&peer, task), repos.clone()))
+                        .collect();
+                    if let Some(data) = self.peers.entry_mut(&peer) {
+                        data.apply_snapshot(&peer, *snap);
+                    }
+                    self.rebuild_terminals();
+                    self.emit_terminals();
+                    self.emit_sessions();
+                    self.emit_tasks();
+                    self.emit_bots();
+                    self.emit_sudo_requests();
+                    self.emit_automations();
+                    for (task, repos) in reviews {
+                        self.broadcast(ServerMsg::ReviewsChanged { task, repos });
+                    }
+                    if self.settings.notifications {
+                        for r in new_sudo {
+                            let (title, body) = sudo_notification(&r.host, &r.user, &r.command);
+                            self.broadcast(ServerMsg::Notify { session: String::new(), title, body });
+                        }
+                    }
+                }
+                ServerMsg::SessionsChanged { sessions } => {
+                    if let Some(data) = self.peers.entry_mut(&peer) {
+                        data.sessions = sessions.into_iter().map(|s| peers::prefix_session(&peer, s)).collect();
+                    }
+                    self.rebuild_terminals();
+                    self.emit_sessions();
+                }
+                ServerMsg::TerminalsChanged { terminals, .. } => {
+                    if let Some(data) = self.peers.entry_mut(&peer) {
+                        data.terminals = terminals.into_iter().map(|t| peers::prefix_terminal(&peer, t)).collect();
+                    }
+                    self.rebuild_terminals();
+                    self.emit_terminals();
+                }
+                ServerMsg::TasksChanged { tasks, links, projects, claude_models, .. } => {
+                    if let Some(data) = self.peers.entry_mut(&peer) {
+                        data.tasks = tasks.into_iter().map(|t| peers::prefix_task(&peer, t)).collect();
+                        data.links = links
+                            .into_iter()
+                            .map(|(a, b)| (machine::place(&peer, &a), machine::place(&peer, &b)))
+                            .collect();
+                        data.projects = projects;
+                        data.claude_models = claude_models;
+                    }
+                    self.emit_tasks();
+                }
+                ServerMsg::ReviewsChanged { task, repos } => {
+                    let placed = machine::place(&peer, &task);
+                    if let Some(data) = self.peers.entry_mut(&peer) {
+                        data.reviews.insert(placed.clone(), repos.clone());
+                    }
+                    self.broadcast(ServerMsg::ReviewsChanged { task: placed, repos });
+                }
+                ServerMsg::BotsChanged { bots } => {
+                    if let Some(data) = self.peers.entry_mut(&peer) {
+                        data.bots = bots.into_iter().map(|b| peers::prefix_bot(&peer, b)).collect();
+                    }
+                    self.emit_bots();
+                }
+                ServerMsg::SudoRequestsChanged { requests } => {
+                    let newly_arrived = if let Some(data) = self.peers.entry_mut(&peer) {
+                        let prev = std::mem::replace(&mut data.sudo_requests, requests);
+                        data.sudo_requests
+                            .iter()
+                            .filter(|r| !prev.iter().any(|p| p.id == r.id) && !self.pending_sudo.iter().any(|p| p.info.id == r.id))
+                            .cloned()
+                            .collect::<Vec<_>>()
+                    } else {
+                        vec![]
+                    };
+                    self.emit_sudo_requests();
+                    if self.settings.notifications {
+                        for r in newly_arrived {
+                            let (title, body) = sudo_notification(&r.host, &r.user, &r.command);
+                            self.broadcast(ServerMsg::Notify { session: String::new(), title, body });
+                        }
+                    }
+                }
+                ServerMsg::AutomationsChanged { automations } => {
+                    if let Some(data) = self.peers.entry_mut(&peer) {
+                        data.automations = automations;
+                    }
+                    self.emit_automations();
+                }
+                ServerMsg::PeerSplit { split } => {
+                    self.place_split(peers::prefix_split(&peer, split), true);
+                }
+                ServerMsg::PeerShellOpened { request_id, result } => {
+                    let Some(PendingPeerOp::Shell { peer: p, pane, split_task }) = self.pending_peer_ops.remove(&request_id) else { return };
+                    match result {
+                        Ok(addr) => {
+                            let address = peers::prefix_addr(&p, &addr);
+                            if let Some(task) = split_task {
+                                self.layout.split_tasks.insert(address.clone(), task);
+                            }
+                            self.layout.set(pane, Content::Terminal { address, owned: true, split: false });
+                            self.emit_layout();
+                        }
+                        Err(e) => self.broadcast(ServerMsg::Error { message: format!("{p}: {e}") }),
+                    }
+                }
+                ServerMsg::PeerChatCreated { request_id, result } => {
+                    let Some(PendingPeerOp::Chat { task, pane }) = self.pending_peer_ops.remove(&request_id) else { return };
+                    match result {
+                        Ok(id) => {
+                            match pane {
+                                Some(pane) => {
+                                    self.layout.set(pane, Content::Chat(id));
+                                    self.layout.focus(pane);
+                                }
+                                None => {
+                                    self.layout.show_task(&task);
+                                    self.layout.place(Content::Chat(id));
+                                }
+                            }
+                            self.emit_layout();
+                        }
+                        Err(e) => self.broadcast(ServerMsg::Error { message: format!("{peer}: {e}") }),
+                    }
+                }
+                ServerMsg::PeerTaskCreated { request_id, result } => {
+                    let Some(PendingPeerOp::Task { peer: p, pending_id, area }) = self.pending_peer_ops.remove(&request_id) else { return };
+                    match result {
+                        Ok((dir, chat_id)) => {
+                            self.pending.retain(|t| t.id != pending_id);
+                            self.emit_pending();
+                            if let Some(area) = area {
+                                self.layout.area = area;
+                            }
+                            let placed = machine::place(&p, &dir);
+                            self.layout.show_task(&placed);
+                            self.layout.place(Content::Chat(chat_id));
+                            self.emit_layout();
+                        }
+                        Err(e) => {
+                            if let Some(t) = self.pending.iter_mut().find(|t| t.id == pending_id) {
+                                t.error = Some(e);
+                            }
+                            self.emit_pending();
+                        }
+                    }
+                }
+                ServerMsg::PeerBotCreated { request_id, result } => {
+                    let Some(PendingPeerOp::Bot { peer: p, name, client, area }) = self.pending_peer_ops.remove(&request_id) else { return };
+                    self.creating_bots.remove(&name);
+                    match result {
+                        Ok(id) => {
+                            self.layout.area = area;
+                            let folder = self.peers.bot_folder(&name);
+                            self.open_content(folder.as_deref(), Content::Chat(id));
+                        }
+                        Err(e) => {
+                            if client.0 != 0 {
+                                self.send_to(client, ServerMsg::BotError { message: e });
+                            } else {
+                                self.broadcast(ServerMsg::Error { message: format!("{p}: {e}") });
+                            }
+                        }
+                    }
+                }
+                ServerMsg::PeerReply { stream, msg } => {
+                    let forwarded = peers::prefix_reply(&peer, *msg);
+                    self.send_to((stream, 0), forwarded);
+                }
+                ServerMsg::Error { message } => {
+                    self.broadcast(ServerMsg::Error { message: format!("{peer}: {message}") });
+                }
+                _ => {}
+            },
+        }
+    }
+
+    fn fail_peer_op(&mut self, op: PendingPeerOp, message: String) {
+        match op {
+            PendingPeerOp::Shell { .. } | PendingPeerOp::Chat { .. } => {
+                self.broadcast(ServerMsg::Error { message });
+            }
+            PendingPeerOp::Task { pending_id, .. } => {
+                if let Some(p) = self.pending.iter_mut().find(|p| p.id == pending_id) {
+                    p.error = Some(message);
+                }
+                self.emit_pending();
+            }
+            PendingPeerOp::Bot { name, client, .. } => {
+                self.creating_bots.remove(&name);
+                if client.0 != 0 {
+                    self.send_to(client, ServerMsg::BotError { message });
+                } else {
+                    self.broadcast(ServerMsg::Error { message });
+                }
+            }
+        }
     }
 }
 
@@ -2904,98 +3394,17 @@ fn spawn_hc_bg(
     });
 }
 
-enum RemoteFetch {
-    Chunk(crate::server::transcripts::RemoteCursor, crate::server::transcripts::Chunk),
-    Lines(crate::server::transcripts::RemoteCursor, Vec<u8>),
-}
-
-/// Polls one remote transcript off the state lock via `waddle remote transcript`, falling back to
-/// line-offset `hc file read` when the remote binary predates `waddle remote transcript`.
-fn spawn_remote_transcript_poll(
-    shared: SharedState,
-    rt: &tokio::runtime::Handle,
-    session: String,
-    machine_name: String,
-    remote_path: PathBuf,
-    cursors: Vec<crate::server::transcripts::RemoteCursor>,
-    machine_is_legacy: bool,
-) {
-    rt.spawn(async move {
-        let m_fetch = machine_name.clone();
-        let (results, mark_legacy) = tokio::task::spawn_blocking(move || {
-            let mut out = Vec::new();
-            let mut legacy = machine_is_legacy;
-            let mut saw_unsupported = false;
-            for cursor in cursors {
-                if legacy || cursor.legacy_lines {
-                    let bytes = crate::chat::fetch(&m_fetch, &remote_path, cursor.offset);
-                    if !bytes.is_empty() {
-                        out.push(RemoteFetch::Lines(cursor, bytes));
-                    }
-                    continue;
-                }
-                match machine::transcript_read(
-                    &m_fetch,
-                    &remote_path,
-                    cursor.offset,
-                    cursor.cut,
-                    cursor.carried.clone(),
-                ) {
-                    Ok(Some(chunk)) => out.push(RemoteFetch::Chunk(cursor, chunk)),
-                    Ok(None) => {}
-                    Err(machine::RemoteTranscriptError::Unsupported) => {
-                        legacy = true;
-                        saw_unsupported = true;
-                        let bytes = crate::chat::fetch(&m_fetch, &remote_path, cursor.offset);
-                        if !bytes.is_empty() {
-                            out.push(RemoteFetch::Lines(cursor, bytes));
-                        }
-                    }
-                    Err(machine::RemoteTranscriptError::Failed(_)) => {}
-                }
-            }
-            (out, saw_unsupported)
-        })
-        .await
-        .unwrap_or_default();
-
-        let mut st = shared.lock().await;
-        if mark_legacy {
-            st.transcripts.mark_legacy_machine(&machine_name);
-        }
-        for item in results {
-            match item {
-                RemoteFetch::Chunk(cursor, chunk) => st.transcripts.apply_remote_chunk(&session, &cursor, chunk),
-                RemoteFetch::Lines(cursor, bytes) => st.transcripts.apply_remote_lines(&session, &cursor, &bytes),
-            }
-        }
-        st.transcripts.finish_remote_poll(&session);
-    });
-}
-
 fn spawn_background_loops(
     shared: SharedState,
     dirty: Arc<AtomicBool>,
-    mut remote_patch_rx: mpsc::UnboundedReceiver<(String, String, machine::SessionPatch)>,
-    mut sudo_pub_rx: mpsc::UnboundedReceiver<Vec<SudoRequest>>,
+    mut peer_ev_rx: mpsc::UnboundedReceiver<PeerEvent>,
     rt: tokio::runtime::Handle,
 ) {
-    // 1. hc::watch + control::listen (waddle.sock & relayed remote splits / sudo docs)
+    // 1. hc::watch + control::listen (local waddle.sock)
     let (ctrl_tx, ctrl_rx) = async_channel::unbounded();
-    let (sudo_sync_tx, mut sudo_sync_rx) = mpsc::unbounded_channel::<String>();
-    let relayed = ctrl_tx.clone();
-    let sudo_watch = sudo_sync_tx.clone();
     let flag = dirty.clone();
-    hc::watch(move |event| {
+    hc::watch(move |_event| {
         flag.store(true, Ordering::Relaxed);
-        if let Some(m) = control::relayed(event) {
-            for split in control::take(&m).unwrap_or_default() {
-                relayed.send_blocking(control::Request::Split(split)).ok();
-            }
-        }
-        if let Some(m) = control::relayed_sudo(event) {
-            let _ = sudo_watch.send(m);
-        }
         true
     });
     if let Err(e) = control::listen(ctrl_tx) {
@@ -3007,7 +3416,7 @@ fn spawn_background_loops(
             match req {
                 control::Request::Split(split) => {
                     let mut st = st_ctrl.lock().await;
-                    st.place_split(split);
+                    st.place_split(split, false);
                 }
                 control::Request::Replacing { address, reply } => {
                     st_ctrl.lock().await.replacing.insert(address);
@@ -3020,11 +3429,6 @@ fn spawn_background_loops(
                 }
                 control::Request::Panes { session, reply } => {
                     let _ = reply.send(st_ctrl.lock().await.listed_panes(&session));
-                }
-                control::Request::Session { patch, reply } => {
-                    let mut st = st_ctrl.lock().await;
-                    st.apply_incoming_session_patch(patch);
-                    let _ = reply.send(());
                 }
                 control::Request::NewTask { task, reply } => {
                     let mut st = st_ctrl.lock().await;
@@ -3060,53 +3464,19 @@ fn spawn_background_loops(
                 control::Request::Show { session, images, reply } => {
                     let _ = reply.send(st_ctrl.lock().await.show_images(session.as_deref(), &images));
                 }
-                control::Request::SudoAnswer { id, allow, reply } => {
-                    st_ctrl.lock().await.answer_sudo(&st_ctrl, &id, allow);
-                    let _ = reply.send(());
-                }
             }
         }
     });
 
-    // 1a. Publish local `pending_sudo` to `waddle-sudo` hc doc (strictly ordered, coalesced).
+    // 1b. Peer WebSocket events (`/ws?peer=1` from configured peer servers)
+    let st_peers = shared.clone();
     rt.spawn(async move {
-        while let Some(mut latest) = sudo_pub_rx.recv().await {
-            while let Ok(newer) = sudo_pub_rx.try_recv() {
-                latest = newer;
-            }
-            let _ = tokio::task::spawn_blocking(move || control::publish_sudo(&latest)).await;
+        while let Some(ev) = peer_ev_rx.recv().await {
+            st_peers.lock().await.handle_peer_event(ev);
         }
     });
 
-    // 1a-2. Pull updated `waddle-sudo` docs from peer machines on hc doc events or reconnect.
-    let st_sudo = shared.clone();
-    rt.spawn(async move {
-        while let Some(machine) = sudo_sync_rx.recv().await {
-            let m_bg = machine.clone();
-            if let Ok(Ok(reqs)) = tokio::task::spawn_blocking(move || control::read_sudo(&m_bg)).await {
-                st_sudo.lock().await.apply_remote_sudo(machine, reqs);
-            }
-        }
-    });
-
-    // 1b. Remote session metadata patches (FIFO per server so creates land before edits)
-    let st_patch = shared.clone();
-    rt.spawn(async move {
-        while let Some((machine, session_id, patch)) = remote_patch_rx.recv().await {
-            let was_upsert = matches!(patch, machine::SessionPatch::Upsert { .. });
-            let m_bg = machine.clone();
-            let res = tokio::task::spawn_blocking(move || machine::patch_session(&m_bg, &patch))
-                .await
-                .unwrap_or_else(|e| Err(e.to_string()));
-            let mut st = st_patch.lock().await;
-            st.finish_remote_session_op(&session_id, was_upsert, res.is_ok());
-            if let Err(e) = res {
-                st.broadcast(ServerMsg::Error { message: format!("Sync session on {machine}: {e}") });
-            }
-        }
-    });
-
-    // 2. hc refresh loop (250 ms when dirty, else every 10 s)
+    // 2. Local hc refresh loop (250 ms when dirty, else every 10 s)
     let st_hc = shared.clone();
     rt.spawn(async move {
         let mut ticks = 0u64;
@@ -3124,14 +3494,13 @@ fn spawn_background_loops(
                 if st.refresh_bots() {
                     let bots = st.bots.clone();
                     st.broadcast(ServerMsg::BotsChanged { bots });
+                    st.broadcast_peers(ServerMsg::BotsChanged { bots: bots::list_info() });
                 }
                 st.review_new_repos(&st_hc);
                 match list {
                     Ok(list) => {
-                        st.apply_terminals(list);
-                        let terms = st.all_terminals.clone();
-                        let listed = st.listed;
-                        st.broadcast(ServerMsg::TerminalsChanged { terminals: terms, listed });
+                        st.apply_local_terminals(list);
+                        st.emit_terminals();
                         st.name_chats(&st_hc);
                         st.notify_changes();
                         st.settle_panes();
@@ -3143,8 +3512,7 @@ fn spawn_background_loops(
                 // command and an agent CLI can animate its title.
                 let mut st = st_hc.lock().await;
                 if st.refill_titles() {
-                    let (terminals, listed) = (st.all_terminals.clone(), st.listed);
-                    st.broadcast(ServerMsg::TerminalsChanged { terminals, listed });
+                    st.emit_terminals();
                 }
                 st.prune_expired_remote_sudo();
             }
@@ -3152,100 +3520,27 @@ fn spawn_background_loops(
         }
     });
 
-    // 3. Connected machines listing (every 10 s)
-    let st_mach = shared.clone();
-    let sudo_mach = sudo_sync_tx.clone();
+    // 3. Local projects and Claude models scan (every 10 s)
+    let st_scan = shared.clone();
     rt.spawn(async move {
         loop {
-            let poll_started = Instant::now();
-            let listings: Vec<(String, Result<machine::Listing, String>)> =
-                tokio::task::spawn_blocking(|| {
-                    hc::machines()
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|m| {
-                            let l = machine::listing(&m);
-                            (m, l)
-                        })
-                        .collect()
-                })
-                .await
-                .unwrap_or_default();
+            let (local_projects, claude_models) =
+                tokio::task::spawn_blocking(|| (projects::scan_projects(), store::claude_models()))
+                    .await
+                    .unwrap_or_default();
             {
-                let (local_projects, claude_models) =
-                    tokio::task::spawn_blocking(|| (projects::scan_projects(), store::claude_models()))
-                        .await
-                        .unwrap_or_default();
-                let mut st = st_mach.lock().await;
+                let mut st = st_scan.lock().await;
                 let prev_projects = std::mem::replace(&mut st.projects, local_projects);
                 let prev_models = std::mem::replace(&mut st.claude_models, claude_models);
-                let had_listings = !st.listings.is_empty();
-                let has_listings = !listings.is_empty();
-                for (m, listing) in &listings {
-                    match (listing, st.listings.get(m)) {
-                        (Err(e), Some(Err(before))) if e == before => {}
-                        (Err(e), _) => st.broadcast(ServerMsg::Error { message: e.clone() }),
-                        (Ok(_), None) => {
-                            let m_split = m.clone();
-                            spawn_hc_bg(&st_mach, &st.rt, move || control::take(&m_split).map(|_| ()));
-                            let _ = sudo_mach.send(m.clone());
-                        }
-                        _ => {}
-                    }
-                }
-                st.listings = listings.into_iter().collect();
-                let connected: HashSet<String> = st
-                    .listings
-                    .iter()
-                    .filter(|(_, res)| res.is_ok())
-                    .map(|(m, _)| m.clone())
-                    .collect();
-                let had_remote_sudo = st.remote_sudo.len();
-                st.remote_sudo.retain(|m, _| connected.contains(m));
-                if st.remote_sudo.len() != had_remote_sudo {
-                    st.emit_sudo_requests();
-                }
-                st.transcripts.clear_legacy_machines();
-                st.load_folders();
-                if had_listings || has_listings || st.projects != prev_projects || st.claude_models != prev_models {
+                if st.projects != prev_projects || st.claude_models != prev_models {
                     st.emit_tasks();
-                }
-                if st.refresh_bots() {
-                    let bots = st.bots.clone();
-                    st.broadcast(ServerMsg::BotsChanged { bots });
-                }
-                if st.refresh_remote_sessions(poll_started) {
-                    store::save(&st.sessions);
-                    st.emit_sessions();
-                    if st.listed {
-                        let prev = st.all_terminals.clone();
-                        st.apply_terminals(prev.clone());
-                        if st.all_terminals != prev {
-                            let terms = st.all_terminals.clone();
-                            let listed = st.listed;
-                            st.broadcast(ServerMsg::TerminalsChanged { terminals: terms, listed });
-                        }
-                        st.notify_changes();
-                        st.settle_panes();
-                    }
-                }
-                let fresh: Vec<PathBuf> = st
-                    .listings
-                    .values()
-                    .flatten()
-                    .flat_map(|l| l.tasks.iter().map(|t| t.0.clone()))
-                    .filter(|t| !st.reviews.contains_key(t) && !st.looking.contains(t))
-                    .collect();
-                if !fresh.is_empty() {
-                    st.looking.extend(fresh.iter().cloned());
-                    st.spawn_reviews(&st_mach, fresh);
                 }
             }
             tokio::time::sleep(Duration::from_secs(10)).await;
         }
     });
 
-    // 4. Forge reviews (at start, then every 2 minutes)
+    // 4. Local forge reviews (at start, then every 2 minutes)
     let st_rev = shared.clone();
     rt.spawn(async move {
         loop {
@@ -3253,11 +3548,7 @@ fn spawn_background_loops(
                 let st = st_rev.lock().await;
                 st.tasks_ordered()
                     .into_iter()
-                    .filter(|t| {
-                        machine::split(t)
-                            .0
-                            .is_none_or(|m| st.listings.get(m).is_some_and(Result::is_ok))
-                    })
+                    .filter(|t| machine::split(t).0.is_none())
                     .collect()
             };
             {
@@ -3305,7 +3596,7 @@ fn spawn_background_loops(
         }
     });
 
-    // 4c. Bots' scheduled prompts, read at start and at the start of every minute
+    // 4c. Local bots' scheduled prompts, read at start and at the start of every minute
     let st_sched = shared.clone();
     rt.spawn(async move {
         let saved = st_sched.lock().await.schedules_saved.clone();
@@ -3321,33 +3612,32 @@ fn spawn_background_loops(
             let minutes: Vec<schedules::Minute> = (last + 1..=minute).rev().take(5)
                 .map(|m| schedules::Minute::local((m * 60) as i64)).collect();
             last = minute;
-            let folders: Vec<(String, PathBuf)> = {
-                let st = st_sched.lock().await;
-                st.bots.iter().filter_map(|b| Some((b.name.clone(), st.bot_folder(&b.name)?))).collect()
-            };
+            let folders: Vec<(String, PathBuf)> = bots::list_info()
+                .into_iter()
+                .map(|b| (b.name.clone(), bots::dir().join(&b.name)))
+                .collect();
             let read = tokio::task::spawn_blocking(move || {
                 folders.into_iter().map(|(name, folder)| {
                     let path = folder.join(schedules::FILE);
-                    let schedule = match machine::read(&path) {
-                        Ok(text) => schedules::parse(&text).map(Some).map_err(|e| format!("{}: {e}", path.display())),
-                        // A remote read can't tell a missing file from a failure; both mean no schedule.
-                        Err(_) if machine::split(&path).0.is_some() || !path.exists() => Ok(None),
-                        Err(e) => Err(e),
+                    let schedule = if path.exists() {
+                        std::fs::read_to_string(&path)
+                            .map_err(|e| format!("{}: {e}", path.display()))
+                            .and_then(|text| schedules::parse(&text).map(Some).map_err(|e| format!("{}: {e}", path.display())))
+                    } else {
+                        Ok(None)
                     };
-                    (name, machine::split(&folder).0.is_none(), schedule)
+                    (name, schedule)
                 }).collect::<Vec<_>>()
             }).await.unwrap_or_default();
             let mut st = st_sched.lock().await;
             let mut automations = vec![];
-            for (name, local, schedule) in read {
+            for (name, schedule) in read {
                 match schedule {
                     Ok(runs) => {
                         errors.remove(&name);
                         let runs = runs.unwrap_or_default();
                         let due: Vec<String> = minutes.iter().rev().filter_map(|&m| schedules::due(&runs, m)).collect();
-                        // One message, so a second prompt doesn't reach a bot the first is still starting.
-                        // A bot on another machine gets its runs from its own server.
-                        if local && !due.is_empty() {
+                        if !due.is_empty() {
                             st.run_scheduled(&st_sched, &name, &due.join("\n\n"));
                         }
                         for (index, run) in runs.into_iter().enumerate() {
@@ -3417,45 +3707,25 @@ fn spawn_background_loops(
             let merged = merge_git_statuses(st.reviews.get(&task).map(Vec::as_slice), fresh);
             if st.reviews.get(&task) != Some(&merged) {
                 st.reviews.insert(task.clone(), merged.clone());
-                st.broadcast(ServerMsg::ReviewsChanged { task, repos: merged });
+                st.emit_reviews(task, merged);
             }
         }
     });
 
-    // 5. Transcript tail loop (local every 150 ms, remote every ~600 ms)
+    // 5. Local transcript tail loop (every 150 ms; peer transcripts stream live over `/ws?peer=1`)
     let st_tr = shared.clone();
     rt.spawn(async move {
-        let mut tick = 0u64;
         loop {
-            tick += 1;
-            let poll_remote = tick.is_multiple_of(4);
             {
                 let mut st = st_tr.lock().await;
                 let active: Vec<(String, PathBuf)> = st
                     .transcripts
                     .active()
                     .into_iter()
-                    .filter_map(|(id, _)| Some((id.clone(), st.transcript_of(&id)?)))
+                    .filter_map(|(id, _)| Some((id.clone(), st.local_transcript(&id)?)))
                     .collect();
                 for (id, path) in active {
-                    match machine::split(&path) {
-                        (None, _) => st.transcripts.poll_one(&id, &path),
-                        (Some(m), rp) if poll_remote && st.transcripts.try_begin_remote_poll(&id) => {
-                            let cursors = st.transcripts.remote_cursors(&id);
-                            let legacy = st.transcripts.is_legacy_machine(m);
-                            let rt = st.rt.clone();
-                            spawn_remote_transcript_poll(
-                                st_tr.clone(),
-                                &rt,
-                                id,
-                                m.to_string(),
-                                rp.to_path_buf(),
-                                cursors,
-                                legacy,
-                            );
-                        }
-                        _ => {}
-                    }
+                    st.transcripts.poll_one(&id, &path);
                 }
             }
             tokio::time::sleep(Duration::from_millis(150)).await;
@@ -3605,6 +3875,16 @@ fn projects_per_machine(value: &Value) -> BTreeMap<String, Vec<String>> {
         .collect()
 }
 
+/// Reads `"peers": { "<name>": "http://host:7420" }` from `settings.json`.
+fn peers_setting(value: &Value) -> BTreeMap<String, String> {
+    let Some(obj) = value.as_object() else { return BTreeMap::new() };
+    let raw: BTreeMap<String, String> = obj
+        .iter()
+        .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
+        .collect();
+    peers::normalize_peers(&raw)
+}
+
 fn clean_projects(projects: Vec<String>) -> Vec<String> {
     let mut seen = HashSet::new();
     projects
@@ -3612,38 +3892,6 @@ fn clean_projects(projects: Vec<String>) -> Vec<String> {
         .map(|p| p.trim().to_string())
         .filter(|p| !p.is_empty() && !p.contains(['\n', '\r']) && seen.insert(p.clone()))
         .collect()
-}
-
-fn reconcile_remote_sessions(
-    sessions: &mut Vec<Session>,
-    mut remote: Vec<(&str, &[Session])>,
-    bots: &[BotInfo],
-    protected: &HashSet<String>,
-) -> bool {
-    remote.sort_by_key(|(m, _)| *m);
-    let mut changed = false;
-    for (_, incoming) in remote {
-        for remote_session in incoming {
-            if protected.contains(&remote_session.id) {
-                continue;
-            }
-            if let Some(bot_name) = remote_session.bot.as_deref()
-                && bots.iter().any(|b| b.name == bot_name && b.machine.as_deref() != remote_session.machine())
-            {
-                continue;
-            }
-            if let Some(existing) = sessions.iter_mut().find(|s| s.id == remote_session.id) {
-                if existing.machine() == remote_session.machine() && *existing != *remote_session {
-                    *existing = remote_session.clone();
-                    changed = true;
-                }
-            } else {
-                sessions.push(remote_session.clone());
-                changed = true;
-            }
-        }
-    }
-    changed
 }
 
 fn merge_bots(local: Vec<BotInfo>, mut remote: Vec<(&str, &[BotInfo])>) -> (Vec<BotInfo>, Vec<(String, String)>) {
@@ -3792,11 +4040,11 @@ fn sudo_notification(host: &str, user: &str, command: &str) -> (String, String) 
 
 fn merge_sudo_requests(
     local: &[SudoRequest],
-    remote: &HashMap<String, Vec<SudoRequest>>,
+    remote: &[&SudoRequest],
     now_ms: u64,
 ) -> Vec<SudoRequest> {
     let mut merged: Vec<SudoRequest> = local.to_vec();
-    for req in remote.values().flatten() {
+    for &req in remote {
         if req.expires_ms > now_ms && !merged.iter().any(|existing| existing.id == req.id) {
             merged.push(req.clone());
         }
@@ -3894,45 +4142,6 @@ mod tests {
     }
 
     #[test]
-    fn reconcile_remote_sessions_merges_updates_and_preserves_protected_and_legacy() {
-        let mk = |id: &str, title: &str, cwd: &str, bot: Option<&str>, archived: bool| Session {
-            id: id.into(),
-            title: title.into(),
-            cwd: PathBuf::from(cwd),
-            task: bot.is_none().then(|| PathBuf::from(cwd)),
-            bot: bot.map(String::from),
-            archived,
-            ..Default::default()
-        };
-        let mut sessions = vec![
-            mk("local", "Local", "/home/a/t1", None, false),
-            mk("s1", "Old title", "box:/home/b/t1", None, false),
-            mk("s2", "Optimistic", "box:/home/b/t2", None, true),
-            mk("legacy", "Legacy remote", "box:/home/b/old", None, false),
-        ];
-        let incoming = vec![
-            mk("s1", "New title", "box:/home/b/t1", None, false),
-            mk("s2", "Stale remote", "box:/home/b/t2", None, false),
-            mk("bot1", "pat", "box:/home/b/.config/waddle/bots/pat", Some("pat"), false),
-            mk("bot_dup", "localbot", "box:/home/b/.config/waddle/bots/localbot", Some("localbot"), false),
-        ];
-        let bots = vec![
-            BotInfo { name: "localbot".into(), agent: Agent::Claude, machine: None, avatar: None, subtitle: None, timer: None },
-            BotInfo { name: "pat".into(), agent: Agent::Claude, machine: Some("box".into()), avatar: None, subtitle: None, timer: None },
-        ];
-        let protected: HashSet<String> = ["s2".to_string()].into_iter().collect();
-
-        assert!(reconcile_remote_sessions(&mut sessions, vec![("box", &incoming)], &bots, &protected));
-        assert!(!reconcile_remote_sessions(&mut sessions, vec![("box", &incoming)], &bots, &protected));
-        assert_eq!(sessions.iter().find(|s| s.id == "s1").unwrap().title, "New title");
-        assert_eq!(sessions.iter().find(|s| s.id == "s2").unwrap().title, "Optimistic");
-        assert!(sessions.iter().find(|s| s.id == "s2").unwrap().archived);
-        assert!(sessions.iter().any(|s| s.id == "legacy"));
-        assert_eq!(sessions.iter().find(|s| s.id == "bot1").unwrap().bot.as_deref(), Some("pat"));
-        assert!(!sessions.iter().any(|s| s.id == "bot_dup"));
-    }
-
-    #[test]
     fn only_a_named_splits_own_task_code_is_left_out_of_its_name() {
         let session = |folder: &str| Session { id: format!("id{folder}"), task: Some(folder.into()), ..Session::default() };
         let sessions = [session("/tasks/a"), session("/tasks/b"), session("mac:/tasks/c")];
@@ -4020,11 +4229,10 @@ mod tests {
             expires_ms,
         };
         let local = vec![req("a", 200, 1000)];
-        let remote = HashMap::from([(
-            "eevee".into(),
-            vec![req("a", 200, 1000), req("b", 100, 1000), req("old", 50, 400)],
-        )]);
-        let merged = merge_sudo_requests(&local, &remote, 500);
+        let r1 = req("a", 200, 1000);
+        let r2 = req("b", 100, 1000);
+        let r3 = req("old", 50, 400);
+        let merged = merge_sudo_requests(&local, &[&r1, &r2, &r3], 500);
         let ids: Vec<&str> = merged.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, vec!["b", "a"]);
     }

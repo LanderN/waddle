@@ -14,7 +14,7 @@ use ghostty_vt::render::{ImageIterator, ImageLayer, Snapshot};
 use waddle_protocol::terminal::{TermImageLayer, TermImagePlacement};
 use waddle_protocol::wire::ServerMsg;
 
-use super::terminals::{ClientId, ClientSink};
+use super::terminals::{ClientSink, StreamKey};
 
 /// The cell size the server's terminals lay images out in; clients scale it to theirs.
 pub const CELL: (u32, u32) = (8, 16);
@@ -91,7 +91,7 @@ pub fn placements(it: &mut ImageIterator, snap: &Snapshot<'_>) -> Vec<Placed> {
 /// The images each client has been sent, by `TermImage` id (the image's generation).
 #[derive(Default)]
 pub struct ClientImages {
-    sent: HashMap<ClientId, HashSet<u64>>,
+    sent: HashMap<StreamKey, HashSet<u64>>,
     /// The image storage's generation when `forget` last looked.
     storage: u64,
     /// The placements of the last frame sent to every client.
@@ -100,7 +100,7 @@ pub struct ClientImages {
 
 impl ClientImages {
     /// A client that (re)subscribes has no images yet.
-    pub fn reset(&mut self, client: ClientId) {
+    pub fn reset(&mut self, client: StreamKey) {
         self.sent.remove(&client);
     }
 
@@ -112,8 +112,8 @@ impl ClientImages {
         term: &Terminal,
         address: &str,
         placed: Vec<Placed>,
-        subscribers: &HashMap<ClientId, ClientSink>,
-        only: Option<ClientId>,
+        subscribers: &HashMap<StreamKey, ClientSink>,
+        only: Option<StreamKey>,
         full: bool,
     ) -> (Option<Vec<TermImagePlacement>>, Vec<u64>) {
         let forget = self.forget(term, subscribers);
@@ -131,7 +131,7 @@ impl ClientImages {
     }
 
     /// Sends each of `targets` the images in `placed` it doesn't have yet.
-    fn send_missing(&mut self, term: &Terminal, address: &str, placed: &[Placed], targets: &HashMap<ClientId, ClientSink>) {
+    fn send_missing(&mut self, term: &Terminal, address: &str, placed: &[Placed], targets: &HashMap<StreamKey, ClientSink>) {
         let mut encoded: HashMap<u64, Option<String>> = HashMap::new();
         for (client, sink) in targets {
             let sent = self.sent.entry(*client).or_default();
@@ -149,7 +149,7 @@ impl ClientImages {
     }
 
     /// The images sent to some client that the terminal no longer stores; stops tracking them.
-    fn forget(&mut self, term: &Terminal, clients: &HashMap<ClientId, ClientSink>) -> Vec<u64> {
+    fn forget(&mut self, term: &Terminal, clients: &HashMap<StreamKey, ClientSink>) -> Vec<u64> {
         self.sent.retain(|c, _| clients.contains_key(c));
         let Ok(graphics) = term.kitty_graphics() else { return Vec::new() };
         let generation = graphics.generation().unwrap_or(0);

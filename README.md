@@ -57,8 +57,9 @@ Agents keep your todo list with `waddle todo`, and the Todos pane shows it next 
 
 ### Other machines
 
-Connect another machine with `hc machine add`, and its tasks, bots, chats and terminals show in
-the same sidebar, marked with the machine's name.
+Add another machine's `waddle serve` URL under *Machines* in Settings (over Tailscale), and its
+tasks, bots, chats, terminals, and remote `sudo` prompts show in the same sidebar, marked with the
+machine's name.
 
 ### The details
 

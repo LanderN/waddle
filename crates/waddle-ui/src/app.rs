@@ -772,7 +772,13 @@ impl Waddle {
                     term.update(cx, |t, cx| t.handle_clipboard(text, cx));
                 }
             }
-            ServerMsg::Pong => {}
+            ServerMsg::Pong
+            | ServerMsg::PeerSplit { .. }
+            | ServerMsg::PeerShellOpened { .. }
+            | ServerMsg::PeerChatCreated { .. }
+            | ServerMsg::PeerTaskCreated { .. }
+            | ServerMsg::PeerBotCreated { .. }
+            | ServerMsg::PeerReply { .. } => {}
         }
     }
 

@@ -2,6 +2,7 @@
 //! host fonts, bot memory viewer, and client discovery/auto-start for the desktop binary.
 
 mod carry;
+pub mod peers;
 pub mod state;
 pub mod term_images;
 pub mod terminals;
@@ -17,7 +18,7 @@ use std::time::Duration;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -33,6 +34,7 @@ use tower_http::set_header::SetResponseHeader;
 
 use crate::push::{self, PushHub};
 use crate::server::state::{ServerState, SharedState};
+use crate::server::terminals::ClientSink;
 use crate::{bots, control, hc, machine, store, sudo};
 
 pub const DEFAULT_HOST: &str = "127.0.0.1";
@@ -380,9 +382,25 @@ struct ImageQuery {
     path: PathBuf,
 }
 
+#[derive(Deserialize, Default)]
+struct WsQuery {
+    #[serde(default)]
+    peer: bool,
+}
+
 /// Any image file this user can read, for markdown images in the web UI; never another file.
-async fn image_file(Query(q): Query<ImageQuery>) -> Response {
-    tokio::task::spawn_blocking(move || image_response(&q.path)).await.unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+/// Paths prefixed with `<peer>:` proxy to that peer's `/api/image`.
+async fn image_file(State(st): State<AppState>, Query(q): Query<ImageQuery>) -> Response {
+    if let (Some(peer), remote_path) = machine::split(&q.path) {
+        let Some(base) = st.hub.lock().await.peer_url(peer) else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        let url = peers::peer_image_url(&base, remote_path);
+        return peers::proxy_http(Method::GET, &url, Bytes::new()).await;
+    }
+    tokio::task::spawn_blocking(move || image_response(&q.path))
+        .await
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 fn image_response(path: &Path) -> Response {
@@ -402,27 +420,25 @@ async fn bot_memory(State(st): State<AppState>, AxumPath(name): AxumPath<String>
     if !bots::valid_name(&name) {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    let folder = {
+    let (folder, peer_base) = {
         let hub = st.hub.lock().await;
-        hub.bot_folder(&name)
+        let folder = hub.bot_folder(&name);
+        let peer_base = folder
+            .as_deref()
+            .and_then(|f| machine::split(f).0)
+            .and_then(|m| hub.peer_url(m));
+        (folder, peer_base)
     };
+    if let Some(base) = peer_base {
+        let url = format!("{}/api/bots/{}/memory", base.trim_end_matches('/'), peers::encode_query_value(&name));
+        return peers::proxy_http(Method::GET, &url, Bytes::new()).await;
+    }
     let Some(folder) = folder else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let text = match machine::split(&folder) {
-        (None, path) => tokio::fs::read_to_string(path.join("MEMORY.md")).await.ok(),
-        (Some(m), path) => {
-            let m = m.to_string();
-            let path = path.join("MEMORY.md");
-            tokio::task::spawn_blocking(move || hc::read_lines(&m, &path, 0))
-                .await
-                .ok()
-                .and_then(Result::ok)
-        }
-    };
-    match text {
-        Some(text) => ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response(),
-        None => StatusCode::NOT_FOUND.into_response(),
+    match tokio::fs::read_to_string(folder.join("MEMORY.md")).await {
+        Ok(text) => ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response(),
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
     }
 }
 
@@ -434,15 +450,31 @@ async fn upload(
     Query(q): Query<UploadQuery>,
     body: Bytes,
 ) -> Response {
-    let dir = st.hub.lock().await.uploads_dir(&id);
-    let dir = match dir {
+    let peer_base = st.hub.lock().await.peer_url_for_session(&id);
+    if let Some(base) = peer_base {
+        let url = format!(
+            "{}/api/sessions/{}/upload?name={}",
+            base.trim_end_matches('/'),
+            peers::encode_query_value(&id),
+            peers::encode_query_value(&q.name),
+        );
+        return peers::proxy_http(Method::POST, &url, body).await;
+    }
+    let dir = match st.hub.lock().await.uploads_dir(&id) {
         Ok(dir) => dir,
         Err(msg) => return (StatusCode::NOT_FOUND, msg).into_response(),
     };
     let path = upload_path(&dir, &crate::bridge::new_uuid()[..8], &q.name);
     let written = path.clone();
-    match tokio::task::spawn_blocking(move || machine::write(&written, &body)).await {
-        Ok(Ok(())) => Json(serde_json::json!({ "path": machine::split(&path).1 })).into_response(),
+    let res = tokio::task::spawn_blocking(move || {
+        if let Some(parent) = written.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        std::fs::write(&written, &body).map_err(|e| format!("{}: {e}", written.display()))
+    })
+    .await;
+    match res {
+        Ok(Ok(())) => Json(serde_json::json!({ "path": path })).into_response(),
         Ok(Err(msg)) => (StatusCode::INTERNAL_SERVER_ERROR, msg).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
@@ -554,17 +586,21 @@ async fn sudo_request(
     }
 }
 
-async fn ws_upgrade(ws: WebSocketUpgrade, State(st): State<AppState>) -> impl IntoResponse {
+async fn ws_upgrade(
+    ws: WebSocketUpgrade,
+    Query(q): Query<WsQuery>,
+    State(st): State<AppState>,
+) -> impl IntoResponse {
     ws.max_message_size(64 * 1024 * 1024)
-        .on_upgrade(move |socket| handle_ws(socket, st.hub))
+        .on_upgrade(move |socket| handle_ws(socket, st.hub, q.peer))
 }
 
-async fn handle_ws(socket: WebSocket, hub: SharedState) {
+async fn handle_ws(socket: WebSocket, hub: SharedState, peer: bool) {
     let (mut ws_tx, mut ws_rx) = socket.split();
     let (tx, mut rx) = mpsc::unbounded_channel();
     let client_id = {
         let mut st = hub.lock().await;
-        st.connect(tx)
+        st.connect(ClientSink::new(tx), peer)
     };
 
     let writer = tokio::spawn(async move {

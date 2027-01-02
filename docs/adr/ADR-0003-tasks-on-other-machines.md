@@ -4,51 +4,52 @@ Status: accepted.
 
 ## Context
 
-hc reaches other machines (`hc machine add`): `hc ls` and `hc events` include their terminals as
-`<machine>/t7`, and `hc run`, `hc exec`, `file.read`, `file.write` and `doc.*` take the machine to
-act on. Waddle read its tasks, transcripts and first messages from this machine's disk, and
-`waddle split` reached the window over a local socket.
+Each machine runs its own `waddle serve` bound on a Tailscale address alongside local `hc`
+sessions. A user working across multiple machines wants every machine's tasks, bots, chats,
+terminals, diff reviews, markdown images, and remote `sudo` prompts in one Waddle window and web
+UI without coupling Waddle's RPCs to `hc machine`.
 
 ## Decision
 
+- Each machine runs `waddle serve` over its own local `hc`, disk, git repos, and `waddle.sock`.
+  `hc::list` ignores `hc machine` peers so inter-bot `hc send <machine>/bot-<name>` setups do not
+  duplicate terminals in Waddle.
+- Peers are configured explicitly as `"peers": { "<name>": "http://<host>:<port>" }` in
+  `settings.json` (and editable in Settings → Machines), relying on Tailscale for network
+  authentication (ADR-0004).
+- A server connects to each configured peer over WebSocket at `/ws?peer=1` with automatic
+  reconnect. On `/ws?peer=1`, a server exports only its own local state (never re-exporting its
+  own peers), so two machines can peer with each other without loops.
 - A whole task lives on one machine: its folder `~/.waddle/tasks/<task-slug>/` there, its
   worktrees, chats and terminals. New task picks the machine; the sidebar tags a task with its
   machine.
 - A path on another machine is written `<machine>:<path>` wherever Waddle keys by folder
-  (sessions, tabs, the sidebar, terminals' working directories), and taken apart where Waddle calls
-  hc. Local paths are absolute, so the two never mix.
-- Each machine runs `waddle` from hc's `PATH` there, built by the owner for that machine. Its
-  bridge runs chats as here, and `waddle remote …` (through `hc exec`) does what Waddle does on
-  disk here: list the task folders, links, scanned projects, bots, local sessions and installed
-  agents, make and remove tasks and bots, apply session metadata patches, and look up merge
-  requests with that machine's `git`, `glab` and `gh`.
-- Each machine's `sessions.json` is the source of truth for its own started and bot sessions.
-  `waddle remote tasks` reports them so another server binds their `pd-*` and `bot-*` bridges to
-  chats and bots instead of raw terminals; metadata edits (create, title, archive, options, seen)
-  route back via `waddle remote session`, which updates a live `waddle serve` over `waddle.sock`
-  or edits `sessions.json` on disk when no server is running there.
-- When two machines' servers link to each other, each lists the other's sessions too. Only the
-  server on a chat's own machine notifies about it and titles it.
-- Remote terminals outside tasks are listed under Terminals with their machine tag, and standalone
-  shell tabs can target any connected machine via `hc run --on <machine>`.
+  (sessions, tabs, the sidebar, terminals' working directories, `/api/image` paths), and a terminal
+  address on another machine is written `<machine>/<address>`. Local paths are absolute, so the
+  two never mix.
+- All remote operations route over the peer's `/ws?peer=1` connection:
+  - State snapshots and live deltas (`SessionsChanged`, `TerminalsChanged`, `TasksChanged`,
+    `BotsChanged`, `AutomationsChanged`, `SudoRequestsChanged`) flow directly over the WebSocket
+    with `<peer>:` / `<peer>/` prefixing.
+  - Per-client streams (transcript subscriptions, history paging, diff reviews, background command
+    output, and `ghostty-vt` terminal attach/frames/images/input) multiplex over the single peer
+    link via `PeerWrap` / `PeerReply` keyed by downstream client stream id.
+  - Creation and lifecycle operations (shells, chats, tasks, bots, task/bot removal, session edits,
+    `sudo` answers, bot schedule edits) forward directly to the owning peer; `waddle split`
+    broadcasts `PeerSplit` to connected peers so agent splits place in peer windows too.
+  - HTTP endpoints for remote assets (`/api/image?path=<peer>:...`, `/api/bots/<name>/memory`,
+    `/api/sessions/<id>/upload`) proxy directly to the owning peer's HTTP server.
+- Only the server on a chat's own machine notifies about it, titles it, and runs its scheduled
+  prompts.
 - Bots live in `~/.config/waddle/bots/<name>/` on whichever machine owns them, with names unique
-  across all connected machines. `MEMORY.md` for a remote bot is served through `waddle serve` via
-  `hc file read`.
-- Waddle reads a remote transcript via `waddle remote transcript` (tailing the last 2 MiB with
-  carried pre-cut state and paging older history on request, falling back to `hc file read` line
-  offsets against older remote binaries), and writes first messages and large messages there with
-  `hc file write`.
-- `waddle split` on another machine adds the split to the hc document `waddle-splits` there.
-  Waddle hears the document change as an hc event, places the splits and clears the document.
-- Pending remote `sudo` approval prompts mirror to the hc document `waddle-sudo` on the server that
-  received them; peer `waddle serve` instances hear the `doc` event via `hc events`, show the
-  Allow/Deny prompt locally, and route answers back via `waddle remote sudo-answer` over `hc exec`.
+  across all connected machines.
 
 ## Consequences
 
-- Every machine needs a `waddle` as new as the window's for remote tasks and bots; a missing or
-  failing one shows as an error and that machine's tasks and bots are not listed (standalone shells
-  still work through `hc`).
+- Remote machines need a running `waddle serve` reachable over the tailnet; there is no `hc exec`
+  fallback.
+- Remote chats have the same live transcripts, `ghostty-vt` terminals, background command output,
+  markdown images, `waddle panes`, `waddle ls`, `waddle split`, `waddle chat new`, `waddle task`,
+  `waddle show`, and `sudo` prompts as local chats.
 - Duplicate bot names across machines are rejected on creation and ignored if present on disk.
-- A split made while Waddle could not hear the machine is dropped when the machine is next listed,
-  as one made while Waddle is closed here.
+- A split made while a peer WebSocket is disconnected is not queued for later placement.

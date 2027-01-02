@@ -13,9 +13,15 @@ use crate::schedules::{self, Cron};
 use crate::{automations, projects};
 
 impl ServerState {
-    /// Bots' scheduled prompts and task automations, soonest first.
+    /// Bots' scheduled prompts (local and peer) and local task automations, soonest first.
     pub(super) fn all_automations(&self) -> Vec<Automation> {
-        let mut all: Vec<Automation> = self.automations.iter().chain(&self.task_automations).cloned().collect();
+        let mut all: Vec<Automation> = self
+            .automations
+            .iter()
+            .chain(self.peers.iter().flat_map(|(_, d)| d.automations.iter()))
+            .chain(&self.task_automations)
+            .cloned()
+            .collect();
         all.sort_by_key(|a| (a.next_run.is_none(), a.next_run));
         all
     }
@@ -23,6 +29,8 @@ impl ServerState {
     pub(super) fn emit_automations(&mut self) {
         let automations = self.all_automations();
         self.broadcast(ServerMsg::AutomationsChanged { automations });
+        let local = self.automations.clone();
+        self.broadcast_peers(ServerMsg::AutomationsChanged { automations: local });
     }
 
     /// Reads the automation files and their runs, settles the runs' outcomes, starts the runs due,

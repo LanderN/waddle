@@ -1038,8 +1038,10 @@ impl ChatView {
 
     /// What the text views need to draw markdown images with `room` to spare; `files` as
     /// `markdown::Context::files`.
-    fn md(&self, room: Rems, chat: WeakEntity<Self>, files: bool) -> markdown::Context {
-        markdown::Context { images: self.md_images.clone(), cwd: self.transcript.cwd.clone(), room, app: self.app.clone(), chat,
+    fn md(&self, room: Rems, chat: WeakEntity<Self>, files: bool, cx: &App) -> markdown::Context {
+        let machine = self.app.upgrade()
+            .and_then(|a| a.read(cx).session(&self.session).and_then(|s| s.machine()).map(str::to_string));
+        markdown::Context { images: self.md_images.clone(), cwd: self.transcript.cwd.clone(), machine, room, app: self.app.clone(), chat,
             session: self.session.clone(), files }
     }
 
@@ -1068,7 +1070,7 @@ impl ChatView {
     fn partial_row(&mut self, ix: usize, working: bool, ended: bool, links: Links, rem: Pixels, touch: bool, entity: WeakEntity<Self>, window: &mut Window, cx: &mut App) -> AnyElement {
         let files = self.roots(cx).is_some();
         let room = self.image_room(BUBBLE, 2. * theme::PANEL_PAD.0);
-        let md = self.md(room, entity.clone(), files);
+        let md = self.md(room, entity.clone(), files, cx);
         let queue_ops = self.transcript.bridge_queue_ops;
         // A message still on its way when claude ended without saying so (killed) is not sent either.
         let main = self.agent.is_none();
@@ -1109,7 +1111,7 @@ impl ChatView {
     /// row of the call it waits on shows that (see `live_row`).
     #[allow(clippy::too_many_arguments)]
     fn streaming(&self, ix: usize, working: bool, links: Links, touch: bool, files: bool, entity: WeakEntity<Self>, window: &mut Window, cx: &mut App) -> (Option<AnyElement>, Option<AnyElement>) {
-        let md = self.md(self.image_room(1., 0.), entity, files);
+        let md = self.md(self.image_room(1., 0.), entity, files, cx);
         let text = self.streamed_text().map(|t| div().px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y)
             .child(markdown::dress(TextView::markdown(("partial", ix), t.to_string()).selectable(true).motion(motion::streamed()), &md)))
             .map(|t| Arrival::show(self.streamed.as_ref(), t.into_any_element(), window, cx));
@@ -1326,7 +1328,7 @@ impl ChatView {
                 let (copy, edit) = (text.clone(), text.clone());
                 let imgs: Vec<_> = images.iter().map(|i| image_el(i, &mut self.images, self.app.clone(), bubble_room, rem)).collect();
                 let roots = self.roots(cx);
-                let md = self.md(bubble_room, entity.clone(), roots.is_some());
+                let md = self.md(bubble_room, entity.clone(), roots.is_some(), cx);
                 let body = (!text.is_empty()).then(|| markdown::dress(cached_markdown(&mut self.markdown, ix, text, roots, cx), &md));
                 let stood = self.stood(ix, taken, window, cx);
                 let faint = stood.as_ref().map_or(0., |(_, fold)| fold.level());
@@ -1346,7 +1348,7 @@ impl ChatView {
             Item::Assistant { text, summary } => {
                 let copy = text.clone();
                 let roots = self.roots(cx);
-                let md = self.md(self.image_room(1., 0.), entity.clone(), roots.is_some());
+                let md = self.md(self.image_room(1., 0.), entity.clone(), roots.is_some(), cx);
                 let body = markdown::dress(cached_markdown(&mut self.markdown, ix, text, roots, cx), &md);
                 // Markdown text takes no colour of its own, so the mark gets its own line.
                 message_row(ix, cx).px(theme::CONTENT_PAD).py(theme::ROW_PAD_Y).flex().flex_col()
@@ -1592,7 +1594,7 @@ impl ChatView {
                 let peer = self.peer(from, cx);
                 let room = self.image_room(BUBBLE, 2. * theme::PANEL_PAD.0 + PEER_AVATAR.0 + theme::ICON_GAP.0);
                 let roots = self.roots(cx);
-                let md = self.md(room, entity.clone(), roots.is_some());
+                let md = self.md(room, entity.clone(), roots.is_some(), cx);
                 // In a phone-wide pane a long message folds to its first lines; a long subagent
                 // report folds at any width.
                 let long = text.lines().count() > 4 || text.chars().count() > 400;

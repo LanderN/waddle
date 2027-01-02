@@ -39,6 +39,8 @@ const FONT_LIST_H: f32 = 320.;
 /// The Settings modal's text fields, kept while it is open.
 pub(super) struct Form {
     folder: Entity<InputState>,
+    peer_name: Entity<InputState>,
+    peer_url: Entity<InputState>,
     fonts: [Entity<InputState>; 3],
     /// The font families the system has, for the font fields' lists.
     font_names: Vec<String>,
@@ -46,6 +48,8 @@ pub(super) struct Form {
     width: std::rc::Rc<std::cell::Cell<f32>>,
     /// The folder field shows in place of "+ Add folder".
     adding_folder: bool,
+    /// The peer fields show in place of "+ Add machine".
+    adding_peer: bool,
     /// Why the last Pair failed.
     pair_error: Option<String>,
     _subs: Vec<Subscription>,
@@ -130,6 +134,12 @@ impl Waddle {
         if let Some(form) = &self.settings_form {
             column = column.child(section("Projects"))
                 .child(row(narrow, "Project folders", Some("Where New task looks for repos."), self.folder_chips(form, narrow, cx)))
+                .child(section("Machines"));
+            for (i, (name, url)) in self.settings.peers.iter().enumerate() {
+                column = column.child(row(narrow, name, Some(url.as_str()), self.peer_row_control(i, name, narrow, cx)));
+            }
+            column = column
+                .child(row(narrow, "Remote servers", Some("Other waddle serve instances over Tailscale."), self.add_peer_control(form, narrow, cx)))
                 .child(section("Time tracking"))
                 .child(row(narrow, "MetroGnome", None, self.timer_pairing_control(form, cx)));
         }
@@ -262,6 +272,65 @@ impl Waddle {
         }
     }
 
+    fn peer_row_control(&self, idx: usize, name: &str, narrow: bool, cx: &mut Context<Self>) -> Div {
+        let status = self.machines.iter().find(|m| m.name == name);
+        let (colour, label) = match status.and_then(|m| m.error.as_deref()) {
+            None if status.is_some() => (theme::success(), "Connected".to_string()),
+            Some(err) => (theme::error(), err.to_string()),
+            None => (theme::faint(), "Connecting…".to_string()),
+        };
+        let mut next = self.settings.peers.clone();
+        next.remove(name);
+        div().min_w_0().flex().flex_wrap().when(!narrow, |d| d.justify_end()).items_center().gap(theme::ICON_GAP)
+            .child(div().min_w_0().truncate().text_xs().text_color(colour).child(label))
+            .child(ui::ghost_button(Button::new(("remove-peer", idx))).h(CONTROL).label("Remove")
+                .on_click(cx.listener(move |this, _, _, _| this.client.send(ClientMsg::SetPeers { peers: next.clone() }))))
+    }
+
+    fn add_peer_control(&self, form: &Form, narrow: bool, cx: &mut Context<Self>) -> Div {
+        if form.adding_peer {
+            div().min_w_0().flex().flex_wrap().when(!narrow, |d| d.justify_end()).items_center().gap(theme::TIGHT_GAP)
+                .child(div().w(r(110.)).font_family(theme::font_mono())
+                    .child(ui::field(Input::new(&form.peer_name).small(), form.peer_name.read(cx).text_input_configuration(), theme::CAPSULE)))
+                .child(div().w(FIELD).font_family(theme::font_mono())
+                    .child(ui::field(Input::new(&form.peer_url).small(), form.peer_url.read(cx).text_input_configuration(), theme::CAPSULE)))
+                .child(ui::glass_button(Button::new("save-peer"), cx).h(CONTROL).label("Add")
+                    .on_click(cx.listener(|this, _, window, cx| this.commit_peer(window, cx))))
+        } else {
+            div().flex().when(!narrow, |d| d.justify_end()).child(
+                div().id("add-peer").h(theme::CHIP).px(theme::CARD_ROW_PAD_X).flex().items_center().rounded_full()
+                    .border_1().border_color(theme::divider()).bg(theme::surface()).text_xs()
+                    .cursor_pointer().text_color(theme::faint()).hover(|s| s.text_color(theme::text()))
+                    .child("+ Add machine")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let Some(form) = &mut this.settings_form else { return };
+                        form.adding_peer = true;
+                        form.peer_name.update(cx, |s, cx| {
+                            s.set_value("", window, cx);
+                            s.focus(window, cx);
+                        });
+                        form.peer_url.update(cx, |s, cx| s.set_value("", window, cx));
+                        cx.notify();
+                    })),
+            )
+        }
+    }
+
+    fn commit_peer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = &mut self.settings_form else { return };
+        let name = form.peer_name.read(cx).value().trim().to_string();
+        let url = form.peer_url.read(cx).value().trim().to_string();
+        form.adding_peer = false;
+        if !name.is_empty() && !name.contains('/') && !name.contains(':') && !url.is_empty() {
+            let mut peers = self.settings.peers.clone();
+            peers.insert(name, url);
+            self.client.send(ClientMsg::SetPeers { peers });
+            form.peer_name.update(cx, |s, cx| s.set_value("", window, cx));
+            form.peer_url.update(cx, |s, cx| s.set_value("", window, cx));
+        }
+        cx.notify();
+    }
+
     /// A chip per project folder with a remove button, then "+ Add folder".
     fn folder_chips(&self, form: &Form, narrow: bool, cx: &mut Context<Self>) -> Div {
         let chip = || div().h(theme::CHIP).px(theme::CARD_ROW_PAD_X).flex().items_center().gap(theme::TIGHT_GAP).rounded_full()
@@ -339,6 +408,8 @@ impl Waddle {
                 let fonts = [FontField::Terminal, FontField::Code, FontField::Ui]
                     .map(|_| cx.new(|cx| InputState::new(window, cx).placeholder("Font family")));
                 let folder = cx.new(|cx| InputState::new(window, cx).placeholder("~/dev"));
+                let peer_name = cx.new(|cx| InputState::new(window, cx).placeholder("eevee"));
+                let peer_url = cx.new(|cx| InputState::new(window, cx).placeholder("http://100.x.y.z:7420"));
                 let mut subs: Vec<Subscription> = fonts.iter().enumerate().map(|(i, field)| {
                     let which = FontField::ALL[i];
                     cx.subscribe_in(field, window, move |this: &mut Self, field, ev: &InputEvent, _, cx| match ev {
@@ -360,10 +431,26 @@ impl Waddle {
                     if let Some(form) = &mut this.settings_form { form.adding_folder = false }
                     cx.notify();
                 }));
+                subs.push(cx.subscribe_in(&peer_url, window, |this: &mut Self, _, ev: &InputEvent, window, cx| {
+                    if matches!(ev, InputEvent::PressEnter { .. }) {
+                        this.commit_peer(window, cx);
+                    }
+                }));
                 let font_names = cx.text_system().all_font_names();
                 // The window's width until the probe measures the column.
                 let width = std::rc::Rc::new(std::cell::Cell::new(platform::viewport(window).width / window.rem_size()));
-                self.settings_form = Some(Form { folder, fonts, font_names, width, adding_folder: false, pair_error: None, _subs: subs });
+                self.settings_form = Some(Form {
+                    folder,
+                    peer_name,
+                    peer_url,
+                    fonts,
+                    font_names,
+                    width,
+                    adding_folder: false,
+                    adding_peer: false,
+                    pair_error: None,
+                    _subs: subs,
+                });
                 self.refresh_settings_form(window, cx);
             }
             _ => {}

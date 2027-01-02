@@ -1,6 +1,6 @@
 //! WebSocket wire protocol between `waddle serve` and Waddle UI clients (native + wasm32).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -9,7 +9,7 @@ use crate::agent::Agent;
 use crate::layout::{Content, Dir, Drop, Layout};
 use crate::model::{
     AgentUpdateInfo, Automation, BotInfo, Closing, Fonts, TaskAutomation, MachineStatus, PendingTask, ProbesSnapshot, ProjectInfo, RepoStatus,
-    SessionOption, SessionView, SharedSettings, SudoRequest, TaskInfo, TerminalInfo, TimerState,
+    SessionOption, SessionView, SharedSettings, Split, SudoRequest, TaskInfo, TerminalInfo, TimerState,
 };
 use crate::review::{RepoSnapshot, ReviewDiff};
 use crate::terminal::{
@@ -239,6 +239,36 @@ pub enum ServerMsg {
         #[serde(default)]
         error: Option<String>,
     },
+    /// A local `waddle split` on a peer server, forwarded to `/ws?peer=1` subscribers so they can
+    /// place it beside that chat in their own layout.
+    PeerSplit {
+        split: Split,
+    },
+    /// Reply to `ClientMsg::PeerOpenShell`.
+    PeerShellOpened {
+        request_id: u64,
+        result: Result<String, String>,
+    },
+    /// Reply to `ClientMsg::PeerCreateChat`.
+    PeerChatCreated {
+        request_id: u64,
+        result: Result<String, String>,
+    },
+    /// Reply to `ClientMsg::PeerCreateTask`.
+    PeerTaskCreated {
+        request_id: u64,
+        result: Result<(PathBuf, String), String>,
+    },
+    /// Reply to `ClientMsg::PeerCreateBot`.
+    PeerBotCreated {
+        request_id: u64,
+        result: Result<String, String>,
+    },
+    /// Wraps a direct reply or stream message for downstream client `stream` on a `/ws?peer=1` link.
+    PeerReply {
+        stream: u64,
+        msg: Box<ServerMsg>,
+    },
     /// Application-level keepalive reply to `ClientMsg::Ping`.
     Pong,
 }
@@ -444,6 +474,10 @@ pub enum ClientMsg {
     SetProjectRoots {
         roots: Vec<String>,
     },
+    /// Sets `SharedSettings::peers` (peer machine name -> `waddle serve` base URL).
+    SetPeers {
+        peers: BTreeMap<String, String>,
+    },
     /// Has MetroGnome ask the owner whether Waddle may use it.
     PairTimer,
     /// Forgets MetroGnome's token, which turns time tracking off.
@@ -569,6 +603,66 @@ pub enum ClientMsg {
     /// showing something else), so `waddle serve` can suppress Web Push for already-seen chats.
     SetViewing {
         session: Option<String>,
+    },
+    /// Wraps a client-scoped message on a `/ws?peer=1` link with downstream client id `stream`.
+    PeerWrap {
+        stream: u64,
+        msg: Box<ClientMsg>,
+    },
+    /// Notifies a peer server that downstream client `stream` disconnected, dropping its
+    /// transcript and terminal subscriptions.
+    PeerClientDisconnected {
+        stream: u64,
+    },
+    /// Spawns a shell on a peer server (optionally in `cwd` and running `code`), answered with
+    /// `ServerMsg::PeerShellOpened`.
+    PeerOpenShell {
+        request_id: u64,
+        cwd: Option<PathBuf>,
+        #[serde(default)]
+        code: Option<String>,
+    },
+    /// Creates a new chat session in `task` on a peer server, answered with `ServerMsg::PeerChatCreated`.
+    PeerCreateChat {
+        request_id: u64,
+        task: PathBuf,
+        agent: Agent,
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        effort: Option<String>,
+        #[serde(default)]
+        mode: Option<String>,
+        #[serde(default)]
+        prompt: Option<String>,
+    },
+    /// Creates a task and its first chat on a peer server, answered with `ServerMsg::PeerTaskCreated`.
+    PeerCreateTask {
+        request_id: u64,
+        text: String,
+        images: Vec<(String, Vec<u8>)>,
+        agent: Agent,
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        effort: Option<String>,
+        #[serde(default)]
+        mode: Option<String>,
+        #[serde(default)]
+        projects: Vec<String>,
+    },
+    /// Creates (or opens, when `open_only`) a bot and its session on a peer server, answered with
+    /// `ServerMsg::PeerBotCreated`.
+    PeerCreateBot {
+        request_id: u64,
+        name: String,
+        agent: Agent,
+        #[serde(default)]
+        open_only: bool,
+    },
+    /// Kills an owned terminal on a peer server when its pane closes.
+    PeerKillTerminal {
+        address: String,
     },
     /// Application-level keepalive probe so browser clients detect half-open sockets.
     Ping,

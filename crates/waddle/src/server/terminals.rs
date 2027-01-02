@@ -32,19 +32,46 @@ use crate::attach::{Attach, Incoming};
 const SCROLLBACK: usize = 20 << 20;
 
 pub type ClientId = u64;
-pub type ClientSink = UnboundedSender<ServerMsg>;
+/// Identifies a subscriber: `(ws_connection_id, downstream_stream_id)` (`stream == 0` for direct
+/// clients; nonzero for clients multiplexed over a `/ws?peer=1` link).
+pub type StreamKey = (ClientId, u64);
+
+#[derive(Clone)]
+pub struct ClientSink {
+    tx: UnboundedSender<ServerMsg>,
+    stream: u64,
+}
+
+impl ClientSink {
+    pub fn new(tx: UnboundedSender<ServerMsg>) -> Self {
+        Self { tx, stream: 0 }
+    }
+
+    pub fn for_stream(&self, stream: u64) -> Self {
+        Self { tx: self.tx.clone(), stream }
+    }
+
+    pub fn send(&self, msg: ServerMsg) -> Result<(), ()> {
+        let msg = if self.stream == 0 {
+            msg
+        } else {
+            ServerMsg::PeerReply { stream: self.stream, msg: Box::new(msg) }
+        };
+        self.tx.send(msg).map_err(|_| ())
+    }
+}
 
 enum TermCmd {
-    Subscribe { client: ClientId, sink: ClientSink, cols: u16, rows: u16 },
-    Unsubscribe { client: ClientId },
-    Key { client: ClientId, event: TermKeyEvent },
-    Paste { client: ClientId, text: String },
-    Resize { client: ClientId, cols: u16, rows: u16 },
-    Scroll { client: ClientId, delta: i32 },
-    Copy { client: ClientId, range: Option<((u16, u32), (u16, u32))> },
-    Select { client: ClientId, step: TermSelect, pointer: TermPointer },
+    Subscribe { client: StreamKey, sink: ClientSink, cols: u16, rows: u16 },
+    Unsubscribe { client: StreamKey },
+    Key { client: StreamKey, event: TermKeyEvent },
+    Paste { client: StreamKey, text: String },
+    Resize { client: StreamKey, cols: u16, rows: u16 },
+    Scroll { client: StreamKey, delta: i32 },
+    Copy { client: StreamKey, range: Option<((u16, u32), (u16, u32))> },
+    Select { client: StreamKey, step: TermSelect, pointer: TermPointer },
     SelectAll,
-    Mouse { client: ClientId, action: TermMouseAction, button: Option<TermMouseButton>, mods: TermMods, pointer: TermPointer },
+    Mouse { client: StreamKey, action: TermMouseAction, button: Option<TermMouseButton>, mods: TermMods, pointer: TermPointer },
     Shutdown,
 }
 
@@ -54,7 +81,7 @@ struct TermHandle {
     closed: Arc<AtomicBool>,
     /// The title the program last set (OSC 0/2), empty until it sets one.
     title: Arc<Mutex<String>>,
-    subscribers: HashMap<ClientId, ()>,
+    subscribers: HashMap<StreamKey, ()>,
 }
 
 pub struct TerminalHub {
@@ -69,7 +96,7 @@ impl TerminalHub {
     }
 
     /// `cols` and `rows` are 0 for a client that hasn't drawn the terminal yet: it keeps its size.
-    pub fn attach(&mut self, address: String, client: ClientId, sink: ClientSink, cols: u16, rows: u16) {
+    pub fn attach(&mut self, address: String, client: StreamKey, sink: ClientSink, cols: u16, rows: u16) {
         let handle = self.terms.entry(address.clone()).or_insert_with(|| {
             let (tx, rx) = async_channel::unbounded();
             let attached = Arc::new(AtomicBool::new(false));
@@ -93,14 +120,24 @@ impl TerminalHub {
         handle.cmd.try_send(TermCmd::Subscribe { client, sink, cols, rows }).ok();
     }
 
-    pub fn detach(&mut self, address: &str, client: ClientId) {
+    pub fn detach(&mut self, address: &str, client: StreamKey) {
         if let Some(h) = self.terms.get_mut(address) {
             h.subscribers.remove(&client);
             h.cmd.try_send(TermCmd::Unsubscribe { client }).ok();
         }
     }
 
-    pub fn disconnect(&mut self, client: ClientId) {
+    pub fn disconnect(&mut self, conn: ClientId) {
+        for h in self.terms.values_mut() {
+            let gone: Vec<StreamKey> = h.subscribers.keys().copied().filter(|(c, _)| *c == conn).collect();
+            for key in gone {
+                h.subscribers.remove(&key);
+                h.cmd.try_send(TermCmd::Unsubscribe { client: key }).ok();
+            }
+        }
+    }
+
+    pub fn disconnect_stream(&mut self, client: StreamKey) {
         for h in self.terms.values_mut() {
             if h.subscribers.remove(&client).is_some() {
                 h.cmd.try_send(TermCmd::Unsubscribe { client }).ok();
@@ -114,27 +151,27 @@ impl TerminalHub {
         }
     }
 
-    pub fn key(&self, address: &str, client: ClientId, event: TermKeyEvent) {
+    pub fn key(&self, address: &str, client: StreamKey, event: TermKeyEvent) {
         self.send(address, TermCmd::Key { client, event });
     }
 
-    pub fn paste(&self, address: &str, client: ClientId, text: String) {
+    pub fn paste(&self, address: &str, client: StreamKey, text: String) {
         self.send(address, TermCmd::Paste { client, text });
     }
 
-    pub fn resize(&self, address: &str, client: ClientId, cols: u16, rows: u16) {
+    pub fn resize(&self, address: &str, client: StreamKey, cols: u16, rows: u16) {
         self.send(address, TermCmd::Resize { client, cols: cols.max(1), rows: rows.max(1) });
     }
 
-    pub fn scroll(&self, address: &str, client: ClientId, delta: i32) {
+    pub fn scroll(&self, address: &str, client: StreamKey, delta: i32) {
         self.send(address, TermCmd::Scroll { client, delta });
     }
 
-    pub fn copy(&self, address: &str, client: ClientId, range: Option<((u16, u32), (u16, u32))>) {
+    pub fn copy(&self, address: &str, client: StreamKey, range: Option<((u16, u32), (u16, u32))>) {
         self.send(address, TermCmd::Copy { client, range });
     }
 
-    pub fn select(&self, address: &str, client: ClientId, step: TermSelect, pointer: TermPointer) {
+    pub fn select(&self, address: &str, client: StreamKey, step: TermSelect, pointer: TermPointer) {
         self.send(address, TermCmd::Select { client, step, pointer });
     }
 
@@ -145,7 +182,7 @@ impl TerminalHub {
     pub fn mouse(
         &self,
         address: &str,
-        client: ClientId,
+        client: StreamKey,
         action: TermMouseAction,
         button: Option<TermMouseButton>,
         mods: TermMods,
@@ -212,8 +249,8 @@ fn spawn_terminal_actor(
 
         let mut title = String::new();
         let mut size = (initial_cols, initial_rows);
-        let mut subscribers: HashMap<ClientId, ClientSink> = HashMap::new();
-        let mut leader: Option<ClientId> = None;
+        let mut subscribers: HashMap<StreamKey, ClientSink> = HashMap::new();
+        let mut leader: Option<StreamKey> = None;
         let mut last_rows: Vec<Vec<TermSpan>> = Vec::new();
 
         let (mut attach, incoming_rx) = match Attach::open(&address, initial_cols, initial_rows) {
@@ -233,12 +270,12 @@ fn spawn_terminal_actor(
         let emit_frame = move |term: &mut Terminal,
                           viewer: &mut Viewer,
                           last_rows: &mut Vec<Vec<TermSpan>>,
-                          subscribers: &mut HashMap<ClientId, ClientSink>,
+                          subscribers: &mut HashMap<StreamKey, ClientSink>,
                           size: (u16, u16),
                           title: &str,
                           closed: bool,
                           full: bool,
-                          only: Option<ClientId>| {
+                          only: Option<StreamKey>| {
             let Snap { rows, cursor, wrapped, selection, images } = snapshot(term, viewer);
             let rows_patch: Vec<(u16, Vec<TermSpan>)> = if full || rows.len() != last_rows.len() {
                 rows.iter().enumerate().map(|(i, r)| (i as u16, r.clone())).collect()
@@ -946,7 +983,7 @@ mod tests {
 
         let mut v = Viewer::new().unwrap();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let subscribers = HashMap::from([(1, tx)]);
+        let subscribers = HashMap::from([((1, 0), super::ClientSink::new(tx))]);
         let snap = snapshot(&t, &mut v);
         assert!(snap.rows.iter().flatten().all(|s| s.text.trim().is_empty()), "placeholders draw no glyphs");
         let (placements, _) = v.images.frame(&t, "t", snap.images, &subscribers, None, true);

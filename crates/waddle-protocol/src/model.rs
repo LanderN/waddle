@@ -607,6 +607,9 @@ pub struct SharedSettings {
     /// The folders whose subfolders New task lists as projects (`project_roots` in `settings.json`).
     #[serde(default)]
     pub project_roots: Vec<String>,
+    /// Peer `waddle serve` instances to federate with (`peers` in `settings.json`: name -> URL).
+    #[serde(default)]
+    pub peers: BTreeMap<String, String>,
     #[serde(default)]
     pub fonts: Fonts,
     /// The widest a chat view's content gets, in px at 100% zoom, centred in a wider pane; none
@@ -671,7 +674,7 @@ impl Default for SharedSettings {
     fn default() -> Self {
         Self { agent: Agent::Claude, mode: None, notifications: true, last_projects: BTreeMap::new(),
             recent_projects: BTreeMap::new(), agent_cli: false, auto_resume: true,
-            terminal_right_click_to_pane: false, project_roots: vec![],
+            terminal_right_click_to_pane: false, project_roots: vec![], peers: BTreeMap::new(),
             fonts: Fonts::default(), chat_width: default_chat_width() }
     }
 }

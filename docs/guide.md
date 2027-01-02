@@ -86,8 +86,6 @@ of those worktrees has uncommitted changes, in a submodule too, nothing is remov
 stops, the chats and tab stay. Branches and main checkouts stay as they are. When the folder holds
 anything besides its links (a `scratchpad/`, say), it asks before anything is removed: *Move to
 trash* moves those to the freedesktop trash and removes the task, *Keep* leaves the task as it is.
-A task on another machine is not checked first; its removal stops with what its folder still
-holds.
 
 ### Task names
 
@@ -456,7 +454,7 @@ commands run in the background (started so or moved there in Claude, or backgrou
 calls in Antigravity), a pill above the composer counts them ("1 background task"); its tooltip
 lists what each does. Clicking the pill opens a panel under it with each command: what it does, how
 long it has run, its command (whole in a tooltip), and in Claude chats the last 10 lines of its
-output file (reread each second while open; "Output unavailable" for a chat on another machine) and
+output file (reread each second while open) and
 a Stop button, which asks claude to stop it. Clicking the pill again closes it. In Antigravity,
 messages sent while only background commands are running go straight through without cancelling
 them.
@@ -514,9 +512,10 @@ A paragraph of only images (`![alt](src)`) shows each image in a card with its a
 the pane, and a click opens it in the image viewer; an image inside text shows in the line at its
 own size, up to the text's width, and a click opens it there too. `src` is an http(s), `data:`
 (base64) or `file://` URL, an absolute path or a path relative to the chat's folder. The desktop
-window reads paths itself when the server runs on its machine; otherwise, and in the browser, paths
-load from the server, which serves any PNG, JPEG, GIF or WebP file (up to 20 MB) its user can read,
-decided by the file's content, and nothing else. In the browser an http(s) image loads only when
+window reads local paths itself when the server runs on its machine; otherwise (for paths on a
+peer machine, a remote `--url` server, or the browser), paths load from the server, which serves
+any PNG, JPEG, GIF or WebP file (up to 20 MB) its user can read, decided by the file's content,
+and nothing else. In the browser an http(s) image loads only when
 its server allows cross-origin requests (CORS).
 
 In the desktop window, for a chat on the server's machine (as the git popover's Open buttons), a
@@ -599,7 +598,7 @@ default handler's `.desktop` entry, `Finder` on macOS); picking one opens the fo
 pick is remembered as `open_folder_target`. An editor is listed only when its command (`code`;
 `zed`, then `zeditor` on Linux) is on `PATH`. The buttons and the sidebar task menu's *Open folder*
 are hidden in the browser, for a window connected to a server on another machine (`--url`), and for
-folders on another hc machine.
+folders on a peer machine.
 
 ### Chat titles
 
@@ -836,7 +835,9 @@ it): zoom, opacity, chat width, fonts, default agent and permission mode, agent 
 local agent CLI versions and updates (running each CLI's own `update` command, also via *Update
 agents* in the palette),
 project folders (`project_roots`; *+ Add folder* opens the system's folder picker when the server
-runs on the same machine, else a field), *Pair* or *Unpair* for MetroGnome (see [Time
+runs on the same machine, else a field), peer machines (`peers`; *+ Add machine* connects to
+another machine's `waddle serve` URL and shows its live connection status), *Pair* or *Unpair* for
+MetroGnome (see [Time
 tracking](#time-tracking)) and, in the browser, push notifications. In a narrow column each control
 sits under its label. A change applies at once and is kept in `settings.json` (zoom and opacity per
 machine).
@@ -874,17 +875,18 @@ machine).
 
 ## Other machines
 
-While hc is connected to another machine (`hc machine add`), New task and New bot also offer it
-(with the agents installed on that machine's `PATH`), and the task's or bot's folder, worktrees,
-chats and terminals are all on that machine; its sidebar heading or bot tile carries a server icon
-with the machine's name as its tooltip (ADR-0003). Its terminals outside its tasks are listed under
-Terminals with that icon, and *Shell* can open a shell in its home directory.
+Add another machine's `waddle serve` URL under *Machines* in Settings (or `"peers": { "<name>":
+"http://<host>:<port>" }` in `settings.json`, reachable over Tailscale). Once connected, New task
+and New bot offer that machine (with the agents installed on its `PATH`), and the task's or bot's
+folder, worktrees, chats and terminals live on that machine; its sidebar heading or bot tile
+carries a server icon with the machine's name as its tooltip (ADR-0003). Its terminals outside its
+tasks are listed under Terminals with that icon, and *Shell* can open a shell in its home
+directory.
 
-The machine needs `waddle` built for it on hc's `PATH` there, as new as this one; Waddle lists its
-tasks, bots, sessions and installed agents every 10 seconds through it, and shows the error when
-that fails. Empty panes and the command palette offer only the agents available on that task's
-machine. Bot names are unique across all connected machines. A `waddle split` there is placed when
-a chat runs it, not from a plain shell.
+Both machines run `waddle serve` on their own local `hc` and stream tasks, chats, terminals, diff
+reviews, background command output, `waddle split` panes, and remote `sudo` prompts live over the
+peer WebSocket. Empty panes and the command palette offer only the agents available on that task's
+machine. Bot names are unique across all connected machines.
 
 ## Commands for agents
 
@@ -932,7 +934,7 @@ still starts, and the sidebar lists it under its task once Waddle opens.
 `waddle panes [--json]` lists the panes in the calling chat's tab, from left to right and top to
 bottom: the side of the chat each is on (`right`, `left`, `above`, `below`, or `this chat`), what it
 shows, its hc address, its `--name`, its status and its title. When no pane shows the chat, it lists
-its task's tab, without sides. It is not available to chats on another machine.
+its task's tab, without sides.
 
 ### `waddle chat new`
 
@@ -977,6 +979,5 @@ an image.
 - `waddle todo list|add|update|close` keeps the [todo list](#todos).
 - `waddle sudo token <host> | list | revoke <host>` manages per-host bearer tokens for remote SSH
   `sudo` approval (`POST /api/sudo/request`, paired with `scripts/waddle-sudo-pam.py` via
-  `pam_exec.so`): pending requests show an Allow/Deny prompt across connected Waddle windows (and
-  across peer `waddle serve` instances linked over `hc machine`) and send desktop/Web Push
-  notifications.
+  `pam_exec.so`): pending requests show an Allow/Deny prompt across connected Waddle windows and
+  peer `waddle serve` instances and send desktop/Web Push notifications.

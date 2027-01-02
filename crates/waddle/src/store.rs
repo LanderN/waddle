@@ -132,23 +132,6 @@ pub fn save_claude_models(models: &[(String, String)]) {
     }
 }
 
-/// Atomically loads, mutates, and saves `sessions.json` under an advisory file lock.
-pub fn update_sessions(f: impl FnOnce(&mut Vec<Session>) -> bool) {
-    let lock_path = state_dir().join("sessions.lock");
-    let lock = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(&lock_path).ok();
-    #[cfg(unix)]
-    if let Some(ref file) = lock {
-        use std::os::unix::io::AsRawFd;
-        // SAFETY: `file` owns a valid open file descriptor.
-        unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
-    }
-    let mut sessions = load();
-    if f(&mut sessions) {
-        save(&sessions);
-    }
-    drop(lock);
-}
-
 pub fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64
 }

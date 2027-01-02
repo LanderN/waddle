@@ -60,6 +60,6 @@ them. The owner wants to pick between the two.
 - Codex resumes the latest session in the folder, which can be another chat's or one started by
   hand there.
 - A machine running CLI chats needs `waddle` with `--cli`: an older bridge ignores the flag and
-  runs its own chat, and an older `waddle remote` drops `cli` from the session.
+  runs its own chat.
 - The bridge protocol stays out of a CLI: composer changes wait for its next start, and a message
   over 64 KiB is refused rather than spooled.

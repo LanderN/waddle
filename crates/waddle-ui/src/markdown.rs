@@ -70,10 +70,15 @@ fn has_scheme(src: &str) -> bool {
 }
 
 /// `source` as an absolute path or URL; None for a relative path without a local folder.
-pub fn resolve(source: Source, cwd: Option<&Path>) -> Option<Source> {
-    match source {
-        Source::Path(p) if p.is_relative() => cwd.map(|c| Source::Path(c.join(p))),
-        s => Some(s),
+/// Paths from a chat on another machine carry its `<machine>:` prefix so `/api/image` proxies them.
+pub fn resolve(source: Source, cwd: Option<&Path>, machine: Option<&str>) -> Option<Source> {
+    let resolved = match source {
+        Source::Path(p) if p.is_relative() => Source::Path(cwd?.join(p)),
+        s => s,
+    };
+    match (resolved, machine) {
+        (Source::Path(p), Some(m)) => Some(Source::Path(PathBuf::from(format!("{m}:{}", p.display())))),
+        (s, _) => Some(s),
     }
 }
 
@@ -341,8 +346,10 @@ struct ImageCache {
 /// What a chat's text views need to draw its images.
 pub struct Context {
     pub images: Images,
-    /// The chat's folder, for relative paths; None for a chat on another machine.
+    /// The chat's folder, for relative paths.
     pub cwd: Option<PathBuf>,
+    /// Owning peer machine name when the chat runs on another server.
+    pub machine: Option<String>,
     pub room: Rems,
     pub app: WeakEntity<Waddle>,
     /// Redrawn when an image arrives.
@@ -356,19 +363,20 @@ pub struct Context {
 
 /// `view` with the chat view's look and images.
 pub fn dress(view: TextView, ctx: &Context) -> TextView {
-    let (images, cwd, room, app, chat) = (ctx.images.clone(), ctx.cwd.clone(), ctx.room, ctx.app.clone(), ctx.chat.clone());
+    let (images, cwd, machine, room, app, chat) =
+        (ctx.images.clone(), ctx.cwd.clone(), ctx.machine.clone(), ctx.room, ctx.app.clone(), ctx.chat.clone());
     let (session, bar_app) = (ctx.session.clone(), app.clone());
-    let (inline_images, inline_cwd, inline_chat) = (images.clone(), cwd.clone(), chat.clone());
-    let (link_images, link_cwd, files) = (images.clone(), cwd.clone(), ctx.files);
-    let (click_images, click_cwd, click_app) = (images.clone(), cwd.clone(), app.clone());
+    let (inline_images, inline_cwd, inline_machine, inline_chat) = (images.clone(), cwd.clone(), machine.clone(), chat.clone());
+    let (link_images, link_cwd, link_machine, files) = (images.clone(), cwd.clone(), machine.clone(), ctx.files);
+    let (click_images, click_cwd, click_machine, click_app) = (images.clone(), cwd.clone(), machine.clone(), app.clone());
     view.style(style())
         .link(move |link, _| {
             let path = matches!(source(&link.url), Some(Source::Path(_)));
-            (files || !path || loaded(&link.url, &link_images, link_cwd.as_deref()).is_some()).then(|| link.clone())
+            (files || !path || loaded(&link.url, &link_images, link_cwd.as_deref(), link_machine.as_deref()).is_some()).then(|| link.clone())
         })
         .on_link_click(move |url, event, window, cx| {
             if !follows(event) { return }
-            if let Some(bytes) = loaded(url, &click_images, click_cwd.as_deref()) {
+            if let Some(bytes) = loaded(url, &click_images, click_cwd.as_deref(), click_machine.as_deref()) {
                 let CachedImage { image, spot, .. } = cached_image(&mut click_images.0.lock().unwrap().decoded, &bytes);
                 click_app.update(cx, |app, cx| app.show_image(image, spot, window, cx)).ok();
                 return;
@@ -382,7 +390,9 @@ pub fn dress(view: TextView, ctx: &Context) -> TextView {
             }
         })
         .image_source(move |uri| {
-            let Some(target) = source(uri).and_then(|s| resolve(s, inline_cwd.as_deref())) else { return uri.clone().into() };
+            let Some(target) = source(uri).and_then(|s| resolve(s, inline_cwd.as_deref(), inline_machine.as_deref())) else {
+                return uri.clone().into();
+            };
             let (images, chat) = (inline_images.clone(), inline_chat.clone());
             ImageSource::Custom(Arc::new(move |window, cx| inline_image(&target, &images, &chat, window, cx)))
         })
@@ -391,7 +401,7 @@ pub fn dress(view: TextView, ctx: &Context) -> TextView {
         .markdown_block_renderer(IMAGES, move |node, window, cx| {
             let list = node.data::<Vec<(String, String)>>().cloned().unwrap_or_default();
             div().flex().flex_wrap().gap(theme::ICON_GAP).children(list.into_iter().map(|(alt, src)| {
-                let target = source(&src).and_then(|s| resolve(s, cwd.as_deref()));
+                let target = source(&src).and_then(|s| resolve(s, cwd.as_deref(), machine.as_deref()));
                 image_card(alt, target, &images, room, &app, &chat, window, cx)
             }))
         })
@@ -444,8 +454,8 @@ fn inline_image(target: &Source, images: &Images, chat: &WeakEntity<ChatView>, w
 }
 
 /// The image a link points at, when the chat has loaded it.
-fn loaded(url: &str, images: &Images, cwd: Option<&Path>) -> Option<ImageBytes> {
-    let key = key(&source(url).and_then(|s| resolve(s, cwd))?);
+fn loaded(url: &str, images: &Images, cwd: Option<&Path>, machine: Option<&str>) -> Option<ImageBytes> {
+    let key = key(&source(url).and_then(|s| resolve(s, cwd, machine))?);
     match images.0.lock().unwrap().loads.get(&key) {
         Some(Load::Ready(bytes)) => Some(bytes.clone()),
         _ => None,
@@ -469,12 +479,20 @@ fn start_load(key: String, target: Source, loads: &mut HashMap<String, Load>, im
     }).detach();
 }
 
-/// Loads `target` (absolute): a path from the disk when the server runs here, else from the
-/// server; a URL with the app's HTTP client.
+fn is_remote_path(path: &Path) -> bool {
+    path.to_str()
+        .and_then(|s| s.split_once(':'))
+        .is_some_and(|(m, rest)| !m.is_empty() && !m.contains('/') && rest.starts_with('/'))
+}
+
+/// Loads `target` (absolute): a local path from the disk when the server runs here, else from the
+/// server (which proxies `<machine>:` paths to that peer); a URL with the app's HTTP client.
 fn fetch(target: Source, cx: &mut App) -> Task<Option<ImageBytes>> {
     let (url, local) = cx.try_global::<Server>().map_or((String::new(), false), |s| (s.url.clone(), s.local));
     let url = match target {
-        Source::Path(path) if local => return cx.background_spawn(async move { std::fs::read(path).ok().and_then(image_bytes) }),
+        Source::Path(path) if local && !is_remote_path(&path) => {
+            return cx.background_spawn(async move { std::fs::read(path).ok().and_then(image_bytes) });
+        }
         Source::Path(path) => image_url(&url, &path),
         Source::Url(url) if url.starts_with("data:") => return Task::ready(data_url(&url)),
         Source::Url(url) => url,
@@ -517,13 +535,16 @@ mod tests {
     #[test]
     fn sources_resolve_against_the_chat_folder() {
         let cwd = Some(Path::new("/work"));
-        let path = |s: &str| resolve(source(s).unwrap(), cwd);
+        let path = |s: &str| resolve(source(s).unwrap(), cwd, None);
         assert_eq!(path("/tmp/a.png"), Some(Source::Path(PathBuf::from("/tmp/a.png"))));
         assert_eq!(path("img/chart.png"), Some(Source::Path(PathBuf::from("/work/img/chart.png"))));
         assert_eq!(path("file:///tmp/a%20b.png"), Some(Source::Path(PathBuf::from("/tmp/a b.png"))));
         assert_eq!(path("file://localhost/tmp/a.png"), Some(Source::Path(PathBuf::from("/tmp/a.png"))));
         assert_eq!(path("https://x.org/a.png"), Some(Source::Url("https://x.org/a.png".into())));
-        assert_eq!(resolve(source("img/chart.png").unwrap(), None), None);
+        assert_eq!(resolve(source("img/chart.png").unwrap(), None, None), None);
+        assert_eq!(resolve(source("img/chart.png").unwrap(), cwd, Some("eevee")), Some(Source::Path(PathBuf::from("eevee:/work/img/chart.png"))));
+        assert_eq!(resolve(source("/tmp/a.png").unwrap(), cwd, Some("eevee")), Some(Source::Path(PathBuf::from("eevee:/tmp/a.png"))));
+        assert_eq!(resolve(source("https://x.org/a.png").unwrap(), cwd, Some("eevee")), Some(Source::Url("https://x.org/a.png".into())));
         assert_eq!(path("data:image/png;base64,AAAA"), Some(Source::Url("data:image/png;base64,AAAA".into())));
         assert_eq!(source("mailto:a@b.c"), None);
     }

@@ -131,10 +131,6 @@ Every command prints the todos it shows or changed as JSON.";
 
 /// The `waddle todo` command.
 pub fn cli(args: &[String]) -> i32 {
-    if std::env::var_os(crate::control::RELAY).is_some() && std::env::var_os("WADDLE_SOCKET").is_none() {
-        eprintln!("waddle todo: the todo list is on the machine running Waddle, not this one");
-        return 1;
-    }
     match run(args, &file(), &now()) {
         Ok(Some(out)) => {
             if matches!(args.first().map(String::as_str), Some("add" | "update" | "close")) { notify_server() }

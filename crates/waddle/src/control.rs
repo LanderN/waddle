@@ -33,14 +33,8 @@
 //! - `waddle show` (`{"op":"show","paths":[…],"session":…}`): reads the images and opens them in
 //!   the windows viewing that session (all windows when none is); replies `{"shown":N}` or
 //!   `{"error":"…"}`.
-//! - `waddle remote session`: forwards a `SessionPatch` to the running `waddle serve` so it
-//!   updates in memory, saves `sessions.json`, and replies `ok`.
-//!
-//! A bridge on another machine has `RELAY` set instead: there splits go into the hc document
-//! `SPLITS` on that machine, whose change reaches Waddle as an hc event (see `take`).
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::Shutdown;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -49,18 +43,9 @@ use std::time::Duration;
 
 use waddle_protocol::chat::ImageKind;
 pub use waddle_protocol::model::Split;
-use waddle_protocol::model::SudoRequest;
 use serde::{Deserialize, Serialize};
 
 use crate::agent::Agent;
-use crate::machine::SessionPatch;
-
-/// Set for a bridge on another machine (see `hc::start`).
-pub const RELAY: &str = "WADDLE_RELAY";
-/// The hc document holding a machine's splits until Waddle places them: a list of `Split`s.
-pub const SPLITS: &str = "waddle-splits";
-/// The hc document holding a machine's in-flight `sudo` approval requests: a list of `SudoRequest`s.
-pub const SUDO: &str = "waddle-sudo";
 
 /// One Waddle session returned by `waddle ls`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -203,10 +188,6 @@ pub enum Request {
         session: String,
         reply: mpsc::SyncSender<Result<Vec<ListedPane>, String>>,
     },
-    Session {
-        patch: SessionPatch,
-        reply: mpsc::SyncSender<()>,
-    },
     NewTask {
         task: NewTask,
         reply: mpsc::SyncSender<Result<Created, String>>,
@@ -240,12 +221,6 @@ pub enum Request {
         images: Vec<Vec<u8>>,
         reply: mpsc::SyncSender<usize>,
     },
-    /// Delivers a remote peer's Allow/Deny decision for a local `sudo` approval request.
-    SudoAnswer {
-        id: String,
-        allow: bool,
-        reply: mpsc::SyncSender<()>,
-    },
 }
 
 pub fn socket() -> PathBuf {
@@ -257,70 +232,6 @@ pub fn socket() -> PathBuf {
     std::fs::create_dir_all(&dir).ok();
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).ok();
     dir.join("waddle.sock")
-}
-
-fn candidate_sockets() -> Vec<PathBuf> {
-    if let Some(path) = std::env::var_os("WADDLE_SOCKET") {
-        return vec![path.into()];
-    }
-    let mut paths = vec![socket()];
-    let state_sock = crate::store::state_dir().join("run").join("waddle.sock");
-    if !paths.contains(&state_sock) {
-        paths.push(state_sock);
-    }
-    #[cfg(unix)]
-    {
-        // SAFETY: `geteuid` has no preconditions.
-        let uid = unsafe { libc::geteuid() };
-        for runtime_sock in [
-            PathBuf::from(format!("/run/user/{uid}/waddle/waddle.sock")),
-            PathBuf::from(format!("/run/user/{uid}/waddle.sock")),
-        ] {
-            if !paths.contains(&runtime_sock) {
-                paths.push(runtime_sock);
-            }
-        }
-    }
-    paths
-}
-
-/// Sends a session patch to the running local `waddle serve` over `waddle.sock` and waits for it
-/// to apply and save it; returns `false` when no compatible server answers.
-pub fn send_session_patch(patch: &SessionPatch) -> bool {
-    send_session_patch_to(&candidate_sockets(), patch)
-}
-
-fn send_session_patch_to(paths: &[PathBuf], patch: &SessionPatch) -> bool {
-    send_ok_to(paths, &serde_json::json!({ "session_patch": patch }))
-}
-
-/// Sends a remote peer's `sudo` approval decision to the running local `waddle serve` over
-/// `waddle.sock`; returns `false` when no server answers.
-pub fn send_sudo_answer(id: &str, allow: bool) -> bool {
-    send_sudo_answer_to(&candidate_sockets(), id, allow)
-}
-
-fn send_sudo_answer_to(paths: &[PathBuf], id: &str, allow: bool) -> bool {
-    send_ok_to(paths, &serde_json::json!({ "op": "sudo_answer", "id": id, "allow": allow }))
-}
-
-fn send_ok_to(paths: &[PathBuf], payload: &serde_json::Value) -> bool {
-    let Ok(line) = serde_json::to_string(payload) else { return false };
-    let write_timeout = Some(Duration::from_secs(2));
-    // Longer than the server's reply wait (3 s) so we do not fall back to disk mid-apply.
-    let read_timeout = Some(Duration::from_secs(6));
-    for path in paths {
-        let Ok(mut stream) = UnixStream::connect(path) else { continue };
-        stream.set_write_timeout(write_timeout).ok();
-        stream.set_read_timeout(read_timeout).ok();
-        if writeln!(stream, "{line}").is_err() { continue }
-        stream.shutdown(Shutdown::Write).ok();
-        let mut reply = String::new();
-        if BufReader::new(&stream).read_line(&mut reply).is_ok() && reply.trim() == "ok" {
-            return true;
-        }
-    }
-    false
 }
 
 /// Serves the socket, passing each request on. A live socket means another Waddle serves it.
@@ -478,26 +389,6 @@ fn handle_client(mut stream: UnixStream, tx: &async_channel::Sender<Request>) {
         };
         let _ = writeln!(stream, "{reply}");
         let _ = stream.flush();
-    } else if v["op"].as_str() == Some("sudo_answer") {
-        if let (Some(id), Some(allow)) = (v["id"].as_str(), v["allow"].as_bool()) {
-            let (reply, rx) = mpsc::sync_channel(1);
-            if tx.send_blocking(Request::SudoAnswer { id: id.to_string(), allow, reply }).is_ok()
-                && rx.recv_timeout(Duration::from_secs(3)).is_ok()
-            {
-                let _ = writeln!(stream, "ok");
-                let _ = stream.flush();
-            }
-        }
-    } else if let Some(raw_patch) = v.get("session_patch") {
-        if let Ok(patch) = serde_json::from_value::<SessionPatch>(raw_patch.clone()) {
-            let (reply, rx) = mpsc::sync_channel(1);
-            if tx.send_blocking(Request::Session { patch, reply }).is_ok()
-                && rx.recv_timeout(Duration::from_secs(3)).is_ok()
-            {
-                let _ = writeln!(stream, "ok");
-                let _ = stream.flush();
-            }
-        }
     } else if let Ok(split) = serde_json::from_value::<Split>(v) {
         tx.send_blocking(Request::Split(split)).ok();
     }
@@ -572,9 +463,7 @@ pub fn split(args: &[String]) -> i32 {
         Err(e) => return fail(&format!("hc: {e}")),
     };
     let split = Split { address: address.clone(), session: std::env::var("WADDLE_SESSION").ok(), down, replaces };
-    if std::env::var_os(RELAY).is_some() {
-        if let Err(e) = relay(&split) { eprintln!("waddle split: the pane is not placed: {e}") }
-    } else if let Ok(mut stream) = UnixStream::connect(socket()) {
+    if let Ok(mut stream) = UnixStream::connect(socket()) {
         // No running Waddle: the sidebar lists the terminal under its task when it opens.
         writeln!(stream, "{}", serde_json::to_string(&split).unwrap()).ok();
     }
@@ -619,7 +508,7 @@ fn end_pane(address: &str) -> Result<Option<String>, String> {
 
 /// Ends and removes a terminal. A running Waddle first keeps its pane open for a new one.
 fn end(old: &str) -> Result<(), String> {
-    if std::env::var_os(RELAY).is_none() && let Ok(mut stream) = UnixStream::connect(socket()) {
+    if let Ok(mut stream) = UnixStream::connect(socket()) {
         stream.set_read_timeout(Some(Duration::from_secs(3))).ok();
         writeln!(stream, "{}", serde_json::json!({"op": "replacing", "address": old})).ok();
         // Waits for `ok` (or the timeout) so the pane is kept before the terminal ends.
@@ -630,9 +519,6 @@ fn end(old: &str) -> Result<(), String> {
 
 /// The panes beside the caller's chat (`WADDLE_SESSION`), from the running Waddle.
 fn own_panes() -> Result<Vec<ListedPane>, String> {
-    if std::env::var_os(RELAY).is_some() && std::env::var_os("WADDLE_SOCKET").is_none() {
-        return Err("panes are not available on a relayed machine".into());
-    }
     let session = std::env::var("WADDLE_SESSION").map_err(|_| "not in a Waddle chat")?;
     query_panes(&socket(), &session)
 }
@@ -678,10 +564,6 @@ pub fn ls(args: &[String]) -> i32 {
                 return 2;
             }
         }
-    }
-    if std::env::var_os(RELAY).is_some() && std::env::var_os("WADDLE_SOCKET").is_none() {
-        eprintln!("waddle ls: not available on a relayed machine; use `hc ls`");
-        return 1;
     }
     let path = socket();
     let items = match query_list(&path, all) {
@@ -738,10 +620,6 @@ pub fn task(args: &[String]) -> i32 {
         eprintln!("waddle task: the prompt is empty");
         return 2;
     }
-    if std::env::var_os(RELAY).is_some() && std::env::var_os("WADDLE_SOCKET").is_none() {
-        eprintln!("waddle task: not available on a relayed machine");
-        return 1;
-    }
     match send_new_task(&socket(), &task) {
         Ok(created) => {
             println!("{}", serde_json::to_string(&created).unwrap());
@@ -786,10 +664,6 @@ pub fn chat(args: &[String]) -> i32 {
         eprintln!("waddle chat: not in a Waddle chat (WADDLE_SESSION is not set)");
         return 2;
     };
-    if std::env::var_os(RELAY).is_some() && std::env::var_os("WADDLE_SOCKET").is_none() {
-        eprintln!("waddle chat: not available on a relayed machine");
-        return 1;
-    }
     match send_new_chat(&socket(), &session, &chat) {
         Ok(opened) => {
             println!("{}", serde_json::to_string(&opened).unwrap());
@@ -875,10 +749,6 @@ fn task_remove(args: &[String], here: &Path) -> i32 {
         eprintln!("waddle task: give a task folder; WADDLE_SESSION is not set");
         return 2;
     }
-    if std::env::var_os(RELAY).is_some() && std::env::var_os("WADDLE_SOCKET").is_none() {
-        eprintln!("waddle task: not available on a relayed machine");
-        return 1;
-    }
     match send_remove_task(&socket(), folder.as_deref(), session.as_deref(), trash_leftovers) {
         Ok(task) => {
             println!("{}", serde_json::json!({ "task": task }));
@@ -914,10 +784,6 @@ fn task_meta(field: TaskField, args: &[String], here: &Path) -> i32 {
             return 2;
         }
     };
-    if std::env::var_os(RELAY).is_some() && std::env::var_os("WADDLE_SOCKET").is_none() {
-        eprintln!("waddle task: not available on a relayed machine");
-        return 1;
-    }
     let session = std::env::var("WADDLE_SESSION").ok();
     match send_task_meta(&socket(), field, session.as_deref(), here, value.as_deref()) {
         Ok(task) => {
@@ -1054,10 +920,6 @@ pub fn show(args: &[String]) -> i32 {
     if args.iter().any(|a| a == "-h" || a == "--help") {
         println!("{SHOW_USAGE}");
         return 0;
-    }
-    if std::env::var_os(RELAY).is_some() && std::env::var_os("WADDLE_SOCKET").is_none() {
-        eprintln!("waddle show: not available on a relayed machine");
-        return 1;
     }
     let here = std::env::current_dir().unwrap_or_else(|_| crate::store::home());
     let paths: Vec<PathBuf> = args.iter().map(|a| here.join(a)).collect();
@@ -1228,82 +1090,6 @@ fn single_line(text: &str, max_chars: usize) -> String {
     }
 }
 
-/// Adds the split to this machine's `SPLITS` document, retrying when another write got in first.
-fn relay(split: &Split) -> Result<(), String> {
-    let mut last = String::new();
-    for _ in 0..5 {
-        let doc = crate::hc::call("doc.get", serde_json::json!({"name": SPLITS}))?;
-        let mut splits: Vec<Split> = serde_json::from_value(doc["value"].clone()).unwrap_or_default();
-        splits.push(split.clone());
-        match crate::hc::call("doc.set", serde_json::json!({"name": SPLITS, "value": splits, "version": doc["version"]})) {
-            Ok(_) => return Ok(()),
-            Err(e) => last = e,
-        }
-    }
-    Err(last)
-}
-
-fn relayed_doc(event: &str, name: &str) -> Option<String> {
-    let v: serde_json::Value = serde_json::from_str(event).ok()?;
-    let p = &v["params"];
-    (p["type"] == "doc" && p["data"]["name"] == name).then(|| p["machine"].as_str().map(String::from))?
-}
-
-/// The machine whose `SPLITS` document an `hc events` line says changed.
-pub fn relayed(event: &str) -> Option<String> {
-    relayed_doc(event, SPLITS)
-}
-
-/// The machine whose `SUDO` document an `hc events` line says changed.
-pub fn relayed_sudo(event: &str) -> Option<String> {
-    relayed_doc(event, SUDO)
-}
-
-/// Publishes this machine's in-flight `sudo` requests to its `SUDO` hc document (or clears it when
-/// empty) so peer `waddle serve` instances see them live.
-pub fn publish_sudo(requests: &[SudoRequest]) -> Result<(), String> {
-    let mut last = String::new();
-    for _ in 0..3 {
-        let doc = crate::hc::call("doc.get", serde_json::json!({"name": SUDO}))?;
-        if requests.is_empty() && doc["value"].is_null() {
-            return Ok(());
-        }
-        let value = if requests.is_empty() {
-            serde_json::Value::Null
-        } else {
-            serde_json::to_value(requests).map_err(|e| e.to_string())?
-        };
-        match crate::hc::call("doc.set", serde_json::json!({"name": SUDO, "value": value, "version": doc["version"]})) {
-            Ok(_) => return Ok(()),
-            Err(e) => last = e,
-        }
-    }
-    Err(last)
-}
-
-/// Reads the unexpired `sudo` approval requests published in `machine`'s `SUDO` hc document.
-pub fn read_sudo(machine: &str) -> Result<Vec<SudoRequest>, String> {
-    let doc = crate::hc::call("doc.get", serde_json::json!({"name": SUDO, "on": machine}))?;
-    let requests: Vec<SudoRequest> = serde_json::from_value(doc["value"].clone()).unwrap_or_default();
-    let now = crate::store::now_ms();
-    Ok(requests.into_iter().filter(|r| r.expires_ms > now).collect())
-}
-
-/// Takes the splits waiting in `machine`'s `SPLITS` document, their addresses as this machine's hc
-/// reaches them. None when another write got in first; its event brings them back.
-pub fn take(machine: &str) -> Result<Vec<Split>, String> {
-    let doc = crate::hc::call("doc.get", serde_json::json!({"name": SPLITS, "on": machine}))?;
-    let splits: Vec<Split> = serde_json::from_value(doc["value"].clone()).unwrap_or_default();
-    if splits.is_empty() { return Ok(vec![]) }
-    let cleared = serde_json::json!({"name": SPLITS, "on": machine, "value": null, "version": doc["version"]});
-    if crate::hc::call("doc.set", cleared).is_err() { return Ok(vec![]) }
-    Ok(splits.into_iter().map(|s| Split {
-        address: format!("{machine}/{}", s.address),
-        replaces: s.replaces.map(|old| format!("{machine}/{old}")),
-        ..s
-    }).collect())
-}
-
 fn fail(message: &str) -> i32 {
     eprintln!("waddle split: {message}");
     2
@@ -1312,17 +1098,6 @@ fn fail(message: &str) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_machines_splits_document_event_names_the_machine() {
-        let doc = |name: &str| format!(r#"{{"jsonrpc":"2.0","method":"event","params":{{"data":{{"name":"{name}","version":4}},"machine":"eevee","seq":181,"type":"doc"}}}}"#);
-        assert_eq!(relayed(&doc(SPLITS)).as_deref(), Some("eevee"));
-        assert_eq!(relayed_sudo(&doc(SUDO)).as_deref(), Some("eevee"));
-        assert_eq!(relayed(&doc(SUDO)), None);
-        assert_eq!(relayed_sudo(&doc(SPLITS)), None);
-        assert_eq!(relayed(&doc("other")), None);
-        assert_eq!(relayed(r#"{"jsonrpc":"2.0","method":"event","params":{"terminal":"t1","type":"status"}}"#), None);
-    }
 
     #[test]
     fn a_split_name_is_scoped_to_its_task_within_hcs_name_rules() {
@@ -1385,42 +1160,6 @@ mod tests {
         assert!(table.contains("Build waddle ls"));
 
         std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn session_patch_round_trips_over_control_socket_and_falls_back_when_absent() {
-        let dir = std::env::temp_dir().join(format!("waddle-ctrl-patch-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let sock = dir.join("waddle.sock");
-        let patch = super::SessionPatch::SetArchived { id: "s1".into(), archived: true };
-
-        assert!(!super::send_session_patch_to(std::slice::from_ref(&sock), &patch));
-
-        let (tx, rx) = async_channel::unbounded();
-        super::listen_at(sock.clone(), tx).unwrap();
-        let expected = patch.clone();
-        let rx_patch = rx.clone();
-        let worker = std::thread::spawn(move || match rx_patch.recv_blocking().unwrap() {
-            super::Request::Session { patch, reply } => {
-                assert_eq!(patch, expected);
-                reply.send(()).unwrap();
-            }
-            _ => panic!("expected session patch"),
-        });
-
-        assert!(super::send_session_patch_to(std::slice::from_ref(&sock), &patch));
-        worker.join().unwrap();
-
-        let sudo_worker = std::thread::spawn(move || match rx.recv_blocking().unwrap() {
-            super::Request::SudoAnswer { id, allow, reply } => {
-                assert_eq!((id.as_str(), allow), ("req-42", true));
-                reply.send(()).unwrap();
-            }
-            _ => panic!("expected sudo answer"),
-        });
-        assert!(super::send_sudo_answer_to(std::slice::from_ref(&sock), "req-42", true));
-        sudo_worker.join().unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

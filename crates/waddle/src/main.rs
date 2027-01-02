@@ -1,5 +1,5 @@
 //! Waddle: desktop GUI, `waddle serve` daemon, `waddle bridge`, `waddle split`, `waddle ls`,
-//! `waddle show`, `waddle task`, `waddle chat`, `waddle todo` and `waddle remote`.
+//! `waddle show`, `waddle task`, `waddle chat`, `waddle todo` and `waddle sudo`.
 
 mod agent;
 mod attach;
@@ -61,7 +61,6 @@ Commands:
   serve [--bind <ip>] [--port <port>] [--web-dir <dir>]
                                     run the Waddle server
   bridge --session <id> […]         run a session bridge inside an hc terminal
-  remote <subcommand> […]           inspect or mutate tasks on a remote machine
 
 Options:
   --url <url>                       connect desktop UI to a running server
@@ -99,7 +98,6 @@ fn main() {
         Some("todo") => std::process::exit(todos::cli(&rest[1..])),
         Some("sudo") => std::process::exit(sudo::cli(&rest[1..])),
         Some("serve") => std::process::exit(server::run(&rest[1..])),
-        Some("remote") => std::process::exit(machine::serve(&rest[1..])),
         Some("bridge") => {
             if rest[1..].iter().any(|a| a == "-h" || a == "--help") {
                 println!("usage: waddle bridge --session <id> [--agent claude|antigravity|codex] [--task <folder>] [--resume] [--bot] [--cli] [--model <m>] [--effort <e>] [--permission-mode <p>]");
